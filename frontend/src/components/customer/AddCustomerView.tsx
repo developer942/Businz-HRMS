@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { CustomerContact, ExtractedCardDetails, WhatsAppConsentStatus, FieldVerificationStatus } from '../../types/customer';
 import { customerService } from '../../services/customerService';
+import { exportCustomersToCsv, exportCustomersToExcel } from '../../utils/customerExport';
 import { prepareImageForOcr, analyzeImageQuality, ImageQualityReport } from '../../utils/cardImageProcessor';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { useHRMS } from '../../context/HRMSContext';
@@ -34,6 +35,7 @@ import {
   Globe,
   ZoomIn,
   Crop,
+  FileSpreadsheet,
   X
 } from 'lucide-react';
 
@@ -510,6 +512,46 @@ export const AddCustomerView: React.FC<AddCustomerViewProps> = ({
           </div>
 
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => exportCustomersToCsv([savedSuccess], `BUSINZ_Contact_${savedSuccess.customerId || savedSuccess.customerName}`)}
+              style={{
+                minHeight: '40px',
+                padding: '0 13px',
+                borderRadius: '10px',
+                backgroundColor: '#FFFFFF',
+                color: '#0E7490',
+                border: '1px solid #BAE6FD',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
+              }}
+            >
+              <FileText size={14} /> Download CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => void exportCustomersToExcel([savedSuccess], `BUSINZ_Contact_${savedSuccess.customerId || savedSuccess.customerName}`)}
+              style={{
+                minHeight: '40px',
+                padding: '0 13px',
+                borderRadius: '10px',
+                backgroundColor: '#FFFFFF',
+                color: '#15803D',
+                border: '1px solid #BBF7D0',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
+              }}
+            >
+              <FileSpreadsheet size={14} /> Download Excel
+            </button>
             <button
               type="button"
               onClick={handleResetForm}

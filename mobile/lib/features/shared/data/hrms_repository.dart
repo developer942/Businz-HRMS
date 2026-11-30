@@ -105,7 +105,8 @@ class HrmsRepository {
     }
     final rows = await gatewayList(
       'company_settings',
-      query: 'select=setting_key,setting_val&setting_key=eq.company_info&limit=1',
+      query:
+          'select=setting_key,setting_val&setting_key=eq.company_info&limit=1',
     ).catchError((_) => <Map<String, dynamic>>[]);
     if (rows.isNotEmpty && rows.first['setting_val'] is Map) {
       final info = Map<String, dynamic>.from(rows.first['setting_val'] as Map);
@@ -273,13 +274,12 @@ class HrmsRepository {
             .map((e) => Map<String, dynamic>.from(e))
             .toList(growable: false)
         : const <Map<String, dynamic>>[];
-    final deptOtPolicies =
-        settingsBundle['department_ot_policies_data'] is List
-            ? (settingsBundle['department_ot_policies_data'] as List)
-                .whereType<Map>()
-                .map((e) => Map<String, dynamic>.from(e))
-                .toList(growable: false)
-            : const <Map<String, dynamic>>[];
+    final deptOtPolicies = settingsBundle['department_ot_policies_data'] is List
+        ? (settingsBundle['department_ot_policies_data'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
     final empOtPolicies = settingsBundle['employee_ot_policies_data'] is List
         ? (settingsBundle['employee_ot_policies_data'] as List)
             .whereType<Map>()
@@ -790,7 +790,13 @@ class HrmsRepository {
         'lastName': lastName,
         'department': resolvedDept,
         'designation': first(['designation', 'jobTitle', 'job_title']),
-        'phone': first(['phone', 'phone_number', 'mobile', 'contactNumber', 'contact_number']),
+        'phone': first([
+          'phone',
+          'phone_number',
+          'mobile',
+          'contactNumber',
+          'contact_number'
+        ]),
         'avatarUrl': first(['avatarUrl', 'avatar_url', 'avatar']),
         'status': first(['status', 'accountStatus', 'account_status']),
       };
@@ -1124,10 +1130,10 @@ class HrmsRepository {
         final fullName = pick(['name', 'fullName', 'full_name']).isNotEmpty
             ? pick(['name', 'fullName', 'full_name'])
             : [firstName, lastName].where((p) => p.isNotEmpty).join(' ');
-        final dept = pick(['department', 'departmentName', 'department_name'])
-                .isNotEmpty
-            ? pick(['department', 'departmentName', 'department_name'])
-            : (embeddedDept['name']?.toString().trim() ?? '');
+        final dept =
+            pick(['department', 'departmentName', 'department_name']).isNotEmpty
+                ? pick(['department', 'departmentName', 'department_name'])
+                : (embeddedDept['name']?.toString().trim() ?? '');
 
         final profileStatus = (profile['status'] ?? '').toString().trim();
         final rowStatus =
@@ -1171,16 +1177,20 @@ class HrmsRepository {
       final m = Map<String, dynamic>.from(val);
       final kNorm = key.trim().toLowerCase();
       if (kNorm.isNotEmpty) extById[kNorm] = m;
-      final eCode =
-          (m['employeeId'] ?? m['employee_id'] ?? '').toString().trim().toLowerCase();
+      final eCode = (m['employeeId'] ?? m['employee_id'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
       if (eCode.isNotEmpty) extById[eCode] = m;
       final eUuid = (m['id'] ?? '').toString().trim().toLowerCase();
       if (eUuid.isNotEmpty) extById[eUuid] = m;
     });
 
     return baseNormalized.map((emp) {
-      final code =
-          (emp['employeeId'] ?? emp['employee_id'] ?? '').toString().trim().toLowerCase();
+      final code = (emp['employeeId'] ?? emp['employee_id'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
       final uuid = (emp['id'] ?? '').toString().trim().toLowerCase();
       final ext = extById[code] ?? extById[uuid];
       if (ext == null) return emp;
@@ -1188,8 +1198,9 @@ class HrmsRepository {
       final existingProfile = emp['profile_data'] is Map
           ? Map<String, dynamic>.from(emp['profile_data'] as Map)
           : <String, dynamic>{};
-      final extSalary =
-          ext['salaryDetails'] is Map ? Map<String, dynamic>.from(ext['salaryDetails'] as Map) : null;
+      final extSalary = ext['salaryDetails'] is Map
+          ? Map<String, dynamic>.from(ext['salaryDetails'] as Map)
+          : null;
       final existingSalary = existingProfile['salaryDetails'] is Map
           ? Map<String, dynamic>.from(existingProfile['salaryDetails'] as Map)
           : <String, dynamic>{};
@@ -1197,8 +1208,9 @@ class HrmsRepository {
         ...existingSalary,
         if (extSalary != null) ...extSalary,
       };
-      final extBank =
-          ext['bankDetails'] is Map ? Map<String, dynamic>.from(ext['bankDetails'] as Map) : null;
+      final extBank = ext['bankDetails'] is Map
+          ? Map<String, dynamic>.from(ext['bankDetails'] as Map)
+          : null;
       final existingBank = existingProfile['bankDetails'] is Map
           ? Map<String, dynamic>.from(existingProfile['bankDetails'] as Map)
           : <String, dynamic>{};
@@ -1232,20 +1244,25 @@ class HrmsRepository {
     final profile = emp['profile_data'] is Map
         ? Map<String, dynamic>.from(emp['profile_data'] as Map)
         : const <String, dynamic>{};
-    final st = (profile['status'] ?? emp['status'] ?? emp['account_status'] ?? '')
-        .toString()
-        .trim()
-        .toLowerCase();
+    final st =
+        (profile['status'] ?? emp['status'] ?? emp['account_status'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
     return st.isNotEmpty && st != 'active';
   }
 
   static bool _isSecondaryCompanyRecord(
       Map<String, dynamic> rec, Map<String, dynamic>? emp) {
-    final recCid =
-        (rec['company_id'] ?? rec['companyId'] ?? '').toString().trim().toLowerCase();
+    final recCid = (rec['company_id'] ?? rec['companyId'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
     if (recCid == 'company-b') return true;
-    final empCid =
-        (emp?['company_id'] ?? emp?['companyId'] ?? '').toString().trim().toLowerCase();
+    final empCid = (emp?['company_id'] ?? emp?['companyId'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
     if (empCid == 'company-b') return true;
     final code = (rec['employeeId'] ?? rec['employee_id'] ?? '')
         .toString()
@@ -1939,13 +1956,12 @@ class HrmsRepository {
             .toList(growable: false)
         : const <Map<String, dynamic>>[];
 
-    final deptOtPolicies =
-        settingsBundle['department_ot_policies_data'] is List
-            ? (settingsBundle['department_ot_policies_data'] as List)
-                .whereType<Map>()
-                .map((e) => Map<String, dynamic>.from(e))
-                .toList(growable: false)
-            : const <Map<String, dynamic>>[];
+    final deptOtPolicies = settingsBundle['department_ot_policies_data'] is List
+        ? (settingsBundle['department_ot_policies_data'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
 
     final empOtPolicies = settingsBundle['employee_ot_policies_data'] is List
         ? (settingsBundle['employee_ot_policies_data'] as List)
@@ -1965,8 +1981,7 @@ class HrmsRepository {
 
     return (
       employees: allEmployees,
-      attendanceRecords:
-          gatewayAtt.isNotEmpty ? gatewayAtt : fallbackSelfAtt,
+      attendanceRecords: gatewayAtt.isNotEmpty ? gatewayAtt : fallbackSelfAtt,
       overtimeRecords: <Map<String, dynamic>>[
         ...apiOt,
         ...settingsOtRequests,
@@ -1981,8 +1996,8 @@ class HrmsRepository {
   /// Fetches active employees with phone numbers for WhatsApp CRM campaign
   /// recipient selection (works cleanly across all authorized roles).
   Future<List<Map<String, dynamic>>> campaignEmployees() async {
-    final raw = await _payrollEmployees()
-        .catchError((_) => <Map<String, dynamic>>[]);
+    final raw =
+        await _payrollEmployees().catchError((_) => <Map<String, dynamic>>[]);
     return raw.where((e) => !_isInactiveEmployee(e)).toList(growable: false);
   }
 
@@ -2489,19 +2504,38 @@ class HrmsRepository {
           body: {'status': status}).catchError((_) => <String, dynamic>{});
 
   Future<List<Map<String, dynamic>>> customers({String? search}) async {
-    final response = await _api.get('/customers', query: {
-      'page': 1,
-      'pageSize': 100,
-      if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
-    });
-    final data = response['data'];
-    if (data is Map && data['customers'] is List) {
-      return (data['customers'] as List)
+    const pageSize = 500;
+    final collected = <Map<String, dynamic>>[];
+    final seenIds = <String>{};
+    var page = 1;
+
+    while (page <= 20) {
+      final response = await _api.get('/customers', query: {
+        'page': page,
+        'pageSize': pageSize,
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+      });
+      final data = response['data'];
+      if (data is! Map || data['customers'] is! List) break;
+
+      final items = (data['customers'] as List)
           .whereType<Map>()
           .map((item) => Map<String, dynamic>.from(item))
           .toList(growable: false);
+
+      for (final item in items) {
+        final id = (item['id'] ?? item['customerId'] ?? '').toString();
+        if (id.isEmpty || seenIds.add(id)) {
+          collected.add(item);
+        }
+      }
+
+      final total = (data['total'] as num?)?.toInt() ?? collected.length;
+      if (items.length < pageSize || collected.length >= total) break;
+      page += 1;
     }
-    return const [];
+
+    return List<Map<String, dynamic>>.unmodifiable(collected);
   }
 
   Future<Map<String, dynamic>> scanContactCard(
@@ -2664,7 +2698,9 @@ class HrmsRepository {
         out['condition'] = 'New';
       } else if (c.contains('fair')) {
         out['condition'] = 'Fair';
-      } else if (c.contains('repair') || c.contains('poor') || c.contains('damag')) {
+      } else if (c.contains('repair') ||
+          c.contains('poor') ||
+          c.contains('damag')) {
         out['condition'] = 'Needs Repair';
       } else {
         out['condition'] = 'Good';

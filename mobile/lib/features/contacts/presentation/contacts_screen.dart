@@ -1,11 +1,82 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../app/providers.dart';
+import '../../../core/theme/app_tokens.dart';
+import '../../../core/utils/file_share_helper.dart';
 import '../../shared/presentation/async_content.dart';
+
+enum ContactExportFormat { csv, excel }
+
+const List<String> contactExportHeaders = [
+  'S.No',
+  'Customer ID',
+  'Customer Name',
+  'Company Name',
+  'Designation',
+  'Contact Number',
+  'Alternate Contact Number',
+  'Email Address',
+  'Full Address',
+  'Website',
+  'Collected By',
+  'Collected Date',
+  'WhatsApp Consent Status',
+  'Last WhatsApp Message Status',
+];
+
+List<List<String>> buildContactExportRows(
+  List<Map<String, dynamic>> contacts,
+) =>
+    List<List<String>>.generate(contacts.length, (index) {
+      final c = contacts[index];
+      return [
+        '${index + 1}',
+        _value(c, ['customerId', 'customer_id'], '-'),
+        _value(c, ['customerName', 'customer_name', 'name'], '-'),
+        _value(c, ['companyName', 'company_name'], '-'),
+        _value(c, ['designation', 'jobTitle'], '-'),
+        _value(c, ['contactNumber', 'contact_number', 'phone'], '-'),
+        _value(c, ['alternateContactNumber', 'alternate_contact_number'], '-'),
+        _value(c, ['email'], '-'),
+        _value(c, ['address'], '-'),
+        _value(c, ['website'], '-'),
+        _value(c, ['collectedByName', 'collected_by_name'], '-'),
+        _formatDateDmy(_value(c, ['collectedDate', 'collected_date'], '')),
+        _value(c, ['consentStatus', 'consent_status'], 'Unknown'),
+        _value(
+          c,
+          ['lastMessageStatus', 'lastWhatsappStatus', 'last_whatsapp_status'],
+          'No Message',
+        ),
+      ];
+    }, growable: false);
+
+Uint8List buildContactsExportBytes(
+  List<Map<String, dynamic>> contacts,
+  ContactExportFormat format, {
+  String title = 'BUSINZ Contact Card Directory',
+}) {
+  final rows = buildContactExportRows(contacts);
+  if (format == ContactExportFormat.csv) {
+    return FileShareHelper.buildCsvBytes(
+      headers: contactExportHeaders,
+      rows: rows,
+    );
+  }
+  final today = _todayIsoDate();
+  return FileShareHelper.buildExcelSpreadsheetXml(
+    sheetName: 'Contacts',
+    title: title,
+    subtitle: 'Exported on $today • Total Contacts: ${contacts.length}',
+    headers: contactExportHeaders,
+    rows: rows,
+  );
+}
 
 class ContactsScreen extends ConsumerStatefulWidget {
   const ContactsScreen({super.key});
@@ -18,6 +89,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
   late Future<List<Map<String, dynamic>>> _future;
   final _search = TextEditingController();
   bool _scanning = false;
+  bool _exporting = false;
 
   @override
   void initState() {
@@ -32,6 +104,86 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
   void dispose() {
     _search.dispose();
     super.dispose();
+  }
+
+  Future<void> _exportContacts(
+    List<Map<String, dynamic>> contacts,
+    ContactExportFormat format, {
+    String prefix = 'BUSINZ_Contact_Data',
+  }) async {
+    if (contacts.isEmpty) {
+      _error('No contact records available to download.');
+      return;
+    }
+    if (_exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final today = _todayIsoDate();
+      final safePrefix = prefix
+          .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+          .replaceAll(RegExp(r'^_+|_+$'), '');
+      final isCsv = format == ContactExportFormat.csv;
+      final fileName =
+          '${safePrefix.isEmpty ? 'BUSINZ_Contact_Data' : safePrefix}_$today.${isCsv ? 'csv' : 'xls'}';
+      final mimeType = isCsv ? 'text/csv' : 'application/vnd.ms-excel';
+      final bytes = buildContactsExportBytes(contacts, format);
+
+      await FileShareHelper.saveToDownloads(
+        fileName: fileName,
+        bytes: bytes,
+        mimeType: mimeType,
+      );
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Downloaded $fileName (${contacts.length} ${contacts.length == 1 ? 'contact' : 'contacts'})',
+            ),
+            action: SnackBarAction(
+              label: 'Open',
+              onPressed: () {
+                FileShareHelper.openBytes(
+                  fileName: fileName,
+                  bytes: bytes,
+                  mimeType: mimeType,
+                );
+              },
+            ),
+          ),
+        );
+    } catch (error) {
+      if (mounted) {
+        _error('Could not download contacts: $error');
+      }
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  Future<void> _showExportSheet(
+    List<Map<String, dynamic>> contacts, {
+    required String scopeLabel,
+    String prefix = 'BUSINZ_Contact_Data',
+  }) async {
+    if (contacts.isEmpty) {
+      _error('No contact records available to download.');
+      return;
+    }
+    final format = await showModalBottomSheet<ContactExportFormat>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheetContext) => _ContactExportSheet(
+        count: contacts.length,
+        scopeLabel: scopeLabel,
+      ),
+    );
+    if (format != null) {
+      await _exportContacts(contacts, format, prefix: prefix);
+    }
   }
 
   Future<void> _capture(ImageSource source) async {
@@ -58,7 +210,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
       final extracted =
           await ref.read(hrmsRepositoryProvider).scanContactCard(encoded, mime);
       if (!mounted) return;
-      final saved = await showModalBottomSheet<bool>(
+      final savedContact = await showModalBottomSheet<Map<String, dynamic>>(
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
@@ -68,7 +220,33 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
           cardDataUrl: 'data:$mime;base64,$encoded',
         ),
       );
-      if (saved == true) _reload();
+      if (savedContact != null) {
+        _reload();
+        if (!mounted) return;
+        final savedName = _value(
+          savedContact,
+          ['customerName', 'customer_name', 'name'],
+          'Contact',
+        );
+        final savedId = _value(savedContact, ['customerId', 'customer_id'], '');
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('$savedName saved to directory.'),
+              action: SnackBarAction(
+                label: 'Download',
+                onPressed: () {
+                  _showExportSheet(
+                    [savedContact],
+                    scopeLabel: savedName,
+                    prefix: 'BUSINZ_Contact_${savedId.isNotEmpty ? savedId : savedName}',
+                  );
+                },
+              ),
+            ),
+          );
+      }
     } catch (error) {
       if (mounted) _error(error.toString());
     } finally {
@@ -115,128 +293,439 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
       );
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        backgroundColor: Colors.transparent,
-        floatingActionButton: FloatingActionButton.extended(
-          onPressed: _scanning ? null : _chooseCapture,
-          icon: _scanning
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.document_scanner_outlined),
-          label: Text(_scanning ? 'Reading card…' : 'Scan card'),
-        ),
-        body: FutureBuilder<List<Map<String, dynamic>>>(
-          future: _future,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const Center(child: CircularProgressIndicator());
-            }
-            if (snapshot.hasError) {
-              return AppErrorView(error: snapshot.error!, onRetry: _reload);
-            }
-            final all = snapshot.data ?? const [];
-            final query = _search.text.trim().toLowerCase();
-            final contacts = all.where((contact) {
-              if (query.isEmpty) return true;
-              return [
-                _value(contact, ['customerName', 'customer_name', 'name']),
-                _value(contact, ['companyName', 'company_name']),
-                _value(contact, ['contactNumber', 'contact_number', 'phone']),
-                _value(contact, ['email']),
-              ].any((value) => value.toLowerCase().contains(query));
-            }).toList(growable: false);
-            return RefreshIndicator(
-              onRefresh: () async {
-                _reload();
-                await _future;
-              },
-              child: CustomScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                slivers: [
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-                      child: SearchBar(
-                        controller: _search,
-                        hintText: 'Search contacts',
-                        leading: const Icon(Icons.search_rounded),
-                        onChanged: (_) => setState(() {}),
-                        trailing: _search.text.isEmpty
-                            ? null
-                            : [
-                                IconButton(
-                                  onPressed: () {
-                                    _search.clear();
-                                    setState(() {});
-                                  },
-                                  icon: const Icon(Icons.close_rounded),
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _scanning ? null : _chooseCapture,
+        icon: _scanning
+            ? const SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.document_scanner_outlined),
+        label: Text(_scanning ? 'Reading card…' : 'Scan card'),
+      ),
+      body: FutureBuilder<List<Map<String, dynamic>>>(
+        future: _future,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) {
+            return AppErrorView(error: snapshot.error!, onRetry: _reload);
+          }
+          final all = snapshot.data ?? const [];
+          final query = _search.text.trim().toLowerCase();
+          final contacts = all.where((contact) {
+            if (query.isEmpty) return true;
+            return [
+              _value(contact, ['customerId', 'customer_id']),
+              _value(contact, ['customerName', 'customer_name', 'name']),
+              _value(contact, ['companyName', 'company_name']),
+              _value(contact, ['designation', 'jobTitle']),
+              _value(contact, ['contactNumber', 'contact_number', 'phone']),
+              _value(contact, ['email']),
+            ].any((value) => value.toLowerCase().contains(query));
+          }).toList(growable: false);
+
+          final countText = query.isEmpty
+              ? '${all.length} ${all.length == 1 ? 'Contact' : 'Contacts'}'
+              : '${contacts.length} of ${all.length} Contacts';
+          final exportScopeLabel = query.isEmpty
+              ? 'All ${contacts.length} contacts'
+              : '${contacts.length} filtered contacts';
+
+          return RefreshIndicator(
+            onRefresh: () async {
+              _reload();
+              await _future;
+            },
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SearchBar(
+                          controller: _search,
+                          hintText: 'Search name, company, phone, ID…',
+                          leading: const Icon(Icons.search_rounded),
+                          onChanged: (_) => setState(() {}),
+                          trailing: _search.text.isEmpty
+                              ? null
+                              : [
+                                  IconButton(
+                                    onPressed: () {
+                                      _search.clear();
+                                      setState(() {});
+                                    },
+                                    icon: const Icon(Icons.close_rounded),
+                                  ),
+                                ],
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.surfaceContainerLowest,
+                                borderRadius: BorderRadius.circular(
+                                  AppTokens.radiusInput,
                                 ),
-                              ],
-                      ),
-                    ),
-                  ),
-                  if (contacts.isEmpty)
-                    const SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: EmptyState(
-                        icon: Icons.contact_page_outlined,
-                        title: 'No contacts found',
-                        message:
-                            'Scan a visiting card, review the extracted details, and save it to the existing customer directory.',
-                      ),
-                    )
-                  else
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 104),
-                      sliver: SliverList.separated(
-                        itemCount: contacts.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 8),
-                        itemBuilder: (context, index) {
-                          final contact = contacts[index];
-                          final name = _value(
-                              contact,
-                              ['customerName', 'customer_name', 'name'],
-                              'Contact');
-                          final company =
-                              _value(contact, ['companyName', 'company_name']);
-                          final phone = _value(contact,
-                              ['contactNumber', 'contact_number', 'phone']);
-                          final consent = _value(contact,
-                              ['consentStatus', 'consent_status'], 'Unknown');
-                          return Card(
-                            child: ListTile(
-                              contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 16, vertical: 7),
-                              leading:
-                                  CircleAvatar(child: Text(_initials(name))),
-                              title: Text(name,
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w700)),
-                              subtitle: Text([
-                                company,
-                                phone,
-                              ].where((value) => value.isNotEmpty).join(' • ')),
-                              trailing: StatusPill(consent),
-                              onTap: () => showModalBottomSheet<void>(
-                                context: context,
-                                useSafeArea: true,
-                                showDragHandle: true,
-                                builder: (_) =>
-                                    _ContactDetails(contact: contact),
+                                border: Border.all(
+                                  color: scheme.outlineVariant,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.people_alt_outlined,
+                                    size: 16,
+                                    color: scheme.primary,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    countText,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelLarge
+                                        ?.copyWith(fontWeight: FontWeight.w700),
+                                  ),
+                                ],
                               ),
                             ),
-                          );
-                        },
-                      ),
+                            const Spacer(),
+                            FilledButton.tonalIcon(
+                              key: const Key('contacts_download_button'),
+                              onPressed: (_exporting || contacts.isEmpty)
+                                  ? null
+                                  : () => _showExportSheet(
+                                        contacts,
+                                        scopeLabel: exportScopeLabel,
+                                      ),
+                              icon: _exporting
+                                  ? const SizedBox.square(
+                                      dimension: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.download_rounded,
+                                      size: 18,
+                                    ),
+                              label: Text(
+                                _exporting ? 'Exporting…' : 'Download',
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                ],
+                  ),
+                ),
+                if (contacts.isEmpty)
+                  const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: EmptyState(
+                      icon: Icons.contact_page_outlined,
+                      title: 'No contacts found',
+                      message:
+                          'Scan a visiting card, review the extracted details, and save it to the existing customer directory.',
+                    ),
+                  )
+                else
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 108),
+                    sliver: SliverList.separated(
+                      itemCount: contacts.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 10),
+                      itemBuilder: (context, index) {
+                        final contact = contacts[index];
+                        final customerId = _value(
+                          contact,
+                          ['customerId', 'customer_id'],
+                        );
+                        final name = _value(
+                          contact,
+                          ['customerName', 'customer_name', 'name'],
+                          'Contact',
+                        );
+                        final company = _value(
+                          contact,
+                          ['companyName', 'company_name'],
+                        );
+                        final designation = _value(
+                          contact,
+                          ['designation', 'jobTitle'],
+                        );
+                        final phone = _value(
+                          contact,
+                          ['contactNumber', 'contact_number', 'phone'],
+                        );
+                        final consent = _value(
+                          contact,
+                          ['consentStatus', 'consent_status'],
+                          'Unknown',
+                        );
+
+                        return Card(
+                          child: InkWell(
+                            borderRadius:
+                                BorderRadius.circular(AppTokens.radiusCard),
+                            onTap: () => showModalBottomSheet<void>(
+                              context: context,
+                              isScrollControlled: true,
+                              useSafeArea: true,
+                              showDragHandle: true,
+                              builder: (_) => _ContactDetails(
+                                contact: contact,
+                                onDownload: (format) {
+                                  Navigator.pop(context);
+                                  _exportContacts(
+                                    [contact],
+                                    format,
+                                    prefix:
+                                        'BUSINZ_Contact_${customerId.isNotEmpty ? customerId : name}',
+                                  );
+                                },
+                              ),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  CircleAvatar(
+                                    backgroundColor: scheme.primaryContainer,
+                                    foregroundColor: scheme.primary,
+                                    child: Text(
+                                      _initials(name),
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                name,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                  fontWeight: FontWeight.w700,
+                                                  fontSize: 15,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            StatusPill(consent, compact: true),
+                                          ],
+                                        ),
+                                        if (customerId.isNotEmpty ||
+                                            designation.isNotEmpty) ...[
+                                          const SizedBox(height: 3),
+                                          Text(
+                                            [customerId, designation]
+                                                .where((v) => v.isNotEmpty)
+                                                .join(' • '),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .bodySmall
+                                                ?.copyWith(
+                                                  color: scheme.primary,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                          ),
+                                        ],
+                                        if (company.isNotEmpty ||
+                                            phone.isNotEmpty) ...[
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            [company, phone]
+                                                .where((v) => v.isNotEmpty)
+                                                .join(' • '),
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .bodySmall,
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _ContactExportSheet extends StatelessWidget {
+  const _ContactExportSheet({
+    required this.count,
+    required this.scopeLabel,
+  });
+
+  final int count;
+  final String scopeLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Download Contact Data',
+            style: Theme.of(context)
+                .textTheme
+                .titleLarge
+                ?.copyWith(fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '$scopeLabel • Choose file format to save to Downloads',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 16),
+          _ExportFormatTile(
+            key: const Key('export_contacts_excel_option'),
+            icon: Icons.table_chart_outlined,
+            iconBg: AppTokens.successBg,
+            iconColor: AppTokens.success,
+            title: 'Download Excel (.xls)',
+            subtitle:
+                'Formatted spreadsheet for Excel, Google Sheets & Numbers ($count ${count == 1 ? 'row' : 'rows'})',
+            onTap: () => Navigator.pop(context, ContactExportFormat.excel),
+          ),
+          const SizedBox(height: 10),
+          _ExportFormatTile(
+            key: const Key('export_contacts_csv_option'),
+            icon: Icons.description_outlined,
+            iconBg: scheme.primaryContainer,
+            iconColor: scheme.primary,
+            title: 'Download CSV (.csv)',
+            subtitle:
+                'Universal UTF-8 comma-separated file for CRM & spreadsheets ($count ${count == 1 ? 'row' : 'rows'})',
+            onTap: () => Navigator.pop(context, ContactExportFormat.csv),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ExportFormatTile extends StatelessWidget {
+  const _ExportFormatTile({
+    super.key,
+    required this.icon,
+    required this.iconBg,
+    required this.iconColor,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final Color iconBg;
+  final Color iconColor;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerLowest,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: iconBg,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(icon, color: iconColor, size: 22),
               ),
-            );
-          },
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                color: scheme.onSurfaceVariant,
+              ),
+            ],
+          ),
         ),
-      );
+      ),
+    );
+  }
 }
 
 class _ContactReviewForm extends ConsumerStatefulWidget {
@@ -321,7 +810,7 @@ class _ContactReviewFormState extends ConsumerState<_ContactReviewForm> {
             : 'an existing contact';
         throw StateError('This phone number already belongs to $existingName.');
       }
-      await ref.read(hrmsRepositoryProvider).saveCustomer({
+      final payload = {
         'customerName': _name.text.trim(),
         'companyName': _company.text.trim(),
         'designation': _designation.text.trim(),
@@ -331,8 +820,14 @@ class _ContactReviewFormState extends ConsumerState<_ContactReviewForm> {
         'address': _address.text.trim(),
         'visitingCardUrl': widget.cardDataUrl,
         'consentStatus': _consent,
-      });
-      if (mounted) Navigator.pop(context, true);
+      };
+      final response =
+          await ref.read(hrmsRepositoryProvider).saveCustomer(payload);
+      final savedData = response['data'];
+      final resultContact = savedData is Map
+          ? Map<String, dynamic>.from(savedData)
+          : Map<String, dynamic>.from(payload);
+      if (mounted) Navigator.pop(context, resultContact);
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
     } finally {
@@ -444,40 +939,138 @@ class _ContactReviewFormState extends ConsumerState<_ContactReviewForm> {
 }
 
 class _ContactDetails extends StatelessWidget {
-  const _ContactDetails({required this.contact});
+  const _ContactDetails({
+    required this.contact,
+    required this.onDownload,
+  });
+
   final Map<String, dynamic> contact;
+  final ValueChanged<ContactExportFormat> onDownload;
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 4, 20, 32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-                _value(contact, ['customerName', 'customer_name', 'name'],
-                    'Contact'),
-                style: Theme.of(context)
-                    .textTheme
-                    .headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w800)),
-            const SizedBox(height: 16),
-            _info(Icons.business_outlined,
-                _value(contact, ['companyName', 'company_name'], 'No company')),
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final name = _value(
+      contact,
+      ['customerName', 'customer_name', 'name'],
+      'Contact',
+    );
+    final customerId = _value(contact, ['customerId', 'customer_id']);
+    final company =
+        _value(contact, ['companyName', 'company_name'], 'No company');
+    final designation = _value(contact, ['designation', 'jobTitle']);
+    final phone = _value(
+      contact,
+      ['contactNumber', 'contact_number', 'phone'],
+      'No phone',
+    );
+    final altPhone = _value(
+      contact,
+      ['alternateContactNumber', 'alternate_contact_number'],
+    );
+    final email = _value(contact, ['email'], 'No email');
+    final website = _value(contact, ['website']);
+    final address = _value(contact, ['address'], 'No address');
+    final collectedBy =
+        _value(contact, ['collectedByName', 'collected_by_name']);
+    final collectedDate =
+        _formatDateDmy(_value(contact, ['collectedDate', 'collected_date']));
+    final consent =
+        _value(contact, ['consentStatus', 'consent_status'], 'Unknown');
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 32),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              CircleAvatar(
+                radius: 22,
+                backgroundColor: scheme.primaryContainer,
+                foregroundColor: scheme.primary,
+                child: Text(
+                  _initials(name),
+                  style: const TextStyle(fontWeight: FontWeight.w800),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleLarge
+                          ?.copyWith(fontWeight: FontWeight.w800),
+                    ),
+                    if (customerId.isNotEmpty)
+                      Text(
+                        customerId,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                  ],
+                ),
+              ),
+              StatusPill(consent),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _info(Icons.business_outlined, company),
+          if (designation.isNotEmpty)
+            _info(Icons.badge_outlined, designation),
+          _info(Icons.phone_outlined, phone),
+          if (altPhone.isNotEmpty)
+            _info(Icons.phone_forwarded_outlined, 'Alt: $altPhone'),
+          _info(Icons.email_outlined, email),
+          if (website.isNotEmpty) _info(Icons.language_outlined, website),
+          _info(Icons.location_on_outlined, address),
+          if (collectedBy.isNotEmpty || collectedDate.isNotEmpty)
             _info(
-                Icons.phone_outlined,
-                _value(contact, ['contactNumber', 'contact_number', 'phone'],
-                    'No phone')),
-            _info(Icons.email_outlined, _value(contact, ['email'], 'No email')),
-            _info(Icons.location_on_outlined,
-                _value(contact, ['address'], 'No address')),
-          ],
-        ),
-      );
+              Icons.person_pin_outlined,
+              [
+                if (collectedBy.isNotEmpty) 'Collected by $collectedBy',
+                if (collectedDate.isNotEmpty) collectedDate,
+              ].join(' • '),
+            ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const Key('contact_detail_download_csv'),
+                  onPressed: () => onDownload(ContactExportFormat.csv),
+                  icon: const Icon(Icons.description_outlined, size: 18),
+                  label: const Text('Download CSV'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton.icon(
+                  key: const Key('contact_detail_download_excel'),
+                  onPressed: () => onDownload(ContactExportFormat.excel),
+                  icon: const Icon(Icons.table_chart_outlined, size: 18),
+                  label: const Text('Download Excel'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _info(IconData icon, String text) => ListTile(
+        dense: true,
+        visualDensity: VisualDensity.compact,
         contentPadding: EdgeInsets.zero,
-        leading: Icon(icon),
+        leading: Icon(icon, size: 20),
         title: Text(text),
       );
 }
@@ -508,3 +1101,21 @@ String _initials(String name) => name
     .where((part) => part.isNotEmpty)
     .map((part) => part[0].toUpperCase())
     .join();
+
+String _todayIsoDate() {
+  final now = DateTime.now();
+  final y = now.year.toString().padLeft(4, '0');
+  final m = now.month.toString().padLeft(2, '0');
+  final d = now.day.toString().padLeft(2, '0');
+  return '$y-$m-$d';
+}
+
+String _formatDateDmy(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+  final isoMatch = RegExp(r'^(\d{4})-(\d{2})-(\d{2})').firstMatch(trimmed);
+  if (isoMatch != null) {
+    return '${isoMatch.group(3)}/${isoMatch.group(2)}/${isoMatch.group(1)}';
+  }
+  return trimmed;
+}

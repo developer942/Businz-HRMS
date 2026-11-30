@@ -291,7 +291,7 @@ export class CustomerRepository {
     consentStatus?: string;
     page?: number;
     pageSize?: number;
-  }): Promise<{ customers: CustomerContactModel[]; total: number; page: number; pageSize: number }> {
+  }): Promise<{ customers: CustomerContactModel[]; total: number; page: number; pageSize: number; totalPages: number }> {
     const { companyId, search, employeeName, collectedFrom, collectedTo, consentStatus, page = 1, pageSize = 10 } = options;
 
     if (isRealSupabaseConfigured()) {
@@ -327,11 +327,13 @@ export class CustomerRepository {
           .range(fromIndex, toIndex);
 
         if (data && !error) {
+          const totalCount = count || 0;
           return {
             customers: data.map(this.mapContactRow),
-            total: count || 0,
+            total: totalCount,
             page,
-            pageSize
+            pageSize,
+            totalPages: Math.max(1, Math.ceil(totalCount / pageSize))
           };
         }
       } catch (err) {
@@ -370,7 +372,8 @@ export class CustomerRepository {
       customers: paginated,
       total,
       page,
-      pageSize
+      pageSize,
+      totalPages: Math.max(1, Math.ceil(total / pageSize))
     };
   }
 

@@ -449,6 +449,26 @@ class FileShareHelper {
     return Uint8List.fromList(utf8.encode(buf.toString()));
   }
 
+  /// Builds a universal UTF-8 BOM RFC-4180 CSV (`.csv`) payload that opens
+  /// cleanly in Microsoft Excel, Google Sheets, Apple Numbers, and CRM imports
+  /// without garbling Unicode characters or currency symbols.
+  static Uint8List buildCsvBytes({
+    required List<String> headers,
+    required List<List<String>> rows,
+  }) {
+    String escapeCsvCell(String value) {
+      final escaped = value.replaceAll('"', '""');
+      return '"$escaped"';
+    }
+
+    final lines = <String>[
+      headers.map(escapeCsvCell).join(','),
+      for (final row in rows) row.map(escapeCsvCell).join(','),
+    ];
+    final csvText = '\uFEFF${lines.join('\r\n')}';
+    return Uint8List.fromList(utf8.encode(csvText));
+  }
+
   static String _xmlEscape(String input) => input
       .replaceAll('&', '&amp;')
       .replaceAll('<', '&lt;')

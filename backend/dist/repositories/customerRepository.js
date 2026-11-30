@@ -287,11 +287,13 @@ export class CustomerRepository {
                     .order('collected_date', { ascending: false })
                     .range(fromIndex, toIndex);
                 if (data && !error) {
+                    const totalCount = count || 0;
                     return {
                         customers: data.map(this.mapContactRow),
-                        total: count || 0,
+                        total: totalCount,
                         page,
-                        pageSize
+                        pageSize,
+                        totalPages: Math.max(1, Math.ceil(totalCount / pageSize))
                     };
                 }
             }
@@ -326,7 +328,8 @@ export class CustomerRepository {
             customers: paginated,
             total,
             page,
-            pageSize
+            pageSize,
+            totalPages: Math.max(1, Math.ceil(total / pageSize))
         };
     }
     // 6. Get Single Customer by ID

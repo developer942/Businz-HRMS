@@ -1,13 +1,20 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { CustomerContact } from '../../types/customer';
 import { customerService } from '../../services/customerService';
 import { useHRMS } from '../../context/HRMSContext';
-import { downloadExcel, ExportColumn } from '../../utils/exportUtils';
+import {
+  exportCustomersToCsv,
+  exportCustomersToExcel,
+  fetchAllMatchingCustomers
+} from '../../utils/customerExport';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { SendWhatsAppModal } from './SendWhatsAppModal';
 import {
   Search,
   Download,
+  ChevronDown,
+  FileSpreadsheet,
+  FileText,
   Eye,
   Edit3,
   CreditCard,
@@ -24,7 +31,9 @@ import {
   Phone,
   Mail,
   Camera,
-  User
+  User,
+  Building2,
+  Loader2
 } from 'lucide-react';
 
 interface CustomerRecordsViewProps {
@@ -32,6 +41,16 @@ interface CustomerRecordsViewProps {
   onOpenSendWhatsApp?: (customer: CustomerContact) => void;
   onNavigateToAddCustomer?: () => void;
 }
+
+const getInitials = (name: string): string => {
+  const parts = (name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'C';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+};
 
 export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
   refreshTrigger = 0,
@@ -58,8 +77,14 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(false);
 
-  // Row Selection (for Floating Action Bar)
+  // Download menu & busy state
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'csv' | 'excel' | null>(null);
+  const downloadMenuRef = useRef<HTMLDivElement>(null);
+
+  // Row Selection (preserved across pages for accurate export)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [selectedMap, setSelectedMap] = useState<Record<string, CustomerContact>>({});
 
   // Modals
   const [viewCustomer, setViewCustomer] = useState<CustomerContact | null>(null);
@@ -76,6 +101,9 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
   const [editAddress, setEditAddress] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
+  const companyId = currentUser?.company_id || 'company-a';
+  const hasActiveFilter = Boolean(searchQuery.trim() || consentFilter || employeeFilter || dateFrom || dateTo);
+
   const fetchRecords = async () => {
     try {
       setLoading(true);
@@ -87,12 +115,16 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
         collectedTo: dateTo,
         page,
         pageSize,
-        companyId: currentUser?.company_id || 'company-a'
+        companyId
       });
 
-      setCustomers(res.customers || []);
-      setTotalRecords(res.total || 0);
-      setTotalPages(res.totalPages || 1);
+      const list = res.customers || [];
+      const total = res.total ?? list.length;
+      const computedPages = res.totalPages || Math.max(1, Math.ceil(total / pageSize));
+
+      setCustomers(list);
+      setTotalRecords(total);
+      setTotalPages(computedPages);
     } catch (err) {
       console.error('Failed to fetch customers:', err);
     } finally {
@@ -104,69 +136,136 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
     fetchRecords();
   }, [searchQuery, employeeFilter, consentFilter, dateFrom, dateTo, page, pageSize, refreshTrigger]);
 
+  // Close Download dropdown on click outside / Escape
+  useEffect(() => {
+    if (!downloadMenuOpen) return;
+    const handleOutside = (event: MouseEvent | TouchEvent) => {
+      if (downloadMenuRef.current && !downloadMenuRef.current.contains(event.target as Node)) {
+        setDownloadMenuOpen(false);
+      }
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDownloadMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [downloadMenuOpen]);
+
   // Checkbox Selection
   const handleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.checked) {
-      const allCurrent = new Set(customers.map(c => c.id));
-      setSelectedIds(allCurrent);
+      const nextIds = new Set(selectedIds);
+      const nextMap = { ...selectedMap };
+      for (const c of customers) {
+        nextIds.add(c.id);
+        nextMap[c.id] = c;
+      }
+      setSelectedIds(nextIds);
+      setSelectedMap(nextMap);
     } else {
-      setSelectedIds(new Set());
+      const nextIds = new Set(selectedIds);
+      const nextMap = { ...selectedMap };
+      for (const c of customers) {
+        nextIds.delete(c.id);
+        delete nextMap[c.id];
+      }
+      setSelectedIds(nextIds);
+      setSelectedMap(nextMap);
     }
   };
 
-  const handleSelectRow = (id: string) => {
-    const next = new Set(selectedIds);
-    if (next.has(id)) {
-      next.delete(id);
+  const handleSelectRow = (contact: CustomerContact) => {
+    const nextIds = new Set(selectedIds);
+    const nextMap = { ...selectedMap };
+    if (nextIds.has(contact.id)) {
+      nextIds.delete(contact.id);
+      delete nextMap[contact.id];
     } else {
-      next.add(id);
+      nextIds.add(contact.id);
+      nextMap[contact.id] = contact;
     }
-    setSelectedIds(next);
+    setSelectedIds(nextIds);
+    setSelectedMap(nextMap);
   };
 
-  // Excel Export
-  const handleExportExcel = () => {
-    if (customers.length === 0) {
-      alert('No customer records to export.');
-      return;
+  const clearSelection = () => {
+    setSelectedIds(new Set());
+    setSelectedMap({});
+  };
+
+  const getSelectedContacts = (): CustomerContact[] => {
+    const ordered: CustomerContact[] = [];
+    const seen = new Set<string>();
+    for (const c of customers) {
+      if (selectedIds.has(c.id)) {
+        ordered.push(c);
+        seen.add(c.id);
+      }
     }
+    for (const id of selectedIds) {
+      if (!seen.has(id) && selectedMap[id]) {
+        ordered.push(selectedMap[id]);
+      }
+    }
+    return ordered;
+  };
 
-    const exportData = customers.map((c, idx) => ({
-      s_no: idx + 1,
-      customer_id: c.customerId,
-      customer_name: c.customerName,
-      company_name: c.companyName || '-',
-      designation: c.designation || '-',
-      contact_number: c.contactNumber,
-      alternate_contact_number: c.alternateContactNumber || '-',
-      email_address: c.email || '-',
-      full_address: c.address || '-',
-      website: c.website || '-',
-      collected_by: c.collectedByName,
-      collected_date: formatDateDDMMYYYY(c.collectedDate) || c.collectedDate || '',
-      whatsapp_consent_status: c.consentStatus,
-      last_whatsapp_status: c.lastMessageStatus || 'No Message'
-    }));
+  // Unified CSV & Excel Download (All Matching Contacts or Selected Contacts)
+  const handleDownload = async (format: 'csv' | 'excel', scope: 'all' | 'selected') => {
+    setDownloadMenuOpen(false);
+    if (exportingFormat) return;
 
-    const columns: ExportColumn[] = [
-      { key: 's_no', label: 'S.No' },
-      { key: 'customer_id', label: 'Customer ID' },
-      { key: 'customer_name', label: 'Customer Name' },
-      { key: 'company_name', label: 'Company Name' },
-      { key: 'designation', label: 'Designation' },
-      { key: 'contact_number', label: 'Contact Number' },
-      { key: 'alternate_contact_number', label: 'Alternate Contact Number' },
-      { key: 'email_address', label: 'Email Address' },
-      { key: 'full_address', label: 'Full Address' },
-      { key: 'website', label: 'Website' },
-      { key: 'collected_by', label: 'Collected By' },
-      { key: 'collected_date', label: 'Collected Date' },
-      { key: 'whatsapp_consent_status', label: 'WhatsApp Consent Status' },
-      { key: 'last_whatsapp_status', label: 'Last WhatsApp Message Status' }
-    ];
+    try {
+      setExportingFormat(format);
+      let listToExport: CustomerContact[];
+      let prefix = 'BUSINZ_Contact_Data';
 
-    const today = new Date().toISOString().split('T')[0];
-    downloadExcel(exportData, `BUSINZ_Customer_Data_${today}.xlsx`, columns);
+      if (scope === 'selected') {
+        listToExport = getSelectedContacts();
+        prefix = 'BUSINZ_Selected_Contacts';
+      } else if (totalRecords <= customers.length && page === 1 && customers.length > 0) {
+        listToExport = customers;
+      } else {
+        listToExport = await fetchAllMatchingCustomers({
+          search: searchQuery,
+          employeeName: employeeFilter,
+          consentStatus: consentFilter,
+          collectedFrom: dateFrom,
+          collectedTo: dateTo,
+          companyId
+        });
+      }
+
+      if (listToExport.length === 0) {
+        alert('No contact records available to download.');
+        return;
+      }
+
+      if (format === 'csv') {
+        exportCustomersToCsv(listToExport, prefix);
+      } else {
+        await exportCustomersToExcel(listToExport, prefix);
+      }
+    } catch (err: any) {
+      alert(`Failed to download contacts: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const handleDownloadSingle = async (contact: CustomerContact, format: 'csv' | 'excel') => {
+    const safePrefix = `BUSINZ_Contact_${contact.customerId || contact.customerName}`;
+    if (format === 'csv') {
+      exportCustomersToCsv([contact], safePrefix);
+    } else {
+      await exportCustomersToExcel([contact], safePrefix);
+    }
   };
 
   // Start Edit Customer
@@ -213,58 +312,19 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
     switch (status) {
       case 'Opted In':
         return (
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '3px 9px',
-              borderRadius: '9999px',
-              backgroundColor: '#DCFCE7',
-              color: '#15803D',
-              fontSize: '0.73rem',
-              fontWeight: 600,
-              whiteSpace: 'nowrap'
-            }}
-          >
+          <span className="customer-status-pill opted-in">
             <ShieldCheck size={12} /> Opted In
           </span>
         );
       case 'Not Opted In':
         return (
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '3px 9px',
-              borderRadius: '9999px',
-              backgroundColor: '#FEE2E2',
-              color: '#B91C1C',
-              fontSize: '0.73rem',
-              fontWeight: 600,
-              whiteSpace: 'nowrap'
-            }}
-          >
+          <span className="customer-status-pill opted-out">
             <ShieldAlert size={12} /> Not Opted In
           </span>
         );
       default:
         return (
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '3px 9px',
-              borderRadius: '9999px',
-              backgroundColor: '#FEF3C7',
-              color: '#B45309',
-              fontSize: '0.73rem',
-              fontWeight: 600,
-              whiteSpace: 'nowrap'
-            }}
-          >
+          <span className="customer-status-pill unknown">
             <HelpCircle size={12} /> Unknown
           </span>
         );
@@ -274,7 +334,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
   // Message status badge
   const renderMessageStatusBadge = (status?: string) => {
     if (!status) {
-      return <span style={{ color: '#94A3B8', fontSize: '0.78rem' }}>None</span>;
+      return <span className="customer-wa-none">WA: None</span>;
     }
     const colors: Record<string, { bg: string; text: string }> = {
       read: { bg: '#DBEAFE', text: '#1D4ED8' },
@@ -288,18 +348,19 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
     return (
       <span
         style={{
-          display: 'inline-block',
+          display: 'inline-flex',
+          alignItems: 'center',
           padding: '2px 8px',
           borderRadius: '9999px',
           backgroundColor: c.bg,
           color: c.text,
-          fontSize: '0.73rem',
+          fontSize: '0.7rem',
           fontWeight: 600,
           textTransform: 'capitalize',
           whiteSpace: 'nowrap'
         }}
       >
-        {status}
+        WA: {status}
       </span>
     );
   };
@@ -310,7 +371,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
     <div className="customer-directory-container" style={{ display: 'flex', flexDirection: 'column', gap: '16px', position: 'relative' }}>
       {/* Unified Table & Directory Card */}
       <div className="customer-unified-table-card">
-        {/* Clean Toolbar: Search, Consent Filter, Total Contacts, Export Excel, Scan/Add Card */}
+        {/* Clean Toolbar: Search, Consent Filter, Total Contacts, Download (CSV / Excel), Scan/Add Card */}
         <div className="customer-card-toolbar">
           <div className="customer-toolbar-left">
             <div className="customer-search-wrap" style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
@@ -321,7 +382,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
               />
               <input
                 type="text"
-                placeholder="Search by Name, Company, Phone..."
+                placeholder="Search by Name, Company, Phone, ID..."
                 value={searchQuery}
                 onChange={e => {
                   setSearchQuery(e.target.value);
@@ -364,22 +425,117 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
 
           <div className="customer-toolbar-right">
             <div className="customer-count-pill">
-              <Users size={14} />
+              <Users size={14} color="#0E7490" />
               <span>
                 {totalRecords} {totalRecords === 1 ? 'Contact' : 'Contacts'}
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={handleExportExcel}
-              className="customer-btn-secondary customer-export-btn"
-              title="Export Excel"
-              aria-label="Export Excel"
-            >
-              <Download size={15} />
-              <span className="customer-export-btn-label">Export Excel</span>
-            </button>
+            {/* Download Dropdown (Excel .xlsx & CSV .csv) */}
+            <div ref={downloadMenuRef} className="customer-download-dropdown-wrap">
+              <button
+                type="button"
+                onClick={() => setDownloadMenuOpen(prev => !prev)}
+                disabled={Boolean(exportingFormat) || totalRecords === 0}
+                className={`customer-btn-secondary customer-export-btn ${downloadMenuOpen ? 'active' : ''}`}
+                title="Download Contacts (CSV / Excel)"
+                aria-label="Download Contacts"
+                aria-haspopup="menu"
+                aria-expanded={downloadMenuOpen}
+                data-testid="contact-download-trigger"
+              >
+                {exportingFormat ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : (
+                  <Download size={15} color="#0E7490" />
+                )}
+                <span className="customer-export-btn-label">
+                  {exportingFormat ? 'Downloading...' : 'Download'}
+                </span>
+                <ChevronDown size={14} className="customer-export-btn-chevron" />
+              </button>
+
+              {downloadMenuOpen && (
+                <div className="customer-download-menu" role="menu" data-testid="contact-download-menu">
+                  <div className="customer-download-section-label">
+                    {hasActiveFilter ? `Filtered Contacts (${totalRecords})` : `All Contacts (${totalRecords})`}
+                  </div>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleDownload('excel', 'all')}
+                    className="customer-download-item excel"
+                    data-testid="contact-download-excel"
+                  >
+                    <span className="customer-download-item-icon excel">
+                      <FileSpreadsheet size={15} />
+                    </span>
+                    <span className="customer-download-item-text">
+                      <strong>Download Excel</strong>
+                      <small>.xlsx spreadsheet</small>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleDownload('csv', 'all')}
+                    className="customer-download-item csv"
+                    data-testid="contact-download-csv"
+                  >
+                    <span className="customer-download-item-icon csv">
+                      <FileText size={15} />
+                    </span>
+                    <span className="customer-download-item-text">
+                      <strong>Download CSV</strong>
+                      <small>.csv UTF-8 data</small>
+                    </span>
+                  </button>
+
+                  {selectedIds.size > 0 && (
+                    <>
+                      <div className="customer-download-divider" />
+                      <div className="customer-download-section-label">
+                        Selected Only ({selectedIds.size})
+                      </div>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void handleDownload('excel', 'selected')}
+                        className="customer-download-item excel"
+                        data-testid="contact-download-selected-excel"
+                      >
+                        <span className="customer-download-item-icon excel">
+                          <FileSpreadsheet size={15} />
+                        </span>
+                        <span className="customer-download-item-text">
+                          <strong>Selected as Excel</strong>
+                          <small>{selectedIds.size} selected • .xlsx</small>
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void handleDownload('csv', 'selected')}
+                        className="customer-download-item csv"
+                        data-testid="contact-download-selected-csv"
+                      >
+                        <span className="customer-download-item-icon csv">
+                          <FileText size={15} />
+                        </span>
+                        <span className="customer-download-item-text">
+                          <strong>Selected as CSV</strong>
+                          <small>{selectedIds.size} selected • .csv</small>
+                        </span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
 
             {onNavigateToAddCustomer && (
               <button
@@ -394,45 +550,43 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
           </div>
         </div>
 
-        {/* Desktop Professional Table (>= 768px) */}
-        <div className="customer-desktop-table" style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.84rem' }}>
+        {/* Desktop Professional 7-Column Table (>= 768px) — Balanced, Unclipped & Scannable */}
+        <div className="customer-desktop-table">
+          <table className="customer-records-table" data-testid="contact-records-table">
             <thead>
-              <tr style={{ backgroundColor: '#F8FAFC', borderBottom: '1px solid #E7ECF3' }}>
-                <th style={{ padding: '12px 14px', width: '40px' }}>
+              <tr>
+                <th className="col-check">
                   <input
                     type="checkbox"
                     checked={isAllSelected}
                     onChange={handleSelectAll}
                     aria-label="Select all contacts on page"
-                    style={{ accentColor: '#0E7490', cursor: 'pointer', width: '16px', height: '16px' }}
+                    style={{ accentColor: '#0E7490', cursor: 'pointer', width: '16px', height: '16px', display: 'block' }}
                   />
                 </th>
-                <th style={{ padding: '12px 14px', color: '#64748B', fontWeight: 600, whiteSpace: 'nowrap' }}>Customer ID</th>
-                <th style={{ padding: '12px 14px', color: '#64748B', fontWeight: 600 }}>Customer Name</th>
-                <th style={{ padding: '12px 14px', color: '#64748B', fontWeight: 600 }}>Company</th>
-                <th style={{ padding: '12px 14px', color: '#64748B', fontWeight: 600 }}>Designation</th>
-                <th style={{ padding: '12px 14px', color: '#64748B', fontWeight: 600, whiteSpace: 'nowrap' }}>Contact Number</th>
-                <th style={{ padding: '12px 14px', color: '#64748B', fontWeight: 600 }}>Email</th>
-                <th style={{ padding: '12px 14px', color: '#64748B', fontWeight: 600 }}>Collected By</th>
-                <th style={{ padding: '12px 14px', color: '#64748B', fontWeight: 600, whiteSpace: 'nowrap' }}>Date</th>
-                <th style={{ padding: '12px 14px', color: '#64748B', fontWeight: 600, whiteSpace: 'nowrap' }}>Consent</th>
-                <th style={{ padding: '12px 14px', color: '#64748B', fontWeight: 600, whiteSpace: 'nowrap' }}>WhatsApp Status</th>
-                <th style={{ padding: '12px 14px', color: '#64748B', fontWeight: 600, textAlign: 'right', whiteSpace: 'nowrap' }}>Actions</th>
+                <th className="col-contact">Contact</th>
+                <th className="col-company">Company</th>
+                <th className="col-contact-info">Contact Info</th>
+                <th className="col-collected">Collected By</th>
+                <th className="col-status">Status</th>
+                <th className="col-actions">Actions</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={12} style={{ padding: '44px 20px', textAlign: 'center', color: '#64748B' }}>
-                    Loading customer records...
+                  <td colSpan={7} style={{ padding: '48px 20px', textAlign: 'center', color: '#64748B' }}>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontWeight: 500 }}>
+                      <Loader2 size={16} className="animate-spin" color="#0E7490" />
+                      <span>Loading contact records...</span>
+                    </div>
                   </td>
                 </tr>
               ) : customers.length === 0 ? (
                 <tr>
-                  <td colSpan={12} style={{ padding: '56px 20px', textAlign: 'center', color: '#64748B' }}>
-                    <div style={{ fontSize: '0.96rem', fontWeight: 600, color: '#1E293B', marginBottom: '4px' }}>
-                      No Customer Records Found
+                  <td colSpan={7} style={{ padding: '56px 20px', textAlign: 'center', color: '#64748B' }}>
+                    <div style={{ fontSize: '0.96rem', fontWeight: 700, color: '#1E293B', marginBottom: '4px' }}>
+                      No Contact Records Found
                     </div>
                     <div style={{ fontSize: '0.84rem' }}>
                       Try adjusting your search filters or click &ldquo;Scan / Add Card&rdquo; to add a contact.
@@ -445,107 +599,113 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                   return (
                     <tr
                       key={c.id}
-                      style={{
-                        backgroundColor: isSelected ? '#ECFEFF' : '#FFFFFF',
-                        borderLeft: isSelected ? '4px solid #0E7490' : '4px solid transparent',
-                        borderBottom: '1px solid #F1F5F9',
-                        transition: 'background-color 0.15s ease'
-                      }}
+                      className={`customer-table-row ${isSelected ? 'selected' : ''}`}
+                      data-testid={`contact-row-${c.customerId}`}
                     >
-                      <td style={{ padding: '13px 14px', verticalAlign: 'middle' }}>
+                      <td className="col-check">
                         <input
                           type="checkbox"
                           checked={isSelected}
-                          onChange={() => handleSelectRow(c.id)}
+                          onChange={() => handleSelectRow(c)}
                           aria-label={`Select ${c.customerName}`}
-                          style={{ accentColor: '#0E7490', cursor: 'pointer', width: '16px', height: '16px' }}
+                          style={{ accentColor: '#0E7490', cursor: 'pointer', width: '16px', height: '16px', display: 'block' }}
                         />
                       </td>
 
-                      <td style={{ padding: '13px 14px', fontWeight: 600, color: '#0E7490', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>
-                        {c.customerId}
+                      {/* Contact: Avatar + Name + ID Pill + Designation */}
+                      <td className="col-contact">
+                        <div className="customer-identity-cell">
+                          <div className="customer-avatar" aria-hidden="true">
+                            {getInitials(c.customerName)}
+                          </div>
+                          <div className="customer-identity-meta">
+                            <div className="customer-identity-top">
+                              <span className="customer-name-text" title={c.customerName}>
+                                {c.customerName}
+                              </span>
+                            </div>
+                            <div className="customer-identity-bottom">
+                              <span className="customer-id-pill">{c.customerId}</span>
+                              {c.designation && (
+                                <span className="customer-designation-text" title={c.designation}>
+                                  {c.designation}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
                       </td>
 
-                      <td style={{ padding: '13px 14px', fontWeight: 600, color: '#1E293B', verticalAlign: 'middle', maxWidth: '200px', overflowWrap: 'break-word' }}>
-                        {c.customerName}
+                      {/* Company */}
+                      <td className="col-company">
+                        {c.companyName ? (
+                          <div className="customer-company-cell" title={c.companyName}>
+                            <Building2 size={13} className="customer-cell-icon" />
+                            <span>{c.companyName}</span>
+                          </div>
+                        ) : (
+                          <span className="customer-muted-dash">—</span>
+                        )}
                       </td>
 
-                      <td style={{ padding: '13px 14px', color: '#475569', verticalAlign: 'middle', maxWidth: '220px', overflowWrap: 'break-word' }}>
-                        {c.companyName || '-'}
+                      {/* Contact Info: Phone + Single-Line Truncated Email */}
+                      <td className="col-contact-info">
+                        <div className="customer-info-stack">
+                          <div className="customer-phone-line">
+                            <Phone size={12} color="#0E7490" style={{ flexShrink: 0 }} />
+                            <span>{c.contactNumber}</span>
+                          </div>
+                          {c.email ? (
+                            <div className="customer-email-line" title={c.email}>
+                              <Mail size={12} color="#94A3B8" style={{ flexShrink: 0 }} />
+                              <span className="customer-email-text">{c.email}</span>
+                            </div>
+                          ) : (
+                            <div className="customer-email-empty">No email</div>
+                          )}
+                        </div>
                       </td>
 
-                      <td style={{ padding: '13px 14px', color: '#64748B', verticalAlign: 'middle', maxWidth: '180px', overflowWrap: 'break-word' }}>
-                        {c.designation || '-'}
+                      {/* Collected By + Date */}
+                      <td className="col-collected">
+                        <div className="customer-collected-stack">
+                          <span className="customer-collector-name" title={c.collectedByName}>
+                            {c.collectedByName || '—'}
+                          </span>
+                          <span className="customer-collected-date">
+                            {formatDateDDMMYYYY(c.collectedDate) || c.collectedDate || '—'}
+                          </span>
+                        </div>
                       </td>
 
-                      <td style={{ padding: '13px 14px', fontWeight: 500, color: '#0F172A', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>
-                        {c.contactNumber}
+                      {/* Status: Consent + WhatsApp Delivery */}
+                      <td className="col-status">
+                        <div className="customer-status-stack">
+                          {renderConsentBadge(c.consentStatus)}
+                          {renderMessageStatusBadge(c.lastMessageStatus)}
+                        </div>
                       </td>
 
-                      <td style={{ padding: '13px 14px', color: '#64748B', verticalAlign: 'middle', maxWidth: '220px', overflowWrap: 'anywhere' }}>
-                        {c.email || '-'}
-                      </td>
-
-                      <td style={{ padding: '13px 14px', color: '#475569', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
-                        {c.collectedByName}
-                      </td>
-
-                      <td style={{ padding: '13px 14px', color: '#64748B', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>
-                        {formatDateDDMMYYYY(c.collectedDate) || c.collectedDate || '-'}
-                      </td>
-
-                      <td style={{ padding: '13px 14px', verticalAlign: 'middle' }}>
-                        {renderConsentBadge(c.consentStatus)}
-                      </td>
-
-                      <td style={{ padding: '13px 14px', verticalAlign: 'middle' }}>
-                        {renderMessageStatusBadge(c.lastMessageStatus)}
-                      </td>
-
-                      {/* Row Actions */}
-                      <td style={{ padding: '13px 14px', textAlign: 'right', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      {/* Actions */}
+                      <td className="col-actions">
+                        <div className="customer-row-actions">
                           <button
                             type="button"
                             onClick={() => setViewCustomer(c)}
-                            title="View Customer"
-                            style={{
-                              border: '1px solid #E2E8F0',
-                              backgroundColor: '#F8FAFC',
-                              color: '#334155',
-                              padding: '6px 9px',
-                              borderRadius: '8px',
-                              cursor: 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              fontSize: '0.76rem',
-                              fontWeight: 600
-                            }}
+                            title="View Contact Details"
+                            className="customer-row-btn"
                           >
-                            <Eye size={14} />
+                            <Eye size={13} />
                             <span>View</span>
                           </button>
 
                           <button
                             type="button"
                             onClick={() => openEditModal(c)}
-                            title="Edit Customer"
-                            style={{
-                              border: '1px solid #E2E8F0',
-                              backgroundColor: '#F8FAFC',
-                              color: '#334155',
-                              padding: '6px 9px',
-                              borderRadius: '8px',
-                              cursor: 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              fontSize: '0.76rem',
-                              fontWeight: 600
-                            }}
+                            title="Edit Contact"
+                            className="customer-row-btn"
                           >
-                            <Edit3 size={14} />
+                            <Edit3 size={13} />
                             <span>Edit</span>
                           </button>
 
@@ -554,21 +714,9 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                               type="button"
                               onClick={() => setCardModalUrl(c.visitingCardUrl || null)}
                               title="View Visiting Card"
-                              style={{
-                                border: '1px solid #BAE6FD',
-                                backgroundColor: '#ECFEFF',
-                                color: '#0E7490',
-                                padding: '6px 9px',
-                                borderRadius: '8px',
-                                cursor: 'pointer',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px',
-                                fontSize: '0.76rem',
-                                fontWeight: 600
-                              }}
+                              className="customer-row-btn is-card"
                             >
-                              <CreditCard size={14} />
+                              <CreditCard size={13} />
                               <span>Card</span>
                             </button>
                           )}
@@ -586,12 +734,12 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
         <div className="customer-mobile-list">
           {loading ? (
             <div style={{ padding: '32px 16px', textAlign: 'center', color: '#64748B', fontSize: '0.88rem' }}>
-              Loading customer records...
+              Loading contact records...
             </div>
           ) : customers.length === 0 ? (
             <div style={{ padding: '36px 16px', textAlign: 'center', color: '#64748B' }}>
               <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#1E293B', marginBottom: '4px' }}>
-                No Customer Records Found
+                No Contact Records Found
               </div>
               <div style={{ fontSize: '0.8rem', lineHeight: 1.45 }}>
                 Try adjusting your search filters or tap &ldquo;Scan / Add Card&rdquo; to add a contact.
@@ -605,7 +753,6 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                   key={c.id}
                   className={`customer-mobile-card ${isSelected ? 'selected' : ''}`}
                 >
-                  {/* Top Row: Checkbox + Customer ID on Left, Consent & WhatsApp Status on Right */}
                   <div className="customer-mobile-card-top">
                     <label
                       style={{
@@ -619,7 +766,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                       <input
                         type="checkbox"
                         checked={isSelected}
-                        onChange={() => handleSelectRow(c.id)}
+                        onChange={() => handleSelectRow(c)}
                         style={{ accentColor: '#0E7490', cursor: 'pointer', width: '17px', height: '17px', margin: 0 }}
                       />
                       <span className="customer-mobile-id">{c.customerId}</span>
@@ -630,7 +777,6 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Body: Name, Company/Designation, Phone & Email, Collected By & Date */}
                   <div className="customer-mobile-card-body">
                     <div className="customer-mobile-name">{c.customerName}</div>
                     {(c.companyName || c.designation) && (
@@ -660,7 +806,6 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Touch-Friendly Action Buttons (42-44px height) */}
                   <div className="customer-mobile-card-actions">
                     <button
                       type="button"
@@ -675,7 +820,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                       type="button"
                       onClick={() => openEditModal(c)}
                       className="customer-mobile-action-btn"
-                      title="Edit Customer"
+                      title="Edit Contact"
                     >
                       <Edit3 size={14} />
                       <span>Edit</span>
@@ -684,7 +829,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setCardModalUrl(c.visitingCardUrl || null)}
-                        className="customer-mobile-action-btn card"
+                        className="customer-mobile-action-btn is-card"
                         title="View Visiting Card"
                       >
                         <CreditCard size={14} />
@@ -698,9 +843,8 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
           )}
         </div>
 
-        {/* Responsive Pagination Footer (Visible on both Desktop and Mobile) */}
+        {/* Standardized Pagination Footer ([5, 10] rows per page) */}
         <div className="customer-pagination-footer">
-          {/* Left: Rows Per Page [5, 10] + Entry Summary */}
           <div className="customer-pagination-left">
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
               <span style={{ fontSize: '0.82rem', color: '#64748B' }}>Rows per page:</span>
@@ -731,7 +875,6 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
             </span>
           </div>
 
-          {/* Right: Page Navigation Controls */}
           <div className="customer-pagination-right">
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
               <button
@@ -739,18 +882,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                 onClick={() => setPage(1)}
                 disabled={page <= 1}
                 aria-label="First page"
-                style={{
-                  width: '34px',
-                  height: '34px',
-                  borderRadius: '8px',
-                  border: '1px solid #E2E8F0',
-                  backgroundColor: '#FFFFFF',
-                  color: page <= 1 ? '#CBD5E1' : '#475569',
-                  cursor: page <= 1 ? 'not-allowed' : 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center'
-                }}
+                className="customer-page-btn"
               >
                 <ChevronsLeft size={15} />
               </button>
@@ -760,57 +892,19 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                 onClick={() => setPage(p => Math.max(1, p - 1))}
                 disabled={page <= 1}
                 aria-label="Previous page"
-                style={{
-                  width: '34px',
-                  height: '34px',
-                  borderRadius: '8px',
-                  border: '1px solid #E2E8F0',
-                  backgroundColor: '#FFFFFF',
-                  color: page <= 1 ? '#CBD5E1' : '#475569',
-                  cursor: page <= 1 ? 'not-allowed' : 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center'
-                }}
+                className="customer-page-btn"
               >
                 <ChevronLeft size={15} />
               </button>
 
-              <span
-                style={{
-                  minWidth: '34px',
-                  height: '34px',
-                  padding: '0 10px',
-                  borderRadius: '8px',
-                  backgroundColor: '#0E7490',
-                  color: '#FFFFFF',
-                  fontWeight: 700,
-                  fontSize: '0.82rem',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center'
-                }}
-              >
-                {page}
-              </span>
+              <span className="customer-page-active">{page}</span>
 
               <button
                 type="button"
                 onClick={() => setPage(p => Math.min(totalPages, p + 1))}
                 disabled={page >= totalPages}
                 aria-label="Next page"
-                style={{
-                  width: '34px',
-                  height: '34px',
-                  borderRadius: '8px',
-                  border: '1px solid #E2E8F0',
-                  backgroundColor: '#FFFFFF',
-                  color: page >= totalPages ? '#CBD5E1' : '#475569',
-                  cursor: page >= totalPages ? 'not-allowed' : 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center'
-                }}
+                className="customer-page-btn"
               >
                 <ChevronRight size={15} />
               </button>
@@ -820,26 +914,14 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                 onClick={() => setPage(totalPages)}
                 disabled={page >= totalPages}
                 aria-label="Last page"
-                style={{
-                  width: '34px',
-                  height: '34px',
-                  borderRadius: '8px',
-                  border: '1px solid #E2E8F0',
-                  backgroundColor: '#FFFFFF',
-                  color: page >= totalPages ? '#CBD5E1' : '#475569',
-                  cursor: page >= totalPages ? 'not-allowed' : 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center'
-                }}
+                className="customer-page-btn"
               >
                 <ChevronsRight size={15} />
               </button>
             </div>
 
-            {/* Go to page input */}
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ fontSize: '0.78rem', color: '#64748B' }}>Go to:</span>
+              <span style={{ fontSize: '0.78rem', color: '#64748B' }}>Go to page</span>
               <input
                 type="number"
                 min={1}
@@ -852,15 +934,8 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                     if (p >= 1 && p <= totalPages) setPage(p);
                   }
                 }}
-                style={{
-                  width: '48px',
-                  height: '34px',
-                  padding: '0 6px',
-                  borderRadius: '8px',
-                  border: '1px solid #CBD5E1',
-                  fontSize: '0.8rem',
-                  textAlign: 'center'
-                }}
+                aria-label="Go to page number"
+                className="customer-goto-input"
               />
               <button
                 type="button"
@@ -868,17 +943,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                   const p = parseInt(goToPageInput, 10);
                   if (p >= 1 && p <= totalPages) setPage(p);
                 }}
-                style={{
-                  height: '34px',
-                  padding: '0 10px',
-                  borderRadius: '8px',
-                  border: 'none',
-                  backgroundColor: '#0E7490',
-                  color: '#FFFFFF',
-                  fontSize: '0.76rem',
-                  fontWeight: 600,
-                  cursor: 'pointer'
-                }}
+                className="customer-goto-btn"
               >
                 Go ›
               </button>
@@ -887,9 +952,9 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
         </div>
       </div>
 
-      {/* Floating Action Bar (Fixed above bottom nav) */}
+      {/* Floating Action Bar (Fixed bottom center when rows are checked) */}
       {selectedIds.size > 0 && (
-        <div className="customer-floating-action-bar">
+        <div className="customer-floating-action-bar" data-testid="contact-floating-bar">
           <span style={{ fontSize: '0.84rem', fontWeight: 600, whiteSpace: 'nowrap' }}>
             {selectedIds.size} Selected
           </span>
@@ -899,7 +964,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
           <button
             type="button"
             onClick={() => {
-              const first = customers.find(c => selectedIds.has(c.id));
+              const first = getSelectedContacts()[0];
               if (first) {
                 if (onOpenSendWhatsApp) {
                   onOpenSendWhatsApp(first);
@@ -908,18 +973,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                 }
               }
             }}
-            style={{
-              backgroundColor: 'transparent',
-              border: 'none',
-              color: '#38BDF8',
-              fontSize: '0.84rem',
-              fontWeight: 600,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              whiteSpace: 'nowrap'
-            }}
+            className="customer-fab-action sky"
           >
             <Send size={14} /> Send WhatsApp
           </button>
@@ -928,28 +982,29 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
 
           <button
             type="button"
-            onClick={handleExportExcel}
-            style={{
-              backgroundColor: 'transparent',
-              border: 'none',
-              color: '#4ADE80',
-              fontSize: '0.84rem',
-              fontWeight: 600,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              whiteSpace: 'nowrap'
-            }}
+            onClick={() => void handleDownload('excel', 'selected')}
+            disabled={Boolean(exportingFormat)}
+            className="customer-fab-action emerald"
+            data-testid="contact-fab-excel"
           >
-            <Download size={14} /> Export
+            <FileSpreadsheet size={14} /> Excel
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleDownload('csv', 'selected')}
+            disabled={Boolean(exportingFormat)}
+            className="customer-fab-action cyan"
+            data-testid="contact-fab-csv"
+          >
+            <FileText size={14} /> CSV
           </button>
 
           <div style={{ width: '1px', height: '18px', backgroundColor: '#334155' }} />
 
           <button
             type="button"
-            onClick={() => setSelectedIds(new Set())}
+            onClick={clearSelection}
             title="Deselect All"
             aria-label="Deselect All"
             style={{
@@ -991,7 +1046,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
               backgroundColor: '#FFFFFF',
               borderRadius: '20px',
               width: '100%',
-              maxWidth: '600px',
+              maxWidth: '620px',
               padding: '24px',
               boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1)',
               border: '1px solid #E7ECF3'
@@ -1001,18 +1056,21 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
                 <div
                   style={{
-                    width: '42px',
-                    height: '42px',
+                    width: '44px',
+                    height: '44px',
                     borderRadius: '12px',
                     backgroundColor: '#ECFEFF',
                     color: '#0E7490',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    flexShrink: 0
+                    flexShrink: 0,
+                    fontWeight: 700,
+                    fontSize: '0.95rem',
+                    border: '1px solid #CFFAFE'
                   }}
                 >
-                  <User size={20} />
+                  {getInitials(viewCustomer.customerName)}
                 </div>
                 <div style={{ minWidth: 0 }}>
                   <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 700, color: '#1E293B', overflowWrap: 'break-word' }}>
@@ -1093,18 +1151,40 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
               </div>
             </div>
 
-            <div style={{ marginTop: '24px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+            <div className="customer-modal-footer">
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadSingle(viewCustomer, 'csv')}
+                  className="customer-btn-secondary"
+                  style={{ minHeight: '38px', padding: '0 12px', fontSize: '0.8rem' }}
+                >
+                  <FileText size={14} color="#0E7490" />
+                  <span>Download CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadSingle(viewCustomer, 'excel')}
+                  className="customer-btn-secondary"
+                  style={{ minHeight: '38px', padding: '0 12px', fontSize: '0.8rem' }}
+                >
+                  <FileSpreadsheet size={14} color="#16A34A" />
+                  <span>Download Excel</span>
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setViewCustomer(null)}
                 style={{
-                  minHeight: '42px',
-                  padding: '0 20px',
+                  minHeight: '38px',
+                  padding: '0 18px',
                   borderRadius: '10px',
                   border: '1px solid #CBD5E1',
                   backgroundColor: '#FFFFFF',
                   color: '#475569',
                   fontWeight: 600,
+                  fontSize: '0.82rem',
                   cursor: 'pointer'
                 }}
               >
@@ -1146,9 +1226,14 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px', gap: '12px' }}>
-              <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 700, color: '#1E293B' }}>
-                Edit Customer ({editCustomer.customerId})
-              </h3>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div style={{ width: '36px', height: '36px', borderRadius: '10px', backgroundColor: '#ECFEFF', color: '#0E7490', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <User size={18} />
+                </div>
+                <h3 style={{ margin: 0, fontSize: '1.12rem', fontWeight: 700, color: '#1E293B' }}>
+                  Edit Contact ({editCustomer.customerId})
+                </h3>
+              </div>
               <button
                 type="button"
                 onClick={() => setEditCustomer(null)}
@@ -1180,7 +1265,8 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                   type="text"
                   value={editName}
                   onChange={e => setEditName(e.target.value)}
-                  style={{ width: '100%', minHeight: '44px', padding: '8px 12px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.88rem', boxSizing: 'border-box' }}
+                  className="customer-form-input"
+                  style={{ minHeight: '42px', fontSize: '0.88rem' }}
                 />
               </div>
 
@@ -1192,7 +1278,8 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                   type="text"
                   value={editCompany}
                   onChange={e => setEditCompany(e.target.value)}
-                  style={{ width: '100%', minHeight: '44px', padding: '8px 12px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.88rem', boxSizing: 'border-box' }}
+                  className="customer-form-input"
+                  style={{ minHeight: '42px', fontSize: '0.88rem' }}
                 />
               </div>
 
@@ -1204,7 +1291,8 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                   type="text"
                   value={editDesignation}
                   onChange={e => setEditDesignation(e.target.value)}
-                  style={{ width: '100%', minHeight: '44px', padding: '8px 12px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.88rem', boxSizing: 'border-box' }}
+                  className="customer-form-input"
+                  style={{ minHeight: '42px', fontSize: '0.88rem' }}
                 />
               </div>
 
@@ -1217,7 +1305,8 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                   inputMode="tel"
                   value={editPhone}
                   onChange={e => setEditPhone(e.target.value)}
-                  style={{ width: '100%', minHeight: '44px', padding: '8px 12px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.88rem', boxSizing: 'border-box' }}
+                  className="customer-form-input"
+                  style={{ minHeight: '42px', fontSize: '0.88rem' }}
                 />
               </div>
 
@@ -1229,7 +1318,8 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                   type="email"
                   value={editEmail}
                   onChange={e => setEditEmail(e.target.value)}
-                  style={{ width: '100%', minHeight: '44px', padding: '8px 12px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.88rem', boxSizing: 'border-box' }}
+                  className="customer-form-input"
+                  style={{ minHeight: '42px', fontSize: '0.88rem' }}
                 />
               </div>
 
@@ -1241,7 +1331,8 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                   type="text"
                   value={editAddress}
                   onChange={e => setEditAddress(e.target.value)}
-                  style={{ width: '100%', minHeight: '44px', padding: '8px 12px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.88rem', boxSizing: 'border-box' }}
+                  className="customer-form-input"
+                  style={{ minHeight: '42px', fontSize: '0.88rem' }}
                 />
               </div>
             </div>
@@ -1251,7 +1342,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                 type="button"
                 onClick={() => setEditCustomer(null)}
                 style={{
-                  minHeight: '44px',
+                  minHeight: '42px',
                   padding: '0 18px',
                   borderRadius: '10px',
                   border: '1px solid #CBD5E1',
@@ -1268,7 +1359,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                 onClick={handleSaveEdit}
                 disabled={savingEdit}
                 style={{
-                  minHeight: '44px',
+                  minHeight: '42px',
                   padding: '0 22px',
                   borderRadius: '10px',
                   border: 'none',
