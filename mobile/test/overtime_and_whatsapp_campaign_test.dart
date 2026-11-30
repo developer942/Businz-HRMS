@@ -146,9 +146,9 @@ class _OvertimeAndCampaignRepo extends HrmsRepository {
 }
 
 void main() {
-  group('Issue #1: Daily Overtime Screen & Web OT Policy Amount Rules', () {
+  group('Issue #1: Daily Overtime Screen & Web OT Policy Parity', () {
     test(
-        'OvertimeCalculator shows amount ONLY for OT-policy-eligible employees and hours-only for non-eligible employees',
+        'OvertimeCalculator matches Web buildEmployeeMonthlyAttendanceOtReport (0 OT for non-eligible, hours + amount for eligible)',
         () {
       final floorEmp = {
         'id': 'u-floor',
@@ -238,7 +238,6 @@ void main() {
 
       final floorEntry =
           entries.firstWhere((e) => e.employeeId == 'VRM-010');
-      final devEntry = entries.firstWhere((e) => e.employeeId == 'VRM-027');
       final exceptionEntry =
           entries.firstWhere((e) => e.employeeId == 'VRM-030');
 
@@ -247,11 +246,8 @@ void main() {
       expect(floorEntry.otHours, 2.0);
       expect(floorEntry.amount, 360.0);
 
-      // DEVELOPER without exception -> hours ONLY, NO amount
-      expect(devEntry.showAmount, isFalse);
-      expect(devEntry.otHours, 2.0);
-      expect(devEntry.amount, isNull);
-      expect(devEntry.hourlyRate, isNull);
+      // DEVELOPER without exception (otAllowed: false) -> excluded with 0 OT hours (exact Web parity)
+      expect(entries.where((e) => e.employeeId == 'VRM-027'), isEmpty);
 
       // DEVELOPER with Individual Exception 'Allow OT' -> shows hours AND amount (1.5h * 150 * 1 = 225)
       expect(exceptionEntry.showAmount, isTrue);
@@ -327,7 +323,7 @@ void main() {
     });
 
     testWidgets(
-        'OvertimeScreen renders ONLY hours (zero ₹ amounts) for employee without OT policy',
+        'OvertimeScreen renders 0.0 hrs (zero ₹ amounts) and policy message for non-eligible employee matching Web',
         (tester) async {
       final now = DateTime.now();
       final dIso =
@@ -382,8 +378,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Total Overtime Hours'), findsOneWidget);
-      expect(find.text('+2.5 h'), findsOneWidget);
-      // Strictly NO OT Amount card and ZERO rupee figures for non-eligible staff
+      expect(find.text('0.0'), findsOneWidget);
+      expect(find.text('Not eligible for overtime'), findsOneWidget);
+      // Strictly NO OT Amount card, NO bogus +2.5 h, and ZERO rupee figures for non-eligible staff
+      expect(find.text('+2.5 h'), findsNothing);
       expect(find.text('OT Amount'), findsNothing);
       expect(find.textContaining('₹'), findsNothing);
     });
@@ -459,7 +457,10 @@ void main() {
       expect(find.text('Send Bulk (1)'), findsOneWidget);
 
       // Also switch back to All and select Suresh Client (Unknown consent -> auto opt-in on send)
-      await tester.tap(find.widgetWithText(FilterChip, 'All'));
+      final allChip = find.widgetWithText(FilterChip, 'All');
+      await tester.ensureVisible(allChip);
+      await tester.pumpAndSettle();
+      await tester.tap(allChip);
       await tester.pumpAndSettle();
       final sureshRow = find.text('Suresh Client');
       await tester.scrollUntilVisible(sureshRow, 200, scrollable: mainScroll);

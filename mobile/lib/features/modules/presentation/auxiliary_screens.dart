@@ -9,6 +9,7 @@ import '../../../app/providers.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/employee_filters.dart';
 import '../../../core/utils/file_share_helper.dart';
+import '../../../core/utils/overtime_calculator.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../../core/widgets/businz_design_system.dart';
 import '../../auth/application/auth_controller.dart';
@@ -761,6 +762,22 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
             .catchError((_) => <Map<String, dynamic>>[])
       else
         Future.value(<Map<String, dynamic>>[]),
+      () async {
+        try {
+          return await repo.overtimePolicyContext();
+        } catch (_) {
+          return (
+            employees: <Map<String, dynamic>>[],
+            shifts: <Map<String, dynamic>>[],
+            shiftAssignments: <Map<String, dynamic>>[],
+            departmentOtPolicies: <Map<String, dynamic>>[],
+            employeeOtPolicies: <Map<String, dynamic>>[],
+            overtimePolicy: null,
+            payrollConfig: null,
+            settingsOtRequests: <Map<String, dynamic>>[],
+          );
+        }
+      }(),
     ]);
 
     final employees = excludeCeoEmployees(
@@ -772,7 +789,20 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     final rawAttendance = gatewayAtt.isNotEmpty ? gatewayAtt : fallbackDayAtt;
     final leaves = results[2] as List<Map<String, dynamic>>;
     final holidays = results[3] as List<Map<String, dynamic>>;
-    final otRecords = results[4] as List<Map<String, dynamic>>;
+    final otCtx = results[6] as ({
+      List<Map<String, dynamic>> employees,
+      List<Map<String, dynamic>> shifts,
+      List<Map<String, dynamic>> shiftAssignments,
+      List<Map<String, dynamic>> departmentOtPolicies,
+      List<Map<String, dynamic>> employeeOtPolicies,
+      Map<String, dynamic>? overtimePolicy,
+      Map<String, dynamic>? payrollConfig,
+      List<Map<String, dynamic>> settingsOtRequests,
+    });
+    final otRecords = <Map<String, dynamic>>[
+      ...(results[4] as List<Map<String, dynamic>>),
+      ...otCtx.settingsOtRequests,
+    ];
 
     // Build holiday ISO set
     final holidayDates = <String>{};
@@ -839,31 +869,6 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       }
     }
 
-    // Index approved/logged OT records by (employeeCode|date)
-    final otByEmpDate = <String, double>{};
-    for (final ot in otRecords) {
-      final dIso = _isoDate(ot['date'] ?? ot['overtimeDate']);
-      if (dIso.isEmpty ||
-          dIso.compareTo(fromIso) < 0 ||
-          dIso.compareTo(toIso) > 0) {
-        continue;
-      }
-      final st = (ot['status'] ?? '').toString().trim().toLowerCase();
-      if (st == 'rejected' || st == 'cancelled') continue;
-      final rawEmp =
-          (ot['employeeId'] ?? ot['employee_id'] ?? '').toString().trim();
-      final emp = empById[rawEmp.toLowerCase()];
-      if (emp == null) continue;
-      final hrs = double.tryParse(
-              '${ot['approvedOtHours'] ?? ot['otHours'] ?? ot['hours'] ?? 0}') ??
-          0;
-      if (hrs <= 0) continue;
-      final key = '${_empCode(emp).toUpperCase()}|$dIso';
-      if (hrs > (otByEmpDate[key] ?? 0)) {
-        otByEmpDate[key] = hrs;
-      }
-    }
-
     // Enumerate all dates in [fromDate, effectiveEnd]
     final dates = <DateTime>[];
     var cur = _fromDate;
@@ -884,6 +889,52 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     final halfDayRows = <_ReportRow>[];
     final otPerEmployee = <String, _OtAccumulator>{};
 
+    // Overtime aggregation strictly via Web OvertimeCalculator engine across
+    // every month covered by [_fromDate, _effectiveEnd].
+    final coveredMonths = <(int, int)>{};
+    for (final day in dates) {
+      coveredMonths.add((day.year, day.month));
+    }
+    final otEntries = <DailyOvertimeEntry>[];
+    for (final (yr, mo) in coveredMonths) {
+      otEntries.addAll(
+        OvertimeCalculator.buildDailyEntries(
+          month: mo,
+          year: yr,
+          employees: employees,
+          attendanceRecords: rawAttendance,
+          overtimeRecords: otRecords,
+          departmentOtPolicies: otCtx.departmentOtPolicies,
+          employeeOtPolicies: otCtx.employeeOtPolicies,
+          overtimePolicy: otCtx.overtimePolicy,
+          payrollConfig: otCtx.payrollConfig,
+          shifts: otCtx.shifts,
+          shiftAssignments: otCtx.shiftAssignments,
+        ).where((e) =>
+            e.dateIso.compareTo(fromIso) >= 0 &&
+            e.dateIso.compareTo(toIso) <= 0),
+      );
+    }
+    final otHoursByKey = <String, double>{};
+    for (final entry in otEntries) {
+      final code = entry.employeeId.toUpperCase();
+      otHoursByKey['$code|${entry.dateIso}'] = entry.otHours;
+      final acc = otPerEmployee.putIfAbsent(
+        code,
+        () => _OtAccumulator(
+          employeeId: code,
+          employeeName: entry.employeeName,
+          department: entry.department,
+          designation: entry.designation,
+        ),
+      );
+      acc.totalHours = ((acc.totalHours + entry.otHours) * 100).roundToDouble() / 100;
+      acc.days += 1;
+      final dt = DateTime.tryParse(entry.dateIso);
+      acc.lastDateLabel =
+          dt != null ? DateFormat('dd MMM yyyy').format(dt) : entry.dateIso;
+    }
+
     for (final day in dates) {
       final dIso = DateFormat('yyyy-MM-dd').format(day);
       final dLabel = DateFormat('dd MMM yyyy').format(day);
@@ -902,27 +953,6 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         final key = '$code|$dIso';
         final att = attByEmpDate[key];
         final lr = leaveByEmpDate[key];
-
-        // Overtime aggregation from both attendance_records & overtime_requests
-        final attOt = double.tryParse(
-                '${att?['calculated_ot_hours'] ?? att?['overtimeHours'] ?? att?['ot_hours'] ?? 0}') ??
-            0;
-        final reqOt = otByEmpDate[key] ?? 0;
-        final dayOt = attOt > reqOt ? attOt : reqOt;
-        if (dayOt > 0) {
-          final acc = otPerEmployee.putIfAbsent(
-            code,
-            () => _OtAccumulator(
-              employeeId: code,
-              employeeName: name,
-              department: dept,
-              designation: desig,
-            ),
-          );
-          acc.totalHours += dayOt;
-          acc.days += 1;
-          acc.lastDateLabel = dLabel;
-        }
 
         if (lr != null) {
           final lType = (lr['leaveType'] ?? lr['leave_type'] ?? 'Leave')
@@ -952,7 +982,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           final checkOut = _fmtTime(att['check_out'] ?? att['checkOut']);
           final workHrs = _computeWorkHours(att);
           final workLabel = workHrs > 0 ? '${workHrs.toStringAsFixed(1)}h' : '-';
-          final otLabel = dayOt > 0 ? '${dayOt.toStringAsFixed(1)}h' : '-';
+          final dayOt = otHoursByKey[key] ?? 0;
+          final otLabel = dayOt > 0
+              ? '${OvertimeCalculator.formatKpiHours(dayOt)}h'
+              : '-';
           final lateMins = int.tryParse(
                   '${att['late_duration_minutes'] ?? att['lateMinutes'] ?? 0}') ??
               0;

@@ -25,15 +25,15 @@ import {
   GraduationCap,
   Edit3,
   Save,
-  Eye,
-  EyeOff,
   Upload,
   Trash2,
   Camera,
   Calendar,
   Lock,
   ChevronRight,
-  ShieldCheck
+  ShieldCheck,
+  History,
+  RefreshCw
 } from 'lucide-react';
 import { OfferLetterModal } from './OfferLetterModal';
 import {
@@ -47,7 +47,8 @@ import {
 import { formatCurrency } from '../../utils/numbers';
 import { rbacService } from '../../services/rbacService';
 import { getInitialRBACState } from '../../services/rbacService';
-import { dispatchCredentialEmail } from '../../services/emailDispatchService';
+import { API_BASE_URL } from '../../config/api';
+import { authService } from '../../services/authService';
 import {
   HIGHEST_QUALIFICATION_OPTIONS,
   DEGREE_OPTIONS_BY_QUALIFICATION,
@@ -56,7 +57,6 @@ import {
 } from './AddEmployeeModal';
 import { CountryCodeDropdown } from '../common/CountryCodeDropdown';
 import { COUNTRY_CODES } from '../../data/countryCodes';
-import { supabaseDirect } from '../../services/supabaseDirectService';
 
 interface EmployeeProfileProps {
   employee: Employee;
@@ -227,7 +227,23 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
   const [showOfferLetterModal, setShowOfferLetterModal] = useState<boolean>(false);
   const [imgError, setImgError] = useState<boolean>(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
-  const [showPassword, setShowPassword] = useState<boolean>(false);
+
+  // Admin-only employee change history (audit log) state
+  const [auditHistory, setAuditHistory] = useState<Array<{
+    id: string;
+    action: string;
+    performedBy?: string;
+    actorEmail?: string;
+    changedFields: string[];
+    operationResult?: string;
+    result?: string;
+    timestamp?: string;
+    createdAt?: string;
+    source: string;
+  }>>([]);
+  const [isAuditLoading, setIsAuditLoading] = useState<boolean>(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [showAuditHistory, setShowAuditHistory] = useState<boolean>(false);
 
   // System credentials management states
   const [showResetConfirmModal, setShowResetConfirmModal] = useState<boolean>(false);
@@ -286,18 +302,59 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     currentUser?.department?.toLowerCase() === 'human resources'
   );
 
-  const isSelf = Boolean(
-    (currentUser?.id && (currentUser.id === currentEmp.id || currentUser.id === (currentEmp as any).authUserId)) ||
-    (currentUser?.employeeId && (currentUser.employeeId === currentEmp.employeeId || currentUser.employeeId === currentEmp.id)) ||
-    (currentUser?.email && currentEmp.email && currentUser.email.toLowerCase() === currentEmp.email.toLowerCase())
-  );
+  const canViewAuditHistory = Boolean(isSuperAdminOrCEO || isHR || canActivateOrDeactivate);
 
-  // Super Admin, CEO, and HR can see all passwords; employees can see their own password
-  const canViewPassword = isSuperAdminOrCEO || isHR || isCEOorHR || isSelf;
+  const loadAuditHistory = async (targetIdentifier?: string) => {
+    const idParam = targetIdentifier || currentEmp.id || currentEmp.employeeId;
+    if (!idParam || !canViewAuditHistory) return;
+    setIsAuditLoading(true);
+    setAuditError(null);
+    try {
+      const token = authService.getToken();
+      const res = await fetch(`${API_BASE_URL}/employees/${encodeURIComponent(idParam)}/audit-history?limit=40`, {
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        }
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.message || errJson.error?.message || `Failed to load audit history (${res.status})`);
+      }
+      const body = await res.json().catch(() => ({}));
+      const items = Array.isArray(body?.data) ? body.data : [];
+      setAuditHistory(items);
+    } catch (err: any) {
+      setAuditError(err?.message || 'Unable to load change history right now.');
+    } finally {
+      setIsAuditLoading(false);
+    }
+  };
+
+  const applyCountryCodesFromEmployee = (emp: Employee) => {
+    if (emp.phone?.startsWith('+')) {
+      const matched = COUNTRY_CODES.find(c => emp.phone?.startsWith(c.dialCode));
+      if (matched) setProfilePhoneCountryCode(matched.dialCode);
+    } else {
+      setProfilePhoneCountryCode('+91');
+    }
+    if (emp.emergencyContact?.mobile?.startsWith('+')) {
+      const matched = COUNTRY_CODES.find(c => emp.emergencyContact?.mobile?.startsWith(c.dialCode));
+      if (matched) setProfileEmergencyCountryCode(matched.dialCode);
+    } else {
+      setProfileEmergencyCountryCode('+91');
+    }
+    if (emp.emergencyContact?.alternateMobile?.startsWith('+')) {
+      const matched = COUNTRY_CODES.find(c => emp.emergencyContact?.alternateMobile?.startsWith(c.dialCode));
+      if (matched) setProfileAltEmergencyCountryCode(matched.dialCode);
+    } else {
+      setProfileAltEmergencyCountryCode('+91');
+    }
+  };
 
   const lastEmployeeKeyRef = useRef<string | null>(null);
 
-  // Sync internal state if prop employee updates
+  // Sync internal state if prop employee updates — strict isolation when switching employees
   useEffect(() => {
     const currentKey = employee.id || employee.employeeId;
     const isNewEmployee = lastEmployeeKeyRef.current !== currentKey;
@@ -308,9 +365,21 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       const initial = getInitialFormData(employee);
       setFormData(initial);
       baselineFormRef.current = initial;
+      setIsEditing(false);
+      setSalaryInputDrafts({});
+      setValidationError(null);
+      setSaveNotice(null);
       setConflictDetails(null);
+      setImgError(false);
+      setShowOfferLetterModal(false);
+      setShowResetConfirmModal(false);
+      setShowStatusConfirmModal(false);
+      setShowAuditHistory(false);
+      setAuditHistory([]);
+      setAuditError(null);
       const d = employee.educationalDetails?.degreeName;
       setIsCustomDegree(Boolean(d && !ALL_DEGREE_OPTIONS.includes(d)));
+      applyCountryCodesFromEmployee(employee);
     } else if (!isEditing) {
       // Same employee updated externally (e.g. from parent re-render or save):
       // Merge with current state without wiping out saved values
@@ -328,26 +397,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       baselineFormRef.current = initial;
       const d = merged.educationalDetails?.degreeName;
       setIsCustomDegree(Boolean(d && !ALL_DEGREE_OPTIONS.includes(d)));
-    }
-
-    // Parse country codes from employee contact data if available
-    if (employee.phone?.startsWith('+')) {
-      const matched = COUNTRY_CODES.find(c => employee.phone?.startsWith(c.dialCode));
-      if (matched) setProfilePhoneCountryCode(matched.dialCode);
-    } else {
-      setProfilePhoneCountryCode('+91');
-    }
-    if (employee.emergencyContact?.mobile?.startsWith('+')) {
-      const matched = COUNTRY_CODES.find(c => employee.emergencyContact?.mobile?.startsWith(c.dialCode));
-      if (matched) setProfileEmergencyCountryCode(matched.dialCode);
-    } else {
-      setProfileEmergencyCountryCode('+91');
-    }
-    if (employee.emergencyContact?.alternateMobile?.startsWith('+')) {
-      const matched = COUNTRY_CODES.find(c => employee.emergencyContact?.alternateMobile?.startsWith(c.dialCode));
-      if (matched) setProfileAltEmergencyCountryCode(matched.dialCode);
-    } else {
-      setProfileAltEmergencyCountryCode('+91');
+      applyCountryCodesFromEmployee(merged);
     }
   }, [employee, isEditing]);
 
@@ -506,24 +556,10 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       // 8. Documents
       documents: Array.isArray(emp.documents) ? emp.documents : [],
 
-      // 9. System Access & Security
+      // 9. System Access & Security (passwords are strictly decoupled from profile forms)
       officialUsername: (emp as any).officialUsername || emp.employeeId || emp.id,
       role: (isEmpCEO ? 'CEO' : (emp.systemAccess?.role || emp.role || 'Employee')) as Role,
       accountStatus: ((emp.accountStatus as any) || (emp.status === 'Terminated' || emp.status === 'Inactive' ? 'DEACTIVATED' : 'ACTIVE')) as 'ACTIVE' | 'DEACTIVATED' | 'DISABLED',
-      password: ((emp as any).portalPassword && !String((emp as any).portalPassword).startsWith('$2'))
-        ? String((emp as any).portalPassword)
-        : ((emp as any).profile_data?.portalPassword && !String((emp as any).profile_data?.portalPassword).startsWith('$2')
-            ? String((emp as any).profile_data?.portalPassword)
-            : ((emp as any).portal_password && !String((emp as any).portal_password).startsWith('$2')
-                ? String((emp as any).portal_password)
-                : (emp.password && !String(emp.password).startsWith('$2') ? emp.password : 'Password@123'))),
-      portalPassword: ((emp as any).portalPassword && !String((emp as any).portalPassword).startsWith('$2'))
-        ? String((emp as any).portalPassword)
-        : ((emp as any).profile_data?.portalPassword && !String((emp as any).profile_data?.portalPassword).startsWith('$2')
-            ? String((emp as any).profile_data?.portalPassword)
-            : ((emp as any).portal_password && !String((emp as any).portal_password).startsWith('$2')
-                ? String((emp as any).portal_password)
-                : (emp.password && !String(emp.password).startsWith('$2') ? emp.password : 'Password@123'))),
       mustChangePassword: Boolean(emp.mustChangePassword ?? false),
       credentialEmailStatus: emp.credentialEmailStatus || 'NOT_SENT',
       credentialEmailSentAt: emp.credentialEmailSentAt || null
@@ -1096,12 +1132,19 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       return;
     }
 
-    const normalizeEmploymentType = (val: string | undefined): 'Full-Time' | 'Part-Time' | 'Contract' | 'Intern' => {
-      const s = String(val || '').toLowerCase().trim();
+    const normalizeEmploymentType = (val: string | undefined): string => {
+      const trimmed = String(val || '').trim();
+      const s = trimmed.toLowerCase();
+      if (!s) return 'Full-Time';
+      if (s === 'permanent') return 'Permanent';
+      if (s === 'probation') return 'Probation';
+      if (s === 'provisional') return 'Provisional';
+      if (s === 'temporary') return 'Temporary';
       if (s.includes('part')) return 'Part-Time';
       if (s.includes('contract')) return 'Contract';
       if (s.includes('intern')) return 'Intern';
-      return 'Full-Time';
+      if (s.includes('full')) return 'Full-Time';
+      return trimmed;
     };
 
     const normalizeGender = (val: string | undefined): 'Male' | 'Female' | 'Other' => {
@@ -1136,38 +1179,38 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
 
       address: (formData.currentLine1 || formData.currentCity || formData.currentState || formData.currentPincode)
         ? `${[formData.currentLine1, formData.currentCity, formData.currentState].filter(Boolean).join(', ')}${formData.currentPincode ? ` - ${formData.currentPincode}` : ''}`
-        : (currentEmp.address || ''),
+        : '',
       currentAddress: {
-        line1: formData.currentLine1 || currentEmp.currentAddress?.line1 || (currentEmp as any).address_line1 || '',
-        line2: formData.currentLine2 || currentEmp.currentAddress?.line2 || (currentEmp as any).address_line2 || '',
-        city: formData.currentCity || currentEmp.currentAddress?.city || (currentEmp as any).city || '',
-        state: formData.currentState || currentEmp.currentAddress?.state || (currentEmp as any).state || '',
-        country: formData.currentCountry || currentEmp.currentAddress?.country || (currentEmp as any).country || 'India',
-        pincode: formData.currentPincode || currentEmp.currentAddress?.pincode || (currentEmp as any).pincode || ''
+        line1: formData.currentLine1 || '',
+        line2: formData.currentLine2 || '',
+        city: formData.currentCity || '',
+        state: formData.currentState || '',
+        country: formData.currentCountry || 'India',
+        pincode: formData.currentPincode || ''
       },
       permanentAddress: {
         sameAsCurrent: formData.sameAsCurrent,
-        line1: formData.sameAsCurrent ? (formData.currentLine1 || currentEmp.currentAddress?.line1 || (currentEmp as any).address_line1 || '') : (formData.permanentLine1 || currentEmp.permanentAddress?.line1 || ''),
-        line2: formData.sameAsCurrent ? (formData.currentLine2 || currentEmp.currentAddress?.line2 || (currentEmp as any).address_line2 || '') : (formData.permanentLine2 || currentEmp.permanentAddress?.line2 || ''),
-        city: formData.sameAsCurrent ? (formData.currentCity || currentEmp.currentAddress?.city || (currentEmp as any).city || '') : (formData.permanentCity || currentEmp.permanentAddress?.city || ''),
-        state: formData.sameAsCurrent ? (formData.currentState || currentEmp.currentAddress?.state || (currentEmp as any).state || '') : (formData.permanentState || currentEmp.permanentAddress?.state || ''),
-        country: formData.sameAsCurrent ? (formData.currentCountry || currentEmp.currentAddress?.country || (currentEmp as any).country || 'India') : (formData.permanentCountry || currentEmp.permanentAddress?.country || 'India'),
-        pincode: formData.sameAsCurrent ? (formData.currentPincode || currentEmp.currentAddress?.pincode || (currentEmp as any).pincode || '') : (formData.permanentPincode || currentEmp.permanentAddress?.pincode || '')
+        line1: formData.sameAsCurrent ? (formData.currentLine1 || '') : (formData.permanentLine1 || ''),
+        line2: formData.sameAsCurrent ? (formData.currentLine2 || '') : (formData.permanentLine2 || ''),
+        city: formData.sameAsCurrent ? (formData.currentCity || '') : (formData.permanentCity || ''),
+        state: formData.sameAsCurrent ? (formData.currentState || '') : (formData.permanentState || ''),
+        country: formData.sameAsCurrent ? (formData.currentCountry || 'India') : (formData.permanentCountry || 'India'),
+        pincode: formData.sameAsCurrent ? (formData.currentPincode || '') : (formData.permanentPincode || '')
       },
       emergencyContact: {
-        name: formData.emergencyName || currentEmp.emergencyContact?.name || '',
-        relationship: formData.emergencyRelationship || currentEmp.emergencyContact?.relationship || 'Parent',
-        mobile: cleanEmergencyMobile ? (profileEmergencyCountryCode === '+91' ? cleanEmergencyMobile : `${profileEmergencyCountryCode} ${cleanEmergencyMobile}`) : (currentEmp.emergencyContact?.mobile || ''),
-        alternateMobile: cleanEmergencyAltMobile ? (profileAltEmergencyCountryCode === '+91' ? cleanEmergencyAltMobile : `${profileAltEmergencyCountryCode} ${cleanEmergencyAltMobile}`) : (currentEmp.emergencyContact?.alternateMobile || '')
+        name: formData.emergencyName || '',
+        relationship: formData.emergencyRelationship || 'Parent',
+        mobile: cleanEmergencyMobile ? (profileEmergencyCountryCode === '+91' ? cleanEmergencyMobile : `${profileEmergencyCountryCode} ${cleanEmergencyMobile}`) : '',
+        alternateMobile: cleanEmergencyAltMobile ? (profileAltEmergencyCountryCode === '+91' ? cleanEmergencyAltMobile : `${profileAltEmergencyCountryCode} ${cleanEmergencyAltMobile}`) : ''
       },
 
       educationalDetails: {
-        highestQualification: formData.qualification || currentEmp.educationalDetails?.highestQualification || (currentEmp as any).highest_qualification || '',
-        degreeName: formData.degreeName || currentEmp.educationalDetails?.degreeName || (currentEmp as any).degree_name || '',
-        specialization: formData.specialization || currentEmp.educationalDetails?.specialization || (currentEmp as any).specialization || '',
-        university: formData.university || currentEmp.educationalDetails?.university || (currentEmp as any).university || '',
-        yearOfPassing: formData.yearOfPassing || currentEmp.educationalDetails?.yearOfPassing || ((currentEmp as any).year_of_passing ? String((currentEmp as any).year_of_passing) : ''),
-        gradePercentage: formData.gradePercentage || currentEmp.educationalDetails?.gradePercentage || ((currentEmp as any).grade_percentage ? String((currentEmp as any).grade_percentage) : '')
+        highestQualification: formData.qualification || '',
+        degreeName: formData.degreeName || '',
+        specialization: formData.specialization || '',
+        university: formData.university || '',
+        yearOfPassing: formData.yearOfPassing || '',
+        gradePercentage: formData.gradePercentage || ''
       },
 
       experienceDetails: {
@@ -1245,12 +1288,6 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     };
 
     const baseForm = baselineFormRef.current || getInitialFormData(currentEmp);
-    const newPassword = ((formData as any).portalPassword || formData.password || '').trim();
-    const basePassword = ((baseForm as any).portalPassword || baseForm.password || '').trim();
-    const isPasswordExplicitlyChanged = Boolean(newPassword && newPassword !== basePassword && !newPassword.startsWith('$2'));
-    if (isPasswordExplicitlyChanged) {
-      (updatedData as any).portalPassword = newPassword;
-    }
 
     const changedFields: string[] = [];
     const markIfChanged = (canonical: string, curVal: unknown, baseVal: unknown) => {
@@ -1260,9 +1297,6 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         changedFields.push(canonical);
       }
     };
-    if (isPasswordExplicitlyChanged) {
-      changedFields.push('portalPassword');
-    }
     markIfChanged('firstName', cleanFname, (baseForm.firstName || '').trim());
     markIfChanged('lastName', cleanLname, (baseForm.lastName || '').trim());
     markIfChanged('phone', updatedData.phone, baseForm.phone);
@@ -1270,14 +1304,25 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     markIfChanged('gender', updatedData.gender, normalizeGender(baseForm.gender));
     markIfChanged('dob', updatedData.dob, normalizeToYYYYMMDD(baseForm.dob));
     markIfChanged('maritalStatus', formData.maritalStatus, baseForm.maritalStatus);
+    markIfChanged('avatar', formData.avatar, baseForm.avatar);
     markIfChanged('joiningDate', updatedData.joiningDate, normalizeToYYYYMMDD(baseForm.joiningDate));
     markIfChanged('department', formData.department, baseForm.department);
     markIfChanged('designation', formData.designation, baseForm.designation);
     markIfChanged('employmentType', updatedData.employmentType, normalizeEmploymentType(baseForm.employmentType));
     markIfChanged('reportingManagerId', formData.reportingManagerId, baseForm.reportingManagerId);
+    markIfChanged('reportingManagerId', formData.reportingManagerName, baseForm.reportingManagerName);
     markIfChanged('workLocation', formData.workLocation, baseForm.workLocation);
     markIfChanged('status', updatedData.status, baseForm.status);
-    markIfChanged('address', formData.currentLine1 || formData.currentCity || formData.currentPincode, baseForm.currentLine1 || baseForm.currentCity || baseForm.currentPincode);
+    markIfChanged('status', Boolean(formData.payrollEligible), Boolean(baseForm.payrollEligible));
+    markIfChanged('status', formData.accountStatus, baseForm.accountStatus);
+    markIfChanged('address', updatedData.currentAddress, {
+      line1: baseForm.currentLine1,
+      line2: baseForm.currentLine2,
+      city: baseForm.currentCity,
+      state: baseForm.currentState,
+      country: baseForm.currentCountry,
+      pincode: baseForm.currentPincode,
+    });
     markIfChanged('permanentAddress', updatedData.permanentAddress, {
       sameAsCurrent: baseForm.sameAsCurrent,
       line1: baseForm.sameAsCurrent ? baseForm.currentLine1 : baseForm.permanentLine1,
@@ -1287,7 +1332,12 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       country: baseForm.sameAsCurrent ? baseForm.currentCountry : baseForm.permanentCountry,
       pincode: baseForm.sameAsCurrent ? baseForm.currentPincode : baseForm.permanentPincode,
     });
-    markIfChanged('emergencyContact', formData.emergencyName || formData.emergencyMobile, baseForm.emergencyName || baseForm.emergencyMobile);
+    markIfChanged('emergencyContact', updatedData.emergencyContact, {
+      name: baseForm.emergencyName,
+      relationship: baseForm.emergencyRelationship,
+      mobile: baseForm.emergencyMobile,
+      alternateMobile: baseForm.emergencyAltMobile,
+    });
     markIfChanged('educationalDetails', updatedData.educationalDetails, {
       highestQualification: baseForm.qualification,
       degreeName: baseForm.degreeName,
@@ -1296,9 +1346,50 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       yearOfPassing: baseForm.yearOfPassing,
       gradePercentage: baseForm.gradePercentage,
     });
-    markIfChanged('experienceDetails', formData.experienceType || formData.totalExperience || formData.previousCompany, baseForm.experienceType || baseForm.totalExperience || baseForm.previousCompany);
-    markIfChanged('basicSalary', Number(salaryComponentValues.basicSalary), Number(baseForm.basicSalary));
-    markIfChanged('basicSalary', Number(formData.monthlyCtc), Number(baseForm.monthlyCtc));
+    markIfChanged('experienceDetails', {
+      ...updatedData.experienceDetails,
+      relevantExperience: formData.relevantExperience,
+      skills: formData.skills,
+    }, {
+      experienceType: baseForm.experienceType,
+      totalExperience: baseForm.experienceType === 'Fresher' ? '0' : baseForm.totalExperience,
+      previousCompany: baseForm.experienceType === 'Fresher' ? '' : baseForm.previousCompany,
+      previousDesignation: baseForm.experienceType === 'Fresher' ? '' : baseForm.previousDesignation,
+      previousDepartment: baseForm.experienceType === 'Fresher' ? '' : baseForm.previousDepartment,
+      startDate: baseForm.experienceType === 'Fresher' ? '' : normalizeToYYYYMMDD(baseForm.expStartDate),
+      endDate: baseForm.experienceType === 'Fresher' ? '' : normalizeToYYYYMMDD(baseForm.expEndDate),
+      lastDrawnSalary: baseForm.experienceType === 'Fresher' ? '' : baseForm.lastDrawnSalary,
+      companyLocation: baseForm.experienceType === 'Fresher' ? '' : baseForm.previousCompanyLocation,
+      relevantExperience: baseForm.relevantExperience,
+      skills: baseForm.skills,
+    });
+    markIfChanged('basicSalary', {
+      basicSalary: Number(salaryComponentValues.basicSalary),
+      monthlyCtc: Number(formData.monthlyCtc),
+      da: Number(salaryComponentValues.da),
+      conveyance: Number(salaryComponentValues.conveyance),
+      hra: Number(salaryComponentValues.hra),
+      transport: Number(formData.transport || 0),
+      medical: Number(formData.medical || 0),
+      special: Number(formData.special || 0),
+      withPf: Boolean(formData.withPf),
+      salaryScheme: formData.salaryScheme,
+      salaryStructure: formData.salaryStructure,
+      salaryEffectiveFrom: normalizeToYYYYMMDD(formData.salaryEffectiveFrom),
+    }, {
+      basicSalary: Number(baseForm.basicSalary),
+      monthlyCtc: Number(baseForm.monthlyCtc),
+      da: Number(baseForm.da),
+      conveyance: Number(baseForm.conveyance),
+      hra: Number(baseForm.hra),
+      transport: Number(baseForm.transport || 0),
+      medical: Number(baseForm.medical || 0),
+      special: Number(baseForm.special || 0),
+      withPf: Boolean(baseForm.withPf),
+      salaryScheme: baseForm.salaryScheme,
+      salaryStructure: baseForm.salaryStructure,
+      salaryEffectiveFrom: normalizeToYYYYMMDD(baseForm.salaryEffectiveFrom),
+    });
     markIfChanged('panNumber', formData.panNumber, baseForm.panNumber);
     markIfChanged('uanNumber', formData.uanNumber, baseForm.uanNumber);
     markIfChanged('bankDetails', updatedData.bankDetails, {
@@ -1309,8 +1400,12 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     });
     markIfChanged('attendanceMethod', formData.attendanceMethod, baseForm.attendanceMethod);
     markIfChanged('workShift', formData.shift, baseForm.shift);
+    markIfChanged('workShift', normalizeToYYYYMMDD(formData.shiftEffectiveFrom), normalizeToYYYYMMDD(baseForm.shiftEffectiveFrom));
     markIfChanged('weeklyOff', formData.weeklyOff, baseForm.weeklyOff);
+    markIfChanged('weeklyOff', formData.holidayCalendar, baseForm.holidayCalendar);
+    markIfChanged('weeklyOff', formData.leavePolicy, baseForm.leavePolicy);
     markIfChanged('gpsAllowed', Boolean(formData.gpsAllowed), Boolean(baseForm.gpsAllowed));
+    markIfChanged('documents', formData.documents, baseForm.documents);
     markIfChanged('systemAccess', formData.role, baseForm.role);
 
     const baseValuesSnapshot: Record<string, any> = {
@@ -1387,29 +1482,31 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         return;
       }
 
-      const resolvedPortalPassword = isPasswordExplicitlyChanged
-        ? newPassword
-        : (((res as any)?.data?.portalPassword && !String((res as any).data.portalPassword).startsWith('$2'))
-            ? String((res as any).data.portalPassword)
-            : ((currentEmp as any).portalPassword || (currentEmp as any).profile_data?.portalPassword || newPassword));
+      const serverData = (res as any)?.data && typeof (res as any).data === 'object' ? { ...(res as any).data } : {};
+      delete serverData.password;
+      delete serverData.portalPassword;
+      delete serverData.temporaryPassword;
+      const mergedProfileData = {
+        ...(currentEmp.profile_data || {}),
+        ...((updatedData as any).profile_data || {}),
+        ...(serverData.profile_data || {}),
+      };
+      delete (mergedProfileData as any).password;
+      delete (mergedProfileData as any).portalPassword;
 
       const savedEmployee = {
         ...(currentEmp || {}),
         ...updatedData,
-        ...((res as any)?.data ? (res as any).data : {}),
-        portalPassword: resolvedPortalPassword,
-        profile_data: {
-          ...(currentEmp.profile_data || {}),
-          ...((updatedData as any).profile_data || {}),
-          ...(((res as any)?.data?.profile_data) || {}),
-          ...(resolvedPortalPassword ? { portalPassword: resolvedPortalPassword } : {})
-        },
+        ...serverData,
+        profile_data: mergedProfileData,
         dob: updatedData.dob || currentEmp.dob,
         gender: updatedData.gender || currentEmp.gender,
         maritalStatus: updatedData.maritalStatus || currentEmp.maritalStatus,
         experienceDetails: updatedData.experienceDetails,
         professionalDetails: updatedData.professionalDetails,
       } as Employee;
+      delete (savedEmployee as any).password;
+      delete (savedEmployee as any).portalPassword;
 
       setCurrentEmp(savedEmployee);
       const nextInitial = getInitialFormData(savedEmployee);
@@ -1422,6 +1519,9 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       setIsEditing(false);
       setSalaryInputDrafts({});
       setSaveNotice('Employee profile updated successfully and persisted to database.');
+      if (showAuditHistory && canViewAuditHistory) {
+        loadAuditHistory(savedEmployee.id || savedEmployee.employeeId);
+      }
       setTimeout(() => setSaveNotice(null), 5000);
     } catch (err: any) {
       setValidationError(`Failed to save changes: ${err?.message || err}`);
@@ -1429,6 +1529,23 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       savingRef.current = false;
       setIsSaving(false);
     }
+  };
+
+  const handleReloadLatestServerData = () => {
+    const latest = conflictDetails?.latestEmployee;
+    if (!latest) return;
+    const sanitized = { ...latest } as Employee;
+    delete (sanitized as any).password;
+    delete (sanitized as any).portalPassword;
+    setCurrentEmp(sanitized);
+    const nextInitial = getInitialFormData(sanitized);
+    setFormData(nextInitial);
+    baselineFormRef.current = nextInitial;
+    setSalaryInputDrafts({});
+    setConflictDetails(null);
+    setValidationError(null);
+    setSaveNotice('Reloaded the latest employee profile from the database.');
+    setTimeout(() => setSaveNotice(null), 4000);
   };
 
   const handleCancelEditing = () => {
@@ -1443,44 +1560,35 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     setIsEditing(false);
   };
 
-  // Reset Credentials Action
+  // Reset Credentials Action (strictly separated from profile saves; backend hashes & emails securely)
   const handleConfirmResetLogin = async () => {
     setIsProcessingAction(true);
     try {
-      const res = resetEmployeeLogin(currentEmp.employeeId || currentEmp.id);
+      const destEmail = (currentEmp.personalEmail || currentEmp.email).toLowerCase();
+      const res = await resetEmployeeLogin(currentEmp.id || currentEmp.employeeId);
       if (res && res.success) {
-        const tempPass = res.temporaryPassword || currentEmp.password || '';
-        const destEmail = (currentEmp.personalEmail || currentEmp.email).toLowerCase();
-
-        await dispatchCredentialEmail({
-          to: destEmail,
-          employeeName: `${currentEmp.firstName} ${currentEmp.lastName}`.trim(),
-          employeeCode: currentEmp.employeeId || currentEmp.id,
-          password: tempPass,
-          department: currentEmp.department,
-          designation: currentEmp.designation,
-          loginUrl: `${window.location.origin}/login`
-        });
-
         setFormData(prev => ({
           ...prev,
-          password: tempPass,
           mustChangePassword: true,
           credentialEmailStatus: 'SENT',
           credentialEmailSentAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ', Today'
         }));
         setCurrentEmp(prev => ({
           ...prev,
-          password: tempPass,
           mustChangePassword: true,
           credentialEmailStatus: 'SENT',
           credentialEmailSentAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ', Today'
         }));
-        setSaveNotice(`Login credentials reset successfully. User ID: ${currentEmp.employeeId || currentEmp.id} | Password: ${tempPass} (Dispatched to ${destEmail})`);
+        setSaveNotice(`Password reset completed and login instructions dispatched to ${destEmail}. The employee must set a new password on next login.`);
+        if (showAuditHistory && canViewAuditHistory) {
+          loadAuditHistory(currentEmp.id || currentEmp.employeeId);
+        }
+      } else {
+        setValidationError(res?.message || 'Failed to reset credentials in database.');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      setSaveNotice('Failed to reset credentials.');
+      setValidationError(err?.message || 'Failed to reset credentials.');
     } finally {
       setIsProcessingAction(false);
       setShowResetConfirmModal(false);
@@ -3699,8 +3807,6 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
 
   // SECTION 9: System Access & Login Credentials
   const renderSystemAccessSection = () => {
-    const destEmail = (currentEmp.personalEmail || currentEmp.email).toLowerCase();
-    const destPassword = formData.password || currentEmp.password || '';
     return (
       <div style={cardStyle}>
         <div style={cardHeaderStyle}>
@@ -3718,6 +3824,26 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
 
           {isCEOorHR && canActivateOrDeactivate && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                id="btn-reset-portal-password"
+                onClick={() => setShowResetConfirmModal(true)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '8px 14px',
+                  borderRadius: '9px',
+                  fontSize: '0.8rem',
+                  fontWeight: 700,
+                  backgroundColor: '#ECFEFF',
+                  color: '#0E7490',
+                  border: '1px solid #A5F3FC',
+                  cursor: 'pointer'
+                }}
+              >
+                <KeyRound size={14} /> Reset Password
+              </button>
               <button
                 type="button"
                 id="btn-toggle-account-status"
@@ -3788,188 +3914,32 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             </div>
           </div>
 
-          {/* Password (Editable when isEditing is true for authorized Admin/CEO) */}
+          {/* Password (Strictly decoupled from profile edits; never stored or displayed in plaintext) */}
           <div>
             <label style={labelStyle}>Portal Login Password</label>
-            {canViewPassword ? (
-              isEditing ? (
-                <div>
-                  <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                    <Lock size={15} color="#0E7490" style={{ position: 'absolute', left: '12px', zIndex: 1 }} />
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      value={(formData as any).portalPassword || formData.password || ''}
-                      onChange={e => {
-                        const val = e.target.value;
-                        setFormData(prev => ({
-                          ...prev,
-                          password: val,
-                          portalPassword: val
-                        }));
-                      }}
-                      placeholder="Enter new portal password"
-                      style={{
-                        ...inputStyle,
-                        paddingLeft: '36px',
-                        paddingRight: '40px',
-                        fontFamily: showPassword ? "'JetBrains Mono', 'Fira Code', monospace" : 'inherit',
-                        fontSize: '0.86rem',
-                        fontWeight: 600
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      style={{
-                        position: 'absolute',
-                        right: '8px',
-                        top: '50%',
-                        transform: 'translateY(-50%)',
-                        background: 'none',
-                        border: 'none',
-                        cursor: 'pointer',
-                        color: '#64748B',
-                        padding: '4px'
-                      }}
-                      title={showPassword ? 'Hide password' : 'View password'}
-                    >
-                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                  </div>
-                  <div style={{ fontSize: '0.72rem', color: '#0E7490', marginTop: '4px', fontWeight: 500 }}>
-                    Enter a new password (min 6 characters) to update this employee's portal credentials upon saving.
-                  </div>
-                </div>
-              ) : (
-                <div>
-                  <div style={{
-                    ...viewValueStyle,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    backgroundColor: '#F8FAFC',
-                    border: '1px solid #E2E8F0',
-                    padding: '8px 12px',
-                    borderRadius: '10px',
-                    gap: '8px'
-                  }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', overflow: 'hidden' }}>
-                      <Lock size={15} color="#0E7490" style={{ flexShrink: 0 }} />
-                      <span style={{
-                        color: '#0F172A',
-                        fontWeight: 700,
-                        fontSize: '0.86rem',
-                        fontFamily: showPassword ? "'JetBrains Mono', 'Fira Code', monospace" : 'inherit',
-                        letterSpacing: showPassword ? '0.04em' : '0.15em'
-                      }}>
-                        {showPassword ? (
-                          (() => {
-                            const p1 = (formData as any).portalPassword;
-                            if (p1 && typeof p1 === 'string' && !p1.startsWith('$2')) return p1;
-                            const p2 = (currentEmp as any).portalPassword;
-                            if (p2 && typeof p2 === 'string' && !p2.startsWith('$2')) return p2;
-                            const p2b = (currentEmp as any).profile_data?.portalPassword;
-                            if (p2b && typeof p2b === 'string' && !p2b.startsWith('$2')) return p2b;
-                            const p3 = formData.password;
-                            if (p3 && typeof p3 === 'string' && !p3.startsWith('$2')) return p3;
-                            const p4 = currentEmp.password;
-                            if (p4 && typeof p4 === 'string' && !p4.startsWith('$2')) return p4;
-                            return 'Password@123';
-                          })()
-                        ) : '••••••••••••'}
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                      {/* Toggle Visibility */}
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword(!showPassword)}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          padding: '4px 8px',
-                          borderRadius: '6px',
-                          border: '1px solid #E2E8F0',
-                          backgroundColor: '#FFFFFF',
-                          color: '#475569',
-                          fontSize: '0.74rem',
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease'
-                        }}
-                        title={showPassword ? 'Hide password' : 'View password'}
-                      >
-                        {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-                        <span>{showPassword ? 'Hide' : 'Show'}</span>
-                      </button>
-
-                      {/* Copy Password */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const p1 = (formData as any).portalPassword;
-                          const p2 = (currentEmp as any).portalPassword;
-                          const p2b = (currentEmp as any).profile_data?.portalPassword;
-                          const p3 = formData.password;
-                          const p4 = currentEmp.password;
-                          const cleanPass = (p1 && typeof p1 === 'string' && !p1.startsWith('$2')) ? p1
-                            : (p2 && typeof p2 === 'string' && !p2.startsWith('$2')) ? p2
-                            : (p2b && typeof p2b === 'string' && !p2b.startsWith('$2')) ? p2b
-                            : (p3 && typeof p3 === 'string' && !p3.startsWith('$2')) ? p3
-                            : (p4 && typeof p4 === 'string' && !p4.startsWith('$2')) ? p4
-                            : 'Password@123';
-                          handleCopy(cleanPass, 'portalPassword');
-                        }}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          padding: '4px 8px',
-                          borderRadius: '6px',
-                          border: '1px solid #A5F3FC',
-                          backgroundColor: copiedField === 'portalPassword' ? '#DCFCE7' : '#ECFEFF',
-                          color: copiedField === 'portalPassword' ? '#15803D' : '#0E7490',
-                          fontSize: '0.74rem',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease'
-                        }}
-                        title="Copy Password"
-                      >
-                        {copiedField === 'portalPassword' ? <Check size={14} /> : <Copy size={14} />}
-                        <span>{copiedField === 'portalPassword' ? 'Copied!' : 'Copy'}</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )
-            ) : (
-              <div>
-                <div style={{
-                  ...viewValueStyle,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  backgroundColor: '#F8FAFC',
-                  border: '1px solid #E2E8F0',
-                  padding: '8px 12px',
-                  borderRadius: '10px'
-                }}>
-                  <span style={{ color: '#64748B', fontWeight: 600, fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: '7px' }}>
-                    <Lock size={15} color="#94A3B8" />
-                    <span>•••••••••••• (Protected)</span>
-                  </span>
-                  <span style={{ fontSize: '0.70rem', backgroundColor: '#F1F5F9', color: '#64748B', padding: '2px 8px', borderRadius: '6px', fontWeight: 700 }}>
-                    Restricted
-                  </span>
-                </div>
-                <div style={{ fontSize: '0.72rem', color: '#94A3B8', marginTop: '4px' }}>
-                  Password is only viewable by Super Admin, CEO, HR, and this employee.
-                </div>
-              </div>
-            )}
+            <div style={{
+              ...viewValueStyle,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              backgroundColor: '#F8FAFC',
+              border: '1px solid #E2E8F0',
+              padding: '8px 12px',
+              borderRadius: '10px',
+              gap: '8px',
+              flexWrap: 'wrap'
+            }}>
+              <span style={{ color: '#0F172A', fontWeight: 600, fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: '7px' }}>
+                <Lock size={15} color="#0E7490" />
+                <span>Encrypted (bcrypt) — Protected</span>
+              </span>
+              <span style={{ fontSize: '0.7rem', backgroundColor: '#ECFEFF', color: '#0E7490', border: '1px solid #CFFAFE', padding: '2px 8px', borderRadius: '9999px', fontWeight: 700 }}>
+                Decoupled
+              </span>
+            </div>
+            <div style={{ fontSize: '0.72rem', color: '#64748B', marginTop: '5px', lineHeight: 1.4 }}>
+              Profile edits never modify login passwords. Use the explicit <strong>Reset Password</strong> action above to issue a temporary reset.
+            </div>
           </div>
 
           {/* Must Change Password */}
@@ -4131,6 +4101,178 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             </div>
           </div>
         </div>
+      </div>
+    );
+  };
+
+  // SECTION 10: Admin-Only Change History (Immutable Audit Trail)
+  const renderAuditHistorySection = () => {
+    if (!canViewAuditHistory) return null;
+    return (
+      <div style={cardStyle} data-testid="employee-audit-history-section">
+        <div style={cardHeaderStyle}>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span style={sectionBadgeStyle}>10</span>
+              <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
+                Change History & Audit Log
+              </h3>
+            </div>
+            <p style={{ margin: '3px 0 0 0', fontSize: '0.78rem', color: '#64748B' }}>
+              Immutable admin-only audit log of creates, profile updates, deactivations, and security actions (sensitive secrets excluded)
+            </p>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <button
+              type="button"
+              id="btn-toggle-audit-history"
+              onClick={() => {
+                const next = !showAuditHistory;
+                setShowAuditHistory(next);
+                if (next && auditHistory.length === 0) {
+                  loadAuditHistory();
+                }
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '8px 14px',
+                borderRadius: '10px',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                backgroundColor: showAuditHistory ? '#0E7490' : '#ECFEFF',
+                color: showAuditHistory ? '#FFFFFF' : '#0E7490',
+                border: '1px solid #0E7490',
+                cursor: 'pointer'
+              }}
+            >
+              <History size={14} /> {showAuditHistory ? 'Hide History' : 'View Change History'}
+            </button>
+            {showAuditHistory && (
+              <button
+                type="button"
+                onClick={() => loadAuditHistory()}
+                disabled={isAuditLoading}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '8px 12px',
+                  borderRadius: '10px',
+                  fontSize: '0.78rem',
+                  fontWeight: 600,
+                  backgroundColor: '#FFFFFF',
+                  color: '#475569',
+                  border: '1px solid #CBD5E1',
+                  cursor: isAuditLoading ? 'wait' : 'pointer'
+                }}
+              >
+                <RefreshCw size={13} /> Refresh
+              </button>
+            )}
+          </div>
+        </div>
+
+        {showAuditHistory && (
+          <div style={{ marginTop: '8px' }}>
+            {isAuditLoading ? (
+              <div style={{ padding: '20px', textAlign: 'center', color: '#64748B', fontSize: '0.86rem' }}>
+                Loading immutable audit trail...
+              </div>
+            ) : auditError ? (
+              <div style={{ padding: '12px 16px', borderRadius: '10px', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', color: '#B91C1C', fontSize: '0.84rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>{auditError}</span>
+                <button
+                  type="button"
+                  onClick={() => loadAuditHistory()}
+                  style={{ background: '#FFFFFF', border: '1px solid #FCA5A5', color: '#B91C1C', borderRadius: '8px', padding: '4px 10px', fontSize: '0.76rem', fontWeight: 700, cursor: 'pointer' }}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : auditHistory.length === 0 ? (
+              <div style={{ padding: '20px', textAlign: 'center', color: '#64748B', fontSize: '0.85rem', backgroundColor: '#F8FAFC', borderRadius: '10px', border: '1px dashed #CBD5E1' }}>
+                No change history entries recorded for this employee yet.
+              </div>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                  <thead>
+                    <tr style={{ backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', textAlign: 'left', color: '#475569' }}>
+                      <th style={{ padding: '10px 12px', fontWeight: 700 }}>Timestamp</th>
+                      <th style={{ padding: '10px 12px', fontWeight: 700 }}>Action</th>
+                      <th style={{ padding: '10px 12px', fontWeight: 700 }}>Performed By</th>
+                      <th style={{ padding: '10px 12px', fontWeight: 700 }}>Changed Fields</th>
+                      <th style={{ padding: '10px 12px', fontWeight: 700 }}>Result</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {auditHistory.map((item) => {
+                      const timestampVal = item.timestamp || item.createdAt || '';
+                      const actorVal = item.performedBy || item.actorEmail || 'System';
+                      const resultVal = item.operationResult || item.result || 'SUCCESS';
+                      return (
+                      <tr key={item.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
+                        <td style={{ padding: '10px 12px', whiteSpace: 'nowrap', color: '#475569' }}>
+                          {formatDateTimeDDMMYYYY(timestampVal)}
+                        </td>
+                        <td style={{ padding: '10px 12px', fontWeight: 700, color: '#0F172A' }}>
+                          <span style={{
+                            padding: '2px 8px',
+                            borderRadius: '9999px',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            backgroundColor: item.action === 'DEACTIVATE' ? '#FEE2E2' : item.action === 'CREATE' ? '#DCFCE7' : '#ECFEFF',
+                            color: item.action === 'DEACTIVATE' ? '#B91C1C' : item.action === 'CREATE' ? '#15803D' : '#0E7490'
+                          }}>
+                            {item.action}
+                          </span>
+                        </td>
+                        <td style={{ padding: '10px 12px', color: '#334155' }}>
+                          {actorVal}
+                        </td>
+                        <td style={{ padding: '10px 12px' }}>
+                          {Array.isArray(item.changedFields) && item.changedFields.length > 0 ? (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                              {item.changedFields.map((field) => (
+                                <span
+                                  key={field}
+                                  style={{
+                                    padding: '2px 7px',
+                                    borderRadius: '6px',
+                                    backgroundColor: '#F1F5F9',
+                                    color: '#334155',
+                                    fontSize: '0.72rem',
+                                    fontWeight: 600
+                                  }}
+                                >
+                                  {field}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span style={{ color: '#94A3B8' }}>—</span>
+                          )}
+                        </td>
+                        <td style={{ padding: '10px 12px' }}>
+                          <span style={{
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            color: resultVal === 'SUCCESS' ? '#15803D' : '#B91C1C'
+                          }}>
+                            {resultVal}
+                          </span>
+                        </td>
+                      </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -4491,7 +4633,26 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                 <AlertCircle size={18} color="#EF4444" />
                 <span>{validationError}</span>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                {isEditing && conflictDetails?.latestEmployee && (
+                  <button
+                    type="button"
+                    onClick={handleReloadLatestServerData}
+                    disabled={isSaving}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: '8px',
+                      border: '1px solid #0E7490',
+                      backgroundColor: '#ECFEFF',
+                      color: '#0E7490',
+                      cursor: isSaving ? 'wait' : 'pointer',
+                      fontWeight: 700,
+                      fontSize: '0.78rem'
+                    }}
+                  >
+                    Reload Latest Server Data
+                  </button>
+                )}
                 {isEditing && (
                   <button
                     type="button"
@@ -4508,7 +4669,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                       fontSize: '0.78rem'
                     }}
                   >
-                    {isSaving ? 'Retrying...' : conflictDetails?.currentVersion ? 'Review & Apply My Changes' : 'Retry Save'}
+                    {isSaving ? 'Retrying...' : conflictDetails?.currentVersion ? 'Reapply My Edits' : 'Retry Save'}
                   </button>
                 )}
                 <button
@@ -4563,6 +4724,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
           {renderShiftPolicySection()}
           {renderDocumentsSection()}
           {renderSystemAccessSection()}
+          {renderAuditHistorySection()}
         </div>
       </div>
 

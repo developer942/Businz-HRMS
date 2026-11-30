@@ -239,9 +239,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             ),
                             const SizedBox(height: 30),
 
-                            // Reference Greeting Header
+                            // Clean Professional Greeting Header (No Emoji)
                             Text(
-                              'Welcome Back 👋',
+                              'Welcome Back',
                               style: Theme.of(context)
                                   .textTheme
                                   .headlineSmall

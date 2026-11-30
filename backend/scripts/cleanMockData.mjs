@@ -13,6 +13,17 @@ const pool = new pg.Pool({
 });
 
 async function cleanMockData() {
+  if (
+    process.env.NODE_ENV === 'production' ||
+    !process.argv.includes('--confirm-non-production-wipe')
+  ) {
+    console.error(
+      'ABORTED: cleanMockData.mjs is a legacy destructive wipe script and is blocked in production.\n' +
+      'Pass --confirm-non-production-wipe in a disposable non-production environment only.'
+    );
+    process.exit(1);
+  }
+
   const client = await pool.connect();
   console.log('🚀 Connected to Supabase PostgreSQL database.');
 

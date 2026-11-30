@@ -1,8 +1,24 @@
 import { fieldAllowanceRepository } from '../repositories/fieldAllowanceRepository.js';
 import type { FieldAllowanceDecision } from '../types/fieldAllowance.js';
 
-const managementRoles = new Set(['CEO', 'Super Admin', 'Admin', 'HR', 'HR Manager', 'HR Admin', 'Management', 'ERP Administrator']);
-const accountsRoles = new Set(['finance manager', 'finance', 'accountant', 'accounts', 'accounts manager', 'accounts executive']);
+const managementRoles = new Set([
+  'CEO',
+  'Super Admin',
+  'Admin',
+  'HR',
+  'HR Manager',
+  'HR Admin',
+  'Management',
+  'ERP Administrator',
+]);
+const accountsRoles = new Set([
+  'finance manager',
+  'finance',
+  'accountant',
+  'accounts',
+  'accounts manager',
+  'accounts executive',
+]);
 
 export interface FieldAllowanceActor {
   id: string;
@@ -16,7 +32,44 @@ export interface FieldAllowanceActor {
   companyId?: string;
 }
 
+const makeServiceError = (message: string, statusCode = 400, code = 'BAD_REQUEST'): Error => {
+  const err = new Error(message) as Error & { statusCode?: number; code?: string };
+  err.statusCode = statusCode;
+  err.code = code;
+  return err;
+};
+
 const employeeKey = (actor: FieldAllowanceActor) => actor.employeeId || actor.id;
+
+const isSamePerson = (actor: FieldAllowanceActor, targetEmployeeId: string): boolean => {
+  const target = (targetEmployeeId || '').trim().toLowerCase();
+  if (!target) return false;
+  const keys = [actor.employeeId, actor.id]
+    .filter((v): v is string => Boolean(v && v.trim()))
+    .map((v) => v.trim().toLowerCase());
+  return keys.includes(target);
+};
+
+const looksLikeHrIdentity = (fields: {
+  role?: string | null;
+  department?: string | null;
+  designation?: string | null;
+  name?: string | null;
+}): boolean => {
+  const role = (fields.role || '').trim().toLowerCase();
+  const dept = (fields.department || '').trim().toLowerCase();
+  const desig = (fields.designation || '').trim().toLowerCase();
+  const name = (fields.name || '').trim().toLowerCase();
+  return (
+    role.includes('hr') ||
+    role.includes('human') ||
+    dept.includes('hr') ||
+    dept.includes('human') ||
+    desig.includes('hr') ||
+    desig.includes('human') ||
+    name.includes('(hr)')
+  );
+};
 
 const formatActorWithRole = (actor: FieldAllowanceActor): string => {
   const rawName = (actor.name || actor.email || '').trim();
@@ -25,7 +78,12 @@ const formatActorWithRole = (actor: FieldAllowanceActor): string => {
   const desigLower = (actor.designation || '').trim().toLowerCase();
   const deptLower = (actor.department || '').trim().toLowerCase();
   let roleTag = actor.role || 'Approver';
-  if (roleLower === 'ceo' || roleLower === 'super admin' || desigLower.includes('ceo') || desigLower.includes('managing director')) {
+  if (
+    roleLower === 'ceo' ||
+    roleLower === 'super admin' ||
+    desigLower.includes('ceo') ||
+    desigLower.includes('managing director')
+  ) {
     roleTag = 'CEO';
   } else if (roleLower.includes('hr') || desigLower.includes('hr') || deptLower.includes('hr')) {
     roleTag = 'HR';
@@ -36,42 +94,64 @@ const formatActorWithRole = (actor: FieldAllowanceActor): string => {
 };
 
 export class FieldAllowanceService {
-  isManagement(actor: FieldAllowanceActor): boolean { return managementRoles.has(actor.role); }
+  isManagement(actor: FieldAllowanceActor): boolean {
+    return managementRoles.has(actor.role);
+  }
+
   isCeo(actor: FieldAllowanceActor): boolean {
     const role = (actor.role || '').trim().toLowerCase();
     const designation = (actor.designation || '').trim().toLowerCase();
-    return role === 'ceo' || role === 'super admin' || designation.includes('ceo') || designation.includes('managing director');
+    return (
+      role === 'ceo' ||
+      role === 'super admin' ||
+      designation.includes('ceo') ||
+      designation.includes('managing director')
+    );
   }
+
   isHr(actor: FieldAllowanceActor): boolean {
+    return looksLikeHrIdentity({
+      role: actor.role,
+      department: actor.department,
+      designation: actor.designation,
+    });
+  }
+
+  isAccounts(actor: FieldAllowanceActor): boolean {
     const role = (actor.role || '').trim().toLowerCase();
     const department = (actor.department || '').trim().toLowerCase();
     const designation = (actor.designation || '').trim().toLowerCase();
-    return role.includes('hr') || role.includes('human') ||
-      department.includes('hr') || department.includes('human') ||
-      designation.includes('hr') || designation.includes('human');
+    return (
+      accountsRoles.has(role) ||
+      department.includes('accounts') ||
+      department.includes('finance') ||
+      designation.includes('account') ||
+      designation.includes('finance')
+    );
   }
-  isAccounts(actor: FieldAllowanceActor): boolean {
-    const role = actor.role.trim().toLowerCase();
-    const department = (actor.department || '').trim().toLowerCase();
-    const designation = (actor.designation || '').trim().toLowerCase();
-    return accountsRoles.has(role) || department.includes('accounts') || department.includes('finance') ||
-      designation.includes('account') || designation.includes('finance');
+
+  company(actor: FieldAllowanceActor): string {
+    return actor.company_id || actor.companyId || 'company-a';
   }
-  company(actor: FieldAllowanceActor): string { return actor.company_id || actor.companyId || 'company-a'; }
 
   async create(actor: FieldAllowanceActor, payload: any) {
     if (this.isCeo(actor)) {
-      throw new Error('CEO accounts cannot create personal Finance and Claims requests');
+      throw makeServiceError('CEO accounts cannot create personal Finance and Claims requests', 403, 'FORBIDDEN');
     }
     const isAdvance = Boolean(payload.advanceRequired);
-    const initialStatus = payload.submit
-      ? (isAdvance ? 'PENDING_APPROVAL' : 'ACTIVE_VISIT')
-      : 'DRAFT';
+    const shouldSubmit = payload.submit !== false;
+
+    const initialStatus = !shouldSubmit
+      ? 'DRAFT'
+      : isAdvance
+      ? 'PENDING_ADVANCE_APPROVAL'
+      : 'ACTIVE_VISIT';
 
     return fieldAllowanceRepository.create({
       company_id: this.company(actor),
       employee_id: employeeKey(actor),
       employee_name: actor.name || actor.email,
+      requester_role: actor.role,
       department_id: null,
       department_name: actor.department || '',
       purpose: payload.purpose,
@@ -84,66 +164,141 @@ export class FieldAllowanceService {
       advance_required: isAdvance,
       requested_amount: isAdvance ? payload.requestedAmount : 0,
       status: initialStatus,
+      trip_status: !shouldSubmit ? 'DRAFT' : isAdvance ? 'DRAFT' : 'ACTIVE',
+      advance_approval_status: isAdvance ? 'PENDING' : 'NOT_REQUIRED',
+      advance_distribution_status: isAdvance ? 'PENDING' : 'NOT_REQUIRED',
+      expense_claim_status: 'NOT_SUBMITTED',
+      settlement_status: 'NOT_STARTED',
+      actor_id: actor.id,
+      actor_name: formatActorWithRole(actor),
+      actor_role: actor.role,
     });
   }
 
   async update(actor: FieldAllowanceActor, id: string, payload: any) {
-    const isAdvance = Boolean(payload.advanceRequired);
-    const targetStatus = payload.submit
-      ? (isAdvance ? 'PENDING_APPROVAL' : 'ACTIVE_VISIT')
-      : (payload.status || 'DRAFT');
+    if (this.isCeo(actor)) {
+      throw makeServiceError('CEO accounts cannot modify personal Finance and Claims requests', 403, 'FORBIDDEN');
+    }
+    const existing = await fieldAllowanceRepository.getById(this.company(actor), id);
+    if (!existing) return null;
+    if (!isSamePerson(actor, existing.employee_id)) {
+      throw makeServiceError('Access denied: you cannot edit another employee\'s claim', 403, 'FORBIDDEN');
+    }
 
-    return fieldAllowanceRepository.updateDraft(this.company(actor), id, employeeKey(actor), {
-      purpose: payload.purpose,
-      customer_site_name: payload.customerSiteName || null,
-      destination: payload.destination,
-      start_date: payload.startDate,
-      end_date: payload.endDate,
-      travel_mode: payload.travelMode || null,
-      description: payload.description || null,
-      advance_required: isAdvance,
-      requested_amount: isAdvance ? payload.requestedAmount : 0,
-      status: targetStatus,
-    }, payload.submit);
+    const isAdvance = Boolean(payload.advanceRequired);
+    return fieldAllowanceRepository.updateDraft(
+      this.company(actor),
+      id,
+      existing.employee_id,
+      {
+        purpose: payload.purpose,
+        customer_site_name: payload.customerSiteName || null,
+        destination: payload.destination,
+        start_date: payload.startDate,
+        end_date: payload.endDate,
+        travel_mode: payload.travelMode || null,
+        description: payload.description || null,
+        advance_required: isAdvance,
+        requested_amount: isAdvance ? payload.requestedAmount : 0,
+      },
+      Boolean(payload.submit),
+      { id: actor.id, name: formatActorWithRole(actor), role: actor.role }
+    );
   }
 
-  async list(actor: FieldAllowanceActor, filters: { status?: string; department?: string; search?: string; scope?: 'mine' }) {
+  async cancel(actor: FieldAllowanceActor, id: string, reason: string) {
+    const existing = await fieldAllowanceRepository.getById(this.company(actor), id);
+    if (!existing) return null;
+    if (!isSamePerson(actor, existing.employee_id)) {
+      throw makeServiceError('Access denied: you cannot cancel another employee\'s claim', 403, 'FORBIDDEN');
+    }
+    return fieldAllowanceRepository.cancel({
+      companyId: this.company(actor),
+      requestId: id,
+      employeeId: existing.employee_id,
+      reason,
+      actorId: actor.id,
+      actorName: formatActorWithRole(actor),
+      actorRole: actor.role,
+    });
+  }
+
+  async list(
+    actor: FieldAllowanceActor,
+    filters: { status?: string; department?: string; search?: string; scope?: 'mine' }
+  ) {
     const { scope, ...repositoryFilters } = filters;
     return fieldAllowanceRepository.list(this.company(actor), {
       ...repositoryFilters,
-      employeeId: scope === 'mine' || (!this.isManagement(actor) && !this.isAccounts(actor)) ? employeeKey(actor) : undefined,
+      employeeId:
+        scope === 'mine' || (!this.isManagement(actor) && !this.isAccounts(actor))
+          ? employeeKey(actor)
+          : undefined,
     });
   }
 
   async detail(actor: FieldAllowanceActor, id: string) {
     const detail = await fieldAllowanceRepository.getDetail(this.company(actor), id);
     if (!detail) return null;
-    if (!this.isManagement(actor) && !this.isAccounts(actor) && detail.employee_id !== employeeKey(actor)) return null;
+    if (!this.isManagement(actor) && !this.isAccounts(actor) && !isSamePerson(actor, detail.employee_id)) {
+      throw makeServiceError('Access denied: you do not have permission to view this claim', 403, 'FORBIDDEN');
+    }
     return detail;
   }
 
-  async decide(actor: FieldAllowanceActor, requestId: string, payload: { decision: FieldAllowanceDecision; approvedAmount?: number; remarks?: string | null }) {
+  async decide(
+    actor: FieldAllowanceActor,
+    requestId: string,
+    payload: {
+      decision: FieldAllowanceDecision;
+      approvedAmount?: number;
+      remarks?: string | null;
+      itemDecisions?: Array<{
+        reportId: string;
+        decision: FieldAllowanceDecision;
+        approvedAmount?: number;
+        remarks?: string | null;
+      }>;
+    }
+  ) {
     if (!this.isManagement(actor)) {
-      throw new Error('Only HR or CEO can review Finance and Claims requests');
+      throw makeServiceError('Only HR or CEO can review Finance and Claims requests', 403, 'FORBIDDEN');
     }
     if (this.isAccounts(actor) && !this.isManagement(actor)) {
-      throw new Error('Accounts personnel cannot approve or reject claims');
+      throw makeServiceError('Accounts personnel cannot approve or reject claims', 403, 'FORBIDDEN');
     }
 
     const request = await fieldAllowanceRepository.getById(this.company(actor), requestId);
-    if (!request) throw new Error('Finance and Claims request was not found');
-
-    // Self-approval prohibition
-    if (request.employee_id === employeeKey(actor)) {
-      throw new Error('You cannot review your own Finance and Claims request');
+    if (!request) {
+      throw makeServiceError('Finance and Claims request was not found', 404, 'NOT_FOUND');
     }
 
-    // HR personal claim rule: HR staff requests can only be approved by CEO
-    const dept = (request.department_name || '').toLowerCase();
-    const isTargetHr = dept.includes('hr') || dept.includes('human') ||
-      request.employee_name.toLowerCase().includes('(hr)');
+    // Strict self-approval prohibition
+    if (isSamePerson(actor, request.employee_id)) {
+      throw makeServiceError('You cannot review your own Finance and Claims request', 403, 'SELF_APPROVAL_FORBIDDEN');
+    }
+
+    // Strict HR-to-CEO routing: check stored requester_role, department_name, AND live employees directory
+    let isTargetHr = looksLikeHrIdentity({
+      role: request.requester_role,
+      department: request.department_name,
+      name: request.employee_name,
+    });
+    if (!isTargetHr && typeof fieldAllowanceRepository.lookupEmployeeRole === 'function') {
+      const empMeta = await fieldAllowanceRepository.lookupEmployeeRole(
+        this.company(actor),
+        request.employee_id
+      );
+      if (empMeta) {
+        isTargetHr = looksLikeHrIdentity(empMeta);
+      }
+    }
     if (isTargetHr && !this.isCeo(actor)) {
-      throw new Error('HR staff claims and advance requests must be approved by the CEO only');
+      throw makeServiceError(
+        'HR staff claims and advance requests must be approved by the CEO only',
+        403,
+        'CEO_ONLY_APPROVAL'
+      );
     }
 
     return fieldAllowanceRepository.decide({
@@ -151,90 +306,229 @@ export class FieldAllowanceService {
       requestId,
       approvedBy: actor.id,
       approverName: formatActorWithRole(actor),
+      approverRole: actor.role,
       decision: payload.decision,
-      approvedAmount: payload.decision === 'APPROVED' ? Number(payload.approvedAmount ?? (request.advance_required ? request.requested_amount : request.total_spent)) : 0,
+      approvedAmount: payload.approvedAmount,
       remarks: payload.remarks,
+      itemDecisions: payload.itemDecisions,
     });
   }
 
-  async distribute(actor: FieldAllowanceActor, requestId: string, payload: any) {
-    if (!this.isAccounts(actor) && !this.isManagement(actor)) {
-      throw new Error('Only Accounts or authorized Management can disburse funds');
+  async distribute(
+    actor: FieldAllowanceActor,
+    requestId: string,
+    payload: {
+      distributedAmount: number;
+      distributionDate: string;
+      paymentMethod: string;
+      referenceNumber?: string | null;
+      paymentProofPath?: string | null;
+      remarks?: string | null;
+      idempotencyKey?: string | null;
+      transactionType?: 'ADVANCE_DISTRIBUTION' | 'REIMBURSEMENT_PAYMENT';
     }
-    if (payload.distributedAmount <= 0) throw new Error('Disbursed amount must be greater than zero');
-    return fieldAllowanceRepository.distribute({
+  ) {
+    if (!this.isAccounts(actor) && !this.isManagement(actor)) {
+      throw makeServiceError('Only Accounts or authorized Management can disburse funds', 403, 'FORBIDDEN');
+    }
+    if (payload.distributedAmount <= 0) {
+      throw makeServiceError('Disbursed amount must be greater than zero', 400, 'VALIDATION_ERROR');
+    }
+    const result = await fieldAllowanceRepository.distribute({
       companyId: this.company(actor),
       requestId,
       distributedBy: actor.id,
       distributorName: formatActorWithRole(actor),
+      distributorRole: actor.role,
       distributedAmount: payload.distributedAmount,
       distributionDate: payload.distributionDate,
       paymentMethod: payload.paymentMethod,
       referenceNumber: payload.referenceNumber,
       paymentProofPath: payload.paymentProofPath,
       remarks: payload.remarks,
+      idempotencyKey: payload.idempotencyKey,
+      transactionType: payload.transactionType,
     });
+    if (!result) return null;
+    // Support both raw distribution mock returns and new { distribution, duplicate } return
+    return 'distribution' in result ? result : { distribution: result as any, duplicate: false };
   }
 
   async addDailyReport(actor: FieldAllowanceActor, requestId: string, payload: any) {
     const request = await fieldAllowanceRepository.getById(this.company(actor), requestId);
-    if (!request || request.employee_id !== employeeKey(actor)) throw new Error('Field trip was not found');
+    if (!request) {
+      throw makeServiceError('Field trip was not found', 404, 'NOT_FOUND');
+    }
+    if (!isSamePerson(actor, request.employee_id)) {
+      throw makeServiceError('Access denied: you cannot add expenses to another employee\'s claim', 403, 'FORBIDDEN');
+    }
+
+    const attachmentPath = String(payload.attachmentPath || '').trim();
+    if (!attachmentPath || attachmentPath.length < 5) {
+      throw makeServiceError('Proof / receipt attachment is mandatory for every daily expense', 400, 'PROOF_REQUIRED');
+    }
+
     const canReport = request.advance_required
-      ? ['AMOUNT_DISTRIBUTED', 'IN_PROGRESS'].includes(request.status)
-      : ['ACTIVE_VISIT', 'IN_PROGRESS', 'APPROVED', 'DRAFT', 'CORRECTION_REQUESTED'].includes(request.status);
+      ? (request.allocated_amount > 0 && ['AMOUNT_DISTRIBUTED', 'IN_PROGRESS', 'CORRECTION_REQUESTED'].includes(request.status))
+      : ['ACTIVE_VISIT', 'IN_PROGRESS', 'CORRECTION_REQUESTED'].includes(request.status);
+
     if (!canReport) {
-      throw new Error(
+      throw makeServiceError(
         request.advance_required
-          ? 'Daily reports can be added after distribution of the approved advance'
-          : `Daily expenses cannot be recorded while trip status is ${request.status}`
+          ? 'Daily expenses can only be added after confirmed advance distribution by Accounts'
+          : `Daily expenses cannot be recorded while trip status is ${request.status}`,
+        400,
+        'INVALID_STATE'
       );
     }
+
     if (payload.expenseDate < request.start_date || payload.expenseDate > request.end_date) {
-      throw new Error('Expense date must fall within the trip dates');
+      throw makeServiceError('Expense date must fall within the trip dates', 400, 'VALIDATION_ERROR');
     }
+
     return fieldAllowanceRepository.addDailyReport({
+      company_id: this.company(actor),
       request_id: requestId,
-      employee_id: employeeKey(actor),
+      employee_id: request.employee_id,
       expense_date: payload.expenseDate,
       category: payload.category,
       amount: payload.amount,
       description: payload.description,
-      attachment_path: payload.attachmentPath || null,
+      attachment_path: attachmentPath,
+      actor_name: formatActorWithRole(actor),
+    });
+  }
+
+  async updateDailyReport(actor: FieldAllowanceActor, requestId: string, reportId: string, payload: any) {
+    const request = await fieldAllowanceRepository.getById(this.company(actor), requestId);
+    if (!request) throw makeServiceError('Field trip was not found', 404, 'NOT_FOUND');
+    if (!isSamePerson(actor, request.employee_id)) {
+      throw makeServiceError('Access denied: you cannot edit another employee\'s daily expense', 403, 'FORBIDDEN');
+    }
+    const attachmentPath = String(payload.attachmentPath || '').trim();
+    if (!attachmentPath || attachmentPath.length < 5) {
+      throw makeServiceError('Proof / receipt attachment is mandatory for every daily expense', 400, 'PROOF_REQUIRED');
+    }
+    return fieldAllowanceRepository.updateDailyReport({
+      companyId: this.company(actor),
+      requestId,
+      reportId,
+      employeeId: request.employee_id,
+      expenseDate: payload.expenseDate,
+      category: payload.category,
+      amount: payload.amount,
+      description: payload.description,
+      attachmentPath,
+      actorName: formatActorWithRole(actor),
+    });
+  }
+
+  async deleteDailyReport(actor: FieldAllowanceActor, requestId: string, reportId: string) {
+    const request = await fieldAllowanceRepository.getById(this.company(actor), requestId);
+    if (!request) throw makeServiceError('Field trip was not found', 404, 'NOT_FOUND');
+    if (!isSamePerson(actor, request.employee_id)) {
+      throw makeServiceError('Access denied: you cannot delete another employee\'s daily expense', 403, 'FORBIDDEN');
+    }
+    return fieldAllowanceRepository.deleteDailyReport({
+      companyId: this.company(actor),
+      requestId,
+      reportId,
+      employeeId: request.employee_id,
+      actorName: formatActorWithRole(actor),
     });
   }
 
   async complete(actor: FieldAllowanceActor, requestId: string) {
     const request = await fieldAllowanceRepository.getById(this.company(actor), requestId);
-    if (!request || request.employee_id !== employeeKey(actor)) throw new Error('Field trip was not found');
-    const canComplete = request.advance_required
-      ? ['AMOUNT_DISTRIBUTED', 'IN_PROGRESS'].includes(request.status)
-      : ['ACTIVE_VISIT', 'IN_PROGRESS', 'APPROVED'].includes(request.status);
-    if (!canComplete) {
-      throw new Error(
-        request.advance_required
-          ? 'This field visit cannot be completed before the approved advance is distributed'
-          : `This field visit cannot be completed while in status ${request.status}`
-      );
+    if (!request) {
+      throw makeServiceError('Field trip was not found', 404, 'NOT_FOUND');
     }
-    return fieldAllowanceRepository.complete(this.company(actor), requestId, employeeKey(actor));
+    if (!isSamePerson(actor, request.employee_id)) {
+      throw makeServiceError('Access denied: you cannot complete another employee\'s field visit', 403, 'FORBIDDEN');
+    }
+
+    if (request.advance_required) {
+      if (request.allocated_amount <= 0 || !['AMOUNT_DISTRIBUTED', 'IN_PROGRESS', 'CORRECTION_REQUESTED'].includes(request.status)) {
+        throw makeServiceError(
+          'This field visit cannot be completed before the approved advance is distributed',
+          400,
+          'INVALID_STATE'
+        );
+      }
+    } else {
+      if (!['ACTIVE_VISIT', 'IN_PROGRESS', 'CORRECTION_REQUESTED'].includes(request.status)) {
+        throw makeServiceError(
+          `This field visit cannot be completed while in status ${request.status}`,
+          400,
+          'INVALID_STATE'
+        );
+      }
+      if (Number(request.total_spent || 0) <= 0) {
+        throw makeServiceError(
+          'No daily expenses recorded. Add daily expenses with receipt proof before submitting a claim, or use "Complete Without Claim" for a zero-expense visit.',
+          400,
+          'ZERO_EXPENSES_CANNOT_CLAIM'
+        );
+      }
+    }
+
+    return fieldAllowanceRepository.complete(
+      this.company(actor),
+      requestId,
+      request.employee_id,
+      { id: actor.id, name: formatActorWithRole(actor), role: actor.role }
+    );
+  }
+
+  async completeWithoutClaim(actor: FieldAllowanceActor, requestId: string, payload: { confirmNoClaim: true; reason?: string | null }) {
+    const request = await fieldAllowanceRepository.getById(this.company(actor), requestId);
+    if (!request) {
+      throw makeServiceError('Field trip was not found', 404, 'NOT_FOUND');
+    }
+    if (!isSamePerson(actor, request.employee_id)) {
+      throw makeServiceError('Access denied: you cannot complete another employee\'s field visit', 403, 'FORBIDDEN');
+    }
+    return fieldAllowanceRepository.completeWithoutClaim({
+      companyId: this.company(actor),
+      requestId,
+      employeeId: request.employee_id,
+      reason: payload.reason,
+      actorId: actor.id,
+      actorName: formatActorWithRole(actor),
+      actorRole: actor.role,
+    });
   }
 
   async submitBalance(
     actor: FieldAllowanceActor,
     requestId: string,
-    payload: { paymentMethod?: string | null; referenceNumber?: string | null; paymentProofPath?: string | null; remarks?: string | null }
+    payload: {
+      amount?: number;
+      paymentMethod?: string | null;
+      referenceNumber?: string | null;
+      paymentProofPath?: string | null;
+      remarks?: string | null;
+    }
   ) {
     const request = await fieldAllowanceRepository.getById(this.company(actor), requestId);
-    if (!request) throw new Error('Field trip was not found');
-    if (!this.isManagement(actor) && !this.isAccounts(actor) && request.employee_id !== employeeKey(actor)) {
-      throw new Error('You are not authorized to submit balance for this field trip');
+    if (!request) throw makeServiceError('Field trip was not found', 404, 'NOT_FOUND');
+    if (!this.isManagement(actor) && !this.isAccounts(actor) && !isSamePerson(actor, request.employee_id)) {
+      throw makeServiceError('Access denied: you are not authorized to submit balance return for this field trip', 403, 'FORBIDDEN');
     }
-    if (!['AMOUNT_DISTRIBUTED', 'IN_PROGRESS', 'COMPLETED'].includes(request.status)) {
-      throw new Error('Balance can only be submitted to Accounts for active or completed field visits');
+    if (!['PENDING_RETURN', 'COMPLETED'].includes(request.status)) {
+      throw makeServiceError(
+        'Balance return can only be initiated after settlement verification confirms a positive unspent balance',
+        400,
+        'INVALID_STATE'
+      );
     }
     return fieldAllowanceRepository.submitBalanceToAccounts({
       companyId: this.company(actor),
       requestId,
+      actorId: actor.id,
+      actorName: formatActorWithRole(actor),
+      actorRole: actor.role,
+      amount: payload.amount,
       paymentMethod: payload.paymentMethod,
       referenceNumber: payload.referenceNumber,
       paymentProofPath: payload.paymentProofPath,
@@ -245,30 +539,55 @@ export class FieldAllowanceService {
   async confirmBalance(
     actor: FieldAllowanceActor,
     requestId: string,
-    payload: { paymentMethod?: string | null; referenceNumber?: string | null; paymentProofPath?: string | null; remarks?: string | null }
+    payload: {
+      amountReceived?: number;
+      receiptDate?: string;
+      paymentMethod?: string | null;
+      referenceNumber?: string | null;
+      paymentProofPath?: string | null;
+      remarks?: string | null;
+      idempotencyKey?: string | null;
+    }
   ) {
     if (!this.isAccounts(actor) && !this.isManagement(actor)) {
-      throw new Error('Only Accounts, HR, or CEO can confirm balance receipt');
+      throw makeServiceError('Only Accounts, HR, or CEO can confirm balance return receipt', 403, 'FORBIDDEN');
     }
     return fieldAllowanceRepository.confirmBalanceReceived({
       companyId: this.company(actor),
       requestId,
       receivedBy: actor.id,
       receivedByName: formatActorWithRole(actor),
+      receivedByRole: actor.role,
+      amountReceived: payload.amountReceived,
+      receiptDate: payload.receiptDate,
       paymentMethod: payload.paymentMethod,
       referenceNumber: payload.referenceNumber,
       paymentProofPath: payload.paymentProofPath,
       remarks: payload.remarks,
+      idempotencyKey: payload.idempotencyKey,
     });
   }
 
-  async history(actor: FieldAllowanceActor, filters: { search?: string; startDate?: string; endDate?: string }) {
-    if (!this.isAccounts(actor) && !this.isManagement(actor)) throw new Error('Only Accounts, HR, or CEO can view distribution history');
-    return fieldAllowanceRepository.distributionHistory(this.company(actor), filters.search, filters.startDate, filters.endDate);
+  async history(
+    actor: FieldAllowanceActor,
+    filters: { search?: string; startDate?: string; endDate?: string; transactionType?: string }
+  ) {
+    if (!this.isAccounts(actor) && !this.isManagement(actor)) {
+      throw makeServiceError('Only Accounts, HR, or CEO can view completed transaction history', 403, 'FORBIDDEN');
+    }
+    return fieldAllowanceRepository.distributionHistory(
+      this.company(actor),
+      filters.search,
+      filters.startDate,
+      filters.endDate,
+      filters.transactionType
+    );
   }
 
   async summary(actor: FieldAllowanceActor) {
-    if (!this.isManagement(actor)) throw new Error('Only HR or CEO can view the Field Allowance summary');
+    if (!this.isManagement(actor) && !this.isAccounts(actor)) {
+      throw makeServiceError('Only Accounts, HR, or CEO can view the Finance and Claims summary', 403, 'FORBIDDEN');
+    }
     return fieldAllowanceRepository.summary(this.company(actor));
   }
 }

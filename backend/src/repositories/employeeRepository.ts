@@ -1,18 +1,23 @@
+import crypto from 'crypto';
 import bcrypt from 'bcrypt';
-import { getSupabaseAdmin, isRealSupabaseConfigured } from '../config/supabase.js';
+import { query, withTransaction, getNonSecretDatabaseIdentity, NonSecretDatabaseIdentity } from '../config/database.js';
 import { SalaryStructureInput } from '../types/payroll.js';
 import { memoryCache } from '../services/cacheService.js';
-
+import { authRepository, BCRYPT_ROUNDS, isBcryptPasswordHash, scrubProfilePasswordFields } from './authRepository.js';
+import { refreshSessionRepository } from './refreshSessionRepository.js';
+import { generateTemporaryPassword } from '../services/passwordService.js';
 import { AccountStatus, CredentialEmailStatus } from '../types/auth.js';
 import { mapToCanonicalEmploymentType } from '../validators/employeeValidators.js';
 
 export interface EmployeeRecord {
   id: string;
+  companyId?: string;
   employeeId: string;
   firstName: string;
   lastName: string;
   email: string;
   department: string;
+  departmentId?: string;
   designation: string;
   basicSalary: number;
   grossSalary: number;
@@ -30,6 +35,9 @@ export interface EmployeeRecord {
   credentialEmailSentAt?: string;
   lastLoginAt?: string;
   status?: string;
+  isArchived?: boolean;
+  deactivatedAt?: string | null;
+  deactivatedBy?: string | null;
   phone?: string;
   branch?: string;
   joiningDate?: string;
@@ -81,6 +89,7 @@ export interface EmployeeRecord {
   bankDetails?: any;
   salaryDetails?: any;
   allowances?: any;
+  payrollEligible?: boolean;
   profile_data?: any;
 }
 
@@ -93,20 +102,100 @@ export interface EmployeeSalaryStructureRecord extends SalaryStructureInput {
   withPf?: boolean;
 }
 
-function mapDbRowToEmployee(data: any): EmployeeRecord {
-  const rawProfile = typeof data.profile_data === 'object' && data.profile_data !== null ? { ...data.profile_data } : {};
-  delete rawProfile.password;
-  delete rawProfile.plainPassword;
-  delete rawProfile.passwordHash;
-  delete rawProfile.password_hash;
-  if (rawProfile.systemAccess && typeof rawProfile.systemAccess === 'object') {
-    rawProfile.systemAccess = { ...rawProfile.systemAccess };
-    delete rawProfile.systemAccess.password;
+export interface EmployeeAuditEntry {
+  id: string;
+  source: 'PROFILE' | 'AUTH';
+  action: string;
+  employeeId: string;
+  employeeCode: string;
+  actorUserId: string;
+  performedBy: string;
+  changedFields: string[];
+  oldValues?: Record<string, any> | null;
+  newValues?: Record<string, any> | null;
+  effectiveDates?: Record<string, any> | null;
+  operationResult: string;
+  requestId?: string | null;
+  timestamp: string;
+}
+
+export interface DirectoryIntegritySummary {
+  databaseIdentity: NonSecretDatabaseIdentity;
+  counts: {
+    totalEmployees: number;
+    activeEmployees: number;
+    inactiveEmployees: number;
+    onLeaveEmployees: number;
+    terminatedEmployees: number;
+    archivedEmployees: number;
+    orphanedDepartmentRefs: number;
+    orphanedManagerRefs: number;
+    duplicateEmployeeCodes: number;
+    duplicateEmails: number;
+  };
+  checkedAt: string;
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_REGEX.test(v.trim());
+
+const isUnmockedTestEnv = (): boolean =>
+  (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') &&
+  !(query as any)?.mock &&
+  !(withTransaction as any)?.mock;
+
+const ROLE_KEY_MAP: Record<string, string> = {
+  'super admin': 'super_admin',
+  'super_admin': 'super_admin',
+  'ceo': 'ceo',
+  'management': 'ceo',
+  'erp administrator': 'super_admin',
+  'admin': 'hr_admin',
+  'hr': 'hr_admin',
+  'hr admin': 'hr_admin',
+  'hr manager': 'hr_admin',
+  'hr_admin': 'hr_admin',
+  'finance manager': 'finance_manager',
+  'finance_manager': 'finance_manager',
+  'accounts': 'finance_manager',
+  'accountant': 'finance_manager',
+  'department manager': 'dept_manager',
+  'dept manager': 'dept_manager',
+  'dept_manager': 'dept_manager',
+  'employee': 'employee',
+};
+
+const invalidateAllEmployeeCaches = (identity?: { id?: string; employeeId?: string; email?: string }) => {
+  memoryCache.invalidatePattern('emp_');
+  memoryCache.invalidatePattern('ss_');
+  memoryCache.invalidatePattern('employees_');
+  memoryCache.invalidate('employees_all_active');
+  if (identity) {
+    authRepository.invalidateUserCache(identity);
+  } else {
+    authRepository.invalidateUserCache();
   }
-  const profile = rawProfile;
-  const cleanPortalPassword = (profile.portalPassword && !String(profile.portalPassword).startsWith('$2'))
-    ? String(profile.portalPassword)
-    : ((data.password && !String(data.password).startsWith('$2')) ? String(data.password) : 'Password@123');
+};
+
+const stripAllSecretsDeep = (raw: unknown): any => {
+  if (!raw || typeof raw !== 'object') return raw;
+  if (Array.isArray(raw)) return raw.map(stripAllSecretsDeep);
+  const cleaned = scrubProfilePasswordFields(raw as Record<string, any>);
+  delete cleaned.portal_password;
+  delete cleaned.temporaryPassword;
+  delete cleaned.temporary_password;
+  delete cleaned.refreshToken;
+  delete cleaned.setupToken;
+  delete cleaned.accessToken;
+  delete cleaned.token;
+  return cleaned;
+};
+
+export function mapDbRowToEmployee(data: any): EmployeeRecord {
+  const profile = stripAllSecretsDeep(
+    typeof data.profile_data === 'object' && data.profile_data !== null ? { ...data.profile_data } : {}
+  );
   const basic = Number(data.basic_salary ?? profile.basicSalary) || 0;
   const explicitCtc = Number(profile.salaryDetails?.monthlyCtc || profile.monthlyCtc || data.gross_salary || profile.grossSalary || 0);
   const derivedCtc = explicitCtc > 0 ? explicitCtc : (basic > 0 ? Math.round(basic / 0.4) : 0);
@@ -127,14 +216,15 @@ function mapDbRowToEmployee(data: any): EmployeeRecord {
   const resolvedMedical = Number(data.allowances_medical ?? profile.allowances?.medical ?? 0);
   const resolvedSpecial = Number(data.allowances_special ?? profile.allowances?.special ?? 0);
 
-  return {
+  const mapped: EmployeeRecord = {
     ...profile,
     id: data.id,
+    companyId: data.company_id || profile.companyId || 'company-a',
     employeeId: data.employee_id,
     firstName: data.first_name || profile.firstName || '',
     lastName: data.last_name || profile.lastName || '',
     email: data.email || profile.email || '',
-    department: data.department?.name || data.departments?.name || profile.department || data.department || 'General',
+    department: data.department_name || data.department?.name || data.departments?.name || profile.department || (typeof data.department === 'string' ? data.department : '') || 'General',
     departmentId: data.department_id || profile.departmentId || undefined,
     designation: data.designation || profile.designation || 'Staff',
     reportingManagerId: data.reporting_manager_id || profile.reportingManagerId || undefined,
@@ -175,13 +265,15 @@ function mapDbRowToEmployee(data: any): EmployeeRecord {
       uanNumber: data.uan_number || profile.salaryDetails?.uanNumber || profile.uanNumber || '',
     },
     mustChangePassword: data.must_change_password ?? false,
-    portalPassword: cleanPortalPassword,
-    password: cleanPortalPassword,
-    accountStatus: data.account_status,
+    accountStatus: data.account_status || (data.status === 'Active' ? 'ACTIVE' : 'DEACTIVATED'),
     credentialEmailStatus: data.credential_email_status,
     credentialEmailSentAt: data.credential_email_sent_at,
     lastLoginAt: data.last_login_at,
-    status: profile.status || data.status || 'Active',
+    status: data.status || profile.status || 'Active',
+    isArchived: Boolean(data.is_archived ?? profile.isArchived ?? false),
+    deactivatedAt: data.deactivated_at || null,
+    deactivatedBy: data.deactivated_by || null,
+    payrollEligible: data.payroll_eligible !== undefined ? Boolean(data.payroll_eligible) : !['Inactive', 'Terminated'].includes(String(data.status || 'Active')),
     phone: data.phone || profile.phone || undefined,
     branch: data.branch || profile.workLocation || undefined,
     workLocation: data.branch || profile.workLocation || undefined,
@@ -250,124 +342,131 @@ function mapDbRowToEmployee(data: any): EmployeeRecord {
     previousCompanyLocation: data.previous_company_location || profile.experienceDetails?.companyLocation || undefined,
     rowVersion: Number(data.row_version ?? profile.rowVersion ?? 1),
     profile_data: profile,
-  } as any;
+  };
+
+  // Guarantee zero password/secret exposure on every mapped employee object
+  delete (mapped as any).password;
+  delete (mapped as any).portalPassword;
+  delete (mapped as any).portal_password;
+  delete (mapped as any).plainPassword;
+  delete (mapped as any).passwordHash;
+  delete (mapped as any).password_hash;
+  delete (mapped as any).temporaryPassword;
+
+  return mapped;
 }
 
 export class EmployeeRepository {
   async getEmployeeById(idOrEmpId: string): Promise<EmployeeRecord | null> {
     if (!idOrEmpId || typeof idOrEmpId !== 'string') return null;
     const cleanId = idOrEmpId.trim();
+    if (!cleanId) return null;
 
-    // High-speed memory cache check
-    const cacheKey = `emp_${cleanId}`;
+    const cacheKey = `emp_${cleanId.toLowerCase()}`;
     const cached = memoryCache.get<EmployeeRecord>(cacheKey);
     if (cached) return cached;
 
-    if (isRealSupabaseConfigured()) {
-      try {
-        const supabase = getSupabaseAdmin();
-        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanId);
-        let query = supabase
-          .from('employees')
-          .select('*, department:departments!employees_department_id_fkey(name)');
+    if (isUnmockedTestEnv()) return null;
 
-        if (isUuid) {
-          query = query.or(`id.eq.${cleanId},employee_id.eq.${cleanId}`);
-        } else {
-          query = query.eq('employee_id', cleanId);
-        }
+    const result = await query(
+      `SELECT e.*, d.name AS department_name
+         FROM public.employees e
+         LEFT JOIN public.departments d ON d.id = e.department_id
+        WHERE e.id::text = $1 OR LOWER(e.employee_id) = LOWER($1)
+        LIMIT 1`,
+      [cleanId]
+    );
 
-        const { data, error } = await query.maybeSingle();
+    const row = result.rows[0];
+    if (!row) return null;
 
-        if (data && !error) {
-          const emp = mapDbRowToEmployee(data);
-          memoryCache.set(cacheKey, emp, 30000);
-          return emp;
-        }
-      } catch (err) {
-        console.warn('Database error in getEmployeeById:', err);
-      }
-    }
-
-    return null;
+    const emp = mapDbRowToEmployee(row);
+    memoryCache.set(cacheKey, emp, 30000);
+    if (emp.id) memoryCache.set(`emp_${emp.id.toLowerCase()}`, emp, 30000);
+    if (emp.employeeId) memoryCache.set(`emp_${emp.employeeId.toLowerCase()}`, emp, 30000);
+    return emp;
   }
 
   async findByEmail(email: string): Promise<EmployeeRecord | null> {
     if (!email) return null;
     const clean = email.toLowerCase().trim();
+    if (!clean || isUnmockedTestEnv()) return null;
 
-    if (isRealSupabaseConfigured()) {
-      try {
-        const supabase = getSupabaseAdmin();
-        const { data, error } = await supabase
-          .from('employees')
-          .select('*, department:departments!employees_department_id_fkey(name)')
-          .ilike('email', clean)
-          .maybeSingle();
-
-        if (data && !error) {
-          return mapDbRowToEmployee(data);
-        }
-      } catch (err) {
-        console.warn('Database error in findByEmail:', err);
-      }
-    }
-
-    return null;
+    const result = await query(
+      `SELECT e.*, d.name AS department_name
+         FROM public.employees e
+         LEFT JOIN public.departments d ON d.id = e.department_id
+        WHERE LOWER(TRIM(e.email::text)) = LOWER($1)
+        LIMIT 1`,
+      [clean]
+    );
+    return result.rows[0] ? mapDbRowToEmployee(result.rows[0]) : null;
   }
 
   async findByEmployeeId(empId: string): Promise<EmployeeRecord | null> {
     if (!empId) return null;
-    const clean = empId.toLowerCase().trim();
+    const clean = empId.trim();
+    if (!clean || isUnmockedTestEnv()) return null;
 
-    if (isRealSupabaseConfigured()) {
-      try {
-        const supabase = getSupabaseAdmin();
-        const { data, error } = await supabase
-          .from('employees')
-          .select('*, department:departments!employees_department_id_fkey(name)')
-          .ilike('employee_id', clean)
-          .maybeSingle();
-
-        if (data && !error) {
-          return mapDbRowToEmployee(data);
-        }
-      } catch (err) {
-        console.warn('Database error in findByEmployeeId:', err);
-      }
-    }
-
-    return null;
+    const result = await query(
+      `SELECT e.*, d.name AS department_name
+         FROM public.employees e
+         LEFT JOIN public.departments d ON d.id = e.department_id
+        WHERE LOWER(TRIM(e.employee_id)) = LOWER($1)
+        LIMIT 1`,
+      [clean]
+    );
+    return result.rows[0] ? mapDbRowToEmployee(result.rows[0]) : null;
   }
 
-  async getAllEmployees(): Promise<EmployeeRecord[]> {
-    const cacheKey = 'employees_all_active';
+  /**
+   * Authoritative PostgreSQL directory read.
+   * Defaults to returning ALL statuses (Active, Inactive, On Leave, Terminated) so employees
+   * never disappear when their status changes or when filters request inactive records.
+   */
+  async getAllEmployees(options: { includeInactive?: boolean; companyId?: string } = {}): Promise<EmployeeRecord[]> {
+    const includeInactive = options.includeInactive ?? true;
+    const companyFilter = options.companyId ? options.companyId.trim() : '';
+    const cacheKey = includeInactive
+      ? `employees_all_records_${companyFilter || 'all'}`
+      : `employees_all_active_${companyFilter || 'all'}`;
+
     const cached = memoryCache.get<EmployeeRecord[]>(cacheKey);
     if (cached) return cached;
 
-    if (isRealSupabaseConfigured()) {
-      try {
-        const supabase = getSupabaseAdmin();
-        const { data, error } = await supabase
-          .from('employees')
-          .select('*, department:departments!employees_department_id_fkey(name)')
-          .eq('status', 'Active')
-          .order('created_at', { ascending: true });
+    if (isUnmockedTestEnv()) return [];
 
-        if (data && !error) {
-          const list = data
-            .filter(d => d.employee_id !== 'EMP-000' && !['admin@businz.com', 'developer@businz.com'].includes((d.email || '').toLowerCase()))
-            .map(mapDbRowToEmployee);
+    const conditions: string[] = [];
+    const params: unknown[] = [];
 
-          memoryCache.set(cacheKey, list, 30000);
-          return list;
-        }
-      } catch (err) {
-        console.warn('Database error in getAllEmployees:', err);
-      }
+    if (!includeInactive) {
+      conditions.push(`e.status = 'Active'`);
+    }
+    if (companyFilter) {
+      params.push(companyFilter);
+      conditions.push(`(e.company_id = $${params.length} OR e.company_id IS NULL)`);
     }
 
-    return [];
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const result = await query(
+      `SELECT e.*, d.name AS department_name
+         FROM public.employees e
+         LEFT JOIN public.departments d ON d.id = e.department_id
+         ${whereClause}
+        ORDER BY e.created_at ASC, e.employee_id ASC`,
+      params
+    );
+
+    const list = result.rows
+      .filter(
+        d =>
+          d.employee_id !== 'EMP-000' &&
+          !['admin@businz.com', 'developer@businz.com'].includes(String(d.email || '').toLowerCase())
+      )
+      .map(mapDbRowToEmployee);
+
+    memoryCache.set(cacheKey, list, 30000);
+    return list;
   }
 
   async getSalaryStructure(employeeId: string, asOfDate = new Date().toISOString().slice(0, 10)): Promise<EmployeeSalaryStructureRecord | null> {
@@ -378,44 +477,37 @@ export class EmployeeRepository {
     if (cached) return cached;
 
     const emp = await this.getEmployeeById(cleanId);
-    if (!emp) return null;
+    if (!emp || isUnmockedTestEnv()) return null;
 
-    if (isRealSupabaseConfigured()) {
-      try {
-        const supabase = getSupabaseAdmin();
-        const { data, error } = await supabase
-          .from('salary_structures')
-          .select('*')
-          .eq('employee_id', emp.id)
-          .eq('is_active', true)
-          .lte('effective_from', asOfDate)
-          .or(`effective_to.is.null,effective_to.gte.${asOfDate}`)
-          .order('effective_from', { ascending: false })
-          .limit(1)
-          .maybeSingle();
+    const res = await query(
+      `SELECT *
+         FROM public.salary_structures
+        WHERE employee_id = $1::uuid
+          AND is_active = TRUE
+          AND effective_from <= $2::date
+          AND (effective_to IS NULL OR effective_to >= $2::date)
+        ORDER BY effective_from DESC, updated_at DESC NULLS LAST
+        LIMIT 1`,
+      [emp.id, asOfDate]
+    );
+    const data = res.rows[0];
+    if (!data) return null;
 
-        if (data && !error) {
-          const struct: EmployeeSalaryStructureRecord = {
-            id: data.id,
-            employeeId: emp.employeeId,
-            monthlySalary: Number(data.monthly_salary) || 0,
-            basicPercentage: Number(data.basic_percentage) || 0,
-            daPercentage: Number(data.da_percentage) || 0,
-            conveyancePercentage: Number(data.conveyance_percentage) || 0,
-            hraPercentage: Number(data.hra_percentage) || 0,
-            effectiveFrom: data.effective_from,
-            effectiveTo: data.effective_to,
-            isActive: data.is_active,
-          };
-          memoryCache.set(cacheKey, struct, 30000);
-          return struct;
-        }
-      } catch (err) {
-        console.warn('Database error in getSalaryStructure:', err);
-      }
-    }
-
-    return null;
+    const struct: EmployeeSalaryStructureRecord = {
+      id: data.id,
+      employeeId: emp.employeeId,
+      monthlySalary: Number(data.monthly_salary) || 0,
+      basicPercentage: Number(data.basic_percentage) || 0,
+      daPercentage: Number(data.da_percentage) || 0,
+      conveyancePercentage: Number(data.conveyance_percentage) || 0,
+      hraPercentage: Number(data.hra_percentage) || 0,
+      effectiveFrom: data.effective_from ? String(data.effective_from).slice(0, 10) : asOfDate,
+      effectiveTo: data.effective_to ? String(data.effective_to).slice(0, 10) : null,
+      isActive: Boolean(data.is_active),
+      withPf: data.with_pf !== undefined ? Boolean(data.with_pf) : undefined,
+    };
+    memoryCache.set(cacheKey, struct, 30000);
+    return struct;
   }
 
   async saveSalaryStructure(
@@ -439,638 +531,1135 @@ export class EmployeeRepository {
       isActive: true,
     };
 
-    memoryCache.invalidate(`ss_${key}`);
-    memoryCache.invalidate(`ss_${employeeId}`);
-
-    if (isRealSupabaseConfigured() && emp) {
-      try {
-        const supabase = getSupabaseAdmin();
-        const previousDate = new Date(`${record.effectiveFrom}T12:00:00Z`);
-        previousDate.setUTCDate(previousDate.getUTCDate() - 1);
-        // Close only the revision that overlaps the new effective date. Future
-        // revisions remain scheduled and finalized payroll remains immutable.
-        await supabase
-          .from('salary_structures')
-          .update({ effective_to: previousDate.toISOString().slice(0, 10) })
-          .eq('employee_id', emp.id)
-          .lt('effective_from', record.effectiveFrom)
-          .or(`effective_to.is.null,effective_to.gte.${record.effectiveFrom}`);
-
-        // Insert new active structure
-        const res = await supabase.from('salary_structures').insert({
-          employee_id: emp.id,
-          monthly_salary: structure.monthlySalary,
-          basic_percentage: structure.basicPercentage,
-          da_percentage: structure.daPercentage,
-          conveyance_percentage: structure.conveyancePercentage,
-          hra_percentage: structure.hraPercentage,
-          effective_from: record.effectiveFrom,
-          is_active: true,
-        }).select('id').single();
-
-        if (res.data?.id) {
-          record.id = res.data.id;
-        }
-      } catch (err) {
-        console.warn('Could not persist salary structure to Supabase:', err);
-      }
+    if (emp && !isUnmockedTestEnv()) {
+      const savedId = await withTransaction(async client => {
+        await client.query(
+          `UPDATE public.salary_structures
+              SET effective_to = $2::date - 1, updated_at = NOW()
+            WHERE employee_id = $1::uuid
+              AND effective_from < $2::date
+              AND (effective_to IS NULL OR effective_to >= $2::date)`,
+          [emp.id, record.effectiveFrom]
+        );
+        const inserted = await client.query(
+          `INSERT INTO public.salary_structures (
+             employee_id, monthly_salary, basic_percentage, da_percentage,
+             conveyance_percentage, hra_percentage, effective_from, effective_to, is_active
+           )
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::date, $8::date, TRUE)
+           RETURNING id`,
+          [
+            emp.id,
+            structure.monthlySalary,
+            structure.basicPercentage,
+            structure.daPercentage,
+            structure.conveyancePercentage,
+            structure.hraPercentage,
+            record.effectiveFrom,
+            record.effectiveTo,
+          ]
+        );
+        return inserted.rows[0]?.id;
+      });
+      if (savedId) record.id = savedId;
     }
 
+    memoryCache.invalidatePattern('ss_');
     return record;
   }
 
-  async getEmployees(filters?: { department?: string; status?: string; search?: string }): Promise<EmployeeRecord[]> {
-    let list = await this.getAllEmployees();
+  async getEmployees(filters?: {
+    department?: string;
+    status?: string;
+    search?: string;
+    companyId?: string;
+    includeInactive?: boolean;
+  }): Promise<EmployeeRecord[]> {
+    const includeInactive =
+      filters?.includeInactive !== undefined
+        ? filters.includeInactive
+        : !(filters?.status && filters.status.toLowerCase() === 'active');
+
+    let list = await this.getAllEmployees({
+      includeInactive,
+      companyId: filters?.companyId,
+    });
 
     if (filters?.department && filters.department !== 'All') {
-      list = list.filter((e) => e.department.toLowerCase() === filters.department?.toLowerCase());
+      const expectedDept = filters.department.trim().toLowerCase();
+      list = list.filter(e => String(e.department || '').trim().toLowerCase() === expectedDept);
     }
 
     if (filters?.status && filters.status !== 'All') {
-      const expected = filters.status.toLowerCase();
-      list = list.filter((e) => String(e.status || '').toLowerCase() === expected);
+      const expected = filters.status.trim().toLowerCase();
+      list = list.filter(e => {
+        const s = String(e.status || '').trim().toLowerCase();
+        if (expected === 'inactive') {
+          return s === 'inactive' || s === 'terminated' || String(e.accountStatus || '').toUpperCase() === 'DEACTIVATED';
+        }
+        return s === expected;
+      });
     }
 
-    if (filters?.search) {
-      const q = filters.search.toLowerCase();
-      list = list.filter(
-        (e) =>
-          e.firstName.toLowerCase().includes(q) ||
-          e.lastName.toLowerCase().includes(q) ||
-          e.employeeId.toLowerCase().includes(q) ||
-          e.email.toLowerCase().includes(q)
-      );
+    if (filters?.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      list = list.filter(e => {
+        const fullName = `${e.firstName || ''} ${e.lastName || ''}`.trim().toLowerCase();
+        return (
+          fullName.includes(q) ||
+          String(e.firstName || '').toLowerCase().includes(q) ||
+          String(e.lastName || '').toLowerCase().includes(q) ||
+          String(e.employeeId || '').toLowerCase().includes(q) ||
+          String(e.email || '').toLowerCase().includes(q) ||
+          String(e.designation || '').toLowerCase().includes(q)
+        );
+      });
     }
 
     return list;
   }
 
-  async createEmployee(data: Partial<EmployeeRecord> & { password?: string }): Promise<EmployeeRecord> {
-    if (!isRealSupabaseConfigured()) {
+  /**
+   * Atomically creates a new employee record + bcrypt login credentials + role + department +
+   * optional initial shift assignment + optional initial salary structure + immutable CREATE audit log
+   * inside a single PostgreSQL transaction.
+   * Zero plaintext passwords are stored in profile_data, company_settings, or audit logs.
+   */
+  async createEmployee(
+    data: Partial<EmployeeRecord> & { password?: string; role?: string; companyId?: string },
+    context?: { actor?: { id?: string; email?: string; employeeId?: string }; requestId?: string }
+  ): Promise<EmployeeRecord> {
+    if (isUnmockedTestEnv()) {
       throw new Error('Database connection required to create employees.');
     }
 
-    const supabase = getSupabaseAdmin();
+    const cleanEmail = String(data.email || '').trim().toLowerCase();
+    if (!cleanEmail) {
+      throw Object.assign(new Error('Employee email is required.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
 
-    let empId = data.employeeId;
-    if (!empId) {
-      let maxNum = 0;
-      const { data: allEmpIds } = await supabase
-        .from('employees')
-        .select('employee_id');
-      if (allEmpIds && allEmpIds.length > 0) {
-        const numbers = allEmpIds
-          .map(e => {
-            const match = (e.employee_id || '').match(/\d+/);
-            return match ? parseInt(match[0], 10) : 0;
-          })
-          .filter(n => !isNaN(n));
-        if (numbers.length > 0) {
-          maxNum = Math.max(...numbers);
+    const rawPasswordInput = typeof data.password === 'string' && data.password.trim()
+      ? data.password.trim()
+      : generateTemporaryPassword();
+    const passwordHash = isBcryptPasswordHash(rawPasswordInput)
+      ? rawPasswordInput
+      : await bcrypt.hash(rawPasswordInput, BCRYPT_ROUNDS);
+
+    const companyId = String(data.companyId || (data as any).company_id || 'company-a').trim() || 'company-a';
+    const performer = context?.actor?.email || context?.actor?.employeeId || 'HR Department';
+    const actorUserId = context?.actor?.id || context?.actor?.employeeId || performer;
+    const requestId = context?.requestId || crypto.randomUUID();
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    const createdRecord = await withTransaction(async client => {
+      // Advisory transaction lock guarantees atomic code generation & uniqueness across concurrent creates
+      await client.query(`SELECT pg_advisory_xact_lock(72839104)`);
+
+      // 1. Authoritative duplicate email check across ALL employees
+      const dupEmail = await client.query(
+        `SELECT id, employee_id FROM public.employees WHERE LOWER(TRIM(email::text)) = LOWER($1) LIMIT 1`,
+        [cleanEmail]
+      );
+      if (dupEmail.rows[0]) {
+        throw Object.assign(new Error('Email ID already exists.'), { statusCode: 409, code: 'DUPLICATE_EMAIL' });
+      }
+
+      // 2. Authoritative employee code check or lock-safe generation across ALL employees (Active + Inactive + Terminated)
+      let empId = data.employeeId ? String(data.employeeId).trim() : '';
+      if (empId) {
+        const dupCode = await client.query(
+          `SELECT id FROM public.employees WHERE LOWER(TRIM(employee_id)) = LOWER($1) LIMIT 1`,
+          [empId]
+        );
+        if (dupCode.rows[0]) {
+          throw Object.assign(
+            new Error(`Employee Code / User ID "${empId}" is already assigned to another employee.`),
+            { statusCode: 409, code: 'DUPLICATE_EMPLOYEE_CODE' }
+          );
+        }
+      } else {
+        const allCodes = await client.query(`SELECT employee_id FROM public.employees`);
+        let maxNum = 0;
+        for (const row of allCodes.rows) {
+          const match = String(row.employee_id || '').match(/\d+/);
+          const num = match ? parseInt(match[0], 10) : 0;
+          if (Number.isFinite(num) && num > maxNum) maxNum = num;
+        }
+        empId = `EMP-${String(maxNum + 1).padStart(3, '0')}`;
+      }
+
+      // 3. Resolve Role ID accurately from requested role
+      let roleId: string | undefined = isUuid((data as any).roleId) ? String((data as any).roleId).trim() : undefined;
+      if (!roleId) {
+        const requestedRoleKey = ROLE_KEY_MAP[String(data.role || (data as any).systemAccess?.role || 'employee').trim().toLowerCase()] || 'employee';
+        const roleRes = await client.query(
+          `SELECT id FROM public.roles WHERE LOWER(key) = LOWER($1) OR LOWER(key) = 'employee' ORDER BY CASE WHEN LOWER(key) = LOWER($1) THEN 0 ELSE 1 END LIMIT 1`,
+          [requestedRoleKey]
+        );
+        roleId = roleRes.rows[0]?.id || '965e3410-4ab8-4930-9740-89aa34216ac3';
+      }
+
+      // 4. Resolve or create Department safely
+      let deptId: string | null = isUuid((data as any).departmentId || (data as any).department_id)
+        ? String((data as any).departmentId || (data as any).department_id).trim()
+        : null;
+      let resolvedDeptName = String(data.department || 'General').trim() || 'General';
+      if (!deptId && data.department && String(data.department).trim()) {
+        const deptLookup = await client.query(
+          `SELECT id, name FROM public.departments WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) OR LOWER(TRIM(code)) = LOWER(TRIM($1)) LIMIT 1`,
+          [resolvedDeptName]
+        );
+        if (deptLookup.rows[0]) {
+          deptId = deptLookup.rows[0].id;
+          resolvedDeptName = deptLookup.rows[0].name;
+        } else {
+          const cleanCode = resolvedDeptName.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'DEPT';
+          const code = `${cleanCode}-${crypto.randomInt(1000, 10000)}`;
+          const createdDept = await client.query(
+            `INSERT INTO public.departments (name, code) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id, name`,
+            [resolvedDeptName, code]
+          );
+          if (createdDept.rows[0]) {
+            deptId = createdDept.rows[0].id;
+            resolvedDeptName = createdDept.rows[0].name;
+          } else {
+            const fallbackDept = await client.query(
+              `SELECT id, name FROM public.departments WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1`,
+              [resolvedDeptName]
+            );
+            if (fallbackDept.rows[0]) {
+              deptId = fallbackDept.rows[0].id;
+              resolvedDeptName = fallbackDept.rows[0].name;
+            }
+          }
         }
       }
-      empId = `EMP-${(maxNum + 1).toString().padStart(3, '0')}`;
-    }
 
-    let roleId = (data as any).roleId;
-    if (!roleId) {
-      const { data: roleData } = await supabase
-        .from('roles')
-        .select('id')
-        .eq('key', 'employee')
-        .maybeSingle();
-      roleId = roleData?.id || '965e3410-4ab8-4930-9740-89aa34216ac3';
-    }
-
-    let deptId = (data as any).departmentId || (data as any).department_id;
-    const isUuid = (v: any) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v.trim());
-    if (deptId && !isUuid(deptId)) {
-      deptId = undefined;
-    }
-    if (!deptId && data.department) {
-      const { data: deptData } = await supabase
-        .from('departments')
-        .select('id')
-        .ilike('name', data.department.trim())
-        .maybeSingle();
-      if (deptData?.id) {
-        deptId = deptData.id;
-      } else {
-        const cleanCode = data.department.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'DEPT';
-        const { data: createdDept } = await supabase
-          .from('departments')
-          .insert({ name: data.department.trim(), code: `${cleanCode}-${Math.floor(100 + Math.random() * 900)}` })
-          .select('id')
-          .maybeSingle();
-        if (createdDept?.id) {
-          deptId = createdDept.id;
-        }
-      }
-    }
-
-    // Resolve Reporting Manager UUID & Name
-    let reportingManagerUuid: string | null = null;
-    let reportingManagerNameVal: string | null =
-      data.reportingManagerName ||
-      (data as any).reporting_manager_name ||
-      (data as any).profile_data?.reportingManagerName ||
-      null;
-    const rawMgrId = String(
-      data.reportingManagerId ||
-      (data as any).reporting_manager_id ||
-      (data as any).profile_data?.reportingManagerId ||
-      ''
-    ).trim();
-    if (rawMgrId) {
-      if (isUuid(rawMgrId)) {
-        reportingManagerUuid = rawMgrId;
-      } else {
-        const { data: mgrRow } = await supabase
-          .from('employees')
-          .select('id, first_name, last_name')
-          .ilike('employee_id', rawMgrId)
-          .maybeSingle();
-        if (mgrRow?.id) {
-          reportingManagerUuid = mgrRow.id;
+      // 5. Resolve Reporting Manager UUID & Name safely
+      let reportingManagerUuid: string | null = null;
+      let reportingManagerNameVal: string | null =
+        data.reportingManagerName ||
+        (data as any).reporting_manager_name ||
+        (data as any).profile_data?.reportingManagerName ||
+        null;
+      const rawMgrId = String(
+        data.reportingManagerId ||
+        (data as any).reporting_manager_id ||
+        (data as any).profile_data?.reportingManagerId ||
+        ''
+      ).trim();
+      if (rawMgrId) {
+        const mgrRes = await client.query(
+          `SELECT id, first_name, last_name FROM public.employees WHERE id::text = $1 OR LOWER(employee_id) = LOWER($1) LIMIT 1`,
+          [rawMgrId]
+        );
+        if (mgrRes.rows[0]?.id) {
+          reportingManagerUuid = mgrRes.rows[0].id;
           if (!reportingManagerNameVal) {
-            reportingManagerNameVal = `${mgrRow.first_name || ''} ${mgrRow.last_name || ''}`.trim();
+            reportingManagerNameVal = `${mgrRes.rows[0].first_name || ''} ${mgrRes.rows[0].last_name || ''}`.trim();
           }
         }
       }
-    }
 
-    const rawPhoneStr = String(data.phone || (data as any).mobile || (data as any).profile_data?.phone || '').trim();
-    let normalizedPhone: string | null = null;
-    if (rawPhoneStr) {
-      let digits = rawPhoneStr.replace(/\D/g, '');
-      if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
-      if (/^[6-9]\d{9}$/.test(digits)) {
-        normalizedPhone = digits;
+      // 6. Normalize fields cleanly
+      const rawPhoneStr = String(data.phone || (data as any).mobile || (data as any).profile_data?.phone || '').trim();
+      let normalizedPhone: string | null = null;
+      if (rawPhoneStr) {
+        if (/^\+[1-9][0-9]{0,3}[\s-]?[0-9]{6,14}$/.test(rawPhoneStr)) {
+          normalizedPhone = rawPhoneStr;
+        } else {
+          let digits = rawPhoneStr.replace(/\D/g, '');
+          if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+          if (/^[6-9]\d{9}$/.test(digits)) normalizedPhone = digits;
+        }
       }
-    }
 
-    const basicVal = Number(data.basicSalary || (data as any).basic_salary || 0);
-    const explicitCtcVal = Number(data.salaryDetails?.monthlyCtc || (data as any).monthlyCtc || (data as any).monthly_ctc || data.grossSalary || (data as any).gross_salary || 0);
-    const resolvedCtcVal = explicitCtcVal > 0 ? explicitCtcVal : (basicVal > 0 ? Math.round(basicVal / 0.4) : 0);
-    const rawPlainPassword = (data.password && !data.password.startsWith('$2'))
-      ? data.password
-      : ((data as any).portalPassword && !(data as any).portalPassword.startsWith('$2')
-          ? (data as any).portalPassword
-          : 'Password@123');
+      const pd = stripAllSecretsDeep(
+        typeof (data as any).profile_data === 'object' && (data as any).profile_data !== null ? (data as any).profile_data : {}
+      );
+      const basicVal = Number(data.basicSalary || (data as any).basic_salary || 0);
+      const explicitCtcVal = Number(
+        data.salaryDetails?.monthlyCtc ||
+        (data as any).monthlyCtc ||
+        (data as any).monthly_ctc ||
+        data.grossSalary ||
+        (data as any).gross_salary ||
+        0
+      );
+      const resolvedCtcVal = explicitCtcVal > 0 ? explicitCtcVal : (basicVal > 0 ? Math.round(basicVal / 0.4) : 0);
+      const hraVal = Number((data as any).hra ?? data.allowances?.hra ?? data.salaryDetails?.hra ?? (data as any).allowances_hra ?? (resolvedCtcVal > 0 ? Math.round(resolvedCtcVal * 0.35) : 0));
+      const transportVal = Number((data as any).conveyance ?? (data as any).transport ?? data.allowances?.transport ?? data.salaryDetails?.conveyance ?? (data as any).allowances_transport ?? (resolvedCtcVal > 0 ? Math.round(resolvedCtcVal * 0.05) : 0));
+      const medicalVal = Number((data as any).medical ?? data.allowances?.medical ?? (data as any).allowances_medical ?? 0);
+      const specialVal = Number((data as any).special ?? data.allowances?.special ?? (data as any).allowances_special ?? 0);
 
-    const insertPayload: any = {
-      employee_id: empId,
-      first_name: data.firstName || '',
-      last_name: data.lastName || '',
-      email: (data.email || '').toLowerCase().trim(),
-      basic_salary: basicVal,
-      designation: data.designation || 'Staff',
-      department_id: deptId || null,
-      reporting_manager_id: reportingManagerUuid,
-      reporting_manager_name: reportingManagerNameVal,
-      phone: normalizedPhone,
-      dob: data.dob || (data as any).profile_data?.dob || null,
-      gender: data.gender || (data as any).profile_data?.gender || 'Male',
-      joining_date: data.joiningDate || (data as any).joining_date || (data as any).profile_data?.joiningDate || null,
-      employment_type: mapToCanonicalEmploymentType(data.employmentType || (data as any).employment_type || (data as any).profile_data?.employmentType),
-      work_shift: data.workShift || (data as any).work_shift || (data as any).shift || 'SH-01',
-      branch: data.branch || (data as any).workLocation || (data as any).profile_data?.workLocation || null,
-      role_id: roleId,
-      status: data.status || 'Active',
-      attendance_method: data.attendanceMethod || 'Face Scan',
-      gps_allowed: (data as any).gpsAllowed ?? (data as any).gps_allowed ?? true,
-      allowances_hra: Number((data as any).hra ?? data.allowances?.hra ?? data.salaryDetails?.hra ?? (data as any).allowances_hra ?? (resolvedCtcVal > 0 ? Math.round(resolvedCtcVal * 0.35) : 0)),
-      allowances_transport: Number((data as any).conveyance ?? (data as any).transport ?? data.allowances?.transport ?? data.salaryDetails?.conveyance ?? (data as any).allowances_transport ?? (resolvedCtcVal > 0 ? Math.round(resolvedCtcVal * 0.05) : 0)),
-      allowances_medical: Number((data as any).medical ?? data.allowances?.medical ?? (data as any).allowances_medical ?? 0),
-      allowances_special: Number((data as any).special ?? data.allowances?.special ?? (data as any).allowances_special ?? 0),
-      must_change_password: data.mustChangePassword ?? true,
-      account_status: data.accountStatus || 'ACTIVE',
-      credential_email_status: data.credentialEmailStatus || 'PENDING',
-      password: (data.password && /^\$2[aby]\$\d{2}\$/.test(data.password))
-        ? data.password
-        : await bcrypt.hash(rawPlainPassword, 12),
-    };
+      const bankName = String(data.bankName || (data as any).bank_name || data.bankDetails?.bankName || pd.bankDetails?.bankName || '').trim() || null;
+      const accountNumber = String(data.accountNumber || (data as any).account_number || data.bankDetails?.accountNumber || pd.bankDetails?.accountNumber || '').trim() || null;
+      const ifscCode = String(data.ifscCode || (data as any).ifsc_code || data.bankDetails?.ifscCode || pd.bankDetails?.ifscCode || '').toUpperCase().trim() || null;
+      const panNumber = String(data.panNumber || (data as any).pan_number || data.salaryDetails?.panNumber || pd.salaryDetails?.panNumber || (data as any).pan || '').toUpperCase().trim() || null;
+      const uanNumber = String(data.uanNumber || (data as any).uan_number || data.salaryDetails?.uanNumber || pd.salaryDetails?.uanNumber || (data as any).uan || '').trim() || null;
 
-    // Banking & Statutory (accept camelCase, snake_case, nested object, or profile_data)
-    const pd = typeof (data as any).profile_data === 'object' && (data as any).profile_data !== null ? (data as any).profile_data : {};
-    const bankName = data.bankName || (data as any).bank_name || data.bankDetails?.bankName || pd.bankDetails?.bankName;
-    if (bankName !== undefined && bankName !== null) insertPayload.bank_name = String(bankName).trim() || null;
+      const addressLine1 = String(data.addressLine1 || (data as any).address_line1 || (data as any).line1 || (data as any).currentLine1 || data.currentAddress?.line1 || pd.currentAddress?.line1 || '').trim() || null;
+      const addressLine2 = String(data.addressLine2 || (data as any).address_line2 || (data as any).line2 || (data as any).currentLine2 || data.currentAddress?.line2 || pd.currentAddress?.line2 || '').trim() || null;
+      const city = String(data.city || (data as any).currentCity || data.currentAddress?.city || pd.currentAddress?.city || '').trim() || null;
+      const state = String(data.state || (data as any).currentState || data.currentAddress?.state || pd.currentAddress?.state || '').trim() || null;
+      const country = String(data.country || (data as any).currentCountry || data.currentAddress?.country || pd.currentAddress?.country || 'India').trim() || 'India';
+      const pincode = String(data.pincode || (data as any).currentPincode || data.currentAddress?.pincode || pd.currentAddress?.pincode || '').trim() || null;
+      const composedAddress =
+        String((data as any).address || '').trim() ||
+        (addressLine1 ? `${[addressLine1, city, state].filter(Boolean).join(', ')}${pincode ? ` - ${pincode}` : ''}` : null);
 
-    const accountNumber = data.accountNumber || (data as any).account_number || data.bankDetails?.accountNumber || pd.bankDetails?.accountNumber;
-    if (accountNumber !== undefined && accountNumber !== null) insertPayload.account_number = String(accountNumber).trim() || null;
+      const highestQualification = String(data.highestQualification || (data as any).highest_qualification || (data as any).qualification || data.educationalDetails?.highestQualification || pd.educationalDetails?.highestQualification || '').trim() || null;
+      const degreeName = String(data.degreeName || (data as any).degree_name || (data as any).courseName || data.educationalDetails?.degreeName || pd.educationalDetails?.degreeName || '').trim() || null;
+      const specialization = String(data.specialization || data.educationalDetails?.specialization || pd.educationalDetails?.specialization || '').trim() || null;
+      const university = String(data.university || (data as any).institution || data.educationalDetails?.university || pd.educationalDetails?.university || '').trim() || null;
+      const rawYop = data.yearOfPassing ?? (data as any).year_of_passing ?? data.educationalDetails?.yearOfPassing ?? pd.educationalDetails?.yearOfPassing;
+      const yearOfPassing = rawYop !== undefined && rawYop !== null && String(rawYop).trim() !== '' && !isNaN(Number(rawYop)) ? Number(rawYop) : null;
+      const rawGrade = data.gradePercentage ?? (data as any).grade_percentage ?? data.educationalDetails?.gradePercentage ?? pd.educationalDetails?.gradePercentage;
+      const gradePercentage = rawGrade !== undefined && rawGrade !== null && String(rawGrade).trim() !== '' && !isNaN(Number(rawGrade)) ? Number(rawGrade) : null;
 
-    const ifscCode = data.ifscCode || (data as any).ifsc_code || data.bankDetails?.ifscCode || pd.bankDetails?.ifscCode;
-    if (ifscCode !== undefined && ifscCode !== null) insertPayload.ifsc_code = String(ifscCode).toUpperCase().trim() || null;
+      const experienceProfile = String(data.experienceProfile || (data as any).experience_profile || (data as any).experienceType || data.experienceDetails?.experienceType || pd.experienceDetails?.experienceType || 'Fresher').trim() || 'Fresher';
+      const rawTotExp = data.totalExperience ?? (data as any).total_experience ?? data.experienceDetails?.totalExperience ?? pd.experienceDetails?.totalExperience;
+      const totalExperience = rawTotExp !== undefined && rawTotExp !== null && String(rawTotExp).trim() !== '' && !isNaN(Number(rawTotExp)) ? Number(rawTotExp) : null;
+      const previousCompany = String(data.previousCompany || (data as any).previous_company || (data as any).previousCompanyName || data.experienceDetails?.previousCompany || pd.experienceDetails?.previousCompany || '').trim() || null;
+      const previousDesignation = String(data.previousDesignation || (data as any).previous_designation || data.experienceDetails?.previousDesignation || pd.experienceDetails?.previousDesignation || '').trim() || null;
+      const previousDepartment = String(data.previousDepartment || (data as any).previous_department || data.experienceDetails?.previousDepartment || pd.experienceDetails?.previousDepartment || '').trim() || null;
+      const employmentStartDate = String(data.employmentStartDate || (data as any).employment_start_date || (data as any).startDate || (data as any).expStartDate || data.experienceDetails?.startDate || pd.experienceDetails?.startDate || '').trim() || null;
+      const employmentEndDate = String(data.employmentEndDate || (data as any).employment_end_date || (data as any).endDate || (data as any).expEndDate || data.experienceDetails?.endDate || pd.experienceDetails?.endDate || '').trim() || null;
+      const rawLastDrawn = data.lastDrawnSalary ?? (data as any).last_drawn_salary ?? data.experienceDetails?.lastDrawnSalary ?? pd.experienceDetails?.lastDrawnSalary;
+      const lastDrawnSalary = rawLastDrawn !== undefined && rawLastDrawn !== null && String(rawLastDrawn).trim() !== '' && !isNaN(Number(rawLastDrawn)) ? Number(rawLastDrawn) : null;
+      const previousCompanyLocation = String(data.previousCompanyLocation || (data as any).previous_company_location || (data as any).companyLocation || data.experienceDetails?.companyLocation || pd.experienceDetails?.companyLocation || '').trim() || null;
 
-    const panNumber = data.panNumber || (data as any).pan_number || data.salaryDetails?.panNumber || pd.salaryDetails?.panNumber || (data as any).pan;
-    if (panNumber !== undefined && panNumber !== null) insertPayload.pan_number = String(panNumber).toUpperCase().trim() || null;
+      const rawEmploymentType = String(data.employmentType || (data as any).employment_type || pd.employmentType || 'Full-Time').trim();
+      const canonicalEmploymentType = mapToCanonicalEmploymentType(rawEmploymentType);
+      const workShiftVal = String(data.workShift || (data as any).work_shift || (data as any).shift || 'General Shift').trim();
+      const branchVal = String(data.branch || (data as any).workLocation || pd.workLocation || '').trim() || null;
+      const dobVal = data.dob || pd.dob || null;
+      const genderVal = data.gender || pd.gender || 'Male';
+      const joiningDateVal = data.joiningDate || (data as any).joining_date || pd.joiningDate || todayIso;
+      const statusVal = data.status || 'Active';
+      const attendanceMethodVal = data.attendanceMethod || 'Face Scan';
+      const gpsAllowedVal = (data as any).gpsAllowed ?? (data as any).gps_allowed ?? true;
+      const avatarVal = String((data as any).avatar || (data as any).avatar_url || pd.avatar || '').trim() || null;
+      const resolvedRoleLabel = String(data.role || (data as any).systemAccess?.role || pd.systemAccess?.role || 'Employee').trim();
 
-    const uanNumber = data.uanNumber || (data as any).uan_number || data.salaryDetails?.uanNumber || pd.salaryDetails?.uanNumber || (data as any).uan;
-    if (uanNumber !== undefined && uanNumber !== null) insertPayload.uan_number = String(uanNumber).trim() || null;
+      // Build strictly password-free structured profile_data JSONB
+      const structuredProfile = stripAllSecretsDeep({
+        ...pd,
+        firstName: data.firstName || '',
+        lastName: data.lastName || '',
+        email: cleanEmail,
+        personalEmail: (data as any).personalEmail || (data as any).personal_email || cleanEmail,
+        phone: normalizedPhone || rawPhoneStr || null,
+        dob: dobVal,
+        gender: genderVal,
+        maritalStatus: (data as any).maritalStatus || pd.maritalStatus || 'Single',
+        department: resolvedDeptName,
+        departmentId: deptId,
+        designation: data.designation || pd.designation || 'Staff',
+        reportingManagerId: reportingManagerUuid || rawMgrId || '',
+        reportingManagerName: reportingManagerNameVal || '',
+        joiningDate: joiningDateVal,
+        employmentType: rawEmploymentType || canonicalEmploymentType,
+        status: statusVal,
+        workLocation: branchVal,
+        workShift: workShiftVal,
+        attendanceMethod: attendanceMethodVal,
+        gpsAllowed: gpsAllowedVal,
+        tokenVersion: 1,
+        rowVersion: 1,
+        systemAccess: {
+          ...(pd.systemAccess || {}),
+          ...((data as any).systemAccess || {}),
+          role: resolvedRoleLabel,
+          status: 'Active',
+        },
+        currentAddress: {
+          ...(pd.currentAddress || {}),
+          ...(data.currentAddress || {}),
+          line1: addressLine1 || '',
+          line2: addressLine2 || '',
+          city: city || '',
+          state: state || '',
+          country: country || 'India',
+          pincode: pincode || '',
+        },
+        permanentAddress: (data as any).permanentAddress || pd.permanentAddress || {
+          sameAsCurrent: true,
+          line1: addressLine1 || '',
+          line2: addressLine2 || '',
+          city: city || '',
+          state: state || '',
+          country: country || 'India',
+          pincode: pincode || '',
+        },
+        emergencyContact: (data as any).emergencyContact || pd.emergencyContact || {
+          name: (data as any).emergencyName || (data as any).emergency_contact_name || '',
+          relationship: (data as any).emergencyRelationship || (data as any).emergency_contact_relationship || 'Parent',
+          mobile: (data as any).emergencyMobile || (data as any).emergency_contact_phone || '',
+          alternateMobile: (data as any).emergencyAltMobile || '',
+        },
+        bankDetails: {
+          ...(pd.bankDetails || {}),
+          ...(data.bankDetails || {}),
+          bankName: bankName || '',
+          accountNumber: accountNumber || '',
+          ifscCode: ifscCode || '',
+          branch: data.bankDetails?.branch || pd.bankDetails?.branch || branchVal || city || '',
+        },
+        salaryDetails: {
+          ...(pd.salaryDetails || {}),
+          ...(data.salaryDetails || {}),
+          monthlyCtc: resolvedCtcVal,
+          basicSalary: basicVal,
+          hra: hraVal,
+          da: Number(data.salaryDetails?.da || pd.salaryDetails?.da || (resolvedCtcVal > 0 ? Math.round(resolvedCtcVal * 0.20) : 0)),
+          conveyance: transportVal,
+          salaryScheme: data.salaryDetails?.salaryScheme || pd.salaryDetails?.salaryScheme || ((data as any).withPf ? 'WITH_PF' : 'WITHOUT_PF'),
+          withPf: (data as any).withPf ?? data.salaryDetails?.withPf ?? pd.salaryDetails?.withPf ?? true,
+          panNumber: panNumber || '',
+          uanNumber: uanNumber || '',
+        },
+        educationalDetails: {
+          ...(pd.educationalDetails || {}),
+          ...(data.educationalDetails || {}),
+          highestQualification: highestQualification || '',
+          degreeName: degreeName || '',
+          specialization: specialization || '',
+          university: university || '',
+          yearOfPassing: yearOfPassing ? String(yearOfPassing) : '',
+          gradePercentage: gradePercentage ? String(gradePercentage) : '',
+        },
+        experienceDetails: {
+          ...(pd.experienceDetails || {}),
+          ...(data.experienceDetails || {}),
+          experienceType: experienceProfile || 'Fresher',
+          totalExperience: totalExperience ? String(totalExperience) : '0',
+          previousCompany: previousCompany || '',
+          previousDesignation: previousDesignation || '',
+          previousDepartment: previousDepartment || '',
+          startDate: employmentStartDate || '',
+          endDate: employmentEndDate || '',
+          lastDrawnSalary: lastDrawnSalary ? String(lastDrawnSalary) : '',
+          companyLocation: previousCompanyLocation || '',
+        },
+        professionalDetails: (data as any).professionalDetails || pd.professionalDetails || {
+          skills: (data as any).skills || [],
+          qualification: highestQualification || '',
+          specialization: specialization || '',
+        },
+      });
 
-    // Current Address
-    const addressLine1 = data.addressLine1 || (data as any).address_line1 || (data as any).line1 || (data as any).currentLine1 || data.currentAddress?.line1 || pd.currentAddress?.line1;
-    if (addressLine1 !== undefined && addressLine1 !== null) insertPayload.address_line1 = String(addressLine1).trim() || null;
+      // 7. Insert authoritative employee row (server-generated UUID PK)
+      const insertRes = await client.query(
+        `INSERT INTO public.employees (
+           company_id, employee_id, first_name, last_name, email, phone, dob, gender, address,
+           department_id, designation, reporting_manager_id, reporting_manager_name, joining_date,
+           employment_type, status, avatar_url, basic_salary,
+           allowances_hra, allowances_transport, allowances_medical, allowances_special,
+           bank_name, account_number, ifsc_code, branch,
+           attendance_method, gps_allowed, work_shift, pan_number, uan_number,
+           address_line1, address_line2, city, state, country, pincode,
+           highest_qualification, degree_name, specialization, university, year_of_passing, grade_percentage,
+           experience_profile, total_experience, previous_company, previous_designation, previous_department,
+           employment_start_date, employment_end_date, last_drawn_salary, previous_company_location,
+           role_id, password, must_change_password, account_status, credential_email_status,
+           payroll_eligible, row_version, profile_data
+         )
+         VALUES (
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,
+           $10,$11,$12,$13,$14,
+           $15,$16,$17,$18,
+           $19,$20,$21,$22,
+           $23,$24,$25,$26,
+           $27,$28,$29,$30,$31,
+           $32,$33,$34,$35,$36,$37,
+           $38,$39,$40,$41,$42,$43,
+           $44,$45,$46,$47,$48,
+           $49,$50,$51,$52,
+           $53,$54,$55,$56,$57,
+           $58,1,$59::jsonb
+         )
+         RETURNING *`,
+        [
+          companyId, empId, data.firstName || '', data.lastName || '', cleanEmail, normalizedPhone, dobVal, genderVal, composedAddress,
+          deptId, data.designation || 'Staff', reportingManagerUuid, reportingManagerNameVal, joiningDateVal,
+          canonicalEmploymentType, statusVal, avatarVal, basicVal,
+          hraVal, transportVal, medicalVal, specialVal,
+          bankName, accountNumber, ifscCode, branchVal,
+          attendanceMethodVal, gpsAllowedVal, workShiftVal, panNumber, uanNumber,
+          addressLine1, addressLine2, city, state, country, pincode,
+          highestQualification, degreeName, specialization, university, yearOfPassing, gradePercentage,
+          experienceProfile, totalExperience, previousCompany, previousDesignation, previousDepartment,
+          employmentStartDate, employmentEndDate, lastDrawnSalary, previousCompanyLocation,
+          roleId, passwordHash, data.mustChangePassword ?? true, data.accountStatus || 'ACTIVE', data.credentialEmailStatus || 'PENDING',
+          !['Inactive', 'Terminated'].includes(statusVal), JSON.stringify(structuredProfile),
+        ]
+      );
 
-    const addressLine2 = data.addressLine2 || (data as any).address_line2 || (data as any).line2 || (data as any).currentLine2 || data.currentAddress?.line2 || pd.currentAddress?.line2;
-    if (addressLine2 !== undefined && addressLine2 !== null) insertPayload.address_line2 = String(addressLine2).trim() || null;
+      const insertedRow = insertRes.rows[0];
+      if (!insertedRow) {
+        throw new Error('Failed to insert employee record into PostgreSQL.');
+      }
+      insertedRow.department_name = resolvedDeptName;
 
-    const city = data.city || (data as any).currentCity || data.currentAddress?.city || pd.currentAddress?.city;
-    if (city !== undefined && city !== null) insertPayload.city = String(city).trim() || null;
+      // 8. Provision initial shift assignment atomically when shift exists
+      if (workShiftVal && workShiftVal.toLowerCase() !== 'exempt') {
+        try {
+          await client.query('SAVEPOINT sp_create_shift_assign');
+          const cleanShiftName = workShiftVal.replace(/\s*\([^)]*\)\s*$/, '').trim();
+          const shiftRes = await client.query(
+            `SELECT id FROM public.shifts
+              WHERE (company_id = $1 OR company_id IS NULL)
+                AND (id::text = $2 OR LOWER(TRIM(shift_name)) = LOWER(TRIM($2)) OR LOWER(TRIM(shift_name)) = LOWER(TRIM($3)))
+              ORDER BY CASE WHEN company_id = $1 THEN 0 ELSE 1 END
+              LIMIT 1`,
+            [companyId, workShiftVal, cleanShiftName]
+          );
+          if (shiftRes.rows[0]?.id) {
+            await client.query(
+              `INSERT INTO public.shift_assignments (company_id, employee_id, shift_id, effective_from)
+               VALUES ($1, $2::uuid, $3::uuid, $4::date)
+               ON CONFLICT (employee_id, effective_from) DO NOTHING`,
+              [companyId, insertedRow.id, shiftRes.rows[0].id, joiningDateVal || todayIso]
+            );
+          }
+          await client.query('RELEASE SAVEPOINT sp_create_shift_assign');
+        } catch {
+          try { await client.query('ROLLBACK TO SAVEPOINT sp_create_shift_assign'); } catch { /* ignore */ }
+        }
+      }
 
-    const state = data.state || (data as any).currentState || data.currentAddress?.state || pd.currentAddress?.state;
-    if (state !== undefined && state !== null) insertPayload.state = String(state).trim() || null;
+      // 9. Provision initial salary structure atomically when salary > 0
+      if (resolvedCtcVal > 0 || basicVal > 0) {
+        try {
+          await client.query('SAVEPOINT sp_create_salary_struct');
+          const daVal = Number(structuredProfile.salaryDetails?.da || 0);
+          const coreGross = Number((basicVal + daVal + transportVal + hraVal).toFixed(2)) || resolvedCtcVal;
+          if (coreGross > 0) {
+            const pct = (v: number) => Number(((v * 100) / coreGross).toFixed(2));
+            const bPct = pct(basicVal > 0 ? basicVal : coreGross * 0.4);
+            const dPct = pct(basicVal > 0 ? daVal : coreGross * 0.2);
+            const cPct = pct(basicVal > 0 ? transportVal : coreGross * 0.05);
+            const hPct = Number(Math.max(0, 100 - bPct - dPct - cPct).toFixed(2));
+            await client.query(
+              `INSERT INTO public.salary_structures (
+                 employee_id, monthly_salary, basic_percentage, da_percentage,
+                 conveyance_percentage, hra_percentage, effective_from, is_active
+               )
+               VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::date, TRUE)`,
+              [insertedRow.id, coreGross, bPct, dPct, cPct, hPct, joiningDateVal || todayIso]
+            );
+          }
+          await client.query('RELEASE SAVEPOINT sp_create_salary_struct');
+        } catch {
+          try { await client.query('ROLLBACK TO SAVEPOINT sp_create_salary_struct'); } catch { /* ignore */ }
+        }
+      }
 
-    const country = data.country || (data as any).currentCountry || data.currentAddress?.country || pd.currentAddress?.country;
-    if (country !== undefined && country !== null) insertPayload.country = String(country).trim() || 'India';
-
-    const pincode = data.pincode || (data as any).currentPincode || data.currentAddress?.pincode || pd.currentAddress?.pincode;
-    if (pincode !== undefined && pincode !== null) insertPayload.pincode = String(pincode).trim() || null;
-
-    if (!insertPayload.address && insertPayload.address_line1) {
-      insertPayload.address = [insertPayload.address_line1, insertPayload.city, insertPayload.state].filter(Boolean).join(', ') +
-        (insertPayload.pincode ? ` - ${insertPayload.pincode}` : '');
-    }
-
-    // Educational Qualifications
-    const highestQualification = data.highestQualification || (data as any).highest_qualification || (data as any).qualification || data.educationalDetails?.highestQualification || pd.educationalDetails?.highestQualification;
-    if (highestQualification !== undefined && highestQualification !== null) insertPayload.highest_qualification = String(highestQualification).trim() || null;
-
-    const degreeName = data.degreeName || (data as any).degree_name || (data as any).courseName || data.educationalDetails?.degreeName || pd.educationalDetails?.degreeName;
-    if (degreeName !== undefined && degreeName !== null) insertPayload.degree_name = String(degreeName).trim() || null;
-
-    const specialization = data.specialization || data.educationalDetails?.specialization || pd.educationalDetails?.specialization;
-    if (specialization !== undefined && specialization !== null) insertPayload.specialization = String(specialization).trim() || null;
-
-    const university = data.university || (data as any).institution || data.educationalDetails?.university || pd.educationalDetails?.university;
-    if (university !== undefined && university !== null) insertPayload.university = String(university).trim() || null;
-
-    const rawYop = data.yearOfPassing ?? (data as any).year_of_passing ?? data.educationalDetails?.yearOfPassing ?? pd.educationalDetails?.yearOfPassing;
-    const yearOfPassing = rawYop !== undefined && rawYop !== null && String(rawYop).trim() !== '' ? Number(rawYop) : undefined;
-    if (yearOfPassing !== undefined && !isNaN(yearOfPassing)) insertPayload.year_of_passing = yearOfPassing;
-
-    const rawGrade = data.gradePercentage ?? (data as any).grade_percentage ?? data.educationalDetails?.gradePercentage ?? pd.educationalDetails?.gradePercentage;
-    const gradePercentage = rawGrade !== undefined && rawGrade !== null && String(rawGrade).trim() !== '' ? Number(rawGrade) : undefined;
-    if (gradePercentage !== undefined && !isNaN(gradePercentage)) insertPayload.grade_percentage = gradePercentage;
-
-    // Experience Details
-    const experienceProfile = data.experienceProfile || (data as any).experience_profile || (data as any).experienceType || data.experienceDetails?.experienceType || pd.experienceDetails?.experienceType;
-    if (experienceProfile !== undefined && experienceProfile !== null) insertPayload.experience_profile = String(experienceProfile).trim() || 'Fresher';
-
-    const rawTotExp = data.totalExperience ?? (data as any).total_experience ?? data.experienceDetails?.totalExperience ?? pd.experienceDetails?.totalExperience;
-    const totalExperience = rawTotExp !== undefined && rawTotExp !== null && String(rawTotExp).trim() !== '' ? Number(rawTotExp) : undefined;
-    if (totalExperience !== undefined && !isNaN(totalExperience)) insertPayload.total_experience = totalExperience;
-
-    const previousCompany = data.previousCompany || (data as any).previous_company || (data as any).previousCompanyName || data.experienceDetails?.previousCompany || pd.experienceDetails?.previousCompany;
-    if (previousCompany !== undefined && previousCompany !== null) insertPayload.previous_company = String(previousCompany).trim() || null;
-
-    const previousDesignation = data.previousDesignation || (data as any).previous_designation || data.experienceDetails?.previousDesignation || pd.experienceDetails?.previousDesignation;
-    if (previousDesignation !== undefined && previousDesignation !== null) insertPayload.previous_designation = String(previousDesignation).trim() || null;
-
-    const previousDepartment = data.previousDepartment || (data as any).previous_department || data.experienceDetails?.previousDepartment || pd.experienceDetails?.previousDepartment;
-    if (previousDepartment !== undefined && previousDepartment !== null) insertPayload.previous_department = String(previousDepartment).trim() || null;
-
-    const employmentStartDate = data.employmentStartDate || (data as any).employment_start_date || (data as any).startDate || (data as any).expStartDate || data.experienceDetails?.startDate || pd.experienceDetails?.startDate;
-    if (employmentStartDate !== undefined && employmentStartDate !== null) insertPayload.employment_start_date = String(employmentStartDate).trim() || null;
-
-    const employmentEndDate = data.employmentEndDate || (data as any).employment_end_date || (data as any).endDate || (data as any).expEndDate || data.experienceDetails?.endDate || pd.experienceDetails?.endDate;
-    if (employmentEndDate !== undefined && employmentEndDate !== null) insertPayload.employment_end_date = String(employmentEndDate).trim() || null;
-
-    const rawLastDrawn = data.lastDrawnSalary ?? (data as any).last_drawn_salary ?? data.experienceDetails?.lastDrawnSalary ?? pd.experienceDetails?.lastDrawnSalary;
-    const lastDrawnSalary = rawLastDrawn !== undefined && rawLastDrawn !== null && String(rawLastDrawn).trim() !== '' ? Number(rawLastDrawn) : undefined;
-    if (lastDrawnSalary !== undefined && !isNaN(lastDrawnSalary)) insertPayload.last_drawn_salary = lastDrawnSalary;
-
-    const previousCompanyLocation = data.previousCompanyLocation || (data as any).previous_company_location || (data as any).companyLocation || data.experienceDetails?.companyLocation || pd.experienceDetails?.companyLocation;
-    if (previousCompanyLocation !== undefined && previousCompanyLocation !== null) insertPayload.previous_company_location = String(previousCompanyLocation).trim() || null;
-
-    // Build comprehensive profile_data JSONB to ensure 100% data preservation
-    const structuredProfile: any = {
-      ...pd,
-      portalPassword: rawPlainPassword,
-      firstName: data.firstName || '',
-      lastName: data.lastName || '',
-      email: (data.email || '').toLowerCase().trim(),
-      personalEmail: (data as any).personalEmail || (data as any).personal_email || (data.email || '').toLowerCase().trim(),
-      phone: normalizedPhone || rawPhoneStr || null,
-      dob: insertPayload.dob,
-      gender: insertPayload.gender,
-      maritalStatus: (data as any).maritalStatus || pd.maritalStatus || 'Single',
-      department: data.department || pd.department || 'General',
-      designation: data.designation || pd.designation || 'Staff',
-      reportingManagerId: reportingManagerUuid || rawMgrId || '',
-      reportingManagerName: reportingManagerNameVal || '',
-      joiningDate: insertPayload.joining_date,
-      employmentType: String(data.employmentType || (data as any).employment_type || (data as any).profile_data?.employmentType || insertPayload.employment_type).trim(),
-      workLocation: insertPayload.branch,
-      workShift: insertPayload.work_shift,
-      attendanceMethod: insertPayload.attendance_method,
-      gpsAllowed: insertPayload.gps_allowed,
-      currentAddress: {
-        ...(pd.currentAddress || {}),
-        ...(data.currentAddress || {}),
-        line1: insertPayload.address_line1 || '',
-        line2: insertPayload.address_line2 || '',
-        city: insertPayload.city || '',
-        state: insertPayload.state || '',
-        country: insertPayload.country || 'India',
-        pincode: insertPayload.pincode || '',
-      },
-      permanentAddress: (data as any).permanentAddress || pd.permanentAddress || {
-        sameAsCurrent: true,
-        line1: insertPayload.address_line1 || '',
-        line2: insertPayload.address_line2 || '',
-        city: insertPayload.city || '',
-        state: insertPayload.state || '',
-        country: insertPayload.country || 'India',
-        pincode: insertPayload.pincode || '',
-      },
-      emergencyContact: (data as any).emergencyContact || pd.emergencyContact || {
-        name: (data as any).emergencyName || (data as any).emergency_contact_name || '',
-        relationship: (data as any).emergencyRelationship || (data as any).emergency_contact_relationship || 'Parent',
-        mobile: (data as any).emergencyMobile || (data as any).emergency_contact_phone || '',
-        alternateMobile: (data as any).emergencyAltMobile || '',
-      },
-      bankDetails: {
-        ...(pd.bankDetails || {}),
-        ...(data.bankDetails || {}),
-        bankName: insertPayload.bank_name || '',
-        accountNumber: insertPayload.account_number || '',
-        ifscCode: insertPayload.ifsc_code || '',
-        branch: (data.bankDetails?.branch || pd.bankDetails?.branch || insertPayload.branch || insertPayload.city || ''),
-      },
-      salaryDetails: {
-        ...(pd.salaryDetails || {}),
-        ...(data.salaryDetails || {}),
-        monthlyCtc: resolvedCtcVal,
-        basicSalary: basicVal,
-        hra: insertPayload.allowances_hra,
-        da: Number(data.salaryDetails?.da || pd.salaryDetails?.da || (resolvedCtcVal > 0 ? Math.round(resolvedCtcVal * 0.20) : 0)),
-        conveyance: insertPayload.allowances_transport,
-        salaryScheme: data.salaryDetails?.salaryScheme || pd.salaryDetails?.salaryScheme || ((data as any).withPf ? 'WITH_PF' : 'WITHOUT_PF'),
-        withPf: (data as any).withPf ?? data.salaryDetails?.withPf ?? pd.salaryDetails?.withPf ?? true,
-        panNumber: insertPayload.pan_number || '',
-        uanNumber: insertPayload.uan_number || '',
-      },
-      educationalDetails: {
-        ...(pd.educationalDetails || {}),
-        ...(data.educationalDetails || {}),
-        highestQualification: insertPayload.highest_qualification || '',
-        degreeName: insertPayload.degree_name || '',
-        specialization: insertPayload.specialization || '',
-        university: insertPayload.university || '',
-        yearOfPassing: insertPayload.year_of_passing ? String(insertPayload.year_of_passing) : '',
-        gradePercentage: insertPayload.grade_percentage ? String(insertPayload.grade_percentage) : '',
-      },
-      experienceDetails: {
-        ...(pd.experienceDetails || {}),
-        ...(data.experienceDetails || {}),
-        experienceType: insertPayload.experience_profile || 'Fresher',
-        totalExperience: insertPayload.total_experience ? String(insertPayload.total_experience) : '0',
-        previousCompany: insertPayload.previous_company || '',
-        previousDesignation: insertPayload.previous_designation || '',
-        previousDepartment: insertPayload.previous_department || '',
-        startDate: insertPayload.employment_start_date || '',
-        endDate: insertPayload.employment_end_date || '',
-        lastDrawnSalary: insertPayload.last_drawn_salary ? String(insertPayload.last_drawn_salary) : '',
-        companyLocation: insertPayload.previous_company_location || '',
-      },
-      professionalDetails: (data as any).professionalDetails || pd.professionalDetails || {
-        skills: (data as any).skills || [],
-        qualification: insertPayload.highest_qualification || '',
-        specialization: insertPayload.specialization || '',
-      },
-    };
-
-    insertPayload.profile_data = structuredProfile;
-
-    const insertRes = await supabase.from('employees').insert(insertPayload).select('*, department:departments!employees_department_id_fkey(name)').single();
-    if (insertRes.error || !insertRes.data) {
-      throw new Error(`Failed to create employee in database: ${insertRes.error?.message || 'Unknown database error'}`);
-    }
-
-    // Also synchronize company_settings.employee_profiles_data immediately so both stores match 100%
-    try {
-      const { data: csRow } = await supabase
-        .from('company_settings')
-        .select('setting_val')
-        .eq('setting_key', 'employee_profiles_data')
-        .maybeSingle();
-      const profilesMap = csRow?.setting_val && typeof csRow.setting_val === 'object' && !Array.isArray(csRow.setting_val)
-        ? { ...csRow.setting_val }
-        : {};
-      const syncedEntry = {
-        ...structuredProfile,
-        id: insertRes.data.id,
-        employeeId: insertRes.data.employee_id,
-        updatedAt: new Date().toISOString(),
-      };
-      delete syncedEntry.password;
-      delete syncedEntry.plainPassword;
-      delete syncedEntry.passwordHash;
-      profilesMap[insertRes.data.employee_id] = syncedEntry;
-      profilesMap[insertRes.data.id] = syncedEntry;
-      await supabase
-        .from('company_settings')
-        .upsert({ setting_key: 'employee_profiles_data', setting_val: profilesMap, updated_at: new Date().toISOString() }, { onConflict: 'setting_key' });
-    } catch (csErr) {
-      console.warn('Could not sync new employee to company_settings.employee_profiles_data:', csErr);
-    }
-
-    memoryCache.invalidatePattern('emp_');
-    memoryCache.invalidatePattern('ss_');
-    memoryCache.invalidate('employees_all_active');
-
-    return mapDbRowToEmployee(insertRes.data);
-  }
-
-  async updateEmployee(id: string, updates: Partial<EmployeeRecord> & { password?: string }): Promise<EmployeeRecord | null> {
-    const emp = await this.getEmployeeById(id);
-    if (!emp) return null;
-
-    if (isRealSupabaseConfigured()) {
+      // 10. Synchronize company_settings.employee_profiles_data atomically with row lock (zero passwords!)
       try {
-        const supabase = getSupabaseAdmin();
-        const payload: any = {};
-        if (updates.firstName !== undefined) payload.first_name = updates.firstName;
-        if (updates.lastName !== undefined) payload.last_name = updates.lastName;
-        if (updates.email !== undefined) payload.email = updates.email ? updates.email.toLowerCase().trim() : '';
-        if (updates.basicSalary !== undefined) payload.basic_salary = updates.basicSalary;
-        if (updates.designation !== undefined) payload.designation = updates.designation;
-        if (updates.status !== undefined) payload.status = updates.status;
-        if (updates.phone !== undefined) payload.phone = updates.phone;
-        if (updates.branch !== undefined) payload.branch = updates.branch;
-        if (updates.workShift !== undefined) payload.work_shift = updates.workShift;
-        if (updates.attendanceMethod !== undefined) payload.attendance_method = updates.attendanceMethod;
-        if (updates.gpsAllowed !== undefined) payload.gps_allowed = updates.gpsAllowed;
-        if (updates.accountStatus !== undefined) payload.account_status = updates.accountStatus;
-        if (updates.employmentType !== undefined || (updates as any).employment_type !== undefined) {
-          const rawType = updates.employmentType || (updates as any).employment_type;
-          payload.employment_type = mapToCanonicalEmploymentType(rawType);
-        }
-
-        // Banking & Statutory
-        const bankName = updates.bankName || updates.bankDetails?.bankName;
-        if (bankName !== undefined) payload.bank_name = bankName;
-
-        const accountNumber = updates.accountNumber || updates.bankDetails?.accountNumber;
-        if (accountNumber !== undefined) payload.account_number = String(accountNumber);
-
-        const ifscCode = updates.ifscCode || updates.bankDetails?.ifscCode;
-        if (ifscCode !== undefined) payload.ifsc_code = ifscCode;
-
-        const panNumber = updates.panNumber || updates.salaryDetails?.panNumber || (updates as any).pan;
-        if (panNumber !== undefined) payload.pan_number = panNumber;
-
-        const uanNumber = updates.uanNumber || updates.salaryDetails?.uanNumber || (updates as any).uan;
-        if (uanNumber !== undefined) payload.uan_number = String(uanNumber);
-
-        // Address
-        const addressLine1 = updates.addressLine1 || (updates as any).line1 || (updates as any).currentLine1 || updates.currentAddress?.line1;
-        if (addressLine1 !== undefined) payload.address_line1 = addressLine1;
-
-        const addressLine2 = updates.addressLine2 || (updates as any).line2 || (updates as any).currentLine2 || updates.currentAddress?.line2;
-        if (addressLine2 !== undefined) payload.address_line2 = addressLine2;
-
-        const city = updates.city || (updates as any).currentCity || updates.currentAddress?.city;
-        if (city !== undefined) payload.city = city;
-
-        const state = updates.state || (updates as any).currentState || updates.currentAddress?.state;
-        if (state !== undefined) payload.state = state;
-
-        const country = updates.country || (updates as any).currentCountry || updates.currentAddress?.country;
-        if (country !== undefined) payload.country = country;
-
-        const pincode = updates.pincode || (updates as any).currentPincode || updates.currentAddress?.pincode;
-        if (pincode !== undefined) payload.pincode = String(pincode);
-
-        // Educational
-        const highestQualification = updates.highestQualification || (updates as any).qualification || updates.educationalDetails?.highestQualification;
-        if (highestQualification !== undefined) payload.highest_qualification = highestQualification;
-
-        const degreeName = updates.degreeName || (updates as any).courseName || updates.educationalDetails?.degreeName;
-        if (degreeName !== undefined) payload.degree_name = degreeName;
-
-        const specialization = updates.specialization || updates.educationalDetails?.specialization;
-        if (specialization !== undefined) payload.specialization = specialization;
-
-        const university = updates.university || (updates as any).institution || updates.educationalDetails?.university;
-        if (university !== undefined) payload.university = university;
-
-        const yearOfPassing = updates.yearOfPassing !== undefined ? Number(updates.yearOfPassing) : updates.educationalDetails?.yearOfPassing ? Number(updates.educationalDetails.yearOfPassing) : undefined;
-        if (yearOfPassing !== undefined && !isNaN(yearOfPassing)) payload.year_of_passing = yearOfPassing;
-
-        const gradePercentage = updates.gradePercentage !== undefined ? Number(updates.gradePercentage) : updates.educationalDetails?.gradePercentage ? Number(updates.educationalDetails.gradePercentage) : undefined;
-        if (gradePercentage !== undefined && !isNaN(gradePercentage)) payload.grade_percentage = gradePercentage;
-
-        // Experience
-        const experienceProfile = updates.experienceProfile || (updates as any).experienceType || updates.experienceDetails?.experienceType;
-        if (experienceProfile !== undefined) payload.experience_profile = experienceProfile;
-
-        const totalExperience = updates.totalExperience !== undefined ? Number(updates.totalExperience) : updates.experienceDetails?.totalExperience ? Number(updates.experienceDetails.totalExperience) : undefined;
-        if (totalExperience !== undefined && !isNaN(totalExperience)) payload.total_experience = totalExperience;
-
-        const previousCompany = updates.previousCompany || (updates as any).previousCompanyName || updates.experienceDetails?.previousCompany;
-        if (previousCompany !== undefined) payload.previous_company = previousCompany;
-
-        const previousDesignation = updates.previousDesignation || updates.experienceDetails?.previousDesignation;
-        if (previousDesignation !== undefined) payload.previous_designation = previousDesignation;
-
-        const previousDepartment = updates.previousDepartment || updates.experienceDetails?.previousDepartment;
-        if (previousDepartment !== undefined) payload.previous_department = previousDepartment;
-
-        const employmentStartDate = updates.employmentStartDate || (updates as any).startDate || (updates as any).expStartDate || updates.experienceDetails?.startDate;
-        if (employmentStartDate !== undefined) payload.employment_start_date = employmentStartDate;
-
-        const employmentEndDate = updates.employmentEndDate || (updates as any).endDate || (updates as any).expEndDate || updates.experienceDetails?.endDate;
-        if (employmentEndDate !== undefined) payload.employment_end_date = employmentEndDate;
-
-        const lastDrawnSalary = updates.lastDrawnSalary !== undefined ? Number(updates.lastDrawnSalary) : updates.experienceDetails?.lastDrawnSalary ? Number(updates.experienceDetails.lastDrawnSalary) : undefined;
-        if (lastDrawnSalary !== undefined && !isNaN(lastDrawnSalary)) payload.last_drawn_salary = lastDrawnSalary;
-
-        const previousCompanyLocation = updates.previousCompanyLocation || (updates as any).companyLocation || updates.experienceDetails?.companyLocation;
-        if (previousCompanyLocation !== undefined) payload.previous_company_location = previousCompanyLocation;
-
-        if (updates.department !== undefined) {
-          const { data: deptData } = await supabase
-            .from('departments')
-            .select('id')
-            .ilike('name', updates.department.trim())
-            .maybeSingle();
-          if (deptData?.id) {
-            payload.department_id = deptData.id;
+        await client.query('SAVEPOINT sp_create_cs_sync');
+        const csRes = await client.query(
+          `SELECT setting_val FROM public.company_settings WHERE setting_key = 'employee_profiles_data' FOR UPDATE`
+        );
+        if (csRes.rows.length > 0) {
+          let profilesMap = csRes.rows[0].setting_val || {};
+          if (typeof profilesMap === 'string') {
+            try { profilesMap = JSON.parse(profilesMap); } catch { profilesMap = {}; }
+          }
+          if (profilesMap && typeof profilesMap === 'object' && !Array.isArray(profilesMap)) {
+            const syncedEntry = stripAllSecretsDeep({
+              ...structuredProfile,
+              id: insertedRow.id,
+              employeeId: insertedRow.employee_id,
+              updatedAt: new Date().toISOString(),
+            });
+            profilesMap[insertedRow.employee_id] = syncedEntry;
+            await client.query(
+              `UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE setting_key = 'employee_profiles_data'`,
+              [JSON.stringify(profilesMap)]
+            );
           }
         }
-
-        // Merge profile_data so JSONB remains completely up-to-date
-        const existingProfile = (emp as any).profile_data || {};
-        payload.profile_data = {
-          ...existingProfile,
-          ...(updates.profile_data || {}),
-          ...(updates.currentAddress ? { currentAddress: { ...(existingProfile.currentAddress || {}), ...updates.currentAddress } } : {}),
-          ...(updates.permanentAddress ? { permanentAddress: { ...(existingProfile.permanentAddress || {}), ...updates.permanentAddress } } : {}),
-          ...(updates.emergencyContact ? { emergencyContact: { ...(existingProfile.emergencyContact || {}), ...updates.emergencyContact } } : {}),
-          ...(updates.bankDetails ? { bankDetails: { ...(existingProfile.bankDetails || {}), ...updates.bankDetails } } : {}),
-          ...(updates.salaryDetails ? { salaryDetails: { ...(existingProfile.salaryDetails || {}), ...updates.salaryDetails } } : {}),
-          ...(updates.educationalDetails ? { educationalDetails: { ...(existingProfile.educationalDetails || {}), ...updates.educationalDetails } } : {}),
-          ...(updates.experienceDetails ? { experienceDetails: { ...(existingProfile.experienceDetails || {}), ...updates.experienceDetails } } : {}),
-        };
-
-        if (updates.password && !updates.password.startsWith('$2')) {
-          payload.password = await bcrypt.hash(updates.password, 12);
-          payload.profile_data.portalPassword = updates.password;
-        } else if ((updates as any).portalPassword && !(updates as any).portalPassword.startsWith('$2')) {
-          payload.password = await bcrypt.hash((updates as any).portalPassword, 12);
-          payload.profile_data.portalPassword = (updates as any).portalPassword;
-        }
-
-        await supabase
-          .from('employees')
-          .update(payload)
-          .eq('id', emp.id);
-
-        memoryCache.invalidatePattern('emp_');
-        memoryCache.invalidatePattern('ss_');
-        memoryCache.invalidate('employees_all_active');
-
-        return await this.getEmployeeById(emp.id);
-      } catch (err) {
-        console.warn('Could not update employee in Supabase:', err);
+        await client.query('RELEASE SAVEPOINT sp_create_cs_sync');
+      } catch {
+        try { await client.query('ROLLBACK TO SAVEPOINT sp_create_cs_sync'); } catch { /* ignore */ }
       }
-    }
 
-    return null;
+      // 11. Atomic CREATE audit record (zero secrets)
+      try {
+        await client.query('SAVEPOINT sp_create_audit');
+        await client.query(
+          `INSERT INTO public.employee_profile_audit_logs (
+             company_id, employee_id, performed_by, changed_fields, old_values, new_values, effective_dates,
+             employee_code, action, actor_user_id, operation_result, request_id
+           )
+           VALUES ($1, $2::uuid, $3, $4, NULL, $5::jsonb, $6::jsonb, $7, 'CREATE', $8, 'SUCCESS', $9)`,
+          [
+            companyId,
+            insertedRow.id,
+            performer,
+            ['created'],
+            JSON.stringify(structuredProfile),
+            JSON.stringify({ joiningDate: joiningDateVal }),
+            insertedRow.employee_id,
+            actorUserId,
+            requestId,
+          ]
+        );
+        await client.query('RELEASE SAVEPOINT sp_create_audit');
+      } catch {
+        try { await client.query('ROLLBACK TO SAVEPOINT sp_create_audit'); } catch { /* ignore */ }
+      }
+
+      return mapDbRowToEmployee(insertedRow);
+    });
+
+    invalidateAllEmployeeCaches({
+      id: createdRecord.id,
+      employeeId: createdRecord.employeeId,
+      email: createdRecord.email,
+    });
+
+    console.info('[EmployeeIntegrityMonitor] EMPLOYEE_CREATED', {
+      employeeId: createdRecord.employeeId,
+      companyId,
+      actor: performer,
+      requestId,
+    });
+
+    return createdRecord;
   }
 
-  async deleteEmployee(id: string): Promise<boolean> {
-    if (!id) return false;
+  /**
+   * Safe partial update routed through authoritative PostgreSQL transaction.
+   * Strictly decouples password fields (never accepts password/portalPassword here).
+   */
+  async updateEmployee(
+    id: string,
+    updates: Partial<EmployeeRecord>,
+    context?: { actor?: { id?: string; email?: string; employeeId?: string }; requestId?: string }
+  ): Promise<EmployeeRecord | null> {
+    if (!id || isUnmockedTestEnv()) return null;
     const cleanId = id.trim();
+    const performer = context?.actor?.email || context?.actor?.employeeId || 'HR Department';
+    const actorUserId = context?.actor?.id || context?.actor?.employeeId || performer;
+    const requestId = context?.requestId || crypto.randomUUID();
 
-    memoryCache.invalidatePattern('emp_');
-    memoryCache.invalidatePattern('ss_');
-    memoryCache.invalidate('employees_all_active');
+    // Strictly strip ALL password/secret keys — passwords can ONLY change through dedicated auth endpoints
+    const safeUpdates: Record<string, any> = stripAllSecretsDeep({ ...(updates || {}) });
+    delete safeUpdates.mustChangePassword;
+    delete safeUpdates.must_change_password;
 
-    if (isRealSupabaseConfigured()) {
+    const updated = await withTransaction(async client => {
+      const existingRes = await client.query(
+        `SELECT e.*, d.name AS department_name
+           FROM public.employees e
+           LEFT JOIN public.departments d ON d.id = e.department_id
+          WHERE e.id::text = $1 OR LOWER(e.employee_id) = LOWER($1)
+          FOR UPDATE OF e`,
+        [cleanId]
+      );
+      const oldRow = existingRes.rows[0];
+      if (!oldRow) return null;
+
+      // Case-insensitive email uniqueness check inside transaction
+      const nextEmail = safeUpdates.email !== undefined ? String(safeUpdates.email || '').trim().toLowerCase() : undefined;
+      if (nextEmail && nextEmail !== String(oldRow.email || '').trim().toLowerCase()) {
+        const dupEmail = await client.query(
+          `SELECT id, employee_id FROM public.employees WHERE LOWER(TRIM(email::text)) = LOWER($1) AND id <> $2::uuid LIMIT 1`,
+          [nextEmail, oldRow.id]
+        );
+        if (dupEmail.rows[0]) {
+          throw Object.assign(new Error('Email ID is already assigned to another employee.'), {
+            statusCode: 409,
+            code: 'DUPLICATE_EMAIL',
+          });
+        }
+      }
+
+      const setClauses: string[] = [];
+      const values: unknown[] = [oldRow.id];
+      const changedFields: string[] = [];
+      const pushCol = (col: string, val: unknown, fieldLabel: string) => {
+        values.push(val);
+        setClauses.push(`${col} = $${values.length}`);
+        if (!changedFields.includes(fieldLabel)) changedFields.push(fieldLabel);
+      };
+
+      if (safeUpdates.firstName !== undefined) pushCol('first_name', safeUpdates.firstName, 'firstName');
+      if (safeUpdates.lastName !== undefined) pushCol('last_name', safeUpdates.lastName, 'lastName');
+      if (nextEmail !== undefined && nextEmail !== '') pushCol('email', nextEmail, 'email');
+      if (safeUpdates.basicSalary !== undefined) pushCol('basic_salary', Number(safeUpdates.basicSalary), 'basicSalary');
+      if (safeUpdates.designation !== undefined) pushCol('designation', safeUpdates.designation, 'designation');
+      if (safeUpdates.status !== undefined) pushCol('status', safeUpdates.status, 'status');
+      if (safeUpdates.phone !== undefined) pushCol('phone', safeUpdates.phone || null, 'phone');
+      if (safeUpdates.branch !== undefined || safeUpdates.workLocation !== undefined) {
+        pushCol('branch', safeUpdates.branch ?? safeUpdates.workLocation ?? null, 'workLocation');
+      }
+      if (safeUpdates.workShift !== undefined) pushCol('work_shift', safeUpdates.workShift, 'workShift');
+      if (safeUpdates.attendanceMethod !== undefined) pushCol('attendance_method', safeUpdates.attendanceMethod, 'attendanceMethod');
+      if (safeUpdates.gpsAllowed !== undefined) pushCol('gps_allowed', Boolean(safeUpdates.gpsAllowed), 'gpsAllowed');
+      if (safeUpdates.accountStatus !== undefined) pushCol('account_status', safeUpdates.accountStatus, 'accountStatus');
+      if (safeUpdates.employmentType !== undefined || safeUpdates.employment_type !== undefined) {
+        pushCol('employment_type', mapToCanonicalEmploymentType(safeUpdates.employmentType || safeUpdates.employment_type), 'employmentType');
+      }
+
+      const bankName = safeUpdates.bankName ?? safeUpdates.bankDetails?.bankName;
+      if (bankName !== undefined) pushCol('bank_name', bankName || null, 'bankDetails');
+      const accountNumber = safeUpdates.accountNumber ?? safeUpdates.bankDetails?.accountNumber;
+      if (accountNumber !== undefined) pushCol('account_number', accountNumber ? String(accountNumber) : null, 'bankDetails');
+      const ifscCode = safeUpdates.ifscCode ?? safeUpdates.bankDetails?.ifscCode;
+      if (ifscCode !== undefined) pushCol('ifsc_code', ifscCode ? String(ifscCode).toUpperCase() : null, 'bankDetails');
+      const panNumber = safeUpdates.panNumber ?? safeUpdates.salaryDetails?.panNumber ?? safeUpdates.pan;
+      if (panNumber !== undefined) pushCol('pan_number', panNumber ? String(panNumber).toUpperCase() : null, 'panNumber');
+      const uanNumber = safeUpdates.uanNumber ?? safeUpdates.salaryDetails?.uanNumber ?? safeUpdates.uan;
+      if (uanNumber !== undefined) pushCol('uan_number', uanNumber ? String(uanNumber) : null, 'uanNumber');
+
+      const addressLine1 = safeUpdates.addressLine1 ?? safeUpdates.currentAddress?.line1;
+      if (addressLine1 !== undefined) pushCol('address_line1', addressLine1 || null, 'address');
+      const addressLine2 = safeUpdates.addressLine2 ?? safeUpdates.currentAddress?.line2;
+      if (addressLine2 !== undefined) pushCol('address_line2', addressLine2 || null, 'address');
+      const city = safeUpdates.city ?? safeUpdates.currentAddress?.city;
+      if (city !== undefined) pushCol('city', city || null, 'address');
+      const state = safeUpdates.state ?? safeUpdates.currentAddress?.state;
+      if (state !== undefined) pushCol('state', state || null, 'address');
+      const country = safeUpdates.country ?? safeUpdates.currentAddress?.country;
+      if (country !== undefined) pushCol('country', country || null, 'address');
+      const pincode = safeUpdates.pincode ?? safeUpdates.currentAddress?.pincode;
+      if (pincode !== undefined) pushCol('pincode', pincode ? String(pincode) : null, 'address');
+
+      if (safeUpdates.department !== undefined && String(safeUpdates.department).trim()) {
+        const deptRes = await client.query(
+          `SELECT id, name FROM public.departments WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1`,
+          [String(safeUpdates.department).trim()]
+        );
+        if (deptRes.rows[0]?.id) {
+          pushCol('department_id', deptRes.rows[0].id, 'department');
+        }
+      }
+
+      const existingProfile = stripAllSecretsDeep(
+        typeof oldRow.profile_data === 'object' && oldRow.profile_data !== null ? oldRow.profile_data : {}
+      );
+      const nextProfileData = stripAllSecretsDeep({
+        ...existingProfile,
+        ...(safeUpdates.profile_data || {}),
+        ...(safeUpdates.currentAddress ? { currentAddress: { ...(existingProfile.currentAddress || {}), ...safeUpdates.currentAddress } } : {}),
+        ...(safeUpdates.permanentAddress ? { permanentAddress: { ...(existingProfile.permanentAddress || {}), ...safeUpdates.permanentAddress } } : {}),
+        ...(safeUpdates.emergencyContact ? { emergencyContact: { ...(existingProfile.emergencyContact || {}), ...safeUpdates.emergencyContact } } : {}),
+        ...(safeUpdates.bankDetails ? { bankDetails: { ...(existingProfile.bankDetails || {}), ...safeUpdates.bankDetails } } : {}),
+        ...(safeUpdates.salaryDetails ? { salaryDetails: { ...(existingProfile.salaryDetails || {}), ...safeUpdates.salaryDetails } } : {}),
+        ...(safeUpdates.educationalDetails ? { educationalDetails: { ...(existingProfile.educationalDetails || {}), ...safeUpdates.educationalDetails } } : {}),
+        ...(safeUpdates.experienceDetails ? { experienceDetails: { ...(existingProfile.experienceDetails || {}), ...safeUpdates.experienceDetails } } : {}),
+        rowVersion: Number(oldRow.row_version || 1) + 1,
+      });
+
+      values.push(JSON.stringify(nextProfileData));
+      setClauses.push(`profile_data = $${values.length}::jsonb`);
+      setClauses.push(`row_version = COALESCE(row_version, 1) + 1`);
+      setClauses.push(`updated_at = NOW()`);
+
+      const updateRes = await client.query(
+        `UPDATE public.employees
+            SET ${setClauses.join(', ')}
+          WHERE id = $1::uuid
+          RETURNING *`,
+        values
+      );
+      if (!updateRes.rowCount || !updateRes.rows[0]) {
+        throw new Error(`Failed to update employee ${cleanId}: zero rows updated.`);
+      }
+
+      const updatedRow = updateRes.rows[0];
+      updatedRow.department_name = oldRow.department_name;
+
+      // Record atomic UPDATE audit log
       try {
-        const supabase = getSupabaseAdmin();
-        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanId);
-        let deleteQuery = supabase.from('employees').delete();
-        if (isUuid) {
-          deleteQuery = deleteQuery.or(`id.eq.${cleanId},employee_id.eq.${cleanId}`);
-        } else {
-          deleteQuery = deleteQuery.eq('employee_id', cleanId);
+        await client.query('SAVEPOINT sp_update_audit');
+        await client.query(
+          `INSERT INTO public.employee_profile_audit_logs (
+             company_id, employee_id, performed_by, changed_fields, old_values, new_values,
+             employee_code, action, actor_user_id, operation_result, request_id
+           )
+           VALUES ($1, $2::uuid, $3, $4, $5::jsonb, $6::jsonb, $7, 'UPDATE', $8, 'SUCCESS', $9)`,
+          [
+            updatedRow.company_id || 'company-a',
+            updatedRow.id,
+            performer,
+            changedFields,
+            JSON.stringify(existingProfile),
+            JSON.stringify(safeUpdates),
+            updatedRow.employee_id,
+            actorUserId,
+            requestId,
+          ]
+        );
+        await client.query('RELEASE SAVEPOINT sp_update_audit');
+      } catch {
+        try { await client.query('ROLLBACK TO SAVEPOINT sp_update_audit'); } catch { /* ignore */ }
+      }
+
+      return mapDbRowToEmployee(updatedRow);
+    });
+
+    if (updated) {
+      invalidateAllEmployeeCaches({
+        id: updated.id,
+        employeeId: updated.employeeId,
+        email: updated.email,
+      });
+    }
+    return updated;
+  }
+
+  /**
+   * Soft-deactivates & archives an employee inside an atomic transaction while preserving
+   * ALL historical HRMS records (attendance, leave, payroll, payslips, tasks, claims, assets,
+   * reporting hierarchy, audit logs). Never physically deletes employee rows.
+   */
+  async deactivateEmployee(
+    id: string,
+    context?: { actor?: { id?: string; email?: string; employeeId?: string }; requestId?: string; reason?: string }
+  ): Promise<EmployeeRecord | null> {
+    if (!id || isUnmockedTestEnv()) return null;
+    const cleanId = id.trim();
+    const performer = context?.actor?.email || context?.actor?.employeeId || 'HR Department';
+    const actorUserId = context?.actor?.id || context?.actor?.employeeId || performer;
+    const requestId = context?.requestId || crypto.randomUUID();
+
+    const deactivated = await withTransaction(async client => {
+      const existingRes = await client.query(
+        `SELECT e.*, d.name AS department_name
+           FROM public.employees e
+           LEFT JOIN public.departments d ON d.id = e.department_id
+          WHERE e.id::text = $1 OR LOWER(e.employee_id) = LOWER($1)
+          FOR UPDATE OF e`,
+        [cleanId]
+      );
+      const oldRow = existingRes.rows[0];
+      if (!oldRow) return null;
+
+      const existingProfile = stripAllSecretsDeep(
+        typeof oldRow.profile_data === 'object' && oldRow.profile_data !== null ? oldRow.profile_data : {}
+      );
+      const nextTokenVersion = (Number(existingProfile.tokenVersion) || 1) + 1;
+      const nowIso = new Date().toISOString();
+      const nextProfile = stripAllSecretsDeep({
+        ...existingProfile,
+        status: 'Inactive',
+        accountStatus: 'DEACTIVATED',
+        isArchived: true,
+        deactivatedAt: nowIso,
+        deactivatedBy: performer,
+        deactivationReason: context?.reason || 'Deactivated via Employee Directory',
+        tokenVersion: nextTokenVersion,
+        rowVersion: Number(oldRow.row_version || 1) + 1,
+      });
+
+      const updRes = await client.query(
+        `UPDATE public.employees
+            SET status = 'Inactive',
+                account_status = 'DEACTIVATED',
+                payroll_eligible = FALSE,
+                profile_data = $2::jsonb,
+                row_version = COALESCE(row_version, 1) + 1,
+                updated_at = NOW()
+          WHERE id = $1::uuid
+          RETURNING *`,
+        [oldRow.id, JSON.stringify(nextProfile)]
+      );
+
+      // Update optional soft-deactivation columns when migration 041 has been applied
+      try {
+        await client.query('SAVEPOINT sp_soft_deactivate_cols');
+        await client.query(
+          `UPDATE public.employees
+              SET is_archived = TRUE, deactivated_at = NOW(), deactivated_by = $2
+            WHERE id = $1::uuid`,
+          [oldRow.id, performer]
+        );
+        await client.query('RELEASE SAVEPOINT sp_soft_deactivate_cols');
+      } catch {
+        try { await client.query('ROLLBACK TO SAVEPOINT sp_soft_deactivate_cols'); } catch { /* ignore */ }
+      }
+
+      // Synchronize company_settings mirror with lock (preserves record as Inactive, scrubs passwords)
+      try {
+        await client.query('SAVEPOINT sp_deactivate_cs');
+        const csRes = await client.query(
+          `SELECT setting_val FROM public.company_settings WHERE setting_key = 'employee_profiles_data' FOR UPDATE`
+        );
+        if (csRes.rows.length > 0) {
+          let profilesMap = csRes.rows[0].setting_val || {};
+          if (typeof profilesMap === 'string') {
+            try { profilesMap = JSON.parse(profilesMap); } catch { profilesMap = {}; }
+          }
+          if (profilesMap && typeof profilesMap === 'object' && !Array.isArray(profilesMap)) {
+            const empCode = oldRow.employee_id;
+            const prevEntry = stripAllSecretsDeep(profilesMap[empCode] || profilesMap[oldRow.id] || {});
+            const nextEntry = {
+              ...prevEntry,
+              status: 'Inactive',
+              accountStatus: 'DEACTIVATED',
+              isArchived: true,
+              deactivatedAt: nowIso,
+              updatedAt: nowIso,
+            };
+            if (empCode) profilesMap[empCode] = nextEntry;
+            if (profilesMap[oldRow.id]) profilesMap[oldRow.id] = nextEntry;
+            await client.query(
+              `UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE setting_key = 'employee_profiles_data'`,
+              [JSON.stringify(profilesMap)]
+            );
+          }
         }
-        const { error } = await deleteQuery;
-        if (!error) {
-          return true;
-        } else {
-          console.warn('Could not delete employee from Supabase:', error);
+        await client.query('RELEASE SAVEPOINT sp_deactivate_cs');
+      } catch {
+        try { await client.query('ROLLBACK TO SAVEPOINT sp_deactivate_cs'); } catch { /* ignore */ }
+      }
+
+      // Atomic DEACTIVATE audit log
+      try {
+        await client.query('SAVEPOINT sp_deactivate_audit');
+        await client.query(
+          `INSERT INTO public.employee_profile_audit_logs (
+             company_id, employee_id, performed_by, changed_fields, old_values, new_values,
+             employee_code, action, actor_user_id, operation_result, request_id
+           )
+           VALUES ($1, $2::uuid, $3, $4, $5::jsonb, $6::jsonb, $7, 'DEACTIVATE', $8, 'SUCCESS', $9)`,
+          [
+            oldRow.company_id || 'company-a',
+            oldRow.id,
+            performer,
+            ['status', 'accountStatus', 'isArchived', 'payrollEligible'],
+            JSON.stringify({ status: oldRow.status, accountStatus: oldRow.account_status, isArchived: Boolean(oldRow.is_archived) }),
+            JSON.stringify({ status: 'Inactive', accountStatus: 'DEACTIVATED', isArchived: true, reason: context?.reason || 'Deactivated via Employee Directory' }),
+            oldRow.employee_id,
+            actorUserId,
+            requestId,
+          ]
+        );
+        await client.query('RELEASE SAVEPOINT sp_deactivate_audit');
+      } catch {
+        try { await client.query('ROLLBACK TO SAVEPOINT sp_deactivate_audit'); } catch { /* ignore */ }
+      }
+
+      const row = updRes.rows[0];
+      row.department_name = oldRow.department_name;
+      return mapDbRowToEmployee(row);
+    });
+
+    if (deactivated) {
+      invalidateAllEmployeeCaches({
+        id: deactivated.id,
+        employeeId: deactivated.employeeId,
+        email: deactivated.email,
+      });
+      try {
+        await refreshSessionRepository.revokeAllForUser(deactivated.employeeId);
+      } catch {
+        // Ignore if refresh sessions table unavailable
+      }
+      console.info('[EmployeeIntegrityMonitor] EMPLOYEE_SOFT_DEACTIVATED', {
+        employeeId: deactivated.employeeId,
+        actor: performer,
+        requestId,
+      });
+    }
+
+    return deactivated;
+  }
+
+  /**
+   * Preserved method name for backward compatibility; always executes safe soft-deactivation
+   * rather than destructive physical DELETE.
+   */
+  async deleteEmployee(
+    id: string,
+    context?: { actor?: { id?: string; email?: string; employeeId?: string }; requestId?: string; reason?: string }
+  ): Promise<boolean> {
+    const deactivated = await this.deactivateEmployee(id, context);
+    return Boolean(deactivated);
+  }
+
+  /**
+   * Admin-only Employee Change History: combines immutable employee_profile_audit_logs
+   * with non-sensitive auth_audit_logs for forensic investigation.
+   */
+  async getEmployeeAuditHistory(identifier: string, limit = 50): Promise<EmployeeAuditEntry[]> {
+    if (!identifier || isUnmockedTestEnv()) return [];
+    const cleanId = identifier.trim();
+    const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+
+    const emp = await this.getEmployeeById(cleanId);
+    const targetUuid = emp?.id || (isUuid(cleanId) ? cleanId : null);
+    const targetCode = emp?.employeeId || cleanId;
+
+    const entries: EmployeeAuditEntry[] = [];
+
+    try {
+      const profileLogs = await query(
+        `SELECT id::text, company_id, employee_id::text, employee_code, action, actor_user_id,
+                performed_by, changed_fields, old_values, new_values, effective_dates,
+                operation_result, request_id, created_at::text
+           FROM public.employee_profile_audit_logs
+          WHERE ($1::text IS NOT NULL AND employee_id::text = $1::text)
+             OR LOWER(COALESCE(employee_code, '')) = LOWER($2)
+          ORDER BY created_at DESC
+          LIMIT $3`,
+        [targetUuid, targetCode, safeLimit]
+      );
+      for (const row of profileLogs.rows) {
+        entries.push({
+          id: row.id,
+          source: 'PROFILE',
+          action: row.action || 'UPDATE',
+          employeeId: row.employee_id || targetUuid || '',
+          employeeCode: row.employee_code || targetCode,
+          actorUserId: row.actor_user_id || row.performed_by || 'System',
+          performedBy: row.performed_by || 'System',
+          changedFields: Array.isArray(row.changed_fields) ? row.changed_fields : [],
+          oldValues: row.old_values ? stripAllSecretsDeep(row.old_values) : null,
+          newValues: row.new_values ? stripAllSecretsDeep(row.new_values) : null,
+          effectiveDates: row.effective_dates || null,
+          operationResult: row.operation_result || 'SUCCESS',
+          requestId: row.request_id || null,
+          timestamp: row.created_at,
+        });
+      }
+    } catch {
+      // Fall back cleanly if extended columns aren't migrated yet
+      try {
+        const legacyLogs = await query(
+          `SELECT id::text, employee_id::text, performed_by, changed_fields, old_values, new_values, effective_dates, created_at::text
+             FROM public.employee_profile_audit_logs
+            WHERE $1::text IS NOT NULL AND employee_id::text = $1::text
+            ORDER BY created_at DESC
+            LIMIT $2`,
+          [targetUuid, safeLimit]
+        );
+        for (const row of legacyLogs.rows) {
+          entries.push({
+            id: row.id,
+            source: 'PROFILE',
+            action: 'UPDATE',
+            employeeId: row.employee_id || targetUuid || '',
+            employeeCode: targetCode,
+            actorUserId: row.performed_by || 'System',
+            performedBy: row.performed_by || 'System',
+            changedFields: Array.isArray(row.changed_fields) ? row.changed_fields : [],
+            oldValues: row.old_values ? stripAllSecretsDeep(row.old_values) : null,
+            newValues: row.new_values ? stripAllSecretsDeep(row.new_values) : null,
+            effectiveDates: row.effective_dates || null,
+            operationResult: 'SUCCESS',
+            requestId: null,
+            timestamp: row.created_at,
+          });
         }
-      } catch (err) {
-        console.warn('Supabase delete exception:', err);
+      } catch {
+        // Table not yet created
       }
     }
 
-    return false;
+    try {
+      const authLogs = await query(
+        `SELECT id::text, action, employee_id, performed_by, performed_at::text, metadata
+           FROM public.auth_audit_logs
+          WHERE LOWER(employee_id) = LOWER($1)
+          ORDER BY performed_at DESC
+          LIMIT $2`,
+        [targetCode, safeLimit]
+      );
+      for (const row of authLogs.rows) {
+        entries.push({
+          id: row.id,
+          source: 'AUTH',
+          action: row.action,
+          employeeId: targetUuid || '',
+          employeeCode: row.employee_id || targetCode,
+          actorUserId: row.performed_by || 'System',
+          performedBy: row.performed_by || 'System',
+          changedFields: [],
+          oldValues: null,
+          newValues: row.metadata ? stripAllSecretsDeep(row.metadata) : null,
+          effectiveDates: null,
+          operationResult: row.action?.includes('FAILED') ? 'FAILED' : 'SUCCESS',
+          requestId: null,
+          timestamp: row.performed_at,
+        });
+      }
+    } catch {
+      // Ignore if auth_audit_logs unavailable
+    }
+
+    entries.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    return entries.slice(0, safeLimit);
+  }
+
+  /**
+   * Read-only Employee Directory integrity & count monitoring (zero PII/secrets).
+   */
+  async getDirectoryIntegritySummary(companyId?: string): Promise<DirectoryIntegritySummary> {
+    const databaseIdentity = getNonSecretDatabaseIdentity();
+    const checkedAt = new Date().toISOString();
+
+    if (isUnmockedTestEnv()) {
+      return {
+        databaseIdentity,
+        counts: {
+          totalEmployees: 0,
+          activeEmployees: 0,
+          inactiveEmployees: 0,
+          onLeaveEmployees: 0,
+          terminatedEmployees: 0,
+          archivedEmployees: 0,
+          orphanedDepartmentRefs: 0,
+          orphanedManagerRefs: 0,
+          duplicateEmployeeCodes: 0,
+          duplicateEmails: 0,
+        },
+        checkedAt,
+      };
+    }
+
+    const params: unknown[] = [];
+    const whereClause = companyId ? (params.push(companyId), `WHERE (e.company_id = $1 OR e.company_id IS NULL)`) : '';
+
+    const res = await query(
+      `SELECT
+         COUNT(*)::int AS total_employees,
+         COUNT(*) FILTER (WHERE e.status::text = 'Active')::int AS active_employees,
+         COUNT(*) FILTER (WHERE e.status::text = 'Inactive' OR COALESCE(e.account_status, 'ACTIVE') IN ('DEACTIVATED', 'DISABLED'))::int AS inactive_employees,
+         COUNT(*) FILTER (WHERE e.status::text = 'On Leave')::int AS on_leave_employees,
+         COUNT(*) FILTER (WHERE e.status::text = 'Terminated')::int AS terminated_employees,
+         COUNT(*) FILTER (WHERE COALESCE((e.profile_data->>'isArchived')::boolean, FALSE) = TRUE)::int AS archived_employees,
+         COUNT(*) FILTER (WHERE e.department_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.departments d WHERE d.id = e.department_id))::int AS orphaned_department_refs,
+         COUNT(*) FILTER (WHERE e.reporting_manager_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.employees m WHERE m.id = e.reporting_manager_id))::int AS orphaned_manager_refs,
+         (SELECT COUNT(*)::int FROM (SELECT LOWER(TRIM(employee_id)) FROM public.employees GROUP BY 1 HAVING COUNT(*) > 1) dc) AS duplicate_employee_codes,
+         (SELECT COUNT(*)::int FROM (SELECT LOWER(TRIM(email::text)) FROM public.employees WHERE email IS NOT NULL AND TRIM(email::text) <> '' GROUP BY 1 HAVING COUNT(*) > 1) de) AS duplicate_emails
+       FROM public.employees e
+       ${whereClause}`,
+      params
+    );
+
+    const row = res.rows[0] || {};
+    return {
+      databaseIdentity,
+      counts: {
+        totalEmployees: Number(row.total_employees || 0),
+        activeEmployees: Number(row.active_employees || 0),
+        inactiveEmployees: Number(row.inactive_employees || 0),
+        onLeaveEmployees: Number(row.on_leave_employees || 0),
+        terminatedEmployees: Number(row.terminated_employees || 0),
+        archivedEmployees: Number(row.archived_employees || 0),
+        orphanedDepartmentRefs: Number(row.orphaned_department_refs || 0),
+        orphanedManagerRefs: Number(row.orphaned_manager_refs || 0),
+        duplicateEmployeeCodes: Number(row.duplicate_employee_codes || 0),
+        duplicateEmails: Number(row.duplicate_emails || 0),
+      },
+      checkedAt,
+    };
   }
 }
 

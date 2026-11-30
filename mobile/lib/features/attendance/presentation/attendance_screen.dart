@@ -9,6 +9,7 @@ import '../../../app/providers.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/widgets/businz_design_system.dart';
 import '../../auth/application/auth_controller.dart';
+import '../application/attendance_permissions.dart';
 import 'face_capture_screen.dart';
 
 class AttendanceScreen extends ConsumerStatefulWidget {
@@ -47,6 +48,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     final canIn = status['canCheckIn'] == true;
     if (!canIn && !canOut) return;
 
+    final perms = ref.read(attendancePermissionsServiceProvider);
+    final locReady = await perms.ensureLocationReadyWithPrompt(context);
+    if (!mounted || locReady != LocationReadiness.ready) return;
+
     final photo = await Navigator.of(context).push<String>(
       MaterialPageRoute(builder: (_) => const FaceCaptureScreen()),
     );
@@ -58,7 +63,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     });
     try {
       final location = await _position();
-      if (!mounted) return;
+      if (location == null || !mounted) return;
       setState(() => _progress = 'Verifying face & shift…');
       final user = ref.read(authControllerProvider).value!;
       await ref.read(hrmsRepositoryProvider).verifyFace(user.employeeId, photo);
@@ -133,27 +138,15 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     }
   }
 
-  Future<Position> _position() async {
-    if (!await Geolocator.isLocationServiceEnabled()) {
-      throw Exception('Turn on device location services to record attendance.');
+  Future<Position?> _position() async {
+    final perms = ref.read(attendancePermissionsServiceProvider);
+    var readiness = await perms.checkLocationReadiness();
+    if (readiness != LocationReadiness.ready) {
+      if (!mounted) return null;
+      readiness = await perms.ensureLocationReadyWithPrompt(context);
+      if (readiness != LocationReadiness.ready) return null;
     }
-    var permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-    }
-    if (permission == LocationPermission.denied) {
-      throw Exception('Location permission is required for attendance.');
-    }
-    if (permission == LocationPermission.deniedForever) {
-      throw Exception(
-          'Location access is blocked. Enable it from device settings.');
-    }
-    return Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        timeLimit: Duration(seconds: 25),
-      ),
-    );
+    return perms.getCurrentPosition(timeLimit: const Duration(seconds: 25));
   }
 
   @override

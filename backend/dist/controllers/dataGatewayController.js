@@ -1,9 +1,9 @@
-import bcrypt from 'bcrypt';
 import { env } from '../config/env.js';
 import { query } from '../config/database.js';
-import { authRepository, BCRYPT_ROUNDS, isBcryptPasswordHash, scrubProfilePasswordFields } from '../repositories/authRepository.js';
+import { authRepository, scrubProfilePasswordFields } from '../repositories/authRepository.js';
 import { resolveOvernightAttendanceSession } from '../services/shiftAttendanceEngine.js';
 import { rbacRepository } from '../repositories/rbacRepository.js';
+import { memoryCache } from '../services/cacheService.js';
 const ALLOWED_TABLES = new Set([
     'employees',
     'departments',
@@ -557,39 +557,98 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
         // Enforce table-level write permissions
         if (method !== 'GET') {
             if (table === 'employees') {
-                if ((method === 'POST' || method === 'DELETE') && !isHrAdmin) {
+                // Block unsafe bulk/array writes, PUT upserts, and physical DELETEs on employees via raw data gateway
+                if (method === 'PUT' || method === 'DELETE') {
                     res.status(403).json({
                         success: false,
-                        error: { code: 'FORBIDDEN', message: 'Only HR Manager, CEO, or Super Admin can create or delete employees.' },
+                        error: {
+                            code: 'FORBIDDEN_DIRECT_EMPLOYEE_MUTATION',
+                            message: 'Direct PUT/DELETE on employees through the data gateway is disabled. Use the authenticated /api/v1/employees endpoints.',
+                        },
                     });
                     return;
                 }
-                if (method === 'PATCH' && !isHrAdmin) {
-                    // Standard employee may only update their own row and cannot alter privileged columns
-                    const ownsFilter = (callerUuid && queryString.toLowerCase().includes(callerUuid)) ||
-                        (callerEmpCode && queryString.toLowerCase().includes(callerEmpCode));
-                    if (!ownsFilter) {
-                        res.status(403).json({
+                if (Array.isArray(payload)) {
+                    res.status(400).json({
+                        success: false,
+                        error: {
+                            code: 'BULK_EMPLOYEE_GATEWAY_BLOCKED',
+                            message: 'Bulk array employee mutations are not allowed through the data gateway.',
+                        },
+                    });
+                    return;
+                }
+                if (method === 'POST' && !isHrAdmin) {
+                    res.status(403).json({
+                        success: false,
+                        error: { code: 'FORBIDDEN', message: 'Only HR Manager, CEO, or Super Admin can create employees.' },
+                    });
+                    return;
+                }
+                if (method === 'PATCH') {
+                    // Require an exact single-row equality filter (id=eq.<uuid> or employee_id=eq.<code>) to prevent multi-row overwrites
+                    const params = new URLSearchParams(queryString);
+                    const idParam = params.get('id') || '';
+                    const empIdParam = params.get('employee_id') || '';
+                    const hasDisallowedFilter = params.has('or') || params.has('and') ||
+                        (idParam && !idParam.startsWith('eq.')) ||
+                        (empIdParam && !empIdParam.startsWith('eq.'));
+                    const targetId = idParam.startsWith('eq.') ? idParam.slice(3).trim().toLowerCase() : '';
+                    const targetCode = empIdParam.startsWith('eq.') ? empIdParam.slice(3).trim().toLowerCase() : '';
+                    if (hasDisallowedFilter || (!targetId && !targetCode)) {
+                        res.status(400).json({
                             success: false,
-                            error: { code: 'FORBIDDEN', message: 'You can only update your own employee profile.' },
+                            error: {
+                                code: 'SINGLE_EMPLOYEE_FILTER_REQUIRED',
+                                message: 'Employee updates must target a single employee via an exact id=eq.<id> or employee_id=eq.<code> filter.',
+                            },
                         });
                         return;
                     }
-                    if (payload && typeof payload === 'object') {
-                        delete payload.role_id;
-                        delete payload.basic_salary;
-                        delete payload.gross_salary;
-                        delete payload.account_status;
-                        delete payload.status;
-                    }
-                }
-                // Hash any plaintext password before persisting to employees (CRIT-02)
-                if (payload && typeof payload === 'object') {
-                    if (typeof payload.password === 'string' && payload.password.trim() !== '') {
-                        if (!isBcryptPasswordHash(payload.password)) {
-                            payload.password = await bcrypt.hash(payload.password, BCRYPT_ROUNDS);
+                    if (!isHrAdmin) {
+                        const ownsTarget = (targetId && callerUuid && targetId === callerUuid) ||
+                            (targetCode && callerEmpCode && targetCode === callerEmpCode);
+                        if (!ownsTarget) {
+                            res.status(403).json({
+                                success: false,
+                                error: { code: 'FORBIDDEN', message: 'You can only update your own employee profile.' },
+                            });
+                            return;
+                        }
+                        if (payload && typeof payload === 'object') {
+                            // Strictly prevent self-privilege escalation & protected field tampering
+                            delete payload.role_id;
+                            delete payload.designation;
+                            delete payload.department_id;
+                            delete payload.email;
+                            delete payload.employee_id;
+                            delete payload.company_id;
+                            delete payload.basic_salary;
+                            delete payload.gross_salary;
+                            delete payload.allowances_hra;
+                            delete payload.allowances_transport;
+                            delete payload.allowances_medical;
+                            delete payload.allowances_special;
+                            delete payload.account_status;
+                            delete payload.status;
+                            delete payload.payroll_eligible;
+                            if (payload.profile_data && typeof payload.profile_data === 'object') {
+                                delete payload.profile_data.salaryDetails;
+                                delete payload.profile_data.systemAccess;
+                                delete payload.profile_data.role;
+                            }
                         }
                     }
+                }
+                // Strictly decouple passwords from gateway employee writes (must use dedicated auth endpoints)
+                if (payload && typeof payload === 'object') {
+                    delete payload.password;
+                    delete payload.portalPassword;
+                    delete payload.portal_password;
+                    delete payload.plainPassword;
+                    delete payload.passwordHash;
+                    delete payload.password_hash;
+                    delete payload.must_change_password;
                     if (payload.profile_data && typeof payload.profile_data === 'object') {
                         payload.profile_data = scrubProfilePasswordFields(payload.profile_data);
                     }
@@ -721,10 +780,24 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
                 }
             }
             else if (table === 'company_settings') {
+                if (method === 'DELETE' && !isHrAdmin) {
+                    res.status(403).json({
+                        success: false,
+                        error: { code: 'FORBIDDEN', message: 'Only HR/CEO administrators can delete company settings.' },
+                    });
+                    return;
+                }
                 // Protect employee_profiles_data from redacted/partial overwrites and scrub plaintext passwords (CRIT-02)
-                const isProfilesSetting = (payload && typeof payload === 'object' && payload.setting_key === 'employee_profiles_data') ||
+                const isProfilesSetting = (payload && typeof payload === 'object' && !Array.isArray(payload) && payload.setting_key === 'employee_profiles_data') ||
                     queryString.includes('employee_profiles_data');
-                if (isProfilesSetting && payload && typeof payload === 'object') {
+                if (isProfilesSetting && method === 'DELETE') {
+                    res.status(403).json({
+                        success: false,
+                        error: { code: 'FORBIDDEN', message: 'Deleting employee_profiles_data is prohibited.' },
+                    });
+                    return;
+                }
+                if (isProfilesSetting && payload && typeof payload === 'object' && !Array.isArray(payload)) {
                     const incomingVal = payload.setting_val;
                     if (incomingVal && typeof incomingVal === 'object' && !Array.isArray(incomingVal)) {
                         let existingMap = {};
@@ -736,7 +809,15 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
                             }
                         }
                         catch {
-                            // Fallback if DB query unavailable in mock environment
+                            // Fail closed rather than wiping existing employee_profiles_data with {}
+                            res.status(503).json({
+                                success: false,
+                                error: {
+                                    code: 'SETTINGS_MERGE_UNAVAILABLE',
+                                    message: 'Unable to verify existing employee profile settings before write. Write aborted to prevent data loss.',
+                                },
+                            });
+                            return;
                         }
                         const deepMergeNonBlank = (baseObj, nextObj) => {
                             if (!nextObj || typeof nextObj !== 'object' || Array.isArray(nextObj))
@@ -908,8 +989,11 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
                 data = null;
             }
         }
-        if (method !== 'GET' && table === 'employees') {
+        if (method !== 'GET' && (table === 'employees' || table === 'company_settings' || table === 'departments' || table === 'shift_assignments')) {
             authRepository.invalidateUserCache();
+            memoryCache.invalidatePattern('emp_');
+            memoryCache.invalidatePattern('employees_');
+            memoryCache.invalidatePattern('ss_');
         }
         res.status(200).json({
             success: true,

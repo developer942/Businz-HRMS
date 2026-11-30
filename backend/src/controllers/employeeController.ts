@@ -34,27 +34,38 @@ const sendOfferLetterSchema = z.object({
 
 export const getEmployees = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const { department, status, search } = req.query;
+    const { department, status, search, includeInactive } = req.query;
+    const shouldIncludeInactive =
+      includeInactive !== undefined
+        ? String(includeInactive).toLowerCase() !== 'false'
+        : true;
     let list = await employeeRepository.getEmployees({
       department: department as string,
       status: status as string,
       search: search as string,
+      includeInactive: shouldIncludeInactive,
     });
 
     // Enforce data access scoping based on user's role configuration
     if (req.dataAccessScope && req.dataAccessScope.level !== 'all') {
       const { level, employeeId, department: userDept } = req.dataAccessScope;
+      const callerUuid = String(req.user?.id || '').trim().toLowerCase();
+      const callerCode = String(employeeId || req.user?.employeeId || '').trim().toLowerCase();
       if (level === 'own') {
-        list = list.filter(emp => emp.id === employeeId || emp.employeeId === employeeId);
-      } else if (level === 'department' && userDept) {
-        list = list.filter(emp => emp.department?.toLowerCase() === userDept.toLowerCase());
-      } else if (level === 'team' && employeeId) {
-        list = list.filter(emp => 
-          emp.id === employeeId || 
-          emp.employeeId === employeeId || 
-          (emp as any).reportingManagerId === employeeId ||
-          (emp as any).reporting_manager_id === employeeId
+        list = list.filter(emp =>
+          (callerUuid && emp.id.toLowerCase() === callerUuid) ||
+          (callerCode && (emp.id.toLowerCase() === callerCode || emp.employeeId.toLowerCase() === callerCode))
         );
+      } else if (level === 'department' && userDept) {
+        list = list.filter(emp => String(emp.department || '').trim().toLowerCase() === userDept.trim().toLowerCase());
+      } else if (level === 'team' && (callerCode || callerUuid)) {
+        list = list.filter(emp => {
+          const mgrId = String((emp as any).reportingManagerId || (emp as any).reporting_manager_id || '').trim().toLowerCase();
+          return (
+            (callerUuid && (emp.id.toLowerCase() === callerUuid || mgrId === callerUuid)) ||
+            (callerCode && (emp.id.toLowerCase() === callerCode || emp.employeeId.toLowerCase() === callerCode || mgrId === callerCode))
+          );
+        });
       }
     }
 
@@ -63,6 +74,9 @@ export const getEmployees = async (req: Request, res: Response, next: NextFuncti
       data: list,
     });
   } catch (err) {
+    console.error('[EmployeeIntegrityMonitor] GET_EMPLOYEES_FAILED', {
+      message: err instanceof Error ? err.message : 'Unknown error',
+    });
     next(err);
   }
 };
@@ -85,9 +99,14 @@ export const getEmployeeById = async (req: Request, res: Response, next: NextFun
     }
 
     // Enforce data access scoping on single employee fetch
-    if (req.dataAccessScope && req.dataAccessScope.level === 'own') {
-      const { employeeId } = req.dataAccessScope;
-      if (employeeId && emp.id !== employeeId && emp.employeeId !== employeeId) {
+    if (req.dataAccessScope && req.dataAccessScope.level !== 'all') {
+      const { level, employeeId, department: userDept } = req.dataAccessScope;
+      const callerUuid = String(req.user?.id || '').trim().toLowerCase();
+      const callerCode = String(employeeId || req.user?.employeeId || '').trim().toLowerCase();
+      const isSelf =
+        (callerUuid && emp.id.toLowerCase() === callerUuid) ||
+        (callerCode && (emp.id.toLowerCase() === callerCode || emp.employeeId.toLowerCase() === callerCode));
+      if (level === 'own' && !isSelf) {
         res.status(403).json({
           success: false,
           error: {
@@ -97,6 +116,32 @@ export const getEmployeeById = async (req: Request, res: Response, next: NextFun
           },
         });
         return;
+      }
+      if (level === 'department' && userDept && !isSelf && String(emp.department || '').trim().toLowerCase() !== userDept.trim().toLowerCase()) {
+        res.status(403).json({
+          success: false,
+          error: {
+            code: 'FORBIDDEN',
+            message: 'You only have permission to view employees in your department.',
+            details: [],
+          },
+        });
+        return;
+      }
+      if (level === 'team' && !isSelf) {
+        const mgrId = String((emp as any).reportingManagerId || (emp as any).reporting_manager_id || '').trim().toLowerCase();
+        const isReport = Boolean((callerUuid && mgrId === callerUuid) || (callerCode && mgrId === callerCode));
+        if (!isReport) {
+          res.status(403).json({
+            success: false,
+            error: {
+              code: 'FORBIDDEN',
+              message: 'You only have permission to view employees in your reporting team.',
+              details: [],
+            },
+          });
+          return;
+        }
       }
     }
 
@@ -110,9 +155,12 @@ export const getEmployeeById = async (req: Request, res: Response, next: NextFun
 };
 
 /**
- * Creates employee record, automatically provisions linked login account, and sends credential email
+ * Atomically creates employee record + bcrypt login credentials inside a single PostgreSQL
+ * transaction, commits first, and only then dispatches credential notification email.
+ * Never exposes plaintext passwords or hashes in API responses.
  */
 export const createEmployee = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  const requestId = String(req.headers['x-request-id'] || crypto.randomUUID());
   try {
     const rawEmpType = req.body.employmentType ?? req.body.employment_type;
     if (rawEmpType !== undefined && rawEmpType !== null && typeof rawEmpType === 'string' && !rawEmpType.trim()) {
@@ -130,57 +178,10 @@ export const createEmployee = async (req: Request, res: Response, next: NextFunc
     const validated = createEmployeeSchema.parse(req.body);
     const cleanEmail = validated.email.toLowerCase().trim();
     const performer = req.user?.email || 'HR Department';
+    const companyId = req.user?.company_id || (req.body.companyId as string) || (req.body.company_id as string) || 'company-a';
 
-    // STEP 1: Validate that employee email does not already exist
-    const existingEmpByEmail = await employeeRepository.findByEmail(cleanEmail);
-    const existingAuthByEmail = await authRepository.findByIdentifier(cleanEmail);
-    if (existingEmpByEmail || existingAuthByEmail) {
-      res.status(409).json({
-        success: false,
-        error: {
-          code: 'DUPLICATE_EMAIL',
-          message: 'Email ID already exists.',
-          details: [],
-        },
-      });
-      return;
-    }
-
-    // STEP 2: Validate that Employee Code does not already exist (if provided)
-    if (validated.employeeId) {
-      const cleanEmpId = validated.employeeId.trim();
-      const existingEmpById = await employeeRepository.findByEmployeeId(cleanEmpId);
-      const existingAuthById = await authRepository.findByIdentifier(cleanEmpId);
-      if (existingEmpById || existingAuthById) {
-        res.status(409).json({
-          success: false,
-          error: {
-            code: 'DUPLICATE_EMPLOYEE_CODE',
-            message: `Employee Code / User ID "${cleanEmpId}" is already assigned to another employee.`,
-            details: [],
-          },
-        });
-        return;
-      }
-    }
-
-    // STEP 3 & 4: Generate or accept provided temporary password
+    // Generate or accept provided temporary password (hashed once inside the atomic DB transaction)
     const temporaryPassword = ((req.body.password || (validated as any).password) as string)?.trim() || generateTemporaryPassword();
-
-    // Determine Employee Code
-    let employeeCode = validated.employeeId?.trim();
-    if (!employeeCode) {
-      const allEmps = await employeeRepository.getAllEmployees();
-      const numbers = allEmps
-        .map(e => {
-          const match = (e.employeeId || '').match(/\d+/);
-          return match ? parseInt(match[0], 10) : 0;
-        })
-        .filter(n => !isNaN(n));
-      const maxNum = numbers.length > 0 ? Math.max(...numbers) : 0;
-      employeeCode = `EMP-${(maxNum + 1).toString().padStart(3, '0')}`;
-    }
-    const employeeDbId = `e01a1111-0000-0000-0000-${Date.now().toString(16).padStart(12, '0').slice(-12)}`;
 
     // Determine role dynamically
     const userRole = (req.body.role as any) || (
@@ -193,40 +194,40 @@ export const createEmployee = async (req: Request, res: Response, next: NextFunc
         : 'Employee'
     );
 
-    // Create linked employee record
-    const newEmp = await employeeRepository.createEmployee({
-      ...validated,
-      id: employeeDbId,
-      employeeId: employeeCode,
-      email: cleanEmail,
-      mustChangePassword: true,
-      accountStatus: 'ACTIVE',
-      status: 'Active',
-      password: temporaryPassword,
-      portalPassword: temporaryPassword,
-    } as any);
+    // ATOMIC CREATE: employee master row + bcrypt login + role + shift + salary structure + CREATE audit log
+    const newEmp = await employeeRepository.createEmployee(
+      {
+        ...validated,
+        employeeId: validated.employeeId?.trim() || undefined,
+        email: cleanEmail,
+        companyId,
+        role: userRole,
+        mustChangePassword: true,
+        accountStatus: 'ACTIVE',
+        status: 'Active',
+        password: temporaryPassword,
+      } as any,
+      {
+        actor: {
+          id: req.user?.id,
+          email: performer,
+          employeeId: req.user?.employeeId,
+        },
+        requestId,
+      }
+    );
 
-    // STEP 5: Create linked authentication account & persist credentials
-    const { user: authUser } = await authRepository.createLoginAccount({
-      employeeDbId: newEmp.id,
-      employeeCode,
-      email: cleanEmail,
-      firstName: validated.firstName,
-      lastName: validated.lastName || '',
-      department: validated.department,
-      designation: validated.designation,
-      role: userRole,
-      temporaryPassword,
-    });
-    newEmp.authUserId = authUser.id;
+    const employeeCode = newEmp.employeeId;
+    newEmp.authUserId = newEmp.id;
 
     // Audit log: employee login created
     await auditRepository.recordLog('EMPLOYEE_LOGIN_CREATED', employeeCode, performer, {
       email: cleanEmail,
-      authUserId: authUser.id,
+      authUserId: newEmp.id,
+      requestId,
     });
 
-    // STEP 6: Send credential notification email
+    // Dispatch credential email ONLY AFTER database transaction has committed
     const emailResult = await sendCredentialEmail({
       to: cleanEmail,
       employeeName: `${validated.firstName} ${validated.lastName || ''}`.trim(),
@@ -234,26 +235,42 @@ export const createEmployee = async (req: Request, res: Response, next: NextFunc
       temporaryPassword,
     });
 
-    // Update status in repository
     newEmp.credentialEmailStatus = emailResult.status;
     newEmp.credentialEmailSentAt = emailResult.sentAt;
-    await authRepository.updateEmailStatus(cleanEmail, emailResult.status, emailResult.sentAt);
+    try {
+      await authRepository.updateEmailStatus(cleanEmail, emailResult.status, emailResult.sentAt);
+    } catch {
+      // Non-fatal: employee record is already durably committed
+    }
 
-    // Audit log: email sent / failed
     await auditRepository.recordLog(
-      emailResult.status === 'SENT' ? 'CREDENTIAL_EMAIL_SENT' : 'CREDENTIAL_EMAIL_SENT',
+      emailResult.status === 'SENT' ? 'CREDENTIAL_EMAIL_SENT' : 'CREDENTIAL_EMAIL_FAILED',
       employeeCode,
       performer,
       {
         email: cleanEmail,
         deliveryStatus: emailResult.status,
         error: emailResult.error,
+        requestId,
       }
     );
 
     const isEmailOk = emailResult.status === 'SENT';
 
-    const employeePayload = newEmp;
+    // Strictly guarantee zero password/secret fields in API response
+    const safeResponse: Record<string, any> = {
+      ...newEmp,
+      authUserId: newEmp.id,
+      accountStatus: 'ACTIVE',
+      mustChangePassword: true,
+      credentialEmailStatus: emailResult.status,
+      credentialEmailSentAt: emailResult.sentAt,
+    };
+    delete safeResponse.password;
+    delete safeResponse.portalPassword;
+    delete safeResponse.temporaryPassword;
+    delete safeResponse.plainPassword;
+    delete safeResponse.passwordHash;
 
     res.status(201).json({
       success: true,
@@ -261,16 +278,14 @@ export const createEmployee = async (req: Request, res: Response, next: NextFunc
       message: isEmailOk
         ? 'Employee onboarded and login account credentials sent successfully.'
         : 'Employee created successfully, but login credential email could not be delivered.',
-      data: {
-        ...employeePayload,
-        authUserId: authUser.id,
-        accountStatus: 'ACTIVE',
-        mustChangePassword: true,
-        credentialEmailStatus: emailResult.status,
-        credentialEmailSentAt: emailResult.sentAt,
-      },
+      data: safeResponse,
     });
   } catch (err) {
+    console.error('[EmployeeIntegrityMonitor] CREATE_EMPLOYEE_FAILED', {
+      requestId,
+      code: (err as any)?.code,
+      message: err instanceof Error ? err.message : 'Unknown error',
+    });
     next(err);
   }
 };
@@ -278,31 +293,32 @@ export const createEmployee = async (req: Request, res: Response, next: NextFunc
 export const updateEmployee = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const id = String(req.params.id);
+    const requestId = String(req.headers['x-request-id'] || crypto.randomUUID());
     const safeBody = { ...(req.body || {}) };
+    // Strictly decouple ALL password fields from employee profile updates
     delete safeBody.password;
+    delete safeBody.portalPassword;
+    delete safeBody.portal_password;
     delete safeBody.passwordHash;
+    delete safeBody.password_hash;
     delete safeBody.plainPassword;
+    delete safeBody.temporaryPassword;
     delete safeBody.mustChangePassword;
+    if (safeBody.systemAccess && typeof safeBody.systemAccess === 'object') {
+      safeBody.systemAccess = { ...safeBody.systemAccess };
+      delete safeBody.systemAccess.password;
+      delete safeBody.systemAccess.portalPassword;
+    }
     const validated = updateEmployeeSchema.parse(safeBody);
 
-    // Validate email uniqueness if email is being updated
-    if (validated.email) {
-      const cleanEmail = validated.email.toLowerCase().trim();
-      const existing = await employeeRepository.findByEmail(cleanEmail);
-      if (existing && existing.id !== id && existing.employeeId !== id) {
-        res.status(409).json({
-          success: false,
-          error: {
-            code: 'DUPLICATE_EMAIL',
-            message: 'Email ID already exists.',
-            details: [],
-          },
-        });
-        return;
-      }
-    }
-
-    const updated = await employeeRepository.updateEmployee(id, validated as any);
+    const updated = await employeeRepository.updateEmployee(id, validated as any, {
+      actor: {
+        id: req.user?.id,
+        email: req.user?.email || 'HR Department',
+        employeeId: req.user?.employeeId,
+      },
+      requestId,
+    });
 
     if (!updated) {
       res.status(404).json({
@@ -326,27 +342,34 @@ export const updateEmployee = async (req: Request, res: Response, next: NextFunc
 };
 
 export const syncEmployeeProfile = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  const requestId = String(req.headers['x-request-id'] || crypto.randomUUID());
   try {
     const id = String(req.params.id || '').trim();
     const hasWrappedEmployee = req.body?.employee && typeof req.body.employee === 'object' && !Array.isArray(req.body.employee);
     const hasDirectPayload = !hasWrappedEmployee && req.body && typeof req.body === 'object' && !Array.isArray(req.body) && Object.keys(req.body).some(k => k !== 'options' && k !== 'employee');
     const rawPayload = hasWrappedEmployee ? req.body.employee : (hasDirectPayload ? req.body : null);
-    const options = req.body?.options || {};
+    const options = { ...(req.body?.options || {}), requestId };
     if (!id || !rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
       res.status(422).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Employee profile payload is required.', details: [] } });
       return;
     }
 
-    // Password lifecycle is intentionally isolated from profile synchronization.
-    // Existing reset/change-password endpoints remain the only password writers.
+    // Password lifecycle is strictly isolated from profile synchronization.
+    // Dedicated auth/reset-password endpoints are the ONLY password writers.
     const safePayload = { ...rawPayload };
     delete safePayload.password;
+    delete safePayload.portalPassword;
+    delete safePayload.portal_password;
     delete safePayload.passwordHash;
+    delete safePayload.password_hash;
     delete safePayload.plainPassword;
+    delete safePayload.temporaryPassword;
     delete safePayload.mustChangePassword;
     if (safePayload.systemAccess && typeof safePayload.systemAccess === 'object') {
       safePayload.systemAccess = { ...safePayload.systemAccess };
       delete safePayload.systemAccess.password;
+      delete safePayload.systemAccess.portalPassword;
+      delete safePayload.systemAccess.plainPassword;
     }
     const validated = updateEmployeeSchema.parse(safePayload);
 
@@ -384,16 +407,34 @@ export const syncEmployeeProfile = async (req: Request, res: Response, next: Nex
     const result = await employeeProfileSyncService.save(id, mergedPayload, options, req.user || {});
     res.status(200).json({ success: true, data: result.employee, dependencies: result.dependencies });
   } catch (err) {
+    console.error('[EmployeeIntegrityMonitor] PROFILE_SYNC_FAILED', {
+      requestId,
+      code: (err as any)?.code,
+      message: err instanceof Error ? err.message : 'Unknown error',
+    });
     next(err);
   }
 };
 
+/**
+ * Safe Soft-Deactivation (replaces physical deletion to protect all historical HRMS data).
+ */
 export const deleteEmployee = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  const requestId = String(req.headers['x-request-id'] || crypto.randomUUID());
   try {
     const id = String(req.params.id);
-    const success = await employeeRepository.deleteEmployee(id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+    const deactivated = await employeeRepository.deactivateEmployee(id, {
+      actor: {
+        id: req.user?.id,
+        email: req.user?.email || 'HR Department',
+        employeeId: req.user?.employeeId,
+      },
+      requestId,
+      reason,
+    });
 
-    if (!success) {
+    if (!deactivated) {
       res.status(404).json({
         success: false,
         error: {
@@ -407,7 +448,43 @@ export const deleteEmployee = async (req: Request, res: Response, next: NextFunc
 
     res.status(200).json({
       success: true,
-      message: `Employee ${id} deleted successfully`,
+      deactivated: true,
+      preservedHistory: true,
+      message: `Employee ${deactivated.employeeId} has been deactivated and archived while preserving all historical HRMS records.`,
+      data: deactivated,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * Admin-only Employee Change History endpoint (immutable profile audit logs + non-sensitive auth timeline).
+ */
+export const getEmployeeAuditHistory = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const id = String(req.params.id || '').trim();
+    const limit = req.query.limit ? Number(req.query.limit) : 50;
+    const history = await employeeRepository.getEmployeeAuditHistory(id, limit);
+    res.status(200).json({
+      success: true,
+      data: history,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * Admin-only read-only Employee Directory integrity & database identity summary (zero PII/secrets).
+ */
+export const getEmployeeIntegritySummary = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const companyId = typeof req.query.companyId === 'string' ? req.query.companyId.trim() : undefined;
+    const summary = await employeeRepository.getDirectoryIntegritySummary(companyId || undefined);
+    res.status(200).json({
+      success: true,
+      data: summary,
     });
   } catch (err) {
     next(err);
@@ -497,11 +574,6 @@ export const resetEmployeeLogin = async (req: Request, res: Response, next: Next
       return;
     }
 
-    // Keep employee record updated
-    emp.mustChangePassword = true;
-    emp.credentialEmailStatus = result.emailStatus;
-    emp.credentialEmailSentAt = new Date().toISOString();
-
     res.status(200).json({
       success: true,
       message: 'New login credentials generated and dispatched to registered email.',
@@ -556,13 +628,6 @@ export const updateEmployeeLoginStatus = async (req: Request, res: Response, nex
         },
       });
       return;
-    }
-
-    emp.accountStatus = validated.status as AccountStatus;
-    if (validated.status === 'DEACTIVATED' || validated.status === 'DISABLED') {
-      emp.status = 'Inactive';
-    } else if (validated.status === 'ACTIVE' && (emp.status === 'Inactive' || emp.status === 'Terminated')) {
-      emp.status = 'Active';
     }
 
     res.status(200).json({

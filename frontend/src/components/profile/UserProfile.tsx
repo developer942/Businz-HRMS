@@ -22,10 +22,6 @@ import {
   RefreshCw,
   LogOut,
   Lock,
-  Eye,
-  EyeOff,
-  Copy,
-  Check,
   KeyRound
 } from 'lucide-react';
 
@@ -68,8 +64,6 @@ export const UserProfile: React.FC<UserProfileProps> = ({ onLogout, isEmbedded =
 
   const [activeTab, setActiveTab] = useState<ProfileTab>('profile');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [showPortalPassword, setShowPortalPassword] = useState(false);
-  const [copiedPass, setCopiedPass] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
 
   const matchingEmp = employees.find(
@@ -77,13 +71,6 @@ export const UserProfile: React.FC<UserProfileProps> = ({ onLogout, isEmbedded =
          e.employeeId === currentUser.employeeId || 
          (e.email && currentUser.email && e.email.toLowerCase() === currentUser.email.toLowerCase())
   );
-  const userPassword = matchingEmp?.password || (currentUser as any).password || 'Password@123';
-
-  const handleCopyPassword = () => {
-    navigator.clipboard.writeText(userPassword);
-    setCopiedPass(true);
-    setTimeout(() => setCopiedPass(false), 2000);
-  };
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -697,67 +684,34 @@ export const UserProfile: React.FC<UserProfileProps> = ({ onLogout, isEmbedded =
                       <label style={labelStyle}>Portal Login Password</label>
                       <div style={{
                         ...inputStyle,
-                        backgroundColor: '#FFFFFF',
+                        backgroundColor: '#F8FAFC',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
-                        padding: '8px 12px'
+                        padding: '8px 12px',
+                        gap: '8px'
                       }}>
                         <span style={{
-                          fontFamily: showPortalPassword ? "'JetBrains Mono', 'Fira Code', monospace" : 'inherit',
-                          fontWeight: 700,
-                          fontSize: '0.86rem',
-                          color: '#0F172A',
-                          letterSpacing: showPortalPassword ? '0.04em' : '0.15em'
+                          fontWeight: 600,
+                          fontSize: '0.82rem',
+                          color: '#0F172A'
                         }}>
-                          {showPortalPassword ? userPassword : '••••••••••••'}
+                          Encrypted (bcrypt) — Protected
                         </span>
-
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <button
-                            type="button"
-                            onClick={() => setShowPortalPassword(!showPortalPassword)}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              padding: '3px 7px',
-                              borderRadius: '6px',
-                              border: '1px solid #E2E8F0',
-                              backgroundColor: '#F8FAFC',
-                              color: '#475569',
-                              fontSize: '0.72rem',
-                              fontWeight: 600,
-                              cursor: 'pointer'
-                            }}
-                            title={showPortalPassword ? 'Hide password' : 'Show password'}
-                          >
-                            {showPortalPassword ? <EyeOff size={13} /> : <Eye size={13} />}
-                            <span>{showPortalPassword ? 'Hide' : 'Show'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={handleCopyPassword}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              padding: '3px 7px',
-                              borderRadius: '6px',
-                              border: '1px solid #A5F3FC',
-                              backgroundColor: copiedPass ? '#DCFCE7' : '#ECFEFF',
-                              color: copiedPass ? '#15803D' : '#0E7490',
-                              fontSize: '0.72rem',
-                              fontWeight: 700,
-                              cursor: 'pointer'
-                            }}
-                            title="Copy Password"
-                          >
-                            {copiedPass ? <Check size={13} /> : <Copy size={13} />}
-                            <span>{copiedPass ? 'Copied!' : 'Copy'}</span>
-                          </button>
-                        </div>
+                        <span style={{
+                          padding: '3px 9px',
+                          borderRadius: '9999px',
+                          border: '1px solid #A5F3FC',
+                          backgroundColor: '#ECFEFF',
+                          color: '#0E7490',
+                          fontSize: '0.72rem',
+                          fontWeight: 700
+                        }}>
+                          Secured
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: '#64748B', marginTop: '4px' }}>
+                        Passwords are never stored or displayed in plaintext. Use Forgot Password on sign-in or contact HR to reset.
                       </div>
                     </div>
                   </div>

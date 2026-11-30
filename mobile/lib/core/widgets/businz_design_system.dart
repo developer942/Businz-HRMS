@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -99,9 +100,10 @@ class BusinzAppShell extends StatelessWidget {
   }
 }
 
-/// Clean rounded white bottom navigation container where every tab — including
-/// Attendance for Employee/HR/Accounts — is a normal equal-width navigation item
-/// aligned on the exact same baseline inside the phone safe area.
+/// Apple-inspired soft frosted-glass floating bottom navigation bar where every
+/// tab — including the center Attendance (Face Attendance) action for
+/// Employee / HR / Accounts — sits cleanly on the same baseline inside the
+/// phone safe area (never oversized or protruding).
 class BusinzFloatingNavigation extends StatelessWidget {
   const BusinzFloatingNavigation({
     super.key,
@@ -122,37 +124,51 @@ class BusinzFloatingNavigation extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final glassFill = isDark
+        ? AppTokens.surfaceGlassDark
+        : AppTokens.surfaceGlassLight;
+    final borderColor = isDark
+        ? AppTokens.borderDark.withValues(alpha: 0.9)
+        : Colors.white.withValues(alpha: 0.92);
 
     return Padding(
       padding: EdgeInsets.fromLTRB(14, 0, 14, math.max(10, bottomInset + 6)),
-      child: Container(
-        height: 64,
-        padding: const EdgeInsets.symmetric(horizontal: 6),
+      child: DecoratedBox(
         decoration: BoxDecoration(
-          color: scheme.surface,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(
-            color: scheme.outlineVariant.withValues(alpha: 0.85),
-          ),
+          borderRadius: BorderRadius.circular(28),
           boxShadow: AppTokens.floatingNavShadow(context),
         ),
-        child: Material(
-          type: MaterialType.transparency,
-          borderRadius: BorderRadius.circular(24),
-          clipBehavior: Clip.antiAlias,
-          child: Row(
-            children: [
-              for (var i = 0; i < tabs.length; i++)
-                Expanded(
-                  child: _FloatingNavTabButton(
-                    item: tabs[i],
-                    selected: selectedIndex == i,
-                    onTap: () => onSelectTab(i),
-                  ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(28),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+            child: Container(
+              height: 66,
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+              decoration: BoxDecoration(
+                color: glassFill,
+                borderRadius: BorderRadius.circular(28),
+                border: Border.all(color: borderColor, width: 1.1),
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Row(
+                  children: [
+                    for (var i = 0; i < tabs.length; i++)
+                      Expanded(
+                        child: _FloatingNavTabButton(
+                          item: tabs[i],
+                          selected: selectedIndex == i,
+                          isCenterPrimary: tabs[i].key == 'attendance',
+                          onTap: () => onSelectTab(i),
+                        ),
+                      ),
+                  ],
                 ),
-            ],
+              ),
+            ),
           ),
         ),
       ),
@@ -165,17 +181,26 @@ class _FloatingNavTabButton extends StatelessWidget {
     required this.item,
     required this.selected,
     required this.onTap,
+    this.isCenterPrimary = false,
   });
 
   final BusinzNavItem item;
   final bool selected;
   final VoidCallback onTap;
+  final bool isCenterPrimary;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final activeColor = scheme.primary;
-    final inactiveColor = scheme.onSurfaceVariant;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final activePillBg = isDark
+        ? AppTokens.brandPrimary.withValues(alpha: 0.24)
+        : AppTokens.brandTint;
+    final activeColor = isDark ? const Color(0xFF2DD4BF) : AppTokens.brandPrimary;
+    final centerColor = isDark ? const Color(0xFF2DD4BF) : AppTokens.brandPrimary;
+    final inactiveIconColor =
+        isDark ? AppTokens.textSecondaryDark : const Color(0xFF334155);
+    final inactiveTextColor = scheme.onSurfaceVariant;
 
     return Semantics(
       button: true,
@@ -184,36 +209,41 @@ class _FloatingNavTabButton extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(20),
-        child: Padding(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          margin: const EdgeInsets.symmetric(horizontal: 1),
           padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+          decoration: BoxDecoration(
+            color: selected ? activePillBg : Colors.transparent,
+            borderRadius: BorderRadius.circular(20),
+          ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                decoration: BoxDecoration(
-                  color: selected ? activeColor : Colors.transparent,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Icon(
-                  selected ? item.selectedIcon : item.icon,
-                  size: 20,
-                  color: selected ? Colors.white : inactiveColor,
-                ),
+              Icon(
+                selected ? item.selectedIcon : item.icon,
+                size: isCenterPrimary ? 22 : 21,
+                color: selected
+                    ? activeColor
+                    : (isCenterPrimary ? centerColor : inactiveIconColor),
               ),
               const SizedBox(height: 3),
-              Text(
-                item.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                  color: selected ? activeColor : inactiveColor,
-                  height: 1.1,
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  item.label,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: (selected || isCenterPrimary)
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                    color: selected
+                        ? activeColor
+                        : (isCenterPrimary ? centerColor : inactiveTextColor),
+                    height: 1.1,
+                  ),
                 ),
               ),
             ],
@@ -337,20 +367,20 @@ class BusinzFaceAttendanceButton extends StatelessWidget {
 }
 
 // =============================================================================
-// 2. BUSINZ APP HEADER (Reference Greeting + Avatar + Notification Bell)
+// 2. BUSINZ APP HEADER (Reference Brand Bar + Clean "Hello <FirstName>" Only)
 // =============================================================================
 
 class BusinzAppHeader extends StatelessWidget {
   const BusinzAppHeader({
     super.key,
     required this.name,
-    required this.subtitle,
+    this.subtitle = '',
     this.avatarUrl,
     this.greeting,
     this.unreadCount = 0,
     this.onAvatarTap,
     this.onNotificationsTap,
-    this.showBrandLogo = false,
+    this.showBrandLogo = true,
   });
 
   final String name;
@@ -362,113 +392,150 @@ class BusinzAppHeader extends StatelessWidget {
   final VoidCallback? onNotificationsTap;
   final bool showBrandLogo;
 
-  static String defaultGreeting() {
-    final h = DateTime.now().hour;
-    if (h < 12) return 'Good Morning';
-    if (h < 17) return 'Good Afternoon';
-    return 'Good Evening';
+  static String firstNameOf(String fullName) {
+    final trimmed = fullName.trim();
+    if (trimmed.isEmpty) return 'User';
+    return trimmed.split(RegExp(r'\s+')).first;
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final hasNetworkAvatar =
-        avatarUrl != null && avatarUrl!.startsWith('https://');
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final displayGreeting = greeting ?? 'Hello ${firstNameOf(name)}';
 
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        InkWell(
-          onTap: onAvatarTap,
-          borderRadius: BorderRadius.circular(28),
-          child: showBrandLogo
-              ? const BusinzBrandMark(size: 46, padding: 6, radius: 14)
-              : Container(
-                  padding: const EdgeInsets.all(2.5),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: scheme.primary.withValues(alpha: 0.3),
-                      width: 2,
+        Row(
+          children: [
+            InkWell(
+              onTap: onAvatarTap,
+              borderRadius: BorderRadius.circular(14),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(9),
+                    child: Image.asset(
+                      'assets/businz-logo.png',
+                      width: 28,
+                      height: 28,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, __, ___) => Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: AppTokens.brandPrimary,
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        child: const Icon(
+                          Icons.grid_view_rounded,
+                          size: 16,
+                          color: Colors.white,
+                        ),
+                      ),
                     ),
                   ),
-                  child: CircleAvatar(
-                    radius: 22,
-                    backgroundColor: scheme.primaryContainer,
-                    foregroundImage:
-                        hasNetworkAvatar ? NetworkImage(avatarUrl!) : null,
-                    child: Text(
-                      initialsOf(name),
-                      style: TextStyle(
-                        fontSize: 15,
+                  const SizedBox(width: 9),
+                  RichText(
+                    text: TextSpan(
+                      style: const TextStyle(
+                        fontFamily: AppTokens.fontBody,
+                        fontSize: 17,
                         fontWeight: FontWeight.w800,
-                        color: scheme.onPrimaryContainer,
+                        letterSpacing: -0.25,
+                      ),
+                      children: [
+                        TextSpan(
+                          text: 'BUSINZ ',
+                          style: TextStyle(color: scheme.onSurface),
+                        ),
+                        TextSpan(
+                          text: 'HRMS',
+                          style: TextStyle(
+                            color: isDark
+                                ? const Color(0xFF2DD4BF)
+                                : AppTokens.brandPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Spacer(),
+            if (onNotificationsTap != null)
+              Container(
+                decoration: BoxDecoration(
+                  color: scheme.surface,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: scheme.outlineVariant.withValues(alpha: 0.9),
+                  ),
+                  boxShadow: AppTokens.cardShadow(context),
+                ),
+                child: Material(
+                  color: Colors.transparent,
+                  shape: const CircleBorder(),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    onTap: onNotificationsTap,
+                    child: Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Icon(
+                            Icons.notifications_none_rounded,
+                            size: 21,
+                            color: scheme.onSurface,
+                          ),
+                          if (unreadCount > 0)
+                            Positioned(
+                              right: -1,
+                              top: -1,
+                              child: Container(
+                                width: 8.5,
+                                height: 8.5,
+                                decoration: BoxDecoration(
+                                  color: AppTokens.brandSecondary,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: scheme.surface,
+                                    width: 1.5,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
                 ),
+              ),
+          ],
         ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                greeting ?? 'Hello ${name.trim()}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontSize: 19.5,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.4,
-                      height: 1.15,
-                    ),
+        const SizedBox(height: 18),
+        Text(
+          displayGreeting,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.headlineLarge?.copyWith(
+                fontSize: 27,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.7,
+                height: 1.15,
               ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.25,
-                    ),
-              ),
-            ],
-          ),
         ),
-        if (onNotificationsTap != null)
-          Material(
-            color: scheme.surface,
-            shape: CircleBorder(
-              side: BorderSide(color: scheme.outlineVariant),
-            ),
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: onNotificationsTap,
-              child: Padding(
-                padding: const EdgeInsets.all(10),
-                child: Badge(
-                  isLabelVisible: unreadCount > 0,
-                  backgroundColor: AppTokens.danger,
-                  label: Text(unreadCount > 99 ? '99+' : '$unreadCount'),
-                  child: Icon(
-                    Icons.notifications_none_rounded,
-                    size: 22,
-                    color: scheme.onSurface,
-                  ),
-                ),
-              ),
-            ),
-          ),
       ],
     );
   }
 }
 
 // =============================================================================
-// 3. BUSINZ GRADIENT ATTENDANCE CARD (Reference Today's Shift Wave Hero)
+// 3. BUSINZ SOFT-GLASS ATTENDANCE HERO CARD (Reference Today's Shift Card)
 // =============================================================================
 
 class BusinzGradientAttendanceCard extends StatelessWidget {
@@ -493,138 +560,174 @@ class BusinzGradientAttendanceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final gradientColors = isCompleted
-        ? const [Color(0xFF007A78), Color(0xFF0D9488), Color(0xFF14B8A6)]
-        : isOnDuty
-            ? const [AppTokens.brandPrimary, Color(0xFF0284A8), AppTokens.brandOcean]
-            : const [AppTokens.brandDeep, AppTokens.brandPrimary, Color(0xFF1294B8)];
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(AppTokens.radiusCardLg),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: gradientColors,
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-            borderRadius: BorderRadius.circular(AppTokens.radiusCardLg),
-            boxShadow: [
-              BoxShadow(
-                color: AppTokens.brandPrimary.withValues(alpha: 0.24),
-                blurRadius: 20,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(AppTokens.radiusCardLg),
-            child: CustomPaint(
-              painter: const _WaveOverlayPainter(),
-              child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Container(
-                          width: 42,
-                          height: 42,
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.2),
-                            borderRadius: BorderRadius.circular(13),
-                          ),
-                          child: Icon(
-                            isCompleted
-                                ? Icons.verified_rounded
-                                : Icons.event_available_rounded,
-                            color: Colors.white,
-                            size: 22,
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 16.5,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: -0.25,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                subtitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: Colors.white.withValues(alpha: 0.92),
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (secondaryText != null && secondaryText!.isNotEmpty) ...[
-                      const SizedBox(height: 12),
+    final cardGradient = isDark
+        ? const [Color(0xFF14212C), Color(0xFF12272F)]
+        : const [Color(0xFFFFFFFF), Color(0xFFF3FBF9), Color(0xFFE7F5F2)];
+    final iconBg = isDark
+        ? AppTokens.brandPrimary.withValues(alpha: 0.22)
+        : AppTokens.brandTint;
+    final accentTeal =
+        isDark ? const Color(0xFF2DD4BF) : AppTokens.brandPrimary;
+
+    // Split secondaryText on '·' so the action part ("Tap to Punch Out")
+    // highlights cleanly in brand teal just like the reference.
+    String leadText = secondaryText ?? '';
+    String highlightText = '';
+    if (leadText.contains('·')) {
+      final idx = leadText.lastIndexOf('·');
+      highlightText = leadText.substring(idx + 1).trim();
+      leadText = '${leadText.substring(0, idx).trim()} · ';
+    } else if (leadText.isNotEmpty) {
+      highlightText = leadText;
+      leadText = '';
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: cardGradient,
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(AppTokens.radiusCardLg),
+        border: Border.all(
+          color: isDark
+              ? AppTokens.borderDark
+              : Colors.white.withValues(alpha: 0.95),
+          width: 1.2,
+        ),
+        boxShadow: AppTokens.cardShadow(context),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(AppTokens.radiusCardLg),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: CustomPaint(
+            painter: _SoftGlassMistPainter(isDark: isDark),
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
                       Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
-                        ),
+                        width: 44,
+                        height: 44,
                         decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(10),
+                          color: iconBg,
+                          borderRadius: BorderRadius.circular(14),
                         ),
-                        child: Row(
+                        child: Icon(
+                          isCompleted
+                              ? Icons.verified_outlined
+                              : Icons.calendar_today_rounded,
+                          color: accentTeal,
+                          size: 21,
+                        ),
+                      ),
+                      const SizedBox(width: 13),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Icon(
-                              isOnDuty
-                                  ? Icons.access_time_filled_rounded
-                                  : Icons.face_retouching_natural_rounded,
-                              size: 14,
-                              color: Colors.white,
-                            ),
-                            const SizedBox(width: 7),
-                            Expanded(
-                              child: Text(
-                                secondaryText!,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
+                            Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: scheme.onSurface,
+                                fontSize: 17.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.3,
                               ),
                             ),
-                            if (onTap != null)
-                              const Icon(
-                                Icons.chevron_right_rounded,
-                                size: 16,
-                                color: Colors.white,
+                            const SizedBox(height: 2),
+                            Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: scheme.onSurfaceVariant,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w500,
                               ),
+                            ),
                           ],
                         ),
                       ),
                     ],
+                  ),
+                  if (secondaryText != null && secondaryText!.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 13,
+                        vertical: 11,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? AppTokens.surfaceDark.withValues(alpha: 0.85)
+                            : Colors.white.withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(15),
+                        border: Border.all(
+                          color: isDark
+                              ? AppTokens.borderDark
+                              : const Color(0xFFE3EEF0),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            isCompleted
+                                ? Icons.check_circle_outline_rounded
+                                : Icons.access_time_rounded,
+                            size: 18,
+                            color: accentTeal,
+                          ),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: RichText(
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              text: TextSpan(
+                                style: TextStyle(
+                                  fontFamily: AppTokens.fontBody,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.onSurface,
+                                ),
+                                children: [
+                                  if (leadText.isNotEmpty)
+                                    TextSpan(text: leadText),
+                                  TextSpan(
+                                    text: highlightText,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      color: accentTeal,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (onTap != null)
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 18,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                        ],
+                      ),
+                    ),
                   ],
-                ),
+                ],
               ),
             ),
           ),
@@ -632,6 +735,44 @@ class BusinzGradientAttendanceCard extends StatelessWidget {
       ),
     );
   }
+}
+
+class _SoftGlassMistPainter extends CustomPainter {
+  const _SoftGlassMistPainter({required this.isDark});
+
+  final bool isDark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final mistColor = isDark
+        ? AppTokens.brandSecondary.withValues(alpha: 0.12)
+        : AppTokens.brandSecondary.withValues(alpha: 0.13);
+    final paint = Paint()
+      ..shader = LinearGradient(
+        colors: [
+          mistColor.withValues(alpha: 0.0),
+          mistColor,
+        ],
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+      ).createShader(Offset.zero & size);
+
+    final path = Path()
+      ..moveTo(size.width * 0.45, size.height)
+      ..quadraticBezierTo(
+        size.width * 0.68,
+        size.height * 0.42,
+        size.width,
+        size.height * 0.24,
+      )
+      ..lineTo(size.width, size.height)
+      ..close();
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _SoftGlassMistPainter oldDelegate) =>
+      oldDelegate.isDark != isDark;
 }
 
 class _WaveOverlayPainter extends CustomPainter {
@@ -660,21 +801,6 @@ class _WaveOverlayPainter extends CustomPainter {
       ..lineTo(0, size.height)
       ..close();
     canvas.drawPath(path1, paint1);
-
-    final paint2 = Paint()
-      ..color = Colors.white.withValues(alpha: 0.08)
-      ..style = PaintingStyle.fill;
-    final path2 = Path()
-      ..moveTo(size.width * 0.25, size.height)
-      ..quadraticBezierTo(
-        size.width * 0.62,
-        size.height * 0.58,
-        size.width,
-        size.height * 0.78,
-      )
-      ..lineTo(size.width, size.height)
-      ..close();
-    canvas.drawPath(path2, paint2);
   }
 
   @override
@@ -682,7 +808,7 @@ class _WaveOverlayPainter extends CustomPainter {
 }
 
 // =============================================================================
-// 4. BUSINZ CLEAN WHITE KPI CARD & COMPACT BENTO GRID
+// 4. BUSINZ SOFT-GLASS SUMMARY KPI CARD & COMPACT BENTO GRID
 // =============================================================================
 
 class BusinzKpiCard extends StatelessWidget {
@@ -711,12 +837,30 @@ class BusinzKpiCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final iconBg = AppTokens.pastelFor(context, pastelColor);
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cardTint = isDark
+        ? scheme.surface
+        : Color.lerp(AppTokens.surfaceLight, pastelColor, 0.24)!;
+    final unifiedIconColor =
+        isDark ? const Color(0xFF2DD4BF) : AppTokens.brandPrimary;
 
     return Container(
       decoration: BoxDecoration(
-        color: scheme.surface,
+        gradient: isDark
+            ? null
+            : LinearGradient(
+                colors: [AppTokens.surfaceLight, cardTint],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+        color: isDark ? scheme.surface : null,
         borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-        border: Border.all(color: scheme.outlineVariant),
+        border: Border.all(
+          color: isDark
+              ? AppTokens.borderDark
+              : Colors.white.withValues(alpha: 0.92),
+          width: 1.1,
+        ),
         boxShadow: AppTokens.cardShadow(context),
       ),
       child: Material(
@@ -726,90 +870,95 @@ class BusinzKpiCard extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            padding: EdgeInsets.symmetric(
+              horizontal: (subtitle != null && subtitle!.isNotEmpty) ? 10 : 13,
+              vertical: 11,
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: iconBg,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Icon(icon, size: 18, color: accentColor),
-                    ),
-                    const Spacer(),
-                    if (onTap != null)
-                      Icon(
-                        Icons.arrow_outward_rounded,
-                        size: 15,
-                        color: scheme.onSurfaceVariant.withValues(alpha: 0.65),
-                      ),
-                  ],
+                Container(
+                  width: (subtitle != null && subtitle!.isNotEmpty) ? 35 : 40,
+                  height: (subtitle != null && subtitle!.isNotEmpty) ? 35 : 40,
+                  decoration: BoxDecoration(
+                    color: iconBg,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    icon,
+                    size: (subtitle != null && subtitle!.isNotEmpty) ? 18 : 19,
+                    color: unifiedIconColor,
+                  ),
                 ),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 12,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                    ),
-                    const SizedBox(height: 2),
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: RichText(
-                        maxLines: 1,
-                        text: TextSpan(
-                          children: [
-                            TextSpan(
-                              text: value,
-                              style: AppTokens.kpiStyle(
-                                context,
-                                size: 22,
-                                color: scheme.onSurface,
-                              ),
-                            ),
-                            if (unitOrSecondary != null &&
-                                unitOrSecondary!.isNotEmpty)
+                SizedBox(
+                  width: (subtitle != null && subtitle!.isNotEmpty) ? 9 : 11,
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: RichText(
+                          maxLines: 1,
+                          text: TextSpan(
+                            children: [
                               TextSpan(
-                                text: ' $unitOrSecondary',
-                                style: TextStyle(
-                                  fontFamily: AppTokens.fontBody,
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: accentColor,
+                                text: value,
+                                style: AppTokens.kpiStyle(
+                                  context,
+                                  size: 21,
+                                  color: scheme.onSurface,
                                 ),
                               ),
-                          ],
+                              if (unitOrSecondary != null &&
+                                  unitOrSecondary!.isNotEmpty)
+                                TextSpan(
+                                  text: ' $unitOrSecondary',
+                                  style: TextStyle(
+                                    fontFamily: AppTokens.fontBody,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                    if (subtitle != null && subtitle!.isNotEmpty) ...[
                       const SizedBox(height: 2),
-                      Text(
-                        subtitle!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              color: accentColor,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 11,
-                            ),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 12,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                        ),
                       ),
+                      if (subtitle != null && subtitle!.isNotEmpty) ...[
+                        const SizedBox(height: 1),
+                        Text(
+                          subtitle!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    color: unifiedIconColor,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 10.5,
+                                  ),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ],
             ),

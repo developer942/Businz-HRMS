@@ -819,6 +819,8 @@ interface HRMSContextType {
   updatePermission: (role: Role, module: ModuleName, action: PermissionAction, enabled: boolean) => void;
 
   employees: Employee[];
+  employeesError: string | null;
+  isEmployeesLoading: boolean;
   addEmployee: (emp: Omit<Employee, 'id'>, options?: { persistToCloud?: boolean }) => void;
   updateEmployee: (id: string, empData: Partial<Employee>, options?: {
     expectedVersion?: number;
@@ -844,7 +846,7 @@ interface HRMSContextType {
   refreshEmployees: () => Promise<void>;
   refreshSettings: () => Promise<void>;
   syncAllWithCloud: () => Promise<void>;
-  resetEmployeeLogin: (employeeId: string) => { success: boolean; message: string; temporaryPassword?: string };
+  resetEmployeeLogin: (employeeId: string) => Promise<{ success: boolean; message: string; temporaryPassword?: string }>;
   updateEmployeeLoginStatus: (employeeId: string, status: 'ACTIVE' | 'DISABLED' | 'DEACTIVATED') => Promise<{ success: boolean; message: string }>;
   changeEmployeePassword: (identifier: string, newPassword: string) => { success: boolean; message: string };
 
@@ -1437,6 +1439,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsSubTab>('company_details');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isInitialDataLoading, setIsInitialDataLoading] = useState<boolean>(true);
+  const [employeesError, setEmployeesError] = useState<string | null>(null);
+  const [isEmployeesLoading, setIsEmployeesLoading] = useState<boolean>(false);
 
   // Primary Rule: Software starts from dashboard upon fresh login / explicit reset
   const resetToDashboard = () => {
@@ -7543,98 +7547,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return { canDelete: true };
   };
 
-  const EMPLOYEE_PROFILE_EXTENSION_KEYS: (keyof Employee)[] = [
-    'department',
-    'designation',
-    'reportingManagerId',
-    'reportingManagerName',
-    'personalEmail',
-    'maritalStatus',
-    'dob',
-    'gender',
-    'phone',
-    'joiningDate',
-    'employmentType',
-    'status',
-    'avatar',
-    'currentAddress',
-    'permanentAddress',
-    'emergencyContact',
-    'educationalDetails',
-    'experienceDetails',
-    'professionalDetails',
-    'documents',
-    'shiftDetails',
-    'systemAccess',
-    'salaryDetails',
-    'bankDetails',
-    'allowances',
-    'withPf',
-    'workLocation',
-    'basicSalary',
-    'attendanceMethod',
-    'workShift',
-    'gpsAllowed',
-    'mustChangePassword',
-    'accountStatus',
-    'portalPassword',
-    'skills'
-  ];
-
-  const deepMergeNonBlankProfile = (baseObj: any, nextObj: any): any => {
-    if (!nextObj || typeof nextObj !== 'object' || Array.isArray(nextObj)) return nextObj;
-    const base = baseObj && typeof baseObj === 'object' && !Array.isArray(baseObj) ? baseObj : {};
-    const merged: Record<string, any> = { ...base };
-    for (const [k, v] of Object.entries(nextObj)) {
-      if (v === undefined || v === null) continue;
-      if (typeof v === 'string' && v.trim() === '') {
-        if (merged[k] === undefined) merged[k] = '';
-        continue;
-      }
-      if (typeof v === 'object' && !Array.isArray(v)) {
-        merged[k] = deepMergeNonBlankProfile(base[k], v);
-      } else {
-        merged[k] = v;
-      }
-    }
-    return merged;
-  };
-
-  const persistEmployeeProfileExtension = async (targetEmployee: Employee): Promise<boolean> => {
-    try {
-      const profileKey = targetEmployee.employeeId || targetEmployee.id;
-      if (!profileKey) return true;
-      const existingProfiles = await supabaseDirect.getCompanySetting(EMPLOYEE_PROFILES_SETTING_KEY);
-      const profiles = existingProfiles && typeof existingProfiles === 'object' && !Array.isArray(existingProfiles)
-        ? existingProfiles
-        : {};
-      const currentEntry = deepMergeNonBlankProfile(
-        targetEmployee.id ? profiles[targetEmployee.id] : {},
-        profiles[profileKey] || {}
-      );
-      const extensionData: Partial<Employee> = {};
-      for (const key of EMPLOYEE_PROFILE_EXTENSION_KEYS) {
-        if ((targetEmployee as any)[key] !== undefined) {
-          (extensionData as any)[key] = (targetEmployee as any)[key];
-        }
-      }
-      const mergedEntry = {
-        ...deepMergeNonBlankProfile(currentEntry, extensionData),
-        updatedAt: new Date().toISOString()
-      };
-      delete (mergedEntry as any).password;
-      delete (mergedEntry as any).plainPassword;
-      delete (mergedEntry as any).passwordHash;
-      profiles[profileKey] = mergedEntry;
-      if (targetEmployee.id && targetEmployee.id !== profileKey) {
-        profiles[targetEmployee.id] = mergedEntry;
-      }
-      return await supabaseDirect.saveCompanySetting(EMPLOYEE_PROFILES_SETTING_KEY, profiles);
-    } catch (err) {
-      console.warn('[HRMSContext] persistEmployeeProfileExtension error:', err);
-      return false;
-    }
-  };
+  // Legacy client-side employee_profiles_data JSON overwrite helper permanently removed.
+  // All Employee Directory writes execute atomically through authenticated backend PostgreSQL endpoints.
 
   // Actions
   const addEmployee = (empData: Omit<Employee, 'id'> & { id?: string }, options: { persistToCloud?: boolean } = {}) => {
@@ -7650,33 +7564,30 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     const cleanEmail = (empData.email || empData.personalEmail || '').trim().toLowerCase();
     const currentCompId = currentUser.company_id || currentUser.companyId || 'company-a';
-    const resolvedPortalPass =
-      empData.portalPassword ||
-      (empData.password && !empData.password.startsWith('$2') ? empData.password : undefined) ||
-      'Password@123';
+    const sanitizedInput: Record<string, any> = { ...empData };
+    delete sanitizedInput.password;
+    delete sanitizedInput.portalPassword;
+    delete sanitizedInput.plainPassword;
+    delete sanitizedInput.passwordHash;
+
     const newEmp: Employee = {
-      ...empData,
+      ...(sanitizedInput as Omit<Employee, 'id'>),
       company_id: empData.company_id || empData.companyId || currentCompId,
       companyId: empData.company_id || empData.companyId || currentCompId,
       email: cleanEmail,
       personalEmail: cleanEmail,
       id: dbUuid,
       employeeId: newId,
-      authUserId: empData.authUserId || `usr-${Date.now()}`,
-      portalPassword: resolvedPortalPass,
+      authUserId: empData.authUserId || dbUuid,
       mustChangePassword: empData.mustChangePassword !== undefined ? empData.mustChangePassword : true,
       accountStatus: empData.accountStatus || 'ACTIVE',
       credentialEmailStatus: empData.credentialEmailStatus || 'SENT',
       credentialEmailSentAt: empData.credentialEmailSentAt || new Date().toISOString(),
     };
-    setEmployees(prev => [newEmp, ...prev.filter(e => e.employeeId !== newId && e.id !== dbUuid)]);
-
-    // Always persist profile extension to company settings so all extended fields are preserved
-    persistEmployeeProfileExtension(newEmp).catch(err => {
-      console.warn('[HRMSContext] addEmployee profile extension save warning:', err);
-    });
 
     if (options.persistToCloud === false) {
+      // Authoritative backend POST /api/v1/employees has already committed
+      setEmployees(prev => [newEmp, ...prev.filter(e => e.employeeId !== newId && e.id !== dbUuid)]);
       addNotification({
         title: 'New Employee Onboarded',
         message: `${newEmp.firstName} ${newEmp.lastName} (${newEmp.employeeId}) onboarded. Login account created and credentials dispatched to ${newEmp.email}.`,
@@ -7686,108 +7597,116 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return;
     }
 
-    const dbUpdates = employeeToDbUpdates(newEmp, departments, employees);
-    supabaseDirect.insertEmployee({
-      ...dbUpdates,
-      employee_id: newEmp.employeeId,
-      first_name: newEmp.firstName,
-      last_name: newEmp.lastName,
-      email: cleanEmail,
-      password: newEmp.password,
-      department: newEmp.department,
-      department_id: newEmp.departmentId,
-      designation: newEmp.designation,
-      reporting_manager_name: newEmp.reportingManagerName,
-      basic_salary: newEmp.basicSalary,
-      phone: newEmp.phone,
-      status: newEmp.status,
-      must_change_password: newEmp.mustChangePassword,
-      account_status: newEmp.accountStatus,
-      attendance_method: newEmp.attendanceMethod,
+    // Persist through authenticated transactional backend API (never direct unhashed PostgREST)
+    const token = authService.getToken();
+    if (!token) {
+      addNotification({
+        title: 'Authentication Required',
+        message: 'Your session is unavailable. Please sign in again before adding an employee.',
+        priority: 'Urgent',
+        category: 'Announcement'
+      });
+      return;
+    }
+
+    fetch(`${API_BASE_URL}/employees`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        ...empData,
+        employeeId: newId,
+        email: cleanEmail,
+        companyId: currentCompId,
+      }),
     }).then(async res => {
-      if (res.success && res.data) {
-        const mapped = mapEmployeeFromDb(res.data, departments);
-        setEmployees(prev => prev.map(e => e.id === newId ? { ...newEmp, ...mapped } : e));
-        const assignedShift = shifts.find(shift => shift.id === newEmp.workShift || shift.shiftName === newEmp.workShift);
-        if (assignedShift?.id?.length === 36) {
-          await supabaseDirect.saveEmployeeShiftAssignment(mapped.id || mapped.employeeId, assignedShift.id, getTodayKolkata());
-        }
-        syncAllModulesFromDatabase(false);
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body.success && body.data) {
+        const mapped = mapEmployeeFromDb(body.data, departments);
+        setEmployees(prev => [mapped, ...prev.filter(e => e.id !== mapped.id && e.employeeId !== mapped.employeeId)]);
+        addNotification({
+          title: 'New Employee Onboarded',
+          message: `${mapped.firstName} ${mapped.lastName} (${mapped.employeeId}) onboarded and persisted to database.`,
+          priority: 'Normal',
+          category: 'Announcement'
+        });
         return;
       }
-
-      setEmployees(prev => prev.filter(e => e.id !== newId));
+      const errMsg = body?.error?.message || body?.message || `Server error (${res.status})`;
       addNotification({
         title: 'Employee Not Saved',
-        message: `Could not save ${newEmp.firstName} ${newEmp.lastName} to the central database. Please check Supabase/API permissions.`,
+        message: `Could not save ${newEmp.firstName} ${newEmp.lastName}: ${errMsg}`,
+        priority: 'Urgent',
+        category: 'Announcement'
+      });
+    }).catch(err => {
+      addNotification({
+        title: 'Employee Not Saved',
+        message: `Network error saving ${newEmp.firstName} ${newEmp.lastName}: ${err?.message || 'Unable to reach server'}`,
         priority: 'Urgent',
         category: 'Announcement'
       });
     });
-
-    addNotification({
-      title: 'New Employee Onboarded',
-      message: `${newEmp.firstName} ${newEmp.lastName} (${newEmp.employeeId}) onboarded. Login account created and credentials dispatched to ${newEmp.email}.`,
-      priority: 'Normal',
-      category: 'Announcement'
-    });
   };
 
-  const resetEmployeeLogin = (employeeId: string): { success: boolean; message: string; temporaryPassword?: string } => {
-    const digits = Math.floor(100000 + Math.random() * 900000).toString();
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-    const suffix = chars[Math.floor(Math.random() * chars.length)];
-    const tempPassword = `Vrm@${digits}${suffix}`;
-
-    const matched = employees.find(e => e.id === employeeId || e.employeeId === employeeId);
-
-    setEmployees(prev => prev.map(e => {
-      if (e.id === employeeId || e.employeeId === employeeId) {
-        return {
-          ...e,
-          password: undefined,
-          mustChangePassword: true,
-          credentialEmailStatus: 'SENT',
-          credentialEmailSentAt: new Date().toISOString(),
-        };
-      }
-      return e;
-    }));
-
-    if (matched) {
-      const updatedEmp: Employee = {
-        ...matched,
-        password: undefined,
-        mustChangePassword: true,
-        credentialEmailStatus: 'SENT',
-        credentialEmailSentAt: new Date().toISOString(),
-      };
-      supabaseDirect.updateEmployee(matched.id || matched.employeeId, {
-        password: undefined,
-        must_change_password: true,
-        credential_email_status: 'SENT',
-        credential_email_sent_at: new Date().toISOString(),
-      }).catch(err => console.warn('[HRMSContext] resetEmployeeLogin db update notice:', err));
-
-      persistEmployeeProfileExtension(updatedEmp).catch(err => console.warn('[HRMSContext] resetEmployeeLogin extension notice:', err));
+  const resetEmployeeLogin = async (employeeId: string): Promise<{ success: boolean; message: string; temporaryPassword?: string }> => {
+    const token = authService.getToken();
+    if (!token) {
+      return { success: false, message: 'Your authenticated session is unavailable. Please sign in again.' };
     }
 
-    addNotification({
-      title: 'Credentials Reset',
-      message: `New temporary login password generated for ${employeeId} and emailed successfully.`,
-      priority: 'Urgent',
-      category: 'Announcement'
-    });
+    try {
+      const res = await fetch(`${API_BASE_URL}/employees/${encodeURIComponent(employeeId)}/reset-login`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+        },
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.success) {
+        return {
+          success: false,
+          message: body?.error?.message || body?.message || `Failed to reset login credentials (${res.status}).`,
+        };
+      }
 
-    return {
-      success: true,
-      message: 'New temporary password generated and dispatched.',
-      temporaryPassword: tempPassword
-    };
+      const nowIso = new Date().toISOString();
+      setEmployees(prev => prev.map(e => {
+        if (e.id === employeeId || e.employeeId === employeeId) {
+          return {
+            ...e,
+            mustChangePassword: true,
+            credentialEmailStatus: body.data?.emailStatus || 'SENT',
+            credentialEmailSentAt: nowIso,
+          };
+        }
+        return e;
+      }));
+
+      addNotification({
+        title: 'Credentials Reset',
+        message: `New temporary login credentials generated for ${employeeId} and dispatched to registered email.`,
+        priority: 'Urgent',
+        category: 'Announcement'
+      });
+
+      return {
+        success: true,
+        message: body.message || 'New temporary credentials generated and dispatched to registered email.',
+        temporaryPassword: body.data?.temporaryPassword,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'Network error while resetting employee credentials.',
+      };
+    }
   };
 
   const updateEmployeeLoginStatus = async (employeeId: string, status: 'ACTIVE' | 'DISABLED' | 'DEACTIVATED'): Promise<{ success: boolean; message: string }> => {
-    // Permission check: CEO, HR, Admin, Super Admin, ERP Administrator
     const userRole = (currentUser.role || '').trim();
     const userDesig = (currentUser.designation || '').trim().toLowerCase();
     const userEmpId = (currentUser.employeeId || '').trim();
@@ -7820,14 +7739,41 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       };
     }
 
+    const token = authService.getToken();
+    if (!token) {
+      return { success: false, message: 'Your authenticated session is unavailable. Please sign in again.' };
+    }
+
     const isActivating = status === 'ACTIVE';
     const normStatus: 'ACTIVE' | 'DEACTIVATED' = isActivating ? 'ACTIVE' : 'DEACTIVATED';
-
     const cleanId = String(employeeId || '').trim().toLowerCase();
     const matched = employees.find(e => String(e.id || '').toLowerCase() === cleanId || String(e.employeeId || '').toLowerCase() === cleanId);
     const nextStatus: Employee['status'] = isActivating
       ? (matched?.status === 'Inactive' || matched?.status === 'Terminated' ? 'Active' : (matched?.status || 'Active'))
       : 'Inactive';
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/employees/${encodeURIComponent(matched?.id || employeeId)}/login-status`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+        },
+        body: JSON.stringify({ status: normStatus }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.success) {
+        return {
+          success: false,
+          message: body?.error?.message || body?.message || `Failed to update login status (${res.status}).`,
+        };
+      }
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'Network error while updating account status.',
+      };
+    }
 
     setEmployees(prev => prev.map(e => {
       const eId = String(e.id || '').toLowerCase();
@@ -7841,50 +7787,6 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }
       return e;
     }));
-
-    // 1. Direct cloud sync to Postgres via PostgREST
-    try {
-      await supabaseDirect.updateEmployee(matched?.id || employeeId, {
-        account_status: normStatus,
-        status: nextStatus
-      });
-    } catch (err) {
-      console.warn('[DatabaseRest] updateEmployeeLoginStatus sync notice:', err);
-    }
-
-    // 2. Persist to company_settings employee_profiles_data
-    if (matched) {
-      const updatedEmp: Employee = {
-        ...matched,
-        accountStatus: normStatus,
-        status: nextStatus,
-      };
-      try {
-        await persistEmployeeProfileExtension(updatedEmp);
-      } catch (err) {
-        console.warn('[HRMSContext] persistEmployeeProfileExtension error:', err);
-      }
-    }
-
-    // 3. Also notify backend API endpoint if authenticated
-    try {
-      const token =
-        sessionStorage.getItem('vrm_auth_token') ||
-        localStorage.getItem('vrm_auth_token') ||
-        localStorage.getItem('vrm_hrms_token') ||
-        localStorage.getItem('hrms_auth_token') ||
-        localStorage.getItem('token');
-      if (token) {
-        fetch(`${API_BASE_URL}/employees/${encodeURIComponent(employeeId)}/login-status`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({ status: normStatus })
-        }).catch(() => { });
-      }
-    } catch { }
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('hrms:shift-assignments-changed'));
@@ -7903,35 +7805,18 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     };
   };
 
-  const changeEmployeePassword = (identifier: string, newPassword: string): { success: boolean; message: string } => {
+  const changeEmployeePassword = (identifier: string, _newPassword: string): { success: boolean; message: string } => {
     const clean = identifier.toLowerCase().trim();
-    const matched = employees.find(e =>
-      e.email?.toLowerCase().trim() === clean ||
-      e.employeeId?.toLowerCase().trim() === clean ||
-      e.id?.toLowerCase().trim() === clean
-    );
-
+    // Never store plaintext passwords in React state or company_settings; mark password changed flag only
     setEmployees(prev => prev.map(e => {
       if (e.email?.toLowerCase().trim() === clean || e.employeeId?.toLowerCase().trim() === clean || e.id?.toLowerCase().trim() === clean) {
         return {
           ...e,
-          password: newPassword,
-          portalPassword: newPassword,
           mustChangePassword: false,
         };
       }
       return e;
     }));
-
-    if (matched) {
-      const updatedEmp: Employee = {
-        ...matched,
-        password: newPassword,
-        portalPassword: newPassword,
-        mustChangePassword: false,
-      };
-      persistEmployeeProfileExtension(updatedEmp).catch(err => console.warn('[HRMSContext] changeEmployeePassword extension notice:', err));
-    }
 
     addNotification({
       title: 'Password Changed',
@@ -7963,14 +7848,17 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     latestEmployee?: any;
   }> => {
     const normalizedEmpData = { ...empData };
-    // Phase 6 & 7: Never send password fields in profile update payloads
+    // Phase 6 & 7: Never send ANY password fields in profile update payloads
     delete (normalizedEmpData as any).password;
+    delete (normalizedEmpData as any).portalPassword;
+    delete (normalizedEmpData as any).portal_password;
     delete (normalizedEmpData as any).passwordHash;
     delete (normalizedEmpData as any).plainPassword;
     delete (normalizedEmpData as any).mustChangePassword;
     if (normalizedEmpData.systemAccess && typeof normalizedEmpData.systemAccess === 'object') {
       normalizedEmpData.systemAccess = { ...normalizedEmpData.systemAccess };
       delete (normalizedEmpData.systemAccess as any).password;
+      delete (normalizedEmpData.systemAccess as any).portalPassword;
     }
     const existingEmployee = employees.find(e =>
       e.id === id ||
@@ -8015,12 +7903,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       normalizedEmpData.personalEmail = normalizedEmpData.personalEmail ? normalizedEmpData.personalEmail.trim().toLowerCase() : '';
     }
     try {
-      const token =
-        sessionStorage.getItem('vrm_auth_token') ||
-        localStorage.getItem('vrm_auth_token') ||
-        localStorage.getItem('vrm_hrms_token') ||
-        localStorage.getItem('hrms_auth_token') ||
-        localStorage.getItem('token');
+      const token = authService.getToken();
       if (!token) return { success: false, error: 'Your authenticated session is unavailable. Please sign in again.' };
       const sendSyncRequest = async (expectedVersion?: number) => {
         const res = await fetch(`${API_BASE_URL}/employees/${encodeURIComponent(id)}/profile-sync`, {
@@ -8084,10 +7967,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         upcomingShiftEffectiveFrom: serverEmployee.upcomingShiftEffectiveFrom,
         shiftDetails: serverEmployee.shiftDetails,
         rowVersion: serverEmployee.rowVersion,
-        portalPassword: normalizedEmpData.portalPassword || serverEmployee.portalPassword || existingEmployee?.portalPassword || '',
-        password: normalizedEmpData.portalPassword || serverEmployee.portalPassword || existingEmployee?.portalPassword || existingEmployee?.password || serverEmployee.password,
-        mustChangePassword: normalizedEmpData.portalPassword ? false : (existingEmployee?.mustChangePassword ?? serverEmployee.mustChangePassword),
+        mustChangePassword: existingEmployee?.mustChangePassword ?? serverEmployee.mustChangePassword,
       };
+      delete (mergedEmployee as any).password;
+      delete (mergedEmployee as any).portalPassword;
       setEmployees(prev => prev.map(e => (
         e.id === mergedEmployee.id || e.employeeId === mergedEmployee.employeeId || e.id === id || e.employeeId === id
       ) ? mergedEmployee : e));
@@ -8111,120 +7994,130 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const check = canDeleteEmployee(id);
     if (!check.canDelete) {
       addNotification({
-        title: 'Deletion Blocked',
-        message: check.reason || 'Employee cannot be deleted.',
+        title: 'Deactivation Blocked',
+        message: check.reason || 'Employee cannot be deactivated.',
         priority: 'Urgent',
         category: 'Announcement'
       });
       return { success: false, message: check.reason };
     }
 
-    // 1. Delete from Supabase VPS database directly
-    let cloudSuccess = false;
-    let cloudError: any = null;
-    try {
-      const res = await supabaseDirect.deleteEmployee(id);
-      cloudSuccess = res.success;
-      cloudError = res.error;
-    } catch (sbErr) {
-      console.warn('Direct database delete notice:', sbErr);
-      cloudError = sbErr;
+    const token = authService.getToken();
+    if (!token) {
+      return { success: false, message: 'Your authenticated session is unavailable. Please sign in again.' };
     }
 
-    // 2. Also attempt backend API deletion if token is active
+    // Soft-deactivate atomically through authenticated backend API (preserves all historical HRMS records)
     try {
-      const token = authService.getToken() || localStorage.getItem('token');
-      await fetch(`${API_BASE_URL}/employees/${encodeURIComponent(id)}`, {
+      const res = await fetch(`${API_BASE_URL}/employees/${encodeURIComponent(id)}`, {
         method: 'DELETE',
         headers: {
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-        }
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+        },
       });
-    } catch { }
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.success) {
+        const errMsg = body?.error?.message || body?.message || `Database error (${res.status})`;
+        addNotification({
+          title: 'Deactivation Failed',
+          message: `Could not deactivate employee record: ${errMsg}`,
+          priority: 'Urgent',
+          category: 'Announcement'
+        });
+        return { success: false, message: errMsg };
+      }
 
-    if (!cloudSuccess) {
-      console.error('[HRMSContext] Cloud employee deletion failed:', cloudError);
-      const errMsg = typeof cloudError === 'string' ? cloudError : (cloudError?.message || 'Database error occurred');
+      const deactivatedEmp = body.data ? mapEmployeeFromDb(body.data, departments) : null;
+      setEmployees(prev => prev.map(e => {
+        if (e.id === id || e.employeeId === id) {
+          return deactivatedEmp ? { ...e, ...deactivatedEmp } : { ...e, status: 'Inactive', accountStatus: 'DEACTIVATED' };
+        }
+        return e;
+      }));
+
       addNotification({
-        title: 'Delete Failed',
-        message: `Could not delete employee record from VPS database: ${errMsg}`,
+        title: 'Employee Deactivated',
+        message: `Employee (${deactivatedEmp?.employeeId || id}) deactivated and archived. All historical HRMS records are preserved.`,
+        priority: 'Normal',
+        category: 'Announcement'
+      });
+
+      return { success: true };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Network error occurred';
+      addNotification({
+        title: 'Deactivation Failed',
+        message: `Could not deactivate employee record: ${errMsg}`,
         priority: 'Urgent',
         category: 'Announcement'
       });
       return { success: false, message: errMsg };
     }
-
-    // 3. Update React state
-    setEmployees(prev => {
-      const updated = prev.filter(e => e.id !== id && e.employeeId !== id);
-      return updated;
-    });
-
-    addNotification({
-      title: 'Employee Removed',
-      message: `Employee record (${id}) deleted successfully.`,
-      priority: 'Normal',
-      category: 'Announcement'
-    });
-
-    return { success: true };
   };
 
   const deleteMultipleEmployees = async (ids: string[]): Promise<{ success: boolean; deletedCount: number; message?: string }> => {
-    const idsToDelete = ids.filter(id => canDeleteEmployee(id).canDelete);
+    const idsToDeactivate = ids.filter(id => canDeleteEmployee(id).canDelete);
 
-    if (idsToDelete.length === 0) {
-      return { success: false, deletedCount: 0, message: 'None of the selected employees can be deleted due to active dependencies.' };
+    if (idsToDeactivate.length === 0) {
+      return { success: false, deletedCount: 0, message: 'None of the selected employees can be deactivated due to active dependencies.' };
     }
 
-    // 1. Delete from Supabase directly
-    let batchResult: { success: boolean; deletedCount: number; errors: any[] } = { success: false, deletedCount: 0, errors: [] };
-    try {
-      batchResult = await supabaseDirect.deleteEmployees(idsToDelete);
-    } catch (sbErr) {
-      console.warn('Batch Supabase delete notice:', sbErr);
+    const token = authService.getToken();
+    if (!token) {
+      return { success: false, deletedCount: 0, message: 'Your authenticated session is unavailable. Please sign in again.' };
     }
 
-    // 2. Backend API
-    try {
-      const token = authService.getToken() || localStorage.getItem('token');
-      await Promise.allSettled(
-        idsToDelete.map(id =>
-          fetch(`${API_BASE_URL}/employees/${encodeURIComponent(id)}`, {
-            method: 'DELETE',
-            headers: {
-              ...(token ? { 'Authorization': `Bearer ${token}` } : {})
-            }
-          })
-        )
-      );
-    } catch { }
+    const succeededIds = new Set<string>();
+    const updatedMap = new Map<string, Employee>();
 
-    if (!batchResult.success && batchResult.deletedCount === 0) {
+    for (const id of idsToDeactivate) {
+      try {
+        const res = await fetch(`${API_BASE_URL}/employees/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`,
+          },
+        });
+        const body = await res.json().catch(() => ({}));
+        if (res.ok && body.success) {
+          succeededIds.add(id);
+          if (body.data) {
+            const mapped = mapEmployeeFromDb(body.data, departments);
+            updatedMap.set(id, mapped);
+          }
+        }
+      } catch {
+        // Track individual failures accurately rather than removing un-deactivated rows
+      }
+    }
+
+    if (succeededIds.size === 0) {
       addNotification({
-        title: 'Batch Delete Failed',
-        message: 'Could not delete the selected employees from the database.',
+        title: 'Batch Deactivation Failed',
+        message: 'Could not deactivate the selected employees in the database.',
         priority: 'Urgent',
         category: 'Announcement'
       });
-      return { success: false, deletedCount: 0, message: 'Batch delete failed in database' };
+      return { success: false, deletedCount: 0, message: 'Batch deactivation failed in database' };
     }
 
-    // 3. Update React state
-    const idSet = new Set(idsToDelete);
-    setEmployees(prev => {
-      const updated = prev.filter(e => !idSet.has(e.id) && !idSet.has(e.employeeId));
-      return updated;
-    });
+    setEmployees(prev => prev.map(e => {
+      const matchedKey = succeededIds.has(e.id) ? e.id : (succeededIds.has(e.employeeId) ? e.employeeId : null);
+      if (!matchedKey) return e;
+      const mapped = updatedMap.get(matchedKey);
+      return mapped ? { ...e, ...mapped } : { ...e, status: 'Inactive', accountStatus: 'DEACTIVATED' };
+    }));
 
     addNotification({
-      title: 'Employees Removed',
-      message: `${batchResult.deletedCount || idsToDelete.length} employee record(s) deleted successfully.`,
+      title: 'Employees Deactivated',
+      message: `${succeededIds.size} of ${idsToDeactivate.length} employee record(s) deactivated and archived cleanly.`,
       priority: 'Normal',
       category: 'Announcement'
     });
 
-    return { success: true, deletedCount: batchResult.deletedCount || idsToDelete.length };
+    return { success: true, deletedCount: succeededIds.size };
   };
 
 
@@ -9285,25 +9178,38 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       })
     );
 
-    // 3. Persist to Supabase shift_assignments and employee records
-    await Promise.all(
-      matchedEmps.map(async emp => {
-        try {
-          if (targetShift.id && targetShift.id.length === 36) {
-            await supabaseDirect.saveEmployeeShiftAssignment(emp.id || emp.employeeId, targetShift.id, effectiveFrom);
-          }
-          await supabaseDirect.updateEmployee(emp.id || emp.employeeId, {
-            work_shift: targetShift.shiftName,
-          } as any);
-          await persistEmployeeProfileExtension({
-            ...emp,
-            workShift: targetShift.shiftName,
-          });
-        } catch {
-          // Non-fatal fallback
+    // 3. Persist shift assignments through authenticated backend API (eliminating concurrent company_settings full-map races)
+    const token = authService.getToken();
+    if (token && targetShift.id && targetShift.id.length === 36) {
+      try {
+        await fetch(`${API_BASE_URL}/shifts/${encodeURIComponent(targetShift.id)}/assign`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            employeeIds: matchedEmps.map(e => e.id || e.employeeId),
+            effectiveFrom,
+          }),
+        });
+      } catch {
+        // Fallback to sequential profile-sync per employee
+        for (const emp of matchedEmps) {
+          await updateEmployee(emp.id || emp.employeeId, { workShift: targetShift.shiftName }, {
+            changedFields: ['workShift'],
+            shiftEffectiveFrom: effectiveFrom,
+          }).catch(() => {});
         }
-      })
-    );
+      }
+    } else {
+      for (const emp of matchedEmps) {
+        await updateEmployee(emp.id || emp.employeeId, { workShift: targetShift.shiftName }, {
+          changedFields: ['workShift'],
+          shiftEffectiveFrom: effectiveFrom,
+        }).catch(() => {});
+      }
+    }
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('hrms:shift-assignments-changed'));
@@ -13175,7 +13081,7 @@ const isUserActivelyEditingForm = (): boolean => {
       return true;
     }
   }
-  if (document.querySelector('[role="dialog"], .modal-overlay, .modal-backdrop')) {
+  if (document.querySelector('[role="dialog"], .modal-overlay, .modal-backdrop, .employee-profile-overlay')) {
     return true;
   }
   return false;
@@ -13211,9 +13117,46 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
       ? undefined
       : { sinceDate: getRecentAttendanceSinceDate(45) };
 
+    // Strictly authoritative authenticated Employee Directory fetch (zero direct PostgREST fallback;
+    // preserves last-known employees and surfaces retryable error banner if API is unreachable)
+    const fetchAuthoritativeEmployees = async (): Promise<{ ok: boolean; rows: any[]; error?: string }> => {
+      const token = authService.getToken();
+      if (!token) {
+        return { ok: false, rows: [], error: 'Authentication required to load employees.' };
+      }
+      try {
+        const res = await fetch(`${API_BASE_URL}/employees?includeInactive=true`, {
+          headers: { 'Authorization': `Bearer ${token}` },
+        });
+        if (res.ok) {
+          const body = await res.json().catch(() => null);
+          if (body && body.success === true && Array.isArray(body.data)) {
+            return { ok: true, rows: body.data };
+          }
+          return { ok: false, rows: [], error: 'Invalid response received from employee API.' };
+        }
+        if (res.status === 401 || res.status === 403) {
+          return {
+            ok: false,
+            rows: [],
+            error: res.status === 401 ? 'Session expired. Please sign in again.' : 'Access denied while loading employees.',
+          };
+        }
+        const errBody = await res.json().catch(() => ({}));
+        return {
+          ok: false,
+          rows: [],
+          error: errBody?.error?.message || errBody?.message || `Unable to load employees (HTTP ${res.status}).`,
+        };
+      } catch (err: any) {
+        return { ok: false, rows: [], error: err?.message || 'Unable to reach the employee API right now.' };
+      }
+    };
+
+    setIsEmployeesLoading(true);
     // TIER 1: Essential Dashboard & Core Modules fetched concurrently (fast, lightweight)
     const [
-      rawEmployees,
+      employeeFetchResult,
       rawTasks,
       rawAttendance,
       rawLeaves,
@@ -13223,7 +13166,7 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
       cloudDepts,
       settingsMeta
     ] = await Promise.all([
-      supabaseDirect.getEmployees().catch(() => []),
+      fetchAuthoritativeEmployees(),
       supabaseDirect.getTasks().catch(() => []),
       supabaseDirect.getAttendanceRecords(attendanceOptions).catch(() => []),
       supabaseDirect.getLeaveRequests().catch(() => []),
@@ -13233,6 +13176,8 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
       supabaseDirect.getDepartments().catch(() => []),
       supabaseDirect.getCompanySettingsMetadata().catch(() => ({}))
     ]);
+    setIsEmployeesLoading(false);
+    const rawEmployees = employeeFetchResult.rows;
 
     // Merge previously cached heavy static settings (company_info, employee_profiles_data, etc.)
     // so Tier 1 stays <100 KB while preserving full profile/company details in memory.
@@ -13241,62 +13186,46 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
       ...(coreSettings || {}),
     };
 
-    // If PostgREST / cloud database is offline in local dev, preserve all existing local state
-    if (!supabaseDirect.isRestAvailable()) {
-      setIsInitialDataLoading(false);
-      return;
-    }
-
-    // Helper to build mapped employees with merged profile extensions
-    const mapEmployeesWithExtensions = (empRows: any[], deptRows: any[], profileExtMap: Record<string, any>): Employee[] => {
+    // Helper to build mapped employees strictly prioritizing authoritative public.employees columns & profile_data
+    const mapEmployeesWithExtensions = (empRows: any[], deptRows: any[]): Employee[] => {
       const currentDepts = Array.isArray(deptRows) && deptRows.length > 0 ? deptRows : departments;
       const mapped = empRows.map(e => {
-        const empCodeKey = e.employee_id || e.employeeId;
-        const extByCode = (empCodeKey && profileExtMap[empCodeKey]) || {};
-        const extById = (e.id && profileExtMap[e.id]) || {};
-        const extension = deepMergeNonBlankProfile(extById, extByCode);
-        const rawProfileData = typeof e.profile_data === 'object' && e.profile_data !== null ? e.profile_data : {};
-        const mergedProfileData = deepMergeNonBlankProfile(extension, rawProfileData);
+        const rawProfileData = typeof e.profile_data === 'object' && e.profile_data !== null ? { ...e.profile_data } : {};
+        delete rawProfileData.password;
+        delete rawProfileData.portalPassword;
+        delete rawProfileData.portal_password;
+        delete rawProfileData.plainPassword;
+        delete rawProfileData.passwordHash;
+
         const mergedRaw = {
-          ...deepMergeNonBlankProfile(mergedProfileData, e),
-          row_version: e.row_version ?? rawProfileData.rowVersion ?? extension.rowVersion ?? 1,
-          rowVersion: e.row_version ?? rawProfileData.rowVersion ?? extension.rowVersion ?? 1,
-          work_shift: e.work_shift || rawProfileData.workShift || extension.workShift,
-          workShift: e.work_shift || rawProfileData.workShift || extension.workShift,
-          profile_data: mergedProfileData,
+          ...rawProfileData,
+          ...e,
+          row_version: e.row_version ?? e.rowVersion ?? rawProfileData.rowVersion ?? 1,
+          rowVersion: e.row_version ?? e.rowVersion ?? rawProfileData.rowVersion ?? 1,
+          work_shift: e.work_shift || e.workShift || rawProfileData.workShift,
+          workShift: e.work_shift || e.workShift || rawProfileData.workShift,
+          profile_data: rawProfileData,
         };
         const base = mapEmployeeFromDb(mergedRaw, currentDepts);
         const resolvedAccountStatus: 'ACTIVE' | 'DEACTIVATED' | 'DISABLED' =
-          (e.account_status as any) || (e.accountStatus as any) || base.accountStatus || extension.accountStatus || 'ACTIVE';
+          (e.account_status as any) || (e.accountStatus as any) || base.accountStatus || 'ACTIVE';
         const resolvedStatus: Employee['status'] =
           resolvedAccountStatus === 'DEACTIVATED' || resolvedAccountStatus === 'DISABLED'
-            ? (rawProfileData.status === 'Terminated' || e.status === 'Terminated' ? 'Terminated' : 'Inactive')
-            : (rawProfileData.status || e.status || base.status || extension.status || 'Active');
-        const isDbPasswordChanged = base.mustChangePassword === false;
-        const resolvedMustChange = isDbPasswordChanged ? false : Boolean(extension.mustChangePassword ?? base.mustChangePassword);
-        const candidatePortalPass =
-          (rawProfileData.portalPassword && !String(rawProfileData.portalPassword).startsWith('$2') ? String(rawProfileData.portalPassword) : '') ||
-          (base.portalPassword && !String(base.portalPassword).startsWith('$2') ? String(base.portalPassword) : '') ||
-          ((extension as any).portalPassword && !String((extension as any).portalPassword).startsWith('$2') ? String((extension as any).portalPassword) : '') ||
-          (base.password && !String(base.password).startsWith('$2') ? String(base.password) : '') ||
-          (extension.password && !String(extension.password).startsWith('$2') ? String(extension.password) : '');
-        const resolvedPortalPassword = candidatePortalPass || 'Password@123';
-        let resolvedPassword = candidatePortalPass || 'Password@123';
-        if (!candidatePortalPass && base.password) {
-          resolvedPassword = base.password;
-        }
-        const mergedEmp = deepMergeNonBlankProfile(extension, base);
-        return {
-          ...mergedEmp,
+            ? (e.status === 'Terminated' || rawProfileData.status === 'Terminated' ? 'Terminated' : 'Inactive')
+            : (e.status || base.status || rawProfileData.status || 'Active');
+        const resolvedMustChange = Boolean(e.must_change_password ?? e.mustChangePassword ?? base.mustChangePassword ?? false);
+        const cleanEmp: Employee = {
+          ...base,
           id: base.id,
           employeeId: base.employeeId,
           accountStatus: resolvedAccountStatus,
           status: resolvedStatus,
-          department: (base.department && base.department !== 'General') ? base.department : (rawProfileData.department || extension.department || base.department || 'General'),
+          department: (base.department && base.department !== 'General') ? base.department : (rawProfileData.department || base.department || 'General'),
           mustChangePassword: resolvedMustChange,
-          portalPassword: resolvedPortalPassword,
-          password: resolvedPassword
         };
+        delete (cleanEmp as any).password;
+        delete (cleanEmp as any).portalPassword;
+        return cleanEmp;
       });
 
       const empByIdOrCode = new Map<string, Employee>();
@@ -13315,16 +13244,29 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
       return mapped;
     };
 
-    // 1. Synchronize Employees (diff-guarded)
+    // 1. Synchronize Employees from authoritative PostgreSQL backend API FIRST
+    // (works even when legacy /rest/v1/ PostgREST is disabled; NEVER wipes existing employees on fetch failure)
     let mappedEmployees: Employee[] = [];
-    if (Array.isArray(rawEmployees) && rawEmployees.length > 0) {
-      const profileExtensions = settings[EMPLOYEE_PROFILES_SETTING_KEY] || {};
-      mappedEmployees = mapEmployeesWithExtensions(rawEmployees, cloudDepts, profileExtensions);
-      if (hasSliceChanged('employees', mappedEmployees)) {
-        setEmployees(mappedEmployees);
+    if (!employeeFetchResult.ok) {
+      setEmployeesError(employeeFetchResult.error || 'Failed to load employees from the database. Showing last known data.');
+    } else {
+      setEmployeesError(null);
+      if (Array.isArray(rawEmployees) && rawEmployees.length > 0) {
+        mappedEmployees = mapEmployeesWithExtensions(rawEmployees, cloudDepts);
+        if (hasSliceChanged('employees', mappedEmployees)) {
+          setEmployees(mappedEmployees);
+        }
+      } else if (Array.isArray(rawEmployees) && rawEmployees.length === 0 && employees.length === 0) {
+        if (hasSliceChanged('employees', [])) {
+          setEmployees([]);
+        }
       }
-    } else if (hasSliceChanged('employees', [])) {
-      setEmployees([]);
+    }
+
+    // If PostgREST / legacy tables are offline in local dev, stop remaining legacy table syncs without discarding authoritative employees above
+    if (!supabaseDirect.isRestAvailable()) {
+      setIsInitialDataLoading(false);
+      return;
     }
 
     // 2. Synchronize Enterprise Tasks (diff-guarded)
@@ -14108,13 +14050,8 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
           }
           const mergedHeavy = heavySettingsCacheRef.current;
 
-          // If employee_profiles_data arrived or changed, re-merge extended profile details smoothly
-          if (changedHeavyKeys.includes(EMPLOYEE_PROFILES_SETTING_KEY) && Array.isArray(rawEmployees) && rawEmployees.length > 0) {
-            const enrichedEmps = mapEmployeesWithExtensions(rawEmployees, cloudDepts, mergedHeavy[EMPLOYEE_PROFILES_SETTING_KEY] || {});
-            if (hasSliceChanged('employees', enrichedEmps)) {
-              setEmployees(enrichedEmps);
-            }
-          }
+          // Note: Authoritative employee data comes directly from GET /api/v1/employees (PostgreSQL public.employees).
+          // Do NOT re-overwrite React employees state in Tier 2 with stale Tier 1 closures or legacy employee_profiles_data.
 
           // Company Details (cached across polls unless company_info updated_at changes)
           const activeCId = currentUser.company_id || currentUser.companyId || 'company-a';
@@ -14519,11 +14456,15 @@ const activeCompanyId = currentUser.company_id || currentUser.companyId || 'comp
 
 const visibleEmployees = useMemo(() => {
   return employees.filter(emp => {
-    const empCId = emp.company_id || emp.companyId;
+    const empCId = String(emp.company_id || emp.companyId || '').trim();
     if (activeCompanyId === 'company-b') {
-      return empCId === 'company-b' || emp.email?.toLowerCase().includes('nexus') || emp.employeeId?.startsWith('EMP-B');
+      return empCId === 'company-b' || (!empCId && Boolean(emp.employeeId?.startsWith('EMP-B')));
     }
-    return empCId === 'company-a' || (!empCId && !emp.email?.toLowerCase().includes('nexus') && !emp.employeeId?.startsWith('EMP-B'));
+    if (activeCompanyId === 'company-a') {
+      // Never hide employees with empty or custom UUID company_id unless explicitly belonging to company-b
+      return empCId !== 'company-b';
+    }
+    return !empCId || empCId === activeCompanyId;
   });
 }, [employees, activeCompanyId]);
 
@@ -14760,6 +14701,8 @@ return (
     activeCompanyId,
     switchCompany,
     employees: visibleEmployees,
+    employeesError,
+    isEmployeesLoading,
     allEmployees: employees,
     addEmployee,
     updateEmployee,

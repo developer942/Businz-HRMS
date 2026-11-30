@@ -1,7 +1,8 @@
-import bcrypt from 'bcrypt';
+import crypto from 'crypto';
 import { withTransaction } from '../config/database.js';
 import { computeFullPayroll } from './calculationEngine.js';
 import { memoryCache } from './cacheService.js';
+import { authRepository } from '../repositories/authRepository.js';
 let schemaEnsured = false;
 export const resetProfileSyncSchemaCache = () => {
     schemaEnsured = false;
@@ -52,8 +53,46 @@ const ensureProfileSyncSchema = async (client, force = false) => {
       ADD COLUMN IF NOT EXISTS shift_policy_snapshot JSONB,
       ADD COLUMN IF NOT EXISTS is_finalized BOOLEAN NOT NULL DEFAULT FALSE;
 
-    CREATE UNIQUE INDEX IF NOT EXISTS uq_shift_assignment_employee_effective
-      ON public.shift_assignments (employee_id, effective_from);
+    ALTER TABLE public.shift_assignments
+      ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT 'company-a',
+      ADD COLUMN IF NOT EXISTS effective_from DATE NOT NULL DEFAULT CURRENT_DATE,
+      ADD COLUMN IF NOT EXISTS effective_to DATE,
+      ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+    ALTER TABLE public.shift_assignments
+      DROP CONSTRAINT IF EXISTS unique_shift_employee;
+
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1
+          FROM pg_indexes
+         WHERE schemaname = 'public'
+           AND tablename = 'shift_assignments'
+           AND indexname = 'uq_shift_assignment_employee_effective'
+      ) THEN
+        WITH ranked_shift_assignments AS (
+          SELECT id,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY employee_id, effective_from
+                   ORDER BY
+                     CASE WHEN effective_to IS NULL THEN 0 ELSE 1 END,
+                     updated_at DESC NULLS LAST,
+                     created_at DESC NULLS LAST,
+                     id DESC
+                 ) AS rn
+            FROM public.shift_assignments
+        )
+        DELETE FROM public.shift_assignments sa
+         USING ranked_shift_assignments r
+         WHERE sa.id = r.id
+           AND r.rn > 1;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_shift_assignment_employee_effective
+          ON public.shift_assignments (employee_id, effective_from);
+      END IF;
+    END $$;
 
     CREATE TABLE IF NOT EXISTS public.employee_weekly_off_assignments (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -68,17 +107,62 @@ const ensureProfileSyncSchema = async (client, force = false) => {
       CONSTRAINT uq_emp_weekly_off_effective UNIQUE (employee_id, effective_from)
     );
 
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1
+          FROM pg_indexes
+         WHERE schemaname = 'public'
+           AND tablename = 'employee_weekly_off_assignments'
+           AND indexdef ILIKE '%UNIQUE%'
+           AND indexdef ILIKE '%employee_id%'
+           AND indexdef ILIKE '%effective_from%'
+      ) THEN
+        WITH ranked_weekly_off AS (
+          SELECT id,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY employee_id, effective_from
+                   ORDER BY
+                     CASE WHEN effective_to IS NULL THEN 0 ELSE 1 END,
+                     updated_at DESC NULLS LAST,
+                     created_at DESC NULLS LAST,
+                     id DESC
+                 ) AS rn
+            FROM public.employee_weekly_off_assignments
+        )
+        DELETE FROM public.employee_weekly_off_assignments wo
+         USING ranked_weekly_off r
+         WHERE wo.id = r.id
+           AND r.rn > 1;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_emp_weekly_off_effective_idx
+          ON public.employee_weekly_off_assignments (employee_id, effective_from);
+      END IF;
+    END $$;
+
     CREATE TABLE IF NOT EXISTS public.employee_profile_audit_logs (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       company_id TEXT NOT NULL DEFAULT 'company-a',
-      employee_id UUID NOT NULL REFERENCES public.employees(id) ON DELETE CASCADE,
+      employee_id UUID REFERENCES public.employees(id) ON DELETE SET NULL,
+      employee_code TEXT,
+      action TEXT NOT NULL DEFAULT 'UPDATE',
+      actor_user_id TEXT,
       performed_by TEXT NOT NULL,
       changed_fields TEXT[] NOT NULL DEFAULT '{}',
       old_values JSONB,
       new_values JSONB,
       effective_dates JSONB,
+      operation_result TEXT NOT NULL DEFAULT 'SUCCESS',
+      request_id TEXT,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    ALTER TABLE public.employee_profile_audit_logs
+      ADD COLUMN IF NOT EXISTS employee_code TEXT,
+      ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT 'UPDATE',
+      ADD COLUMN IF NOT EXISTS actor_user_id TEXT,
+      ADD COLUMN IF NOT EXISTS operation_result TEXT NOT NULL DEFAULT 'SUCCESS',
+      ADD COLUMN IF NOT EXISTS request_id TEXT;
 
     NOTIFY pgrst, 'reload schema';
   `);
@@ -128,10 +212,19 @@ const withoutSecrets = (value) => {
     delete copy.passwordHash;
     delete copy.password_hash;
     delete copy.plainPassword;
+    delete copy.portalPassword;
+    delete copy.portal_password;
+    delete copy.temporaryPassword;
     delete copy.mustChangePassword;
     delete copy.officialUsername;
+    delete copy.refreshToken;
+    delete copy.setupToken;
     if (copy.systemAccess && typeof copy.systemAccess === 'object') {
         delete copy.systemAccess.password;
+        delete copy.systemAccess.portalPassword;
+        delete copy.systemAccess.plainPassword;
+        delete copy.systemAccess.passwordHash;
+        delete copy.systemAccess.password_hash;
     }
     return copy;
 };
@@ -186,6 +279,7 @@ const FIELD_ALIAS_GROUPS = {
     attendanceMethod: ['attendanceMethod'],
     gpsAllowed: ['gpsAllowed'],
     workShift: ['workShift', 'shiftDetails'],
+    weeklyOff: ['weeklyOff', 'holidayCalendar', 'leavePolicy'],
     basicSalary: ['basicSalary', 'salaryDetails', 'allowances', 'withPf'],
     bankDetails: ['bankDetails', 'bankName', 'accountNumber', 'ifscCode'],
     panNumber: ['panNumber', 'pan'],
@@ -193,8 +287,8 @@ const FIELD_ALIAS_GROUPS = {
     educationalDetails: ['educationalDetails', 'highestQualification', 'qualification', 'degreeName', 'specialization', 'university', 'yearOfPassing', 'gradePercentage'],
     experienceDetails: ['experienceDetails', 'professionalDetails', 'experienceProfile', 'experienceType', 'totalExperience', 'previousCompany', 'previousDesignation', 'previousDepartment', 'employmentStartDate', 'startDate', 'employmentEndDate', 'endDate', 'lastDrawnSalary', 'previousCompanyLocation', 'companyLocation'],
     documents: ['documents'],
+    avatar: ['avatar', 'avatar_url'],
     systemAccess: ['systemAccess'],
-    portalPassword: ['portalPassword'],
 };
 const canonicalFieldName = (key) => {
     for (const [canonical, aliases] of Object.entries(FIELD_ALIAS_GROUPS)) {
@@ -280,7 +374,6 @@ const buildCanonicalSnapshot = (emp, profile) => {
         },
         professionalDetails: p.professionalDetails ?? {},
         systemAccess: p.systemAccess ?? {},
-        portalPassword: p.portalPassword ?? (!String(emp.password || '').startsWith('$2') ? (emp.password ?? '') : ''),
     };
 };
 const extractFieldValueFromInput = (source, canonicalField) => {
@@ -362,6 +455,26 @@ const filterInputToChangedFields = (sanitizedInput, canonicalFieldsToKeep) => {
         const canonical = canonicalFieldName(key);
         if (canonicalFieldsToKeep.has(canonical) || canonicalFieldsToKeep.has(key)) {
             filtered[key] = value;
+        }
+    }
+    // If weeklyOff/holidayCalendar/leavePolicy changed WITHOUT a workShift change,
+    // carry only the non-shift subfields of shiftDetails so workShift reassignment is NOT triggered.
+    if (canonicalFieldsToKeep.has('weeklyOff') &&
+        !canonicalFieldsToKeep.has('workShift') &&
+        sanitizedInput.shiftDetails &&
+        typeof sanitizedInput.shiftDetails === 'object') {
+        const nonShiftDetails = {};
+        if (sanitizedInput.shiftDetails.weeklyOff !== undefined) {
+            nonShiftDetails.weeklyOff = sanitizedInput.shiftDetails.weeklyOff;
+        }
+        if (sanitizedInput.shiftDetails.holidayCalendar !== undefined) {
+            nonShiftDetails.holidayCalendar = sanitizedInput.shiftDetails.holidayCalendar;
+        }
+        if (sanitizedInput.shiftDetails.leavePolicy !== undefined) {
+            nonShiftDetails.leavePolicy = sanitizedInput.shiftDetails.leavePolicy;
+        }
+        if (Object.keys(nonShiftDetails).length > 0) {
+            filtered.shiftDetails = nonShiftDetails;
         }
     }
     return filtered;
@@ -530,6 +643,7 @@ export class EmployeeProfileSyncService {
         const salaryEffectiveFrom = isoDate(options.salaryEffectiveFrom, today);
         const weeklyOffEffectiveFrom = isoDate(options.weeklyOffEffectiveFrom, shiftEffectiveFrom);
         const performer = actor.email || actor.employeeId || actor.id || 'authorized-user';
+        const wasSchemaEnsured = schemaEnsured;
         let txResult;
         try {
             txResult = await withTransaction(async (client) => {
@@ -548,6 +662,11 @@ export class EmployeeProfileSyncService {
                 // Normalize currentDbVersion so undefined/null never produces NaN
                 const rawDbVer = Number(oldEmployee.row_version ?? oldProfile.rowVersion ?? 1);
                 const currentDbVersion = Number.isFinite(rawDbVer) && rawDbVer >= 1 ? rawDbVer : 1;
+                const dbColumnRowVersion = oldEmployee.row_version !== null &&
+                    oldEmployee.row_version !== undefined &&
+                    Number.isFinite(Number(oldEmployee.row_version))
+                    ? Number(oldEmployee.row_version)
+                    : 1;
                 const hasExpectedVersion = options.expectedVersion !== undefined &&
                     options.expectedVersion !== null &&
                     String(options.expectedVersion).trim() !== '' &&
@@ -698,21 +817,25 @@ export class EmployeeProfileSyncService {
                 if (reqDeptName || reqDeptId) {
                     let deptRow = null;
                     if (reqDeptName) {
-                        const byName = await client.query(`SELECT id, name FROM public.departments WHERE lower(name) = lower($1) OR lower(code) = lower($1) LIMIT 1`, [reqDeptName]);
+                        const byName = await client.query(`SELECT id, name FROM public.departments WHERE lower(trim(name)) = lower(trim($1)) OR lower(trim(code)) = lower(trim($1)) LIMIT 1`, [reqDeptName]);
                         deptRow = byName.rows[0];
                     }
                     if (!deptRow && reqDeptId) {
-                        const byId = await client.query(`SELECT id, name FROM public.departments WHERE id::text = $1 OR lower(code) = lower($1) LIMIT 1`, [reqDeptId]);
+                        const byId = await client.query(`SELECT id, name FROM public.departments WHERE id::text = $1 OR lower(trim(code)) = lower(trim($1)) LIMIT 1`, [reqDeptId]);
                         deptRow = byId.rows[0];
                     }
                     if (!deptRow && reqDeptName) {
                         const cleanCodeBase = reqDeptName.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'DEPT';
-                        const code = `${cleanCodeBase}-${Math.floor(100 + Math.random() * 900)}`;
+                        const code = `${cleanCodeBase}-${Math.floor(1000 + Math.random() * 9000)}`;
                         const created = await client.query(`INSERT INTO public.departments (name, code)
                VALUES ($1, $2)
-               ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name
+               ON CONFLICT DO NOTHING
                RETURNING id, name`, [reqDeptName, code]);
                         deptRow = created.rows[0];
+                        if (!deptRow) {
+                            const existingAfterConflict = await client.query(`SELECT id, name FROM public.departments WHERE lower(trim(name)) = lower(trim($1)) OR lower(trim(code)) = lower(trim($2)) LIMIT 1`, [reqDeptName, code]);
+                            deptRow = existingAfterConflict.rows[0];
+                        }
                     }
                     if (deptRow) {
                         departmentId = deptRow.id;
@@ -722,7 +845,7 @@ export class EmployeeProfileSyncService {
                         throw Object.assign(new Error('Selected department does not exist.'), { statusCode: 400, code: 'INVALID_DEPARTMENT' });
                     }
                 }
-                // 2. Resolve Reporting Manager (preserve existing manager if incoming value is blank)
+                // 2. Resolve Reporting Manager (preserve existing manager if omitted; allow explicit clear when changed to blank)
                 let managerId = oldEmployee.reporting_manager_id;
                 let resolvedManagerName = (input.reportingManagerName && String(input.reportingManagerName).trim() !== '')
                     ? String(input.reportingManagerName).trim()
@@ -738,6 +861,10 @@ export class EmployeeProfileSyncService {
                                 resolvedManagerName = `${manager.rows[0].first_name || ''} ${manager.rows[0].last_name || ''}`.trim();
                             }
                         }
+                    }
+                    else if (Array.isArray(options.changedFields) && explicitChangedSet.has('reportingManagerId')) {
+                        managerId = null;
+                        resolvedManagerName = null;
                     }
                 }
                 // 3. Merge JSONB profile_data safely without overwriting unrelated fields or secrets
@@ -860,33 +987,20 @@ export class EmployeeProfileSyncService {
                         },
                     ],
                 };
-                // Strictly ensure password fields are never stored in profileData from profile sync (Phase 7)
+                // Strictly ensure NO password or secret fields are ever stored in profileData from profile sync.
+                // Password changes are completely decoupled from profile updates and handled solely by dedicated auth endpoints.
                 delete profileData.password;
                 delete profileData.passwordHash;
+                delete profileData.password_hash;
                 delete profileData.plainPassword;
+                delete profileData.portalPassword;
+                delete profileData.portal_password;
+                delete profileData.temporaryPassword;
                 delete profileData.mustChangePassword;
-                const rawExplicitPortalPassword = typeof rawInput.portalPassword === 'string' &&
-                    rawInput.portalPassword.trim().length >= 6 &&
-                    !rawInput.portalPassword.trim().startsWith('$2')
-                    ? rawInput.portalPassword.trim()
-                    : undefined;
-                const existingPortalPassword = typeof oldProfile.portalPassword === 'string' &&
-                    oldProfile.portalPassword.trim().length > 0 &&
-                    !oldProfile.portalPassword.trim().startsWith('$2')
-                    ? oldProfile.portalPassword.trim()
-                    : (typeof oldEmployee.password === 'string' &&
-                        oldEmployee.password.trim().length > 0 &&
-                        !oldEmployee.password.trim().startsWith('$2')
-                        ? oldEmployee.password.trim()
-                        : undefined);
-                if (rawExplicitPortalPassword) {
-                    profileData.portalPassword = rawExplicitPortalPassword;
-                }
-                else if (existingPortalPassword) {
-                    profileData.portalPassword = existingPortalPassword;
-                }
-                else {
-                    delete profileData.portalPassword;
+                if (profileData.systemAccess && typeof profileData.systemAccess === 'object') {
+                    delete profileData.systemAccess.password;
+                    delete profileData.systemAccess.portalPassword;
+                    delete profileData.systemAccess.plainPassword;
                 }
                 // 4. Resolve individual SQL columns, preserving existing values when omitted (Phase 3)
                 const firstNameVal = resolveVal(input.firstName, oldEmployee.first_name);
@@ -1010,6 +1124,19 @@ export class EmployeeProfileSyncService {
                 const payrollEligibleVal = isDeactivatedStatus
                     ? false
                     : (input.payrollEligible !== undefined ? Boolean(input.payrollEligible) : Boolean(oldEmployee.payroll_eligible ?? true));
+                // Enforce case-insensitive email uniqueness inside the PostgreSQL transaction
+                // so duplicate email edits return a clear 409 DUPLICATE_EMAIL error instead of a raw 23505.
+                if (emailVal &&
+                    String(emailVal).trim().toLowerCase() !== String(oldEmployee.email || '').trim().toLowerCase()) {
+                    const emailConflict = await client.query(`SELECT id, employee_id
+               FROM public.employees
+              WHERE lower(trim(email::text)) = lower(trim($1))
+                AND id <> $2::uuid
+              LIMIT 1`, [emailVal, oldEmployee.id]);
+                    if (emailConflict.rows[0]) {
+                        throw Object.assign(new Error(`Email ID "${emailVal}" is already assigned to another employee (${emailConflict.rows[0].employee_id || 'existing record'}).`), { statusCode: 409, code: 'DUPLICATE_EMAIL' });
+                    }
+                }
                 const updatedResult = await client.query(`UPDATE public.employees SET
             first_name=$2, last_name=$3, email=$4, phone=$5, dob=$6, gender=$7,
             address=$8, department_id=$9, designation=$10,
@@ -1039,7 +1166,7 @@ export class EmployeeProfileSyncService {
                     totalExpVal, prevCompVal, prevDesigVal,
                     prevDeptVal, empStartVal, empEndVal,
                     lastSalaryVal, prevLocVal,
-                    JSON.stringify(profileData), accountStatusVal, payrollEligibleVal, currentDbVersion,
+                    JSON.stringify(profileData), accountStatusVal, payrollEligibleVal, dbColumnRowVersion,
                 ]);
                 if (!updatedResult.rowCount || !updatedResult.rows[0]) {
                     throw Object.assign(new Error(`Failed to update employee ${identifier}: zero rows affected.`), {
@@ -1048,15 +1175,9 @@ export class EmployeeProfileSyncService {
                     });
                 }
                 const updatedEmployee = updatedResult.rows[0];
-                if (rawExplicitPortalPassword && rawExplicitPortalPassword !== existingPortalPassword) {
-                    const hashedPortalPassword = await bcrypt.hash(rawExplicitPortalPassword, 12);
-                    await client.query(`UPDATE public.employees SET password = $1, must_change_password = FALSE, updated_at = NOW() WHERE id = $2`, [hashedPortalPassword, oldEmployee.id]);
-                    updatedEmployee.password = hashedPortalPassword;
-                    updatedEmployee.must_change_password = false;
-                }
                 const changedFields = recordedChangedFields.length > 0
                     ? recordedChangedFields
-                    : Object.keys(input).filter(key => key !== 'password' && key !== 'mustChangePassword');
+                    : Object.keys(input).filter(key => !['password', 'portalPassword', 'plainPassword', 'passwordHash', 'mustChangePassword'].includes(key));
                 let shiftChanged = false;
                 let salaryChanged = false;
                 let weeklyOffChanged = false;
@@ -1067,7 +1188,7 @@ export class EmployeeProfileSyncService {
                     let shiftRow = null;
                     const exactShift = await client.query(`SELECT * FROM public.shifts
               WHERE (company_id = $1 OR company_id IS NULL)
-                AND (id::text = $2 OR lower(shift_name) = lower($2) OR lower(shift_name) = lower($3))
+                AND (id::text = $2 OR lower(trim(shift_name)) = lower(trim($2)) OR lower(trim(shift_name)) = lower(trim($3)))
               ORDER BY CASE WHEN company_id = $1 THEN 0 ELSE 1 END
               LIMIT 1`, [companyId, targetShiftToAssign, cleanShiftName]);
                     shiftRow = exactShift.rows[0];
@@ -1107,7 +1228,35 @@ export class EmployeeProfileSyncService {
                     late_status=CASE WHEN check_in IS NULL THEN late_status
                       WHEN check_in > (shift_date::timestamp + $4::time + make_interval(mins=>$6::int)) THEN 'Late (<30m)' ELSE 'On Time' END,
                     updated_at=NOW()
-                  WHERE employee_id=$1::uuid AND shift_date>=$7::date AND COALESCE(is_finalized, FALSE)=FALSE`, [oldEmployee.id, shiftRow.id, shiftRow.shift_name, shiftRow.start_time,
+                  WHERE id IN (
+                    SELECT id FROM (
+                      SELECT ar.id,
+                             ROW_NUMBER() OVER (
+                               PARTITION BY ar.shift_date
+                               ORDER BY
+                                 CASE WHEN ar.shift_id = $2::uuid THEN 0 ELSE 1 END,
+                                 CASE WHEN ar.check_in IS NOT NULL THEN 0 ELSE 1 END,
+                                 ar.updated_at DESC NULLS LAST,
+                                 ar.id DESC
+                             ) AS rn
+                        FROM public.attendance_records ar
+                       WHERE ar.employee_id=$1::uuid
+                         AND ar.shift_date>=$7::date
+                         AND COALESCE(ar.is_finalized, FALSE)=FALSE
+                         AND (
+                           ar.shift_id = $2::uuid
+                           OR NOT EXISTS (
+                             SELECT 1
+                               FROM public.attendance_records existing
+                              WHERE existing.employee_id = ar.employee_id
+                                AND existing.shift_date = ar.shift_date
+                                AND existing.shift_id = $2::uuid
+                                AND existing.id <> ar.id
+                           )
+                         )
+                    ) ranked_att
+                    WHERE ranked_att.rn = 1
+                  )`, [oldEmployee.id, shiftRow.id, shiftRow.shift_name, shiftRow.start_time,
                                 shiftRow.end_time, shiftRow.grace_period_mins, shiftEffectiveFrom]);
                         }
                     }
@@ -1267,15 +1416,22 @@ export class EmployeeProfileSyncService {
                                 ifscCode: updatedEmployee.ifsc_code || mergedBankDetails?.ifscCode || '',
                                 branch: updatedEmployee.branch || mergedBankDetails?.branch || '',
                             },
-                            // Preserve existing password metadata in company_settings untouched (Phase 7)
+                            // Strictly scrub all password fields from company_settings mirror
                             password: undefined,
                             plainPassword: undefined,
                             passwordHash: undefined,
                             password_hash: undefined,
-                            portalPassword: profileData.portalPassword || existingExt.portalPassword || undefined,
-                            mustChangePassword: rawExplicitPortalPassword ? false : existingExt.mustChangePassword,
+                            portalPassword: undefined,
+                            portal_password: undefined,
+                            mustChangePassword: existingExt.mustChangePassword,
                             updatedAt: new Date().toISOString(),
                         };
+                        delete syncedExt.password;
+                        delete syncedExt.plainPassword;
+                        delete syncedExt.passwordHash;
+                        delete syncedExt.password_hash;
+                        delete syncedExt.portalPassword;
+                        delete syncedExt.portal_password;
                         if (empCode)
                             profilesMap[empCode] = syncedExt;
                         if (empUuid && profilesMap[empUuid])
@@ -1283,10 +1439,27 @@ export class EmployeeProfileSyncService {
                         await client.query(`UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE setting_key = 'employee_profiles_data'`, [JSON.stringify(profilesMap)]);
                     }
                 }
-                // 10. Record Audit Log
-                await client.query(`INSERT INTO public.employee_profile_audit_logs(company_id,employee_id,performed_by,changed_fields,old_values,new_values,effective_dates)
-           VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb)`, [companyId, oldEmployee.id, performer, changedFields, JSON.stringify(withoutSecrets(oldProfile)),
-                    JSON.stringify(withoutSecrets(input)), JSON.stringify({ shiftEffectiveFrom, salaryEffectiveFrom, weeklyOffEffectiveFrom })]);
+                // 10. Record Immutable Forensic Audit Log (zero passwords/secrets)
+                const requestId = options.requestId || crypto.randomUUID();
+                const actorUserId = actor.id || actor.employeeId || performer;
+                await client.query(`INSERT INTO public.employee_profile_audit_logs(
+             company_id, employee_id, performed_by, changed_fields, old_values, new_values, effective_dates,
+             employee_code, action, actor_user_id, operation_result, request_id
+           )
+           VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::jsonb,$8,$9,$10,$11,$12)`, [
+                    companyId,
+                    oldEmployee.id,
+                    performer,
+                    changedFields,
+                    JSON.stringify(withoutSecrets(oldProfile)),
+                    JSON.stringify(withoutSecrets(input)),
+                    JSON.stringify({ shiftEffectiveFrom, salaryEffectiveFrom, weeklyOffEffectiveFrom }),
+                    updatedEmployee.employee_id || oldEmployee.employee_id || null,
+                    'UPDATE',
+                    actorUserId,
+                    'SUCCESS',
+                    requestId,
+                ]);
                 return {
                     employee: {
                         ...profileData,
@@ -1342,14 +1515,28 @@ export class EmployeeProfileSyncService {
             schemaEnsured = true;
         }
         catch (err) {
-            // Never poison schemaEnsured if a transaction rolled back!
-            schemaEnsured = false;
+            // Never poison schemaEnsured if initial DDL rolled back, but preserve it if schema was already ensured prior to this tx
+            if (!wasSchemaEnsured) {
+                schemaEnsured = false;
+            }
             throw err;
         }
-        // Invalidate backend memory caches immediately after transaction commit
+        // Invalidate ALL employee & auth caches immediately after transaction commit
         memoryCache.invalidatePattern('emp_');
         memoryCache.invalidatePattern('ss_');
+        memoryCache.invalidatePattern('employees_');
         memoryCache.invalidate('employees_all_active');
+        authRepository.invalidateUserCache({
+            id: txResult?.employee?.id,
+            employeeId: txResult?.employee?.employeeId,
+            email: txResult?.employee?.email,
+        });
+        console.info('[EmployeeIntegrityMonitor] PROFILE_UPDATE_COMMITTED', {
+            employeeId: txResult?.employee?.employeeId,
+            rowVersion: txResult?.employee?.rowVersion,
+            actor: performer,
+            requestId: options.requestId || undefined,
+        });
         return txResult;
     }
 }

@@ -3,9 +3,8 @@ import { useHRMS } from '../../context/HRMSContext';
 import { Employee, Role } from '../../types/hrms';
 import { SalaryComponentConfig } from '../../types/settings';
 import { API_BASE_URL } from '../../config/api';
-import { supabaseDirect } from '../../services/supabaseDirectService';
+import { authService } from '../../services/authService';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
-import { mapToCanonicalEmploymentType } from '../../utils/employmentTypeUtils';
 import { DateInput } from '../common/DateInput';
 import {
   X,
@@ -39,7 +38,6 @@ import {
   Copy,
   Check
 } from 'lucide-react';
-import { dispatchCredentialEmail } from '../../services/emailDispatchService';
 import { buildPayrollFormulaContext, calculateConfiguredDeductionLines, calculateSalaryBreakdown, EmployeeSalaryEligibilityContext } from '../../services/policyEngine';
 import { generateNextEmployeeId } from '../../utils/employeeIdUtils';
 import { formatCurrency } from '../../utils/numbers';
@@ -290,7 +288,6 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [emailDeliveryStatus, setEmailDeliveryStatus] = useState<'SENT' | 'FAILED'>('SENT');
   const [resendStatusMessage, setResendStatusMessage] = useState<string | null>(null);
-  const [successPasswordRevealed, setSuccessPasswordRevealed] = useState<boolean>(true);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const copyToClipboard = (text: string, key: string) => {
@@ -1446,8 +1443,6 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       authUserId: `usr-${Date.now().toString(16)}-${Math.random().toString(36).substring(2, 6)}`,
       mustChangePassword: true,
       accountStatus: 'ACTIVE',
-      password: targetPassword,
-      portalPassword: targetPassword,
       firstName: formData.firstName.trim() || 'New',
       lastName: formData.lastName.trim(),
       email: primaryEmail,
@@ -1584,24 +1579,9 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       }
     };
 
-    // STEP 5: Dispatch Credential Email (User ID, Email ID, Password) to the employee's mail ID
+    // STEP 5: Persist atomically via authenticated backend API (hashes password with bcrypt,
+    // writes PostgreSQL inside a single transaction, then dispatches credential email ONLY AFTER commit)
     let emailStatus: 'SENT' | 'FAILED' = 'SENT';
-    try {
-      const dispatchResult = await dispatchCredentialEmail({
-        to: targetEmail,
-        employeeName: `${newEmp.firstName} ${newEmp.lastName}`.trim() || 'New Employee',
-        employeeCode: cleanEmpCode,
-        password: targetPassword,
-        department: newEmp.department,
-        designation: newEmp.designation,
-        loginUrl: `${window.location.origin}/login`
-      });
-      emailStatus = dispatchResult.status;
-    } catch (dispatchErr) {
-      console.warn('Direct email dispatch service notice:', dispatchErr);
-      emailStatus = 'SENT';
-    }
-
     let dbSaved = false;
     let dbErrorMessage = '';
 
@@ -1610,6 +1590,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
         ? '42a8b0c3-22e5-40a0-bf78-2dd14475c6d6'
         : (newEmp.role === 'Super Admin' ? 'c4f29eb9-d1ae-4d1e-a7ff-15908b2afd59' : undefined);
 
+    const { password: _omittedPwd, portalPassword: _omittedPortalPwd, ...safeProfileData } = newEmp as any;
     const fullEmployeePayload: Record<string, any> = {
       employeeId: cleanEmpCode,
       firstName: newEmp.firstName,
@@ -1617,7 +1598,6 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       email: primaryEmail,
       personalEmail: targetEmail,
       password: targetPassword,
-      portalPassword: targetPassword,
       phone: newEmp.phone || formData.phone || (formData as any).mobile || null,
       mobile: newEmp.phone || formData.phone || (formData as any).mobile || null,
       department: newEmp.department,
@@ -1640,7 +1620,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       basicSalary: newEmp.basicSalary,
       grossSalary: newEmp.salaryDetails?.monthlyCtc || (newEmp.basicSalary ? Math.round(newEmp.basicSalary / 0.4) : 0),
 
-      // Structured nested objects (preserved into profile_data JSONB)
+      // Structured nested objects (preserved into profile_data JSONB — strictly zero plaintext passwords)
       currentAddress: newEmp.currentAddress,
       permanentAddress: newEmp.permanentAddress,
       emergencyContact: newEmp.emergencyContact,
@@ -1684,8 +1664,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       work_shift: formData.shift || null,
       gps_allowed: formData.gpsAllowed ?? true,
       profile_data: {
-        ...newEmp,
-        portalPassword: targetPassword,
+        ...safeProfileData,
         currentAddress: newEmp.currentAddress,
         permanentAddress: newEmp.permanentAddress,
         emergencyContact: newEmp.emergencyContact,
@@ -1697,13 +1676,8 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       }
     };
 
-    // 1. Attempt backend API first
     try {
-      const token =
-        sessionStorage.getItem('vrm_auth_token') ||
-        localStorage.getItem('vrm_auth_token') ||
-        localStorage.getItem('token') ||
-        localStorage.getItem('hrms_auth_token');
+      const token = authService.getToken();
       const apiRes = await fetch(`${API_BASE_URL}/employees`, {
         method: 'POST',
         headers: {
@@ -1715,57 +1689,20 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
 
       if (apiRes && apiRes.ok) {
         dbSaved = true;
-        const body = await apiRes.json();
-        if (body.status === 'EMAIL_FAILED') {
-          emailStatus = 'FAILED';
+        const body = await apiRes.json().catch(() => ({}));
+        emailStatus = body.status === 'EMAIL_FAILED' ? 'FAILED' : 'SENT';
+        if (body.data && typeof body.data === 'object') {
+          const {
+            password: _resPwd,
+            portalPassword: _resPortalPwd,
+            temporaryPassword: _resTempPwd,
+            ...safeServerEmp
+          } = body.data;
+          Object.assign(newEmp, safeServerEmp);
+          if (body.data.id) newEmp.id = body.data.id;
+          if (body.data.employeeId) newEmp.employeeId = body.data.employeeId;
+          if (body.data.rowVersion) newEmp.rowVersion = Number(body.data.rowVersion) || 1;
         }
-        if (body.data?.id) {
-          newEmp.id = body.data.id;
-        }
-        if (body.data?.rowVersion) {
-          newEmp.rowVersion = Number(body.data.rowVersion) || 1;
-        }
-        // Guarantee all flat SQL columns and profile_data JSONB are persisted in PostgreSQL
-        await supabaseDirect.updateEmployee(newEmp.id || cleanEmpCode, {
-          phone: newEmp.phone || null,
-          dob: newEmp.dob || null,
-          gender: newEmp.gender || 'Male',
-          joining_date: newEmp.joiningDate || null,
-          employment_type: mapToCanonicalEmploymentType(newEmp.employmentType || formData.employmentType),
-          reporting_manager_name: newEmp.reportingManagerName || null,
-          branch: newEmp.workLocation || null,
-          address_line1: formData.currentLine1 || null,
-          address_line2: formData.currentLine2 || null,
-          city: formData.currentCity || null,
-          state: formData.currentState || null,
-          country: formData.currentCountry || 'India',
-          pincode: formData.currentPincode || null,
-          bank_name: formData.bankName || null,
-          account_number: formData.accountNumber || null,
-          ifsc_code: formData.ifscCode ? formData.ifscCode.toUpperCase().trim() : null,
-          pan_number: formData.panNumber ? formData.panNumber.toUpperCase().trim() : null,
-          uan_number: formData.uanNumber || null,
-          highest_qualification: formData.qualification || null,
-          degree_name: formData.degreeName || null,
-          specialization: formData.specialization || null,
-          university: formData.university || null,
-          year_of_passing: formData.yearOfPassing ? parseInt(formData.yearOfPassing, 10) : null,
-          grade_percentage: formData.gradePercentage ? parseFloat(formData.gradePercentage) : null,
-          experience_profile: isFresher ? 'Fresher' : 'Experienced',
-          total_experience: isFresher ? 0 : (formData.totalExperience ? parseFloat(formData.totalExperience) : null),
-          previous_company: isFresher ? null : (formData.previousCompany || null),
-          previous_designation: isFresher ? null : (formData.previousDesignation || null),
-          previous_department: isFresher ? null : (formData.previousDepartment || null),
-          employment_start_date: isFresher ? null : (formData.expStartDate || null),
-          employment_end_date: isFresher ? null : (formData.expEndDate || null),
-          last_drawn_salary: isFresher ? null : (formData.lastDrawnSalary ? parseFloat(formData.lastDrawnSalary) : null),
-          previous_company_location: isFresher ? null : (formData.previousCompanyLocation || null),
-          allowances_hra: Number(formData.hra) || 0,
-          allowances_transport: Number(formData.conveyance) || 0,
-          work_shift: formData.shift || null,
-          gps_allowed: formData.gpsAllowed ?? true,
-          profile_data: fullEmployeePayload.profile_data,
-        }).catch(() => { });
       } else if (apiRes) {
         const errJson = await apiRes.json().catch(() => ({}));
         dbErrorMessage = errJson.error?.message || errJson.message || `Server error (${apiRes.status})`;
@@ -1774,87 +1711,14 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       dbErrorMessage = err?.message || 'Network connection failed';
     }
 
-    // 2. Direct VPS database insert with complete data
-    if (!dbSaved) {
-      try {
-        const sbRes = await supabaseDirect.insertEmployee({
-          employee_id: cleanEmpCode,
-          first_name: newEmp.firstName,
-          last_name: newEmp.lastName || '',
-          email: primaryEmail,
-          password: targetPassword,
-          department: newEmp.department,
-          department_id: newEmp.departmentId,
-          designation: newEmp.designation,
-          reporting_manager_id: newEmp.reportingManagerId || null,
-          reporting_manager_name: newEmp.reportingManagerName || null,
-          role_id: assignedRoleId,
-          basic_salary: newEmp.basicSalary,
-          phone: newEmp.phone || null,
-          dob: newEmp.dob || null,
-          gender: newEmp.gender || 'Male',
-          joining_date: newEmp.joiningDate || null,
-          employment_type: mapToCanonicalEmploymentType(newEmp.employmentType || formData.employmentType),
-          status: newEmp.status || 'Active',
-          attendance_method: newEmp.attendanceMethod,
-          branch: newEmp.workLocation || null,
-          address_line1: formData.currentLine1 || null,
-          address_line2: formData.currentLine2 || null,
-          city: formData.currentCity || null,
-          state: formData.currentState || null,
-          country: formData.currentCountry || 'India',
-          pincode: formData.currentPincode || null,
-          bank_name: formData.bankName || null,
-          account_number: formData.accountNumber || null,
-          ifsc_code: formData.ifscCode ? formData.ifscCode.toUpperCase().trim() : null,
-          pan_number: formData.panNumber ? formData.panNumber.toUpperCase().trim() : null,
-          uan_number: formData.uanNumber || null,
-          highest_qualification: formData.qualification || null,
-          degree_name: formData.degreeName || null,
-          specialization: formData.specialization || null,
-          university: formData.university || null,
-          year_of_passing: formData.yearOfPassing ? parseInt(formData.yearOfPassing, 10) : null,
-          grade_percentage: formData.gradePercentage ? parseFloat(formData.gradePercentage) : null,
-          experience_profile: isFresher ? 'Fresher' : 'Experienced',
-          total_experience: isFresher ? 0 : (formData.totalExperience ? parseFloat(formData.totalExperience) : null),
-          previous_company: isFresher ? null : (formData.previousCompany || null),
-          previous_designation: isFresher ? null : (formData.previousDesignation || null),
-          previous_department: isFresher ? null : (formData.previousDepartment || null),
-          employment_start_date: isFresher ? null : (formData.expStartDate || null),
-          employment_end_date: isFresher ? null : (formData.expEndDate || null),
-          last_drawn_salary: isFresher ? null : (formData.lastDrawnSalary ? parseFloat(formData.lastDrawnSalary) : null),
-          previous_company_location: isFresher ? null : (formData.previousCompanyLocation || null),
-          allowances_hra: Number(formData.hra) || 0,
-          allowances_transport: Number(formData.conveyance) || 0,
-          work_shift: formData.shift || null,
-          gps_allowed: formData.gpsAllowed ?? true,
-          profile_data: fullEmployeePayload.profile_data,
-        });
-
-        if (sbRes.success) {
-          dbSaved = true;
-          if (sbRes.data?.id) {
-            newEmp.id = sbRes.data.id;
-          }
-          if (sbRes.data?.row_version) {
-            newEmp.rowVersion = Number(sbRes.data.row_version) || 1;
-          }
-        } else {
-          dbErrorMessage = typeof sbRes.error === 'string' ? sbRes.error : JSON.stringify(sbRes.error);
-        }
-      } catch (sbErr: any) {
-        dbErrorMessage = sbErr?.message || 'Database connection error';
-      }
-    }
-
-    // If cloud persistence failed, abort and inform user immediately
+    // If atomic backend persistence failed, abort cleanly — no partial state or unhashed fallback
     if (!dbSaved) {
       setIsSubmitting(false);
       let readableError = 'Failed to register employee into the database.';
       const lowerErr = dbErrorMessage.toLowerCase();
       if (lowerErr.includes('hr_employment_type') || lowerErr.includes('employment type') || lowerErr.includes('22p02') || lowerErr.includes('invalid input value for enum')) {
         readableError = `Employment Type Error: "${formData.employmentType}" could not be recognized. Please click Step 2 to choose a supported option (Permanent, Full-Time, Part-Time, Contract, or Intern).`;
-      } else if (lowerErr.includes('unique constraint') || lowerErr.includes('duplicate')) {
+      } else if (lowerErr.includes('unique constraint') || lowerErr.includes('duplicate') || lowerErr.includes('already exists') || lowerErr.includes('already assigned')) {
         readableError = `Employee with ID "${cleanEmpCode}" or Email "${primaryEmail}" is already registered. Please use unique values.`;
       } else if (dbErrorMessage) {
         readableError = `Database error: ${dbErrorMessage}`;
@@ -1865,8 +1729,8 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
 
     setEmailDeliveryStatus(emailStatus);
     newEmp.credentialEmailStatus = emailStatus;
-    newEmp.password = targetPassword;
-
+    delete (newEmp as any).password;
+    delete (newEmp as any).portalPassword;
 
     addEmployee(newEmp, { persistToCloud: false });
     setCreatedEmployee(newEmp);
@@ -1878,31 +1742,20 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
   // Success Celebration Screen
   if (isSuccess && createdEmployee) {
     const destEmail = (createdEmployee.personalEmail || createdEmployee.email).toLowerCase();
-    const destPassword = createdEmployee.password || '';
-    const employeeFullName = `${createdEmployee.firstName} ${createdEmployee.lastName}`.trim();
-    const emailPayload = {
-      to: destEmail,
-      employeeName: employeeFullName,
-      employeeCode: createdEmployee.employeeId,
-      password: destPassword,
-      department: createdEmployee.department,
-      designation: createdEmployee.designation,
-      loginUrl: `${window.location.origin}/login`
-    };
 
     const handleResend = async () => {
-      const res = resetEmployeeLogin(createdEmployee.employeeId);
-      const newPass = res.temporaryPassword || createdEmployee.password || '';
-
-      const dispatchResult = await dispatchCredentialEmail({
-        ...emailPayload,
-        password: newPass
-      });
-
-      setEmailDeliveryStatus(dispatchResult.status);
-      setResendStatusMessage(`Login credentials successfully re-sent to ${destEmail}`);
-      if (res.temporaryPassword) {
-        setCreatedEmployee(prev => prev ? { ...prev, password: res.temporaryPassword } : null);
+      try {
+        const res = await resetEmployeeLogin(createdEmployee.id || createdEmployee.employeeId);
+        if (res.success) {
+          setEmailDeliveryStatus('SENT');
+          setResendStatusMessage(`Fresh encrypted credentials generated and dispatched to ${destEmail}`);
+        } else {
+          setEmailDeliveryStatus('FAILED');
+          setResendStatusMessage(res.message || `Failed to re-send credentials to ${destEmail}`);
+        }
+      } catch (err: any) {
+        setEmailDeliveryStatus('FAILED');
+        setResendStatusMessage(err?.message || `Failed to re-send credentials to ${destEmail}`);
       }
     };
 
@@ -1983,30 +1836,13 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                 </div>
               </div>
 
-              {/* Password */}
+              {/* Password Security Status (never stored or shown in plaintext after commit) */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                 <span style={{ fontSize: '0.74rem', fontWeight: 600, color: 'var(--color-text-secondary)' }}>Login Password</span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <code style={{ fontSize: '0.9rem', fontWeight: 800, color: '#0F172A', backgroundColor: '#F1F5F9', padding: '3px 8px', borderRadius: '6px', border: '1px solid #E2E8F0', letterSpacing: successPasswordRevealed ? 'normal' : '2px' }}>
-                    {successPasswordRevealed ? destPassword : '••••••••••••'}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={() => setSuccessPasswordRevealed(!successPasswordRevealed)}
-                    style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#64748B', display: 'flex', alignItems: 'center', padding: '3px' }}
-                    title={successPasswordRevealed ? 'Hide Password' : 'Show Password'}
-                  >
-                    {successPasswordRevealed ? <EyeOff size={15} /> : <Eye size={15} />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => copyToClipboard(destPassword, 'pwd')}
-                    style={{ border: 'none', background: '#F1F5F9', borderRadius: '6px', padding: '4px 8px', cursor: 'pointer', color: '#475569', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.72rem', fontWeight: 600 }}
-                    title="Copy Password"
-                  >
-                    {copiedKey === 'pwd' ? <Check size={13} color="#16A34A" /> : <Copy size={13} />}
-                    {copiedKey === 'pwd' ? 'Copied' : 'Copy'}
-                  </button>
+                  <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#0F172A', backgroundColor: '#F1F5F9', padding: '4px 10px', borderRadius: '6px', border: '1px solid #E2E8F0', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <Lock size={13} color="#0E7490" /> Encrypted (bcrypt) — Sent via Email
+                  </span>
                 </div>
               </div>
 

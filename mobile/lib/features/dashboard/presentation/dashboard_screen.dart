@@ -7,9 +7,12 @@ import '../../../app/providers.dart';
 import '../../../core/models/app_user.dart';
 import '../../../core/models/permission_matrix.dart';
 import '../../../core/theme/app_tokens.dart';
+import '../../../core/utils/overtime_calculator.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../../core/widgets/businz_design_system.dart';
 import '../../auth/application/auth_controller.dart';
+import '../../modules/presentation/module_catalog.dart';
+import '../application/quick_actions_controller.dart';
 
 class DashboardScreen extends ConsumerStatefulWidget {
   const DashboardScreen({super.key, required this.onNavigateTab});
@@ -197,6 +200,34 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ? repo.overtimeRecords().catchError((_) => <Map<String, dynamic>>[])
         : Future.value(<Map<String, dynamic>>[]);
 
+    final otPolicyContextFuture = !user.isCeo
+        ? () async {
+            try {
+              return await repo.overtimePolicyContext();
+            } catch (_) {
+              return (
+                employees: <Map<String, dynamic>>[],
+                shifts: <Map<String, dynamic>>[],
+                shiftAssignments: <Map<String, dynamic>>[],
+                departmentOtPolicies: <Map<String, dynamic>>[],
+                employeeOtPolicies: <Map<String, dynamic>>[],
+                overtimePolicy: null,
+                payrollConfig: null,
+                settingsOtRequests: <Map<String, dynamic>>[],
+              );
+            }
+          }()
+        : Future.value((
+            employees: <Map<String, dynamic>>[],
+            shifts: <Map<String, dynamic>>[],
+            shiftAssignments: <Map<String, dynamic>>[],
+            departmentOtPolicies: <Map<String, dynamic>>[],
+            employeeOtPolicies: <Map<String, dynamic>>[],
+            overtimePolicy: null,
+            payrollConfig: null,
+            settingsOtRequests: <Map<String, dynamic>>[],
+          ));
+
     final results = await Future.wait<dynamic>([
       summaryFuture,
       leavesFuture,
@@ -212,6 +243,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       myAttendanceFuture,
       myAttendanceRawFuture,
       overtimeFuture,
+      otPolicyContextFuture,
     ]);
 
     final rawSummary = results[0];
@@ -235,6 +267,17 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             ? Map<String, dynamic>.from(rawBal)
             : <String, dynamic>{};
 
+    final otCtx = results[14] as ({
+      List<Map<String, dynamic>> employees,
+      List<Map<String, dynamic>> shifts,
+      List<Map<String, dynamic>> shiftAssignments,
+      List<Map<String, dynamic>> departmentOtPolicies,
+      List<Map<String, dynamic>> employeeOtPolicies,
+      Map<String, dynamic>? overtimePolicy,
+      Map<String, dynamic>? payrollConfig,
+      List<Map<String, dynamic>> settingsOtRequests,
+    });
+
     return _DashboardData(
       summary: summary,
       leaves: results[1] as List<Map<String, dynamic>>,
@@ -249,9 +292,23 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       trend: results[10] as List<List<Map<String, dynamic>>>,
       myAttendance: results[11] as List<Map<String, dynamic>>,
       myAttendanceRaw: results[12] as List<Map<String, dynamic>>,
-      overtimeRecords: results[13] as List<Map<String, dynamic>>,
+      overtimeRecords: <Map<String, dynamic>>[
+        ...(results[13] as List<Map<String, dynamic>>),
+        ...otCtx.settingsOtRequests,
+      ],
+      otEmployees: otCtx.employees,
+      otShifts: otCtx.shifts,
+      otShiftAssignments: otCtx.shiftAssignments,
+      departmentOtPolicies: otCtx.departmentOtPolicies,
+      employeeOtPolicies: otCtx.employeeOtPolicies,
+      overtimePolicy: otCtx.overtimePolicy,
+      payrollConfig: otCtx.payrollConfig,
       currentEmployeeId: user.employeeId,
       currentUserId: user.id,
+      currentUserName: user.name,
+      currentUserDepartment: user.department ?? '',
+      currentUserDesignation: user.designation ?? '',
+      currentUserRole: user.role,
     );
   }
 
@@ -283,6 +340,92 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       }
     } else {
       widget.onNavigateTab(key);
+    }
+  }
+
+  Widget _buildQuickActionsSection(
+    BuildContext context,
+    AppUser user,
+    PermissionMatrix? matrix, {
+    required String title,
+  }) {
+    final customKeys = ref.watch(quickActionsProvider);
+    final activeKeys = resolveActiveQuickActionKeys(
+      user: user,
+      matrix: matrix,
+      customKeys: customKeys,
+    );
+    final tiles = [
+      for (var i = 0; i < activeKeys.length; i++)
+        quickActionTileFor(activeKeys[i], user, index: i),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        AppSectionHeader(
+          title: title,
+          actionLabel: '+ Add',
+          onAction: () => _openQuickActionsPicker(
+            context,
+            user,
+            matrix,
+            activeKeys,
+          ),
+        ),
+        const SizedBox(height: 10),
+        _NeoQuickActionsGrid(
+          user: user,
+          matrix: matrix,
+          onNavigateTab: widget.onNavigateTab,
+          items: tiles,
+        ),
+      ],
+    );
+  }
+
+  Future<void> _openQuickActionsPicker(
+    BuildContext context,
+    AppUser user,
+    PermissionMatrix? matrix,
+    List<String> currentKeys,
+  ) async {
+    final modules = availableQuickActionModules(user, matrix);
+    if (modules.isEmpty) return;
+
+    final result = await showModalBottomSheet<List<String>?>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheetCtx) => _QuickActionsPickerSheet(
+        user: user,
+        availableModules: modules,
+        initialSelectedKeys: currentKeys,
+        onResetDefaults: () async {
+          await ref.read(quickActionsProvider.notifier).resetToDefaults();
+          if (sheetCtx.mounted) {
+            Navigator.of(sheetCtx).pop(const <String>['__reset__']);
+          }
+        },
+      ),
+    );
+    if (result == null || !mounted) return;
+    if (result.length == 1 && result.first == '__reset__') {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Quick Actions reset to default')),
+        );
+      }
+      return;
+    }
+    if (result.isNotEmpty) {
+      await ref.read(quickActionsProvider.notifier).saveSelection(result);
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Quick Actions updated')),
+        );
+      }
     }
   }
 
@@ -326,11 +469,28 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       return const BusinzLoadingSkeleton(itemCount: 5, height: 108);
     }
 
-    return SafeArea(
-      bottom: false,
-      child: RefreshIndicator(
-        onRefresh: () => _reload(force: true),
-        child: buildBody(),
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: isDark
+            ? null
+            : const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color(0xFFEFF8F8),
+                  Color(0xFFF5F9FB),
+                  Color(0xFFF4F8FA),
+                ],
+                stops: [0.0, 0.34, 1.0],
+              ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: RefreshIndicator(
+          onRefresh: () => _reload(force: true),
+          child: buildBody(),
+        ),
       ),
     );
   }
@@ -369,18 +529,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         : parsedShift.shiftName;
 
     final shiftSecondary = parsedShift.isCompleted
-        ? 'In ${parsedShift.checkInDisplay} · Out ${parsedShift.checkOutDisplay}'
+        ? 'In ${parsedShift.checkInDisplay} · Out ${parsedShift.checkOutDisplay} · Shift Completed'
         : (parsedShift.canCheckOut || parsedShift.isCheckedIn)
             ? 'In ${parsedShift.checkInDisplay} · Tap to Punch Out'
-            : 'Tap to open Face Camera & Punch In';
+            : 'Not Punched In · Tap to Punch In';
 
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(
-        16,
-        12,
-        16,
-        AppTokens.floatingNavClearance + 16,
+        18,
+        14,
+        18,
+        AppTokens.floatingNavClearance + 18,
       ),
       children: [
         BusinzAppHeader(
@@ -391,9 +551,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           onAvatarTap: () => _pushModule(context, 'profile'),
           onNotificationsTap: () => _pushModule(context, 'notifications'),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
 
-        // Approved Teal-to-Blue Wave Hero Card ("Today's Shift" — no On Duty badge)
+        // Soft-Glass "Today's Shift" Hero Card (NO On Duty chip)
         BusinzGradientAttendanceCard(
           title: "Today's Shift",
           subtitle: shiftSubtitle,
@@ -404,115 +564,56 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ),
         const SizedBox(height: 14),
 
-        // Approved 2x2 Clean White KPI Grid
+        // Compact 2x2 Apple Soft-Glass Summary Cards (Minimal Unified Family)
         BusinzBentoGrid(
-          minTileHeight: 110,
+          minTileHeight: 82,
           children: [
             BusinzKpiCard(
               label: 'Present Days',
               value: '${data.myPresentDays}',
               unitOrSecondary: '/ ${data.elapsedWorkingDays}',
-              icon: Icons.event_available_rounded,
+              icon: Icons.calendar_today_outlined,
               pastelColor: AppTokens.pastelMint,
-              accentColor: AppTokens.success,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => _pushModule(context, 'attendance_log'),
             ),
             BusinzKpiCard(
               label: 'Overtime Hrs',
-              value: data.myOvertimeHours.toStringAsFixed(1),
+              value: OvertimeCalculator.formatKpiHours(data.myOvertimeHours),
               unitOrSecondary: 'h',
-              icon: Icons.more_time_rounded,
-              pastelColor: AppTokens.pastelLavender,
-              accentColor: AppTokens.violet,
+              icon: Icons.access_time_rounded,
+              pastelColor: AppTokens.pastelBlue,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => _pushModule(context, 'overtime'),
             ),
             BusinzKpiCard(
               label: 'Leave Balance',
               value: leaveBalStr,
               unitOrSecondary: 'Days',
-              icon: Icons.beach_access_rounded,
+              icon: Icons.beach_access_outlined,
               pastelColor: AppTokens.pastelAmber,
-              accentColor: AppTokens.warning,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => widget.onNavigateTab('leave'),
             ),
             BusinzKpiCard(
               label: 'My Tasks',
               value: '${myOpenTasks.length}',
               unitOrSecondary: 'Pending',
-              icon: Icons.task_alt_rounded,
-              pastelColor: AppTokens.pastelBlue,
-              accentColor: AppTokens.info,
+              icon: Icons.check_box_outlined,
+              pastelColor: AppTokens.pastelLavender,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => widget.onNavigateTab('tasks'),
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 18),
 
-        // Compact Quick Actions Strip
-        const AppSectionHeader(title: 'Quick Actions'),
-        const SizedBox(height: 10),
-        _NeoQuickActionsGrid(
-          user: user,
-          matrix: matrix,
-          onNavigateTab: widget.onNavigateTab,
-          items: const [
-            _QuickTile(
-              'leave',
-              'Leave',
-              Icons.event_note_rounded,
-              AppTokens.pastelLavender,
-              AppTokens.cobaltAccent,
-            ),
-            _QuickTile(
-              'tasks',
-              'Tasks',
-              Icons.check_circle_rounded,
-              AppTokens.pastelBlue,
-              AppTokens.info,
-            ),
-            _QuickTile(
-              'payroll',
-              'Payslip',
-              Icons.description_rounded,
-              AppTokens.pastelRose,
-              AppTokens.danger,
-            ),
-            _QuickTile(
-              'field_allowance',
-              'Claims',
-              Icons.receipt_long_rounded,
-              AppTokens.pastelMint,
-              AppTokens.success,
-            ),
-            _QuickTile(
-              'shifts',
-              'My Shift',
-              Icons.schedule_rounded,
-              AppTokens.pastelAmber,
-              AppTokens.warning,
-            ),
-            _QuickTile(
-              'tracking',
-              'Tracking',
-              Icons.location_on_rounded,
-              AppTokens.pastelBlue,
-              AppTokens.brandPrimary,
-            ),
-            _QuickTile(
-              'assets',
-              'Assets',
-              Icons.devices_other_rounded,
-              AppTokens.pastelLavender,
-              AppTokens.violet,
-            ),
-            _QuickTile(
-              'attendance_log',
-              'History',
-              Icons.history_rounded,
-              AppTokens.pastelMint,
-              AppTokens.brandDeep,
-            ),
-          ],
+        // Compact Frosted-White Quick Actions Grid (Customizable per role)
+        _buildQuickActionsSection(
+          context,
+          user,
+          matrix,
+          title: 'Quick Actions',
         ),
 
         if (myOpenTasks.isNotEmpty) ...[
@@ -592,36 +693,36 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ),
         const SizedBox(height: 14),
 
-        // 2x2 HR Operations Clean White KPI Grid
+        // 2x2 HR Operations Soft-Glass KPI Grid
         BusinzBentoGrid(
-          minTileHeight: 122,
+          minTileHeight: 92,
           children: [
             BusinzKpiCard(
               label: 'Present Today',
               value: '$present',
               unitOrSecondary: '/ $totalStaff',
               subtitle: '$onDuty on field duty',
-              icon: Icons.how_to_reg_rounded,
+              icon: Icons.how_to_reg_outlined,
               pastelColor: AppTokens.pastelMint,
-              accentColor: AppTokens.success,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => _pushModule(context, 'attendance_log'),
             ),
             BusinzKpiCard(
               label: 'Absent & Late',
               value: '${absent + late}',
               subtitle: '$absent absent · $late late',
-              icon: Icons.schedule_rounded,
-              pastelColor: AppTokens.pastelRose,
-              accentColor: AppTokens.danger,
+              icon: Icons.schedule_outlined,
+              pastelColor: AppTokens.pastelAmber,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => _pushModule(context, 'attendance_log'),
             ),
             BusinzKpiCard(
               label: 'Pending Approvals',
               value: '$totalApprovals',
               subtitle: '$pendingLeaves leave · $pendingShifts shift',
-              icon: Icons.fact_check_rounded,
-              pastelColor: AppTokens.pastelAmber,
-              accentColor: AppTokens.warning,
+              icon: Icons.fact_check_outlined,
+              pastelColor: AppTokens.pastelBlue,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => _pushModule(context, 'approvals'),
             ),
             BusinzKpiCard(
@@ -630,9 +731,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               subtitle: data.overdueTasksCount > 0
                   ? '${data.overdueTasksCount} overdue'
                   : 'On schedule',
-              icon: Icons.task_alt_rounded,
-              pastelColor: AppTokens.pastelBlue,
-              accentColor: AppTokens.info,
+              icon: Icons.check_box_outlined,
+              pastelColor: AppTokens.pastelLavender,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => widget.onNavigateTab('tasks'),
             ),
           ],
@@ -658,10 +759,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               : parsedShift.shiftName,
           statusLabel: '',
           secondaryText: parsedShift.isCompleted
-              ? 'In ${parsedShift.checkInDisplay} · Out ${parsedShift.checkOutDisplay}'
+              ? 'In ${parsedShift.checkInDisplay} · Out ${parsedShift.checkOutDisplay} · Shift Completed'
               : (parsedShift.canCheckOut || parsedShift.isCheckedIn)
                   ? 'In ${parsedShift.checkInDisplay} · Tap to Punch Out'
-                  : 'Tap to open Face Camera & Punch In',
+                  : 'Not Punched In · Tap to Punch In',
           isOnDuty: parsedShift.canCheckOut || parsedShift.isCheckedIn,
           isCompleted: parsedShift.isCompleted,
           onTap: () => widget.onNavigateTab('face_attendance'),
@@ -679,74 +780,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _AttendanceTrendCard(rows: data.trend, totalEmployees: totalStaff),
         const SizedBox(height: 20),
 
-        AppSectionHeader(
+        _buildQuickActionsSection(
+          context,
+          user,
+          matrix,
           title: 'HR Operations',
-          actionLabel: 'All Modules ›',
-          onAction: () => widget.onNavigateTab('more'),
-        ),
-        const SizedBox(height: 10),
-        _NeoQuickActionsGrid(
-          user: user,
-          matrix: matrix,
-          onNavigateTab: widget.onNavigateTab,
-          items: const [
-            _QuickTile(
-              'employees',
-              'Employees',
-              Icons.groups_2_rounded,
-              AppTokens.pastelBlue,
-              AppTokens.info,
-            ),
-            _QuickTile(
-              'approvals',
-              'Approvals',
-              Icons.fact_check_rounded,
-              AppTokens.pastelAmber,
-              AppTokens.warning,
-            ),
-            _QuickTile(
-              'attendance_log',
-              'Muster Log',
-              Icons.event_available_rounded,
-              AppTokens.pastelMint,
-              AppTokens.success,
-            ),
-            _QuickTile(
-              'shifts',
-              'Shifts',
-              Icons.access_time_filled_rounded,
-              AppTokens.pastelLavender,
-              AppTokens.cobaltAccent,
-            ),
-            _QuickTile(
-              'tracking',
-              'Field Duties',
-              Icons.location_on_rounded,
-              AppTokens.pastelBlue,
-              AppTokens.brandPrimary,
-            ),
-            _QuickTile(
-              'field_allowance',
-              'Claims',
-              Icons.receipt_long_rounded,
-              AppTokens.pastelRose,
-              AppTokens.danger,
-            ),
-            _QuickTile(
-              'assets',
-              'Assets',
-              Icons.devices_other_rounded,
-              AppTokens.pastelLavender,
-              AppTokens.violet,
-            ),
-            _QuickTile(
-              'reports',
-              'Reports',
-              Icons.analytics_rounded,
-              AppTokens.pastelMint,
-              AppTokens.brandDeep,
-            ),
-          ],
         ),
       ],
     );
@@ -788,17 +826,17 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ),
         const SizedBox(height: 14),
 
-        // Finance-Focused Clean White KPI Grid
+        // Finance-Focused Soft-Glass KPI Grid
         BusinzBentoGrid(
-          minTileHeight: 122,
+          minTileHeight: 92,
           children: [
             BusinzKpiCard(
               label: 'Pending Payouts',
               value: '$pendingPayouts',
               subtitle: 'Ready to disburse',
-              icon: Icons.pending_actions_rounded,
+              icon: Icons.pending_actions_outlined,
               pastelColor: AppTokens.pastelAmber,
-              accentColor: AppTokens.warning,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => _pushModule(context, 'accounts_payment'),
             ),
             BusinzKpiCard(
@@ -807,25 +845,25 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               subtitle: 'Approved queue',
               icon: Icons.currency_rupee_rounded,
               pastelColor: AppTokens.pastelMint,
-              accentColor: AppTokens.success,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => _pushModule(context, 'accounts_payment'),
             ),
             BusinzKpiCard(
               label: 'Finance & Claims',
               value: '$totalClaims',
               subtitle: '${data.claimsReadyToDistribute} ready',
-              icon: Icons.receipt_long_rounded,
+              icon: Icons.receipt_long_outlined,
               pastelColor: AppTokens.pastelBlue,
-              accentColor: AppTokens.info,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => _pushModule(context, 'field_allowance'),
             ),
             BusinzKpiCard(
               label: 'Payroll Records',
               value: '$totalPayroll',
               subtitle: 'Current ledger',
-              icon: Icons.payments_rounded,
+              icon: Icons.payments_outlined,
               pastelColor: AppTokens.pastelLavender,
-              accentColor: AppTokens.cobaltAccent,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => _pushModule(context, 'payroll'),
             ),
           ],
@@ -849,84 +887,21 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               : parsedShift.shiftName,
           statusLabel: '',
           secondaryText: parsedShift.isCompleted
-              ? 'In ${parsedShift.checkInDisplay} · Out ${parsedShift.checkOutDisplay}'
+              ? 'In ${parsedShift.checkInDisplay} · Out ${parsedShift.checkOutDisplay} · Shift Completed'
               : (parsedShift.canCheckOut || parsedShift.isCheckedIn)
                   ? 'In ${parsedShift.checkInDisplay} · Tap to Punch Out'
-                  : 'Tap to open Face Camera & Punch In',
+                  : 'Not Punched In · Tap to Punch In',
           isOnDuty: parsedShift.canCheckOut || parsedShift.isCheckedIn,
           isCompleted: parsedShift.isCompleted,
           onTap: () => widget.onNavigateTab('face_attendance'),
         ),
 
         const SizedBox(height: 20),
-        AppSectionHeader(
+        _buildQuickActionsSection(
+          context,
+          user,
+          matrix,
           title: 'Finance & Self-Service',
-          actionLabel: 'All Modules ›',
-          onAction: () => widget.onNavigateTab('more'),
-        ),
-        const SizedBox(height: 10),
-        _NeoQuickActionsGrid(
-          user: user,
-          matrix: matrix,
-          onNavigateTab: widget.onNavigateTab,
-          items: const [
-            _QuickTile(
-              'accounts_payment',
-              'Payouts',
-              Icons.account_balance_rounded,
-              AppTokens.pastelMint,
-              AppTokens.success,
-            ),
-            _QuickTile(
-              'field_allowance',
-              'Claims',
-              Icons.receipt_long_rounded,
-              AppTokens.pastelBlue,
-              AppTokens.info,
-            ),
-            _QuickTile(
-              'petty_cash',
-              'Petty Cash',
-              Icons.account_balance_wallet_rounded,
-              AppTokens.pastelAmber,
-              AppTokens.warning,
-            ),
-            _QuickTile(
-              'payroll',
-              'Payroll',
-              Icons.payments_rounded,
-              AppTokens.pastelLavender,
-              AppTokens.cobaltAccent,
-            ),
-            _QuickTile(
-              'advance_salary',
-              'Advances',
-              Icons.currency_rupee_rounded,
-              AppTokens.pastelRose,
-              AppTokens.danger,
-            ),
-            _QuickTile(
-              'whatsapp_crm',
-              'WhatsApp',
-              Icons.forum_rounded,
-              AppTokens.pastelMint,
-              AppTokens.brandPrimary,
-            ),
-            _QuickTile(
-              'contact_scanner',
-              'Scanner',
-              Icons.document_scanner_rounded,
-              AppTokens.pastelBlue,
-              AppTokens.brandDeep,
-            ),
-            _QuickTile(
-              'shifts',
-              'My Shift',
-              Icons.access_time_filled_rounded,
-              AppTokens.pastelLavender,
-              AppTokens.violet,
-            ),
-          ],
         ),
       ],
     );
@@ -982,28 +957,27 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ),
         const SizedBox(height: 14),
 
-        // Executive 2x2 Clean White KPI Grid
+        // Executive 2x2 Soft-Glass KPI Grid
         BusinzBentoGrid(
-          minTileHeight: 122,
+          minTileHeight: 92,
           children: [
             BusinzKpiCard(
               label: 'Workforce Present',
               value: '$present',
               unitOrSecondary: '/ $totalStaff',
               subtitle: '$late late · $absent absent',
-              icon: Icons.how_to_reg_rounded,
+              icon: Icons.how_to_reg_outlined,
               pastelColor: AppTokens.pastelMint,
-              accentColor: AppTokens.success,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => _pushModule(context, 'attendance_log'),
             ),
             BusinzKpiCard(
               label: 'Pending Approvals',
               value: '$totalApprovals',
               subtitle: '$pendingLeaves leave · $pendingClaims claim',
-              icon: Icons.fact_check_rounded,
+              icon: Icons.fact_check_outlined,
               pastelColor: AppTokens.pastelAmber,
-              accentColor:
-                  totalApprovals > 0 ? AppTokens.warning : AppTokens.brandPrimary,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => _pushModule(context, 'approvals'),
             ),
             BusinzKpiCard(
@@ -1011,10 +985,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               value: '$openTasks',
               subtitle:
                   overdueTasks > 0 ? '$overdueTasks overdue' : 'On track',
-              icon: Icons.task_alt_rounded,
+              icon: Icons.check_box_outlined,
               pastelColor: AppTokens.pastelBlue,
-              accentColor:
-                  overdueTasks > 0 ? AppTokens.danger : AppTokens.info,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => widget.onNavigateTab('tasks'),
             ),
             BusinzKpiCard(
@@ -1023,9 +996,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               subtitle: pendingClaims > 0
                   ? '$pendingClaims pending'
                   : 'All reviewed',
-              icon: Icons.receipt_long_rounded,
+              icon: Icons.receipt_long_outlined,
               pastelColor: AppTokens.pastelLavender,
-              accentColor: AppTokens.cobaltAccent,
+              accentColor: AppTokens.brandPrimary,
               onTap: () => _pushModule(context, 'field_allowance'),
             ),
           ],
@@ -1043,74 +1016,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _AttendanceTrendCard(rows: data.trend, totalEmployees: totalStaff),
         const SizedBox(height: 20),
 
-        AppSectionHeader(
+        _buildQuickActionsSection(
+          context,
+          user,
+          matrix,
           title: 'Executive Workspace',
-          actionLabel: 'All Modules ›',
-          onAction: () => widget.onNavigateTab('more'),
-        ),
-        const SizedBox(height: 10),
-        _NeoQuickActionsGrid(
-          user: user,
-          matrix: matrix,
-          onNavigateTab: widget.onNavigateTab,
-          items: const [
-            _QuickTile(
-              'approvals',
-              'Approvals',
-              Icons.fact_check_rounded,
-              AppTokens.pastelAmber,
-              AppTokens.warning,
-            ),
-            _QuickTile(
-              'employees',
-              'Employees',
-              Icons.groups_2_rounded,
-              AppTokens.pastelBlue,
-              AppTokens.info,
-            ),
-            _QuickTile(
-              'attendance_log',
-              'Attendance',
-              Icons.event_available_rounded,
-              AppTokens.pastelMint,
-              AppTokens.success,
-            ),
-            _QuickTile(
-              'field_allowance',
-              'Claims',
-              Icons.receipt_long_rounded,
-              AppTokens.pastelRose,
-              AppTokens.danger,
-            ),
-            _QuickTile(
-              'advance_salary',
-              'Advances',
-              Icons.currency_rupee_rounded,
-              AppTokens.pastelMint,
-              AppTokens.brandPrimary,
-            ),
-            _QuickTile(
-              'payroll',
-              'Payroll',
-              Icons.payments_rounded,
-              AppTokens.pastelLavender,
-              AppTokens.cobaltAccent,
-            ),
-            _QuickTile(
-              'petty_cash',
-              'Petty Cash',
-              Icons.account_balance_wallet_rounded,
-              AppTokens.pastelAmber,
-              AppTokens.solarAccent,
-            ),
-            _QuickTile(
-              'tracking',
-              'Tracking',
-              Icons.location_on_rounded,
-              AppTokens.pastelBlue,
-              AppTokens.brandDeep,
-            ),
-          ],
         ),
       ],
     );
@@ -1584,21 +1494,6 @@ class _AttendanceTrendCard extends StatelessWidget {
   }
 }
 
-class _QuickTile {
-  const _QuickTile(
-    this.moduleKey,
-    this.label,
-    this.icon,
-    this.pastelColor,
-    this.accentColor,
-  );
-  final String moduleKey;
-  final String label;
-  final IconData icon;
-  final Color pastelColor;
-  final Color accentColor;
-}
-
 class _NeoQuickActionsGrid extends StatelessWidget {
   const _NeoQuickActionsGrid({
     required this.user,
@@ -1610,7 +1505,7 @@ class _NeoQuickActionsGrid extends StatelessWidget {
   final AppUser user;
   final PermissionMatrix? matrix;
   final ValueChanged<String> onNavigateTab;
-  final List<_QuickTile> items;
+  final List<QuickActionTileSpec> items;
 
   @override
   Widget build(BuildContext context) {
@@ -1624,7 +1519,11 @@ class _NeoQuickActionsGrid extends StatelessWidget {
         final cols = constraints.maxWidth < 310 ? 3 : 4;
         final textScale = MediaQuery.textScalerOf(context).scale(1.0);
         final tileHeight =
-            (84 * textScale.clamp(1.0, 1.35)).ceilToDouble();
+            (76 * textScale.clamp(1.0, 1.35)).ceilToDouble();
+        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final iconColor =
+            isDark ? const Color(0xFF2DD4BF) : AppTokens.brandPrimary;
+
         return GridView.builder(
           shrinkWrap: true,
           padding: EdgeInsets.zero,
@@ -1632,46 +1531,44 @@ class _NeoQuickActionsGrid extends StatelessWidget {
           itemCount: visible.length,
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: cols,
-            crossAxisSpacing: 8,
-            mainAxisSpacing: 8,
+            crossAxisSpacing: 10,
+            mainAxisSpacing: 10,
             mainAxisExtent: tileHeight,
           ),
           itemBuilder: (context, index) {
             final item = visible[index];
             return Container(
               decoration: BoxDecoration(
-                color: scheme.surface,
-                borderRadius: BorderRadius.circular(15),
-                border: Border.all(color: scheme.outlineVariant),
+                color: isDark
+                    ? scheme.surface
+                    : Colors.white.withValues(alpha: 0.96),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: isDark
+                      ? AppTokens.borderDark
+                      : Colors.white.withValues(alpha: 0.95),
+                  width: 1.1,
+                ),
                 boxShadow: AppTokens.cardShadow(context),
               ),
               child: Material(
                 color: Colors.transparent,
-                borderRadius: BorderRadius.circular(15),
+                borderRadius: BorderRadius.circular(18),
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(
                   onTap: () => onNavigateTab(item.moduleKey),
                   child: Padding(
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Container(
-                          width: 36,
-                          height: 36,
-                          decoration: BoxDecoration(
-                            color: AppTokens.pastelFor(
-                                context, item.pastelColor),
-                            borderRadius: BorderRadius.circular(11),
-                          ),
-                          child: Icon(
-                            item.icon,
-                            color: item.accentColor,
-                            size: 20,
-                          ),
+                        Icon(
+                          item.icon,
+                          color: index == 0 ? iconColor : scheme.onSurface,
+                          size: 22,
                         ),
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 7),
                         Text(
                           item.label,
                           maxLines: 1,
@@ -1681,9 +1578,9 @@ class _NeoQuickActionsGrid extends StatelessWidget {
                               .textTheme
                               .labelSmall
                               ?.copyWith(
-                                fontWeight: FontWeight.w700,
+                                fontWeight: FontWeight.w600,
                                 color: scheme.onSurface,
-                                fontSize: 11,
+                                fontSize: 11.5,
                               ),
                         ),
                       ],
@@ -1693,6 +1590,229 @@ class _NeoQuickActionsGrid extends StatelessWidget {
               ),
             );
           },
+        );
+      },
+    );
+  }
+}
+
+class _QuickActionsPickerSheet extends StatefulWidget {
+  const _QuickActionsPickerSheet({
+    required this.user,
+    required this.availableModules,
+    required this.initialSelectedKeys,
+    required this.onResetDefaults,
+  });
+
+  final AppUser user;
+  final List<ModuleDefinition> availableModules;
+  final List<String> initialSelectedKeys;
+  final Future<void> Function() onResetDefaults;
+
+  @override
+  State<_QuickActionsPickerSheet> createState() =>
+      _QuickActionsPickerSheetState();
+}
+
+class _QuickActionsPickerSheetState extends State<_QuickActionsPickerSheet> {
+  late final List<String> _selectedOrder;
+
+  @override
+  void initState() {
+    super.initState();
+    final validKeys = widget.availableModules.map((m) => m.key).toSet();
+    _selectedOrder = widget.initialSelectedKeys
+        .where(validKeys.contains)
+        .toList();
+  }
+
+  void _toggle(String key) {
+    setState(() {
+      if (_selectedOrder.contains(key)) {
+        _selectedOrder.remove(key);
+      } else {
+        _selectedOrder.add(key);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final grouped = <ModuleSection, List<ModuleDefinition>>{};
+    for (final mod in widget.availableModules) {
+      grouped.putIfAbsent(mod.section, () => []).add(mod);
+    }
+
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.78,
+      minChildSize: 0.5,
+      maxChildSize: 0.92,
+      builder: (context, scrollController) {
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 12, 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Customize Quick Actions',
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleLarge
+                              ?.copyWith(fontWeight: FontWeight.w800),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Select modules to show on Home · ${_selectedOrder.length} selected',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: widget.onResetDefaults,
+                    child: const Text('Reset'),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView(
+                controller: scrollController,
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                children: [
+                  for (final entry in grouped.entries) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),
+                      child: Text(
+                        entry.key.label,
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.2,
+                            ),
+                      ),
+                    ),
+                    ...entry.value.map((mod) {
+                      final isSelected = _selectedOrder.contains(mod.key);
+                      final spec = quickActionTileFor(mod.key, widget.user);
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Material(
+                          color: isSelected
+                              ? AppTokens.brandPrimary.withValues(alpha: 0.08)
+                              : scheme.surface,
+                          borderRadius: BorderRadius.circular(14),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: () => _toggle(mod.key),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: isSelected
+                                      ? AppTokens.brandPrimary
+                                          .withValues(alpha: 0.45)
+                                      : scheme.outlineVariant,
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 38,
+                                    height: 38,
+                                    decoration: BoxDecoration(
+                                      color: isSelected
+                                          ? AppTokens.brandPrimary
+                                              .withValues(alpha: 0.14)
+                                          : scheme.surfaceContainerHighest,
+                                      borderRadius: BorderRadius.circular(11),
+                                    ),
+                                    child: Icon(
+                                      spec.icon,
+                                      size: 20,
+                                      color: isSelected
+                                          ? AppTokens.brandPrimary
+                                          : scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          mod.resolveTitle(widget.user),
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 14,
+                                            color: scheme.onSurface,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 1),
+                                        Text(
+                                          mod.resolveSubtitle(widget.user),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Checkbox(
+                                    value: isSelected,
+                                    activeColor: AppTokens.brandPrimary,
+                                    onChanged: (_) => _toggle(mod.key),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                  ],
+                ],
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+              decoration: BoxDecoration(
+                color: scheme.surface,
+                border: Border(top: BorderSide(color: scheme.outlineVariant)),
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: _selectedOrder.isEmpty
+                      ? null
+                      : () => Navigator.of(context).pop(
+                            List<String>.from(_selectedOrder),
+                          ),
+                  icon: const Icon(Icons.check_rounded, size: 18),
+                  label: Text(
+                    _selectedOrder.isEmpty
+                        ? 'Select at least 1 module'
+                        : 'Save Quick Actions (${_selectedOrder.length})',
+                  ),
+                ),
+              ),
+            ),
+          ],
         );
       },
     );
@@ -1715,8 +1835,19 @@ class _DashboardData {
     required this.myAttendance,
     this.myAttendanceRaw = const [],
     this.overtimeRecords = const [],
+    this.otEmployees = const [],
+    this.otShifts = const [],
+    this.otShiftAssignments = const [],
+    this.departmentOtPolicies = const [],
+    this.employeeOtPolicies = const [],
+    this.overtimePolicy,
+    this.payrollConfig,
     this.currentEmployeeId = '',
     this.currentUserId = '',
+    this.currentUserName = '',
+    this.currentUserDepartment = '',
+    this.currentUserDesignation = '',
+    this.currentUserRole = '',
   });
 
   final Map<String, dynamic> summary;
@@ -1733,8 +1864,19 @@ class _DashboardData {
   final List<Map<String, dynamic>> myAttendance;
   final List<Map<String, dynamic>> myAttendanceRaw;
   final List<Map<String, dynamic>> overtimeRecords;
+  final List<Map<String, dynamic>> otEmployees;
+  final List<Map<String, dynamic>> otShifts;
+  final List<Map<String, dynamic>> otShiftAssignments;
+  final List<Map<String, dynamic>> departmentOtPolicies;
+  final List<Map<String, dynamic>> employeeOtPolicies;
+  final Map<String, dynamic>? overtimePolicy;
+  final Map<String, dynamic>? payrollConfig;
   final String currentEmployeeId;
   final String currentUserId;
+  final String currentUserName;
+  final String currentUserDepartment;
+  final String currentUserDesignation;
+  final String currentUserRole;
 
   List<Map<String, dynamic>> get _thisMonthAttendance {
     final now = DateTime.now();
@@ -1769,57 +1911,49 @@ class _DashboardData {
 
   double get myOvertimeHours {
     final now = DateTime.now();
-    final monthPrefix =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}';
-    final otByDate = <String, double>{};
+    final fallbackSelf = <String, dynamic>{
+      'id': currentUserId,
+      'employeeId': currentEmployeeId,
+      'employee_id': currentEmployeeId,
+      'name': currentUserName,
+      'department': currentUserDepartment,
+      'designation': currentUserDesignation,
+      'role': currentUserRole,
+    };
 
-    void recordRowOt(Map<String, dynamic> row) {
-      final rawDate = (row['date'] ??
-              row['shift_date'] ??
-              row['shiftDate'] ??
-              row['attendance_date'] ??
-              '')
-          .toString()
-          .split('T')
-          .first;
-      if (!rawDate.startsWith(monthPrefix)) return;
-      final direct = double.tryParse(
-        '${row['approvedOtHours'] ?? row['approved_ot_hours'] ?? row['calculated_ot_hours'] ?? row['calculatedOtHours'] ?? row['overtime_hours'] ?? row['overtimeHours'] ?? row['ot_hours'] ?? row['otHours'] ?? ''}',
-      );
-      if (direct != null && direct > 0) {
-        final prev = otByDate[rawDate] ?? 0;
-        if (direct > prev) otByDate[rawDate] = direct;
-      }
-    }
+    final assignedShift = shiftStatus['assignedShift'];
+    final effectiveShifts = <Map<String, dynamic>>[
+      ...otShifts,
+      if (assignedShift is Map)
+        Map<String, dynamic>.from(assignedShift),
+    ];
 
-    for (final row in _thisMonthAttendance) {
-      recordRowOt(row);
-    }
-    for (final row in myAttendanceRaw) {
-      recordRowOt(row);
-    }
+    // Prefer full-month gateway rows (carrying calculated_ot_hours, shift_id,
+    // working_hours, method) merged with /attendance fallback rows so both
+    // live DB and minimal test stubs work cleanly with exact Web parity.
+    final combinedAttendance = <Map<String, dynamic>>[
+      ...myAttendanceRaw,
+      ...myAttendance,
+    ];
 
-    final empCodeLower = currentEmployeeId.trim().toLowerCase();
-    final uidLower = currentUserId.trim().toLowerCase();
-    for (final ot in overtimeRecords) {
-      final status = (ot['status'] ?? '').toString().trim().toUpperCase();
-      if (status == 'REJECTED') continue;
-      final otEmp =
-          (ot['employeeId'] ?? ot['employee_id'] ?? '').toString().trim().toLowerCase();
-      final matchesUser = otEmp.isEmpty ||
-          (empCodeLower.isNotEmpty && otEmp == empCodeLower) ||
-          (uidLower.isNotEmpty && otEmp == uidLower);
-      if (!matchesUser) continue;
-      final rawDate = (ot['date'] ?? '').toString().split('T').first;
-      if (!rawDate.startsWith(monthPrefix)) continue;
-      final hrs = double.tryParse('${ot['hours'] ?? ot['approvedOtHours'] ?? ''}') ?? 0;
-      if (hrs > 0) {
-        final prev = otByDate[rawDate] ?? 0;
-        if (hrs > prev) otByDate[rawDate] = hrs;
-      }
-    }
-
-    return otByDate.values.fold<double>(0, (sum, v) => sum + v);
+    final entries = OvertimeCalculator.buildDailyEntries(
+      month: now.month,
+      year: now.year,
+      employees: otEmployees,
+      attendanceRecords: combinedAttendance,
+      overtimeRecords: overtimeRecords,
+      departmentOtPolicies: departmentOtPolicies,
+      employeeOtPolicies: employeeOtPolicies,
+      overtimePolicy: overtimePolicy,
+      payrollConfig: payrollConfig,
+      shifts: effectiveShifts,
+      shiftAssignments: otShiftAssignments,
+      filterEmployeeId:
+          currentEmployeeId.isNotEmpty ? currentEmployeeId : currentUserId,
+      fallbackCurrentEmployee: fallbackSelf,
+    );
+    final total = entries.fold<double>(0, (sum, e) => sum + e.otHours);
+    return (total * 100).roundToDouble() / 100;
   }
 
   double get myWorkingHours {

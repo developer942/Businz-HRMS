@@ -2418,16 +2418,198 @@ class _WhatsAppCampaignBuilderScreenState
           ? const Center(child: CircularProgressIndicator())
           : _loadError != null
               ? AppErrorView(error: _loadError!, onRetry: _loadData)
-              : ListView(
-                  padding: const EdgeInsets.fromLTRB(18, 10, 18, 24),
-                  children: [
-                    TextFormField(
-                      controller: _name,
-                      enabled: !_saving,
-                      decoration:
-                          const InputDecoration(labelText: 'Campaign name'),
+              : SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 28),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                    // STEP 1: Select Employees / Recipients & Select All
+                    Row(
+                      children: [
+                        Container(
+                          width: 24,
+                          height: 24,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: AppTokens.brandPrimary,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Text(
+                            '1',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Select Employees & Recipients (${_contactIds.length}/${contacts.length})',
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                        FilledButton.tonal(
+                          onPressed: _saving || visibleIds.isEmpty
+                              ? null
+                              : () => setState(() {
+                                    if (allVisibleSelected) {
+                                      _contactIds.removeAll(visibleIds);
+                                    } else {
+                                      _contactIds.addAll(visibleIds);
+                                    }
+                                    _error = null;
+                                  }),
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(0, 34),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                          ),
+                          child: Text(
+                            allVisibleSelected
+                                ? 'Clear Visible'
+                                : 'Select All (${visibleIds.length})',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 10),
+                    TextField(
+                      enabled: !_saving,
+                      onChanged: (v) => setState(() => _recipientSearch = v),
+                      decoration: const InputDecoration(
+                        hintText: 'Search employee or contact by name, phone…',
+                        prefixIcon: Icon(Icons.search_rounded),
+                      ),
+                    ),
+                    if (categories.length > 1) ...[
+                      const SizedBox(height: 8),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: categories
+                              .map((cat) => Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: FilterChip(
+                                      selected: _categoryFilter == cat,
+                                      label: Text(cat),
+                                      onSelected: _saving
+                                          ? null
+                                          : (_) => setState(
+                                              () => _categoryFilter = cat),
+                                    ),
+                                  ))
+                              .toList(),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    if (visibleContacts.isEmpty)
+                      const EmptyState(
+                        icon: Icons.people_outline_rounded,
+                        title: 'No eligible recipients',
+                        message:
+                            'No matching employees or contacts with phone numbers were found.',
+                      )
+                    else
+                      Card(
+                        child: Column(
+                          children: [
+                            for (var i = 0; i < visibleContacts.length; i++) ...[
+                              Builder(
+                                builder: (context) {
+                                  final contact = visibleContacts[i];
+                                  final keyId = _recipientKey(contact);
+                                  final company = _text(
+                                      contact, ['companyName', 'company_name']);
+                                  final empCode =
+                                      _text(contact, ['employeeId']);
+                                  final phone = _text(contact, [
+                                    'phone',
+                                    'phoneNormalized',
+                                    'phone_normalized',
+                                  ]);
+                                  final isSelected =
+                                      _contactIds.contains(keyId);
+                                  return CheckboxListTile(
+                                    key: ValueKey('recipient_$keyId'),
+                                    value: isSelected,
+                                    controlAffinity:
+                                        ListTileControlAffinity.leading,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                        horizontal: 10),
+                                    title: Text(
+                                      _text(contact, ['name'], 'Contact'),
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w700),
+                                    ),
+                                    subtitle: Text([
+                                      if (empCode.isNotEmpty) empCode,
+                                      if (company.isNotEmpty) company,
+                                      phone,
+                                    ].where((s) => s.isNotEmpty).join(' · ')),
+                                    onChanged: _saving
+                                        ? null
+                                        : (selected) => setState(() {
+                                              if (selected == true) {
+                                                _contactIds.add(keyId);
+                                              } else {
+                                                _contactIds.remove(keyId);
+                                              }
+                                              _error = null;
+                                            }),
+                                  );
+                                },
+                              ),
+                              if (i != visibleContacts.length - 1)
+                                const Divider(height: 1, indent: 14, endIndent: 14),
+                            ],
+                          ],
+                        ),
+                      ),
+
+                    // STEP 2: Select Template & Configure Message
+                    const SizedBox(height: 22),
+                    Row(
+                      children: [
+                        Container(
+                          width: 24,
+                          height: 24,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: AppTokens.brandPrimary,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Text(
+                            '2',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Select Template & Details',
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w800),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
                       initialValue: _templateName,
                       isExpanded: true,
@@ -2449,6 +2631,13 @@ class _WhatsAppCampaignBuilderScreenState
                                   (item) => _text(item, ['name']) == value);
                               _selectTemplate(template);
                             },
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _name,
+                      enabled: !_saving,
+                      decoration:
+                          const InputDecoration(labelText: 'Campaign name'),
                     ),
                     if (_selectedTemplate != null) ...[
                       for (final index in _variables(_selectedTemplate)) ...[
@@ -2532,109 +2721,8 @@ class _WhatsAppCampaignBuilderScreenState
                             .toList(),
                       ),
                     ],
-                    const SizedBox(height: 20),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Recipients (${_contactIds.length}/${contacts.length})',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.copyWith(fontWeight: FontWeight.w800),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: _saving || visibleIds.isEmpty
-                              ? null
-                              : () => setState(() {
-                                    if (allVisibleSelected) {
-                                      _contactIds.removeAll(visibleIds);
-                                    } else {
-                                      _contactIds.addAll(visibleIds);
-                                    }
-                                    _error = null;
-                                  }),
-                          child: Text(allVisibleSelected
-                              ? 'Clear Visible'
-                              : 'Select All (${visibleIds.length})'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      enabled: !_saving,
-                      onChanged: (v) => setState(() => _recipientSearch = v),
-                      decoration: const InputDecoration(
-                        hintText: 'Search employee or contact by name, phone…',
-                        prefixIcon: Icon(Icons.search_rounded),
-                      ),
-                    ),
-                    if (categories.length > 1) ...[
-                      const SizedBox(height: 8),
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: categories
-                              .map((cat) => Padding(
-                                    padding: const EdgeInsets.only(right: 6),
-                                    child: FilterChip(
-                                      selected: _categoryFilter == cat,
-                                      label: Text(cat),
-                                      onSelected: _saving
-                                          ? null
-                                          : (_) => setState(
-                                              () => _categoryFilter = cat),
-                                    ),
-                                  ))
-                              .toList(),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 8),
-                    if (visibleContacts.isEmpty)
-                      const EmptyState(
-                        icon: Icons.people_outline_rounded,
-                        title: 'No eligible recipients',
-                        message:
-                            'No matching employees or contacts with phone numbers were found.',
-                      )
-                    else
-                      ...visibleContacts.map((contact) {
-                        final keyId = _recipientKey(contact);
-                        final company =
-                            _text(contact, ['companyName', 'company_name']);
-                        final empCode = _text(contact, ['employeeId']);
-                        final phone = _text(contact,
-                            ['phone', 'phoneNormalized', 'phone_normalized']);
-                        final isSelected = _contactIds.contains(keyId);
-                        return CheckboxListTile(
-                          key: ValueKey('recipient_$keyId'),
-                          value: isSelected,
-                          controlAffinity: ListTileControlAffinity.leading,
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(
-                            _text(contact, ['name'], 'Contact'),
-                            style: const TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          subtitle: Text([
-                            if (empCode.isNotEmpty) empCode,
-                            if (company.isNotEmpty) company,
-                            phone,
-                          ].where((s) => s.isNotEmpty).join(' · ')),
-                          onChanged: _saving
-                              ? null
-                              : (selected) => setState(() {
-                                    if (selected == true) {
-                                      _contactIds.add(keyId);
-                                    } else {
-                                      _contactIds.remove(keyId);
-                                    }
-                                    _error = null;
-                                  }),
-                        );
-                      }),
                   ],
+                  ),
                 ),
     );
   }

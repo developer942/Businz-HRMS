@@ -1,4 +1,5 @@
 // VRM Enterprise HRMS — Password Generator & Complexity Validation Service
+import crypto from 'crypto';
 
 const TRIVIAL_PASSWORDS = new Set([
   '123456',
@@ -26,8 +27,8 @@ const UPPERCASE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
  * - Total length: 11 characters (>= 10)
  */
 export function generateTemporaryPassword(): string {
-  const digits = Math.floor(100000 + Math.random() * 900000).toString();
-  const suffixChar = UPPERCASE_CHARS[Math.floor(Math.random() * UPPERCASE_CHARS.length)];
+  const digits = crypto.randomInt(100000, 1000000).toString();
+  const suffixChar = UPPERCASE_CHARS[crypto.randomInt(0, UPPERCASE_CHARS.length)];
   const tempPassword = `Vrm@${digits}${suffixChar}`;
   return tempPassword;
 }

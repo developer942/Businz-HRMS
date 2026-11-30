@@ -1,14 +1,18 @@
 package com.businz.hrms
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -19,13 +23,51 @@ import java.io.FileOutputStream
 class MainActivity : FlutterActivity() {
     companion object {
         private const val DOCUMENT_PICKER_CHANNEL = "com.businz.hrms/document_picker"
+        private const val PERMISSIONS_CHANNEL = "com.businz.hrms/permissions"
         private const val REQUEST_CODE_PICK_DOCUMENT = 9421
+        private const val REQUEST_CODE_CAMERA_PERMISSION = 9422
     }
 
     private var pendingPickerResult: MethodChannel.Result? = null
+    private var pendingCameraPermissionResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            PERMISSIONS_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "checkCameraPermission" -> {
+                    val granted = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.CAMERA
+                    ) == PackageManager.PERMISSION_GRANTED
+                    result.success(if (granted) "granted" else "denied")
+                }
+                "requestCameraPermission" -> {
+                    val granted = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.CAMERA
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        result.success("granted")
+                        return@setMethodCallHandler
+                    }
+                    if (pendingCameraPermissionResult != null) {
+                        result.error("ALREADY_ACTIVE", "Camera permission prompt already active.", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingCameraPermissionResult = result
+                    ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(Manifest.permission.CAMERA),
+                        REQUEST_CODE_CAMERA_PERMISSION
+                    )
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             DOCUMENT_PICKER_CHANNEL
@@ -139,6 +181,32 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        if (requestCode == REQUEST_CODE_CAMERA_PERMISSION) {
+            val result = pendingCameraPermissionResult
+            pendingCameraPermissionResult = null
+            if (result != null) {
+                val granted = grantResults.isNotEmpty() &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED
+                if (granted) {
+                    result.success("granted")
+                } else {
+                    val canAskAgain = ActivityCompat.shouldShowRequestPermissionRationale(
+                        this,
+                        Manifest.permission.CAMERA
+                    )
+                    result.success(if (canAskAgain) "denied" else "permanentlyDenied")
+                }
+            }
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     @Deprecated("Deprecated in Java")

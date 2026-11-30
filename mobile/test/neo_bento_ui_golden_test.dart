@@ -437,7 +437,7 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(find.text('BUSINZ'), findsOneWidget);
-      expect(find.text('Welcome Back 👋'), findsOneWidget);
+      expect(find.text('Welcome Back'), findsOneWidget);
       expect(find.text('Sign In'), findsOneWidget);
       expect(find.text('Forgot Password?'), findsOneWidget);
       await expectLater(
@@ -609,43 +609,29 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1. Header: "Hello Ahilesh K", no Good Morning/Afternoon/Evening, no emoji, no duplicate name
-      expect(find.text('Hello Ahilesh K'), findsOneWidget);
-      expect(find.text('JUNIOR · DEVELOPER'), findsOneWidget);
+      // 1. Header: BUSINZ HRMS brand bar + ONLY "Hello Ahilesh" (NO profile photo / NO JUNIOR·DEVELOPER / NO emoji)
+      expect(find.text('BUSINZ HRMS', findRichText: true), findsOneWidget);
+      expect(find.text('Hello Ahilesh'), findsOneWidget);
+      expect(find.text('JUNIOR · DEVELOPER'), findsNothing);
       expect(find.text('Ahilesh K'), findsNothing);
       expect(find.textContaining('Good Morning'), findsNothing);
       expect(find.textContaining('Good Afternoon'), findsNothing);
       expect(find.textContaining('Good Evening'), findsNothing);
       expect(find.textContaining('👋'), findsNothing);
 
-      // 2. Today's Shift card: gradient preserved, On Duty badge removed
+      // 2. Today's Shift soft-glass hero card (NO On Duty badge)
       expect(find.text("Today's Shift"), findsOneWidget);
       expect(find.text('09:30 AM – 06:30 PM'), findsOneWidget);
-      expect(find.textContaining('Tap to Punch Out'), findsOneWidget);
+      expect(find.textContaining('Tap to Punch Out', findRichText: true),
+          findsOneWidget);
       expect(find.text('On Duty'), findsNothing);
 
-      // 3. Four clean white KPI cards
+      // 3. Four subtle soft-glass summary cards
       expect(find.text('Present Days'), findsOneWidget);
       expect(find.text('Overtime Hrs'), findsOneWidget);
       expect(find.text('Leave Balance'), findsOneWidget);
       expect(find.text('My Tasks'), findsOneWidget);
-      final kpiContainers = tester.widgetList<Container>(
-        find.descendant(
-          of: find.byType(BusinzKpiCard),
-          matching: find.byWidgetPredicate(
-            (w) =>
-                w is Container &&
-                w.decoration is BoxDecoration &&
-                (w.decoration as BoxDecoration).borderRadius ==
-                    BorderRadius.circular(AppTokens.radiusCard),
-          ),
-        ),
-      );
-      expect(kpiContainers.length, 4);
-      for (final card in kpiContainers) {
-        final dec = card.decoration as BoxDecoration;
-        expect(dec.color, AppTokens.surfaceLight);
-      }
+      expect(find.byType(BusinzKpiCard), findsNWidgets(4));
 
       // 4. Compact Quick Actions
       expect(find.text('Quick Actions'), findsOneWidget);
@@ -655,7 +641,7 @@ void main() {
           matching: find.byType(InkWell),
         ).first,
       );
-      expect(quickTileRect.height, lessThanOrEqualTo(95));
+      expect(quickTileRect.height, lessThanOrEqualTo(85));
 
       // 5. Flat 5-item Bottom Nav with Attendance inside bar (NO floating button)
       expect(find.byType(BusinzFaceAttendanceButton), findsNothing);
@@ -720,7 +706,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Hello Pavithra R'), findsOneWidget);
+      expect(find.text('Hello Pavithra'), findsOneWidget);
       expect(find.text('Present Today'), findsOneWidget);
       expect(find.text('Absent & Late'), findsOneWidget);
       expect(find.text('Pending Approvals'), findsOneWidget);
@@ -758,7 +744,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Hello Vaishnavi V'), findsOneWidget);
+      expect(find.text('Hello Vaishnavi'), findsOneWidget);
       expect(find.text('Pending Payouts'), findsOneWidget);
       expect(find.text('Pending Volume'), findsOneWidget);
       expect(find.text('Finance & Claims'), findsOneWidget);
@@ -796,7 +782,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Hello Velmurugan M'), findsOneWidget);
+      expect(find.text('Hello Velmurugan'), findsOneWidget);
       expect(find.text('Workforce Present'), findsOneWidget);
       expect(find.text('Pending Approvals'), findsOneWidget);
       expect(find.text('Finance & Claims'), findsOneWidget);

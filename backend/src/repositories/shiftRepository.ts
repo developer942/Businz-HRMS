@@ -1,5 +1,6 @@
 import { getSupabaseAdmin, isRealSupabaseConfigured } from '../config/supabase.js';
-import { query } from '../config/database.js';
+import { query, withTransaction } from '../config/database.js';
+import { memoryCache } from '../services/cacheService.js';
 import { ShiftRecord } from '../types/hrms.js';
 import { REQUEST_REASON_ERROR_MESSAGE, validateRequestReason } from '../utils/requestValidation.js';
 
@@ -564,53 +565,59 @@ export class ShiftRepository {
     shift.assignments = Array.from(new Set(employeeIds));
     shift.assignedEmployeeCount = shift.assignments.length;
 
-    if (!isRealSupabaseConfigured()) throw new Error('Database is not configured');
-    const supabase = getSupabaseAdmin();
-    const { data: allEmpRows, error: employeeError } = await supabase
-      .from('employees')
-      .select('id, employee_id')
-      .eq('company_id', companyId);
-    if (employeeError) throw new Error(`Employee assignment lookup failed: ${employeeError.message}`);
-    const targetKeySet = new Set(employeeIds.map(id => String(id).trim().toLowerCase()));
-    const employeeDbIds = (allEmpRows || [])
-      .filter(emp => targetKeySet.has(String(emp.id || '').toLowerCase()) || targetKeySet.has(String(emp.employee_id || '').toLowerCase()))
-      .map(emp => emp.id);
+    const targetKeys = Array.from(new Set(employeeIds.map(id => String(id).trim().toLowerCase()).filter(Boolean)));
+    if (targetKeys.length === 0) {
+      return shift;
+    }
 
     const previousDate = new Date(`${effectiveFrom}T12:00:00`);
     previousDate.setDate(previousDate.getDate() - 1);
     const effectiveTo = previousDate.toISOString().slice(0, 10);
-    for (const employeeId of employeeDbIds) {
-      const { error: closeError } = await supabase
-        .from('shift_assignments')
-        .update({ effective_to: effectiveTo, updated_at: new Date().toISOString() })
-        .eq('company_id', companyId)
-        .eq('employee_id', employeeId)
-        .lt('effective_from', effectiveFrom)
-        .or(`effective_to.is.null,effective_to.gte.${effectiveFrom}`);
-      if (closeError) throw new Error(`Existing shift assignment could not be closed: ${closeError.message}`);
 
-      const { error: saveError } = await supabase
-        .from('shift_assignments')
-        .upsert(
-          {
-            company_id: companyId,
-            employee_id: employeeId,
-            shift_id: shiftId,
-            effective_from: effectiveFrom,
-            effective_to: null,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'employee_id,effective_from' }
+    await withTransaction(async client => {
+      const empRowsRes = await client.query<{ id: string; employee_id: string }>(
+        `SELECT id::text, employee_id
+           FROM public.employees
+          WHERE (company_id = $1 OR company_id IS NULL)
+            AND (LOWER(id::text) = ANY($2::text[]) OR LOWER(employee_id) = ANY($2::text[]))`,
+        [companyId, targetKeys]
+      );
+      const employeeDbIds = empRowsRes.rows.map(r => r.id);
+
+      for (const employeeId of employeeDbIds) {
+        await client.query(
+          `UPDATE public.shift_assignments
+              SET effective_to = $1::date, updated_at = NOW()
+            WHERE company_id = $2
+              AND employee_id = $3::uuid
+              AND effective_from < $4::date
+              AND (effective_to IS NULL OR effective_to >= $4::date)`,
+          [effectiveTo, companyId, employeeId, effectiveFrom]
         );
-      if (saveError) throw new Error(`Shift assignment could not be saved: ${saveError.message}`);
 
-      await supabase
-        .from('employees')
-        .update({ work_shift: shift.shiftName, updated_at: new Date().toISOString() })
-        .eq('id', employeeId);
-    }
+        await client.query(
+          `INSERT INTO public.shift_assignments (company_id, employee_id, shift_id, effective_from, effective_to, updated_at)
+           VALUES ($1, $2::uuid, $3::uuid, $4::date, NULL, NOW())
+           ON CONFLICT (employee_id, effective_from)
+           DO UPDATE SET shift_id = EXCLUDED.shift_id, effective_to = NULL, updated_at = NOW()`,
+          [companyId, employeeId, shiftId, effectiveFrom]
+        );
+
+        await client.query(
+          `UPDATE public.employees
+              SET work_shift = $2::text,
+                  profile_data = COALESCE(profile_data, '{}'::jsonb) || jsonb_build_object('workShift', $2::text),
+                  row_version = COALESCE(row_version, 1) + 1,
+                  updated_at = NOW()
+            WHERE id = $1::uuid`,
+          [employeeId, shift.shiftName]
+        );
+      }
+    });
 
     this.invalidateShiftCache();
+    memoryCache.invalidatePattern('emp_');
+    memoryCache.invalidatePattern('employees_');
     return shift;
   }
 }

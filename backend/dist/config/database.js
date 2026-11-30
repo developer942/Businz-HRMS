@@ -1,14 +1,44 @@
 import pg from 'pg';
 import { env } from './env.js';
 const { Pool } = pg;
+export const getNonSecretDatabaseIdentity = () => {
+    let host = 'localhost';
+    let port = 5432;
+    let database = 'hrms';
+    let schema = 'public';
+    try {
+        const parsed = new URL(env.DATABASE_URL);
+        host = parsed.hostname || host;
+        port = parsed.port ? Number(parsed.port) || 5432 : 5432;
+        database = (parsed.pathname || '/hrms').replace(/^\//, '') || database;
+        schema = parsed.searchParams.get('schema') || parsed.searchParams.get('search_path') || 'public';
+    }
+    catch {
+        // Keep safe defaults without leaking raw URL
+    }
+    return {
+        host,
+        port,
+        database,
+        schema,
+        ssl: env.DATABASE_SSL === 'true',
+        environment: env.NODE_ENV,
+        connectionSource: 'DATABASE_URL',
+        applicationName: 'businz-hrms-backend',
+    };
+};
 export const databasePool = new Pool({
     connectionString: env.DATABASE_URL,
     ssl: env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : false,
+    application_name: 'businz-hrms-backend',
     max: 20,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 30_000,
 });
+export const closeDatabase = async () => {
+    await databasePool.end();
+};
 databasePool.on('error', (error) => {
     console.error('[PostgreSQL] Unexpected idle client error:', error.message);
 });

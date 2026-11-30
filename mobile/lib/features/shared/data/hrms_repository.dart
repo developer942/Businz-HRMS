@@ -160,15 +160,152 @@ class HrmsRepository {
         if (date != null && date.isNotEmpty) 'date': date,
       });
 
-  /// Fetches raw `attendance_records` rows via the PII-safe Data Gateway so
-  /// PostgreSQL columns like `calculated_ot_hours` are always available on the
-  /// mobile dashboard even when `/attendance` omits them.
-  Future<List<Map<String, dynamic>>> attendanceRecordsForOvertime() =>
-      gatewayList(
+  /// Fetches full-month `attendance_records` rows via the PII-safe Data Gateway
+  /// so PostgreSQL columns like `calculated_ot_hours`, `working_hours`, `shift_id`,
+  /// `check_in`, `check_out`, and `method` are always available on the mobile
+  /// dashboard (matching Web `buildEmployeeMonthlyAttendanceOtReport`).
+  Future<List<Map<String, dynamic>>> attendanceRecordsForOvertime() {
+    final now = DateTime.now();
+    final calDays = DateTime(now.year, now.month + 1, 0).day;
+    final mPad = now.month.toString().padLeft(2, '0');
+    return fetchAttendanceRange(
+      fromIso: '${now.year}-$mPad-01',
+      toIso: '${now.year}-$mPad-${calDays.toString().padLeft(2, '0')}',
+      descending: true,
+      limit: 4000,
+    ).catchError((_) => <Map<String, dynamic>>[]);
+  }
+
+  /// Lazily fetches both `check_in_photo` and `check_out_photo` for a single
+  /// attendance record so the Attendance Log list stays fast while detail view
+  /// displays both Punch In & Punch Out Face Attendance photos.
+  Future<({String checkInPhoto, String checkOutPhoto})> attendanceRecordPhotos(
+    String recordId,
+  ) async {
+    final cleanId = recordId.trim();
+    if (cleanId.isEmpty) return (checkInPhoto: '', checkOutPhoto: '');
+    try {
+      final rows = await gatewayList(
         'attendance_records',
         query:
-            'select=id,employee_id,date,shift_date,status,working_hours,calculated_ot_hours&order=date.desc&limit=100',
-      ).catchError((_) => <Map<String, dynamic>>[]);
+            'select=id,check_in_photo,check_out_photo&id=eq.$cleanId&limit=1',
+      );
+      if (rows.isNotEmpty) {
+        final row = rows.first;
+        return (
+          checkInPhoto: (row['check_in_photo'] ?? row['checkInPhoto'] ?? '')
+              .toString()
+              .trim(),
+          checkOutPhoto: (row['check_out_photo'] ?? row['checkOutPhoto'] ?? '')
+              .toString()
+              .trim(),
+        );
+      }
+    } catch (_) {
+      // Gracefully fall back if record has no photos or gateway is stubbed.
+    }
+    return (checkInPhoto: '', checkOutPhoto: '');
+  }
+
+  /// Fetches shift definitions and employee shift assignments for exact
+  /// standard shift working-hour resolution in OT calculations.
+  Future<
+      ({
+        List<Map<String, dynamic>> shifts,
+        List<Map<String, dynamic>> shiftAssignments,
+      })> overtimeShiftContext() async {
+    final results = await Future.wait<List<Map<String, dynamic>>>([
+      shifts()
+          .catchError((_) => gatewayList('shifts', query: 'select=*&limit=200'))
+          .catchError((_) => <Map<String, dynamic>>[]),
+      gatewayList(
+        'shift_assignments',
+        query: 'select=employee_id,shift_id&limit=2000',
+      ).catchError((_) => <Map<String, dynamic>>[]),
+    ]);
+    return (
+      shifts: results[0],
+      shiftAssignments: results[1],
+    );
+  }
+
+  /// Fetches cached Web OT policy & settings bundle + shifts for Home Dashboard
+  /// and Reports OT calculation parity with Web.
+  Future<
+      ({
+        List<Map<String, dynamic>> employees,
+        List<Map<String, dynamic>> shifts,
+        List<Map<String, dynamic>> shiftAssignments,
+        List<Map<String, dynamic>> departmentOtPolicies,
+        List<Map<String, dynamic>> employeeOtPolicies,
+        Map<String, dynamic>? overtimePolicy,
+        Map<String, dynamic>? payrollConfig,
+        List<Map<String, dynamic>> settingsOtRequests,
+      })> overtimePolicyContext() async {
+    final results = await Future.wait<dynamic>([
+      _companySettingsBundle().catchError((_) => <String, dynamic>{}),
+      _payrollEmployees().catchError((_) => <Map<String, dynamic>>[]),
+      overtimeShiftContext().catchError(
+        (_) => (
+          shifts: <Map<String, dynamic>>[],
+          shiftAssignments: <Map<String, dynamic>>[],
+        ),
+      ),
+    ]);
+
+    final settingsBundle = results[0] as Map<String, dynamic>;
+    final profilesOverlay = settingsBundle['employee_profiles_data'] is Map
+        ? Map<String, dynamic>.from(
+            settingsBundle['employee_profiles_data'] as Map)
+        : null;
+    final allEmployees = profilesOverlay != null && profilesOverlay.isNotEmpty
+        ? await _payrollEmployees(profilesOverlay: profilesOverlay)
+            .catchError((_) => results[1] as List<Map<String, dynamic>>)
+        : results[1] as List<Map<String, dynamic>>;
+    final shiftCtx = results[2] as ({
+      List<Map<String, dynamic>> shifts,
+      List<Map<String, dynamic>> shiftAssignments,
+    });
+
+    final settingsOtRequests = settingsBundle['overtime_requests_data'] is List
+        ? (settingsBundle['overtime_requests_data'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final deptOtPolicies =
+        settingsBundle['department_ot_policies_data'] is List
+            ? (settingsBundle['department_ot_policies_data'] as List)
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList(growable: false)
+            : const <Map<String, dynamic>>[];
+    final empOtPolicies = settingsBundle['employee_ot_policies_data'] is List
+        ? (settingsBundle['employee_ot_policies_data'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final otPolicy = settingsBundle['overtime_policy_data'] is Map
+        ? Map<String, dynamic>.from(
+            settingsBundle['overtime_policy_data'] as Map)
+        : null;
+    final payrollConfig = settingsBundle['payroll_settings_config'] is Map
+        ? Map<String, dynamic>.from(
+            settingsBundle['payroll_settings_config'] as Map)
+        : null;
+
+    return (
+      employees: allEmployees,
+      shifts: shiftCtx.shifts,
+      shiftAssignments: shiftCtx.shiftAssignments,
+      departmentOtPolicies: deptOtPolicies,
+      employeeOtPolicies: empOtPolicies,
+      overtimePolicy: otPolicy,
+      payrollConfig: payrollConfig,
+      settingsOtRequests: settingsOtRequests,
+    );
+  }
 
   /// Fetches explicit overtime entries (`GET /api/v1/overtime`).
   Future<List<Map<String, dynamic>>> overtimeRecords() =>

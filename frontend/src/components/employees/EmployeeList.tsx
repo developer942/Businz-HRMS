@@ -25,10 +25,12 @@ import {
   MapPin,
   X,
   RotateCcw,
+  RefreshCw,
   Filter,
   ChevronRight
 } from 'lucide-react';
 import { StandardFloatingActionBar } from '../common/StandardFloatingActionBar';
+import { StandardTablePagination } from '../common/StandardTablePagination';
 
 interface EmployeeListProps {
   openAddModal?: boolean;
@@ -38,6 +40,8 @@ interface EmployeeListProps {
 export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onCloseQuickAdd }) => {
   const { 
     employees, 
+    employeesError,
+    isEmployeesLoading,
     deleteEmployee, 
     deleteMultipleEmployees,
     refreshEmployees,
@@ -47,6 +51,8 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
     departments, 
     designations, 
     branches, 
+    companyBranches,
+    orgStructure,
     currentUser 
   } = useHRMS();
   const [selectedDepartment, setSelectedDepartment] = useState<string>('All');
@@ -54,11 +60,23 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
   const [selectedLocation, setSelectedLocation] = useState<string>('All');
   const [selectedStatus, setSelectedStatus] = useState<string>('All');
   const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState<boolean>(false);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(10);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const activeFilterCount = (selectedDepartment !== 'All' ? 1 : 0) +
     (selectedDesignation !== 'All' ? 1 : 0) +
     (selectedLocation !== 'All' ? 1 : 0) +
     (selectedStatus !== 'All' ? 1 : 0);
+
+  const locationOptions = useMemo(() => {
+    const raw = [
+      ...(companyBranches || []).map(b => b.branchName?.trim()),
+      ...(branches || []).map(b => b.name?.trim()),
+      ...(orgStructure?.workLocations || []).map(loc => loc?.trim()),
+    ].filter((v): v is string => Boolean(v));
+    return Array.from(new Map(raw.map(v => [v.toLowerCase(), v])).values());
+  }, [companyBranches, branches, orgStructure]);
 
   // Multi-row selection state
   const [selectedEmpIds, setSelectedEmpIds] = useState<string[]>([]);
@@ -70,10 +88,10 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
   };
 
   const handleToggleSelectAll = () => {
-    if (filteredEmployees.length > 0 && filteredEmployees.every(e => selectedEmpIds.includes(e.id))) {
-      setSelectedEmpIds(prev => prev.filter(id => !filteredEmployees.some(e => e.id === id)));
+    if (paginatedEmployees.length > 0 && paginatedEmployees.every(e => selectedEmpIds.includes(e.id))) {
+      setSelectedEmpIds(prev => prev.filter(id => !paginatedEmployees.some(e => e.id === id)));
     } else {
-      const pageIds = filteredEmployees.map(e => e.id);
+      const pageIds = paginatedEmployees.map(e => e.id);
       setSelectedEmpIds(prev => Array.from(new Set([...prev, ...pageIds])));
     }
   };
@@ -83,7 +101,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
   const [showOfferLetterModal, setShowOfferLetterModal] = useState<boolean>(false);
   const [offerLetterEmp, setOfferLetterEmp] = useState<Employee | null>(null);
 
-  // Delete modal state (supports single and multiple employees)
+  // Deactivate / Archive confirmation modal state (supports single and multiple employees)
   const [deleteTargetEmps, setDeleteTargetEmps] = useState<Employee[]>([]);
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
 
@@ -92,6 +110,9 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
   const isCEO = 
     currentUser.role === 'CEO' || 
     currentUser.role === 'Super Admin' || 
+    currentUser.role === 'Admin' ||
+    currentUser.role === 'ERP Administrator' ||
+    currentUser.role === 'HR' ||
     currentUser.role === 'HR Admin' || 
     currentUser.role === 'HR Manager' || 
     currentUser.designation === 'CEO' || 
@@ -212,17 +233,28 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
 
   // Filter scoped employees by search, dept, designation, location, status, and sort by Employee Code (1, 2, 3, 4...)
   const filteredEmployees = useMemo(() => {
+    const cleanQuery = String(searchQuery || '').trim().toLowerCase();
+    const managerDept = String(currentUser.department || '').trim().toLowerCase();
     return roleScopedEmployees.filter(emp => {
-      const matchesSearch = 
-        emp.firstName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        emp.lastName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        emp.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        emp.employeeId.toLowerCase().includes(searchQuery.toLowerCase());
+      const first = String(emp.firstName || '').trim().toLowerCase();
+      const last = String(emp.lastName || '').trim().toLowerCase();
+      const fullName = `${first} ${last}`.trim();
+      const email = String(emp.email || '').trim().toLowerCase();
+      const empCode = String(emp.employeeId || '').trim().toLowerCase();
+      const desig = String(emp.designation || '').trim().toLowerCase();
+
+      const matchesSearch = !cleanQuery ||
+        fullName.includes(cleanQuery) ||
+        first.includes(cleanQuery) ||
+        last.includes(cleanQuery) ||
+        email.includes(cleanQuery) ||
+        empCode.includes(cleanQuery) ||
+        desig.includes(cleanQuery);
 
       const departmentDisplay = getEmployeeDepartmentDisplay(emp);
-      const matchesDept = (isManagerRole || selectedDepartment === 'All') 
-        ? true 
-        : departmentDisplay.toLowerCase() === selectedDepartment.toLowerCase();
+      const matchesDept = isManagerRole
+        ? (!managerDept || departmentDisplay.toLowerCase() === managerDept)
+        : (selectedDepartment === 'All' || departmentDisplay.toLowerCase() === selectedDepartment.toLowerCase());
       const matchesDesignation = selectedDesignation === 'All' || emp.designation === selectedDesignation;
       const matchesLocation = selectedLocation === 'All' || 
         (emp.workLocation && emp.workLocation.toLowerCase().includes(selectedLocation.toLowerCase())) ||
@@ -230,7 +262,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
       const matchesStatus = selectedStatus === 'All' 
         ? true 
         : selectedStatus === 'Inactive' 
-          ? (emp.status === 'Inactive' || emp.status === 'Terminated') 
+          ? (emp.status === 'Inactive' || emp.status === 'Terminated' || emp.accountStatus === 'DEACTIVATED') 
           : emp.status === selectedStatus;
 
       return matchesSearch && matchesDept && matchesDesignation && matchesLocation && matchesStatus;
@@ -242,7 +274,19 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
       if (!codeB) return -1;
       return codeA.localeCompare(codeB, undefined, { numeric: true, sensitivity: 'base' });
     });
-  }, [roleScopedEmployees, searchQuery, isManagerRole, selectedDepartment, selectedDesignation, selectedLocation, selectedStatus, departments]);
+  }, [roleScopedEmployees, searchQuery, isManagerRole, currentUser.department, selectedDepartment, selectedDesignation, selectedLocation, selectedStatus, departments]);
+
+  // Reset pagination when filters change
+  React.useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, selectedDepartment, selectedDesignation, selectedLocation, selectedStatus, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredEmployees.length / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedEmployees = useMemo(() => {
+    const start = (safeCurrentPage - 1) * pageSize;
+    return filteredEmployees.slice(start, start + pageSize);
+  }, [filteredEmployees, safeCurrentPage, pageSize]);
 
   const exportColumns = [
     { key: 'employeeId', label: 'Employee ID' },
@@ -463,8 +507,8 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
                 onChange={e => setSelectedLocation(e.target.value)}
               >
                 <option value="All">All Locations</option>
-                {branches.map(b => (
-                  <option key={b.id} value={b.name}>{b.name}</option>
+                {locationOptions.map(loc => (
+                  <option key={loc} value={loc}>{loc}</option>
                 ))}
               </select>
             </div>
@@ -480,6 +524,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
               >
                 <option value="All">All Statuses</option>
                 <option value="Active">Active</option>
+                <option value="On Leave">On Leave</option>
                 <option value="Inactive">Inactive</option>
               </select>
             </div>
@@ -571,9 +616,57 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
         </div>
       </div>
 
+      {/* Directory Load Error Banner (never wipes existing records silently) */}
+      {employeesError && (
+        <div
+          role="alert"
+          data-testid="employee-directory-error-banner"
+          style={{
+            marginBottom: '16px',
+            padding: '12px 16px',
+            borderRadius: '12px',
+            backgroundColor: '#FEF2F2',
+            border: '1px solid #FECACA',
+            color: '#991B1B',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            flexWrap: 'wrap',
+            fontSize: '0.86rem',
+            fontWeight: 600
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <AlertCircle size={18} color="#DC2626" />
+            <span>Unable to refresh Employee Directory from database: {employeesError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => refreshEmployees()}
+            disabled={isEmployeesLoading}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 12px',
+              borderRadius: '8px',
+              border: '1px solid #FCA5A5',
+              backgroundColor: '#FFFFFF',
+              color: '#B91C1C',
+              fontSize: '0.78rem',
+              fontWeight: 700,
+              cursor: isEmployeesLoading ? 'wait' : 'pointer'
+            }}
+          >
+            <RefreshCw size={13} /> {isEmployeesLoading ? 'Retrying...' : 'Retry Sync'}
+          </button>
+        </div>
+      )}
+
       {/* Mobile Status Filter Pills */}
       <div className="employee-mobile-filters-pills">
-        {['All', 'Active', 'Inactive'].map(status => (
+        {['All', 'Active', 'On Leave', 'Inactive'].map(status => (
           <button
             key={status}
             type="button"
@@ -698,17 +791,17 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
             <label style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--color-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
               Location
             </label>
-            <select 
-              className="form-control" 
-              style={{ width: '100%', height: '40px', padding: '6px 12px', fontSize: '0.84rem', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF' }}
-              value={selectedLocation} 
-              onChange={e => setSelectedLocation(e.target.value)}
-            >
-              <option value="All">All Locations</option>
-              {branches.map(b => (
-                <option key={b.id} value={b.name}>{b.name}</option>
-              ))}
-            </select>
+              <select 
+                className="form-control" 
+                style={{ width: '100%', height: '40px', padding: '6px 12px', fontSize: '0.84rem', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF' }}
+                value={selectedLocation} 
+                onChange={e => setSelectedLocation(e.target.value)}
+              >
+                <option value="All">All Locations</option>
+                {locationOptions.map(loc => (
+                  <option key={loc} value={loc}>{loc}</option>
+                ))}
+              </select>
           </div>
 
           {/* Status */}
@@ -724,6 +817,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
             >
               <option value="All">All Statuses</option>
               <option value="Active">Active</option>
+              <option value="On Leave">On Leave</option>
               <option value="Inactive">Inactive</option>
             </select>
           </div>
@@ -771,10 +865,10 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
                 <th style={{ width: '40px', minWidth: '40px', textAlign: 'center' }}>
                   <input
                     type="checkbox"
-                    checked={filteredEmployees.length > 0 && filteredEmployees.every(e => selectedEmpIds.includes(e.id))}
+                    checked={paginatedEmployees.length > 0 && paginatedEmployees.every(e => selectedEmpIds.includes(e.id))}
                     onChange={handleToggleSelectAll}
                     style={{ accentColor: '#0E7490', cursor: 'pointer', width: '16px', height: '16px' }}
-                    aria-label="Select all employees"
+                    aria-label="Select all employees on page"
                   />
                 </th>
               )}
@@ -789,14 +883,26 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
             </tr>
           </thead>
           <tbody>
-            {filteredEmployees.length === 0 ? (
+            {isEmployeesLoading && roleScopedEmployees.length === 0 ? (
+              <tr>
+                <td colSpan={isCEO ? 9 : 8} style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
+                  Loading employee directory from database...
+                </td>
+              </tr>
+            ) : employeesError && roleScopedEmployees.length === 0 ? (
+              <tr>
+                <td colSpan={isCEO ? 9 : 8} style={{ textAlign: 'center', padding: '40px', color: '#B91C1C' }}>
+                  Failed to load employee records. Use Retry Sync above to reconnect.
+                </td>
+              </tr>
+            ) : paginatedEmployees.length === 0 ? (
               <tr>
                 <td colSpan={isCEO ? 9 : 8} style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
                   No employees matched your criteria.
                 </td>
               </tr>
             ) : (
-              filteredEmployees.map(emp => {
+              paginatedEmployees.map(emp => {
                 const isSelected = selectedEmpIds.includes(emp.id);
 
                 return (
@@ -953,9 +1059,12 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
                         {isCEO && (
                           <button 
                             type="button"
-                            title="Delete Employee"
-                            aria-label="Delete Employee"
-                            onClick={() => setDeleteTargetEmps([emp])}
+                            title="Deactivate & Archive Employee"
+                            aria-label="Deactivate Employee"
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeleteTargetEmps([emp]);
+                            }}
                             style={{
                               width: '28px',
                               height: '28px',
@@ -993,6 +1102,14 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
           </tbody>
         </table>
       </div>
+      <StandardTablePagination
+        currentPage={safeCurrentPage}
+        totalEntries={filteredEmployees.length}
+        pageSize={pageSize}
+        onPageChange={setCurrentPage}
+        onPageSizeChange={setPageSize}
+        pageSizeOptions={[5, 10]}
+      />
       </div>
 
       {/* Mobile Count Subheader */}
@@ -1006,7 +1123,15 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
 
       {/* Mobile Card List View (Visible on Mobile < 768px, Matches Reference Image 5) */}
       <div className="employee-mobile-card-list">
-        {filteredEmployees.length === 0 ? (
+        {isEmployeesLoading && roleScopedEmployees.length === 0 ? (
+          <div className="card" style={{ textAlign: 'center', padding: '40px 20px', color: '#64748B', borderRadius: '16px' }}>
+            Loading employee directory from database...
+          </div>
+        ) : employeesError && roleScopedEmployees.length === 0 ? (
+          <div className="card" style={{ textAlign: 'center', padding: '40px 20px', color: '#B91C1C', borderRadius: '16px' }}>
+            Failed to load employee records. Tap Retry Sync above to reconnect.
+          </div>
+        ) : filteredEmployees.length === 0 ? (
           <div className="card" style={{ textAlign: 'center', padding: '40px 20px', color: '#64748B', borderRadius: '16px' }}>
             No employees found matching your criteria.
           </div>
@@ -1132,6 +1257,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
         const liveEmp = employees.find(e => (e.id && (e.id === activeProfileEmp.id || e.id === activeProfileEmp.employeeId)) || (e.employeeId && (e.employeeId === activeProfileEmp.employeeId || e.employeeId === activeProfileEmp.id))) || activeProfileEmp;
         return (
           <EmployeeProfile 
+            key={liveEmp.id || liveEmp.employeeId}
             employee={liveEmp} 
             onClose={() => setActiveProfileEmp(null)} 
             onUpdate={(updatedEmp) => setActiveProfileEmp(updatedEmp)}
@@ -1161,6 +1287,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
         const handleConfirmDeletion = async () => {
           if (eligibleEmps.length === 0 || isDeleting) return;
           setIsDeleting(true);
+          setDeleteError(null);
           try {
             const idsToDelete = eligibleEmps.map(e => e.id || e.employeeId);
             let res: any;
@@ -1170,12 +1297,14 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
               res = await deleteMultipleEmployees(idsToDelete);
             }
             if (res && res.success === false) {
+              setDeleteError(res.error || 'Failed to deactivate employee in database.');
               return;
             }
             setSelectedEmpIds(prev => prev.filter(id => !idsToDelete.includes(id)));
             setDeleteTargetEmps([]);
-          } catch (delErr) {
-            console.error('Delete action failed:', delErr);
+          } catch (delErr: any) {
+            console.error('Deactivation action failed:', delErr);
+            setDeleteError(delErr?.message || 'Deactivation failed due to a network error.');
           } finally {
             setIsDeleting(false);
           }
@@ -1202,8 +1331,8 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
                   <div>
                     <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 700 }}>
                       {isSingle
-                        ? (eligibleEmps.length > 0 ? 'Delete Employee Record' : 'Deletion Blocked by System')
-                        : `Delete ${deleteTargetEmps.length} Selected Employees`}
+                        ? (eligibleEmps.length > 0 ? 'Deactivate & Archive Employee' : 'Deactivation Blocked by System')
+                        : `Deactivate ${deleteTargetEmps.length} Selected Employees`}
                     </h3>
                     <p style={{ margin: '4px 0 0', fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
                       {isSingle 
@@ -1215,20 +1344,38 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
                 <button 
                   className="btn-icon" 
                   disabled={isDeleting}
-                  onClick={() => setDeleteTargetEmps([])}
+                  onClick={() => {
+                    setDeleteError(null);
+                    setDeleteTargetEmps([]);
+                  }}
                 >
                   <X size={18} />
                 </button>
               </div>
 
               <div className="modal-body" style={{ padding: '20px 24px' }}>
+                {deleteError && (
+                  <div style={{
+                    marginBottom: '12px',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    backgroundColor: '#FEF2F2',
+                    border: '1px solid #FCA5A5',
+                    color: '#B91C1C',
+                    fontSize: '0.82rem',
+                    fontWeight: 600
+                  }}>
+                    {deleteError}
+                  </div>
+                )}
+
                 {eligibleEmps.length > 0 && (
                   <div style={{ marginBottom: blockedEmps.length > 0 ? '16px' : '0' }}>
                     <p style={{ fontSize: '0.92rem', color: 'var(--color-text-primary)', marginBottom: '10px' }}>
                       {isSingle ? (
-                        <>Are you sure you want to permanently delete <strong>{eligibleEmps[0].firstName} {eligibleEmps[0].lastName}</strong> ({eligibleEmps[0].employeeId})?</>
+                        <>Are you sure you want to deactivate and archive <strong>{eligibleEmps[0].firstName} {eligibleEmps[0].lastName}</strong> ({eligibleEmps[0].employeeId})?</>
                       ) : (
-                        <>Are you sure you want to delete the following <strong>{eligibleEmps.length}</strong> employee(s)?</>
+                        <>Are you sure you want to deactivate and archive the following <strong>{eligibleEmps.length}</strong> employee(s)?</>
                       )}
                     </p>
 
@@ -1255,14 +1402,15 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
                     )}
 
                     <div style={{
-                      backgroundColor: '#FEF2F2',
-                      border: '1px solid #FEE2E2',
-                      color: '#991B1B',
+                      backgroundColor: '#ECFEFF',
+                      border: '1px solid #A5F3FC',
+                      color: '#0E7490',
                       padding: '12px',
                       borderRadius: 'var(--radius-input)',
-                      fontSize: '0.82rem'
+                      fontSize: '0.82rem',
+                      lineHeight: 1.45
                     }}>
-                      This will permanently remove the record from VPS database, attendance logs, and auth credentials.
+                      <strong>Safe Soft-Deactivation:</strong> Portal login access is immediately revoked and status is set to <strong>Inactive</strong>. All historical attendance, leave, payroll, task, claim, and audit records are permanently preserved in PostgreSQL.
                     </div>
                   </div>
                 )}
@@ -1278,7 +1426,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
                     lineHeight: '1.5'
                   }}>
                     <strong style={{ display: 'block', marginBottom: '6px' }}>
-                      {blockedEmps.length} employee(s) cannot be deleted due to active enterprise dependencies:
+                      {blockedEmps.length} employee(s) cannot be deactivated due to active enterprise dependencies:
                     </strong>
                     <ul style={{ margin: '0 0 0 18px', padding: 0, fontSize: '0.82rem' }}>
                       {blockedEmps.map(b => (
@@ -1296,7 +1444,10 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
                   type="button" 
                   className="btn btn-secondary" 
                   disabled={isDeleting}
-                  onClick={() => setDeleteTargetEmps([])}
+                  onClick={() => {
+                    setDeleteError(null);
+                    setDeleteTargetEmps([]);
+                  }}
                 >
                   Cancel
                 </button>
@@ -1310,8 +1461,8 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
                   >
                     <Trash2 size={16} />
                     {isDeleting 
-                      ? 'Deleting from Cloud...' 
-                      : (isSingle ? 'Confirm Deletion' : `Delete ${eligibleEmps.length} Selected`)}
+                      ? 'Deactivating...' 
+                      : (isSingle ? 'Confirm Deactivation' : `Deactivate ${eligibleEmps.length} Selected`)}
                   </button>
                 )}
               </div>

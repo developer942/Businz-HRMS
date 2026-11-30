@@ -46,11 +46,37 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
     }
 
     final isMgmt = user.isCeo || user.isHr;
-    final bundle = await ref.read(hrmsRepositoryProvider).overtimeBundle(
-          month: _month,
-          year: _year,
-          employeeId: isMgmt ? null : user.employeeId,
-        );
+    final repo = ref.read(hrmsRepositoryProvider);
+    final fetched = await Future.wait<dynamic>([
+      repo.overtimeBundle(
+        month: _month,
+        year: _year,
+        employeeId: isMgmt ? null : user.employeeId,
+      ),
+      () async {
+        try {
+          return await repo.overtimeShiftContext();
+        } catch (_) {
+          return (
+            shifts: <Map<String, dynamic>>[],
+            shiftAssignments: <Map<String, dynamic>>[],
+          );
+        }
+      }(),
+    ]);
+    final bundle = fetched[0] as ({
+      List<Map<String, dynamic>> employees,
+      List<Map<String, dynamic>> attendanceRecords,
+      List<Map<String, dynamic>> overtimeRecords,
+      List<Map<String, dynamic>> departmentOtPolicies,
+      List<Map<String, dynamic>> employeeOtPolicies,
+      Map<String, dynamic>? overtimePolicy,
+      Map<String, dynamic>? payrollConfig,
+    });
+    final shiftCtx = fetched[1] as ({
+      List<Map<String, dynamic>> shifts,
+      List<Map<String, dynamic>> shiftAssignments,
+    });
 
     final fallbackSelf = <String, dynamic>{
       'id': user.id,
@@ -72,6 +98,8 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
       employeeOtPolicies: bundle.employeeOtPolicies,
       overtimePolicy: bundle.overtimePolicy,
       payrollConfig: bundle.payrollConfig,
+      shifts: shiftCtx.shifts,
+      shiftAssignments: shiftCtx.shiftAssignments,
       filterEmployeeId: isMgmt ? null : user.employeeId,
       fallbackCurrentEmployee: fallbackSelf,
     );
@@ -289,10 +317,10 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
                         children: [
                           BusinzKpiCard(
                             label: 'Total OT Hours',
-                            value: totalHours.toStringAsFixed(1),
+                            value: OvertimeCalculator.formatKpiHours(totalHours),
                             unitOrSecondary: 'h',
                             subtitle:
-                                '${entries.length} ${entries.length == 1 ? 'day' : 'days'} logged',
+                                '${OvertimeCalculator.formatHoursAndMinutes(totalHours)} · ${entries.length} ${entries.length == 1 ? 'day' : 'days'}',
                             icon: Icons.more_time_rounded,
                             pastelColor: AppTokens.pastelLavender,
                             accentColor: AppTokens.violet,
@@ -356,7 +384,8 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
                                     textBaseline: TextBaseline.alphabetic,
                                     children: [
                                       Text(
-                                        totalHours.toStringAsFixed(1),
+                                        OvertimeCalculator.formatKpiHours(
+                                            totalHours),
                                         style: AppTokens.kpiStyle(
                                           context,
                                           size: 24,
@@ -386,9 +415,16 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
                     if (entries.isEmpty)
                       BusinzEmptyState(
                         icon: Icons.more_time_rounded,
-                        title: 'No overtime recorded',
-                        message:
-                            'No daily overtime entries found for $periodLabel.',
+                        title: (!data.isManagementView &&
+                                data.selfEligibility != null &&
+                                !data.selfEligibility!.isEligible)
+                            ? 'Not eligible for overtime'
+                            : 'No overtime recorded',
+                        message: (!data.isManagementView &&
+                                data.selfEligibility != null &&
+                                !data.selfEligibility!.isEligible)
+                            ? data.selfEligibility!.reason
+                            : 'No eligible daily overtime entries found for $periodLabel.',
                       )
                     else
                       ...entries.map(
@@ -525,12 +561,19 @@ class _DailyOvertimeCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(
-                '+${entry.otHours.toStringAsFixed(1)} h',
+                '+${OvertimeCalculator.formatKpiHours(entry.otHours)} h',
                 style: AppTokens.kpiStyle(
                   context,
                   size: 16,
                   color: AppTokens.violet,
                 ),
+              ),
+              Text(
+                OvertimeCalculator.formatHoursAndMinutes(entry.otHours),
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
               ),
               if (entry.showAmount && entry.amount != null) ...[
                 const SizedBox(height: 2),

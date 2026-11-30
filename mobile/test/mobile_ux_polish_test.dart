@@ -298,10 +298,20 @@ void main() {
   testWidgets(
     'DashboardScreen shows Overtime Hrs (not Working Hours) and removes Task Progress, Recent Notifications, and View All',
     (tester) async {
+      const otEligibleEmployee = AppUser(
+        id: 'u-10',
+        employeeId: 'VRM-010',
+        name: 'Karthik Floor',
+        email: 'karthik@businz.com',
+        role: 'Employee',
+        department: 'FLOOR',
+        designation: 'OPERATOR',
+      );
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            authControllerProvider.overrideWith(() => _StubAuth(employee)),
+            authControllerProvider
+                .overrideWith(() => _StubAuth(otEligibleEmployee)),
             hrmsRepositoryProvider.overrideWithValue(_StubRepo()),
             permissionProvider.overrideWith((_) async => matrix),
             unreadNotificationCountProvider.overrideWith((_) async => 0),

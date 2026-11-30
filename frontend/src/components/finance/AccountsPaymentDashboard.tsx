@@ -384,8 +384,14 @@ export const AccountsPaymentDashboard: React.FC = () => {
 
       // 4a. Initial Advance Disbursement (when advance_required is true)
       if (request.advance_required) {
-        const isApproved = request.status === 'APPROVED';
-        const isDisbursed = ['AMOUNT_DISTRIBUTED', 'IN_PROGRESS', 'COMPLETED'].includes(request.status);
+        const remainingAdv =
+          request.advance_remaining_to_distribute !== undefined
+            ? Number(request.advance_remaining_to_distribute)
+            : Math.max(0, Number(request.approved_amount || 0) - Number(request.allocated_amount || 0));
+        const isApproved =
+          ['APPROVED', 'PENDING_DISTRIBUTION'].includes(request.status) ||
+          (request.status === 'AMOUNT_DISTRIBUTED' && remainingAdv > 0);
+        const isDisbursed = Number(request.allocated_amount || 0) > 0 && !isApproved;
         if (isApproved || isDisbursed) {
           const distribution = fieldDistributionByRequest.get(request.id);
           list.push({
@@ -396,7 +402,7 @@ export const AccountsPaymentDashboard: React.FC = () => {
             employeeName: request.employee_name,
             employeeId: request.employee_id,
             department: request.department_name || 'Operations',
-            approvedAmount: Number(request.approved_amount || 0),
+            approvedAmount: isApproved ? remainingAdv || Number(request.approved_amount || 0) : Number(request.approved_amount || 0),
             requestedAmount: Number(request.requested_amount || 0),
             approvedDate: (request.decided_at || request.updated_at || request.created_at).slice(0, 10),
             approvedBy: resolveApproverLabel(request.decided_by_name, employees),
@@ -419,45 +425,46 @@ export const AccountsPaymentDashboard: React.FC = () => {
         }
       }
 
-      // 4b. Field Allowance remaining balance / trip settlement submitted by employee to Accounts
-      const returnedAmt = Number(request.returned_amount || 0);
-      const unspentDiff = Math.abs(Number(request.allocated_amount || 0) - Number(request.total_spent || 0));
-      const settlementAmount = returnedAmt > 0 ? returnedAmt : unspentDiff;
+      // 4b. Field Allowance positive settlement balance return to Accounts
+      const outstandingReturn =
+        request.outstanding_return !== undefined
+          ? Number(request.outstanding_return)
+          : Math.max(0, Number(request.returned_amount || 0));
+      const confirmedReturned = Number(request.confirmed_returned_amount || 0);
+      const hasPendingReturn =
+        outstandingReturn > 0 &&
+        (request.status === 'PENDING_RETURN' || request.balance_return_status === 'SUBMITTED_TO_ACCOUNTS');
+      const hasSettledReturn =
+        !hasPendingReturn &&
+        (confirmedReturned > 0 || request.balance_return_status === 'RECEIVED_BY_ACCOUNTS');
 
-      if (
-        settlementAmount > 0 &&
-        (request.balance_return_status === 'SUBMITTED_TO_ACCOUNTS' ||
-          request.balance_return_status === 'RECEIVED_BY_ACCOUNTS')
-      ) {
-        const isPendingReceipt = request.balance_return_status === 'SUBMITTED_TO_ACCOUNTS';
-        const isEmployeeReimbursement = Number(request.total_spent || 0) > Number(request.allocated_amount || 0);
+      if (hasPendingReturn || hasSettledReturn) {
+        const settlementAmount = hasPendingReturn ? outstandingReturn : confirmedReturned || Number(request.returned_amount || 0);
         list.push({
           id: `FA-RET-${request.id}`,
           sourceType: 'FIELD_ALLOWANCE',
-          typeLabel: isEmployeeReimbursement
-            ? 'Finance & Claim Expense Settlement'
-            : 'Finance & Claim Balance Return',
-          requestNumber: `${request.trip_code}-STL`,
+          typeLabel: 'Finance & Claim Balance Return',
+          requestNumber: `${request.trip_code}-RET`,
           employeeName: request.employee_name,
           employeeId: request.employee_id,
           department: request.department_name || 'Operations',
           approvedAmount: settlementAmount,
           requestedAmount: settlementAmount,
-          approvedDate: (request.balance_returned_at || request.updated_at || request.created_at).slice(0, 10),
+          approvedDate: (request.balance_returned_at || request.decided_at || request.updated_at || request.created_at).slice(0, 10),
           approvedBy: resolveApproverLabel(request.decided_by_name, employees),
-          purpose: `Allocated: ${formatCurrency(request.allocated_amount)} · Spent: ${formatCurrency(request.total_spent)} · ${
-            isEmployeeReimbursement ? 'Reimbursement Due' : 'Unspent Balance Return'
-          } (${request.purpose} - ${request.destination})`,
-          status: isPendingReceipt ? 'PENDING_DISBURSEMENT' : 'DISBURSED',
+          purpose: `Allocated: ${formatCurrency(request.allocated_amount)} · Approved Spent: ${formatCurrency(
+            request.approved_expense_amount || request.total_spent
+          )} · Unspent Balance Return (${request.purpose} - ${request.destination})`,
+          status: hasPendingReturn ? 'PENDING_DISBURSEMENT' : 'DISBURSED',
           employeeProofs: tripProofs,
-          paymentDetails: !isPendingReceipt
+          paymentDetails: hasSettledReturn
             ? {
                 paidAmount: settlementAmount,
                 paymentDate: (request.balance_received_at || request.updated_at || '').slice(0, 10),
                 paymentMode: request.balance_return_mode || 'Cash',
                 transactionRef: request.balance_return_reference || undefined,
                 paymentProofPath: request.balance_return_proof_path || undefined,
-                remarks: request.balance_return_remarks || 'Balance settled by Accounts',
+                remarks: request.balance_return_remarks || 'Balance return received by Accounts',
                 disbursedBy: request.balance_received_by_name || 'Accounts Dept',
               }
             : undefined,
@@ -466,8 +473,11 @@ export const AccountsPaymentDashboard: React.FC = () => {
       }
 
       // 4c. Direct Employee Reimbursement (Workflow A or Workflow B approved claims in PENDING_REIMBURSEMENT)
-      if (request.status === 'PENDING_REIMBURSEMENT') {
-        const reimbursementAmount = Math.abs(Number(request.balance !== undefined && request.balance !== 0 ? request.balance : request.total_spent || 0));
+      const outstandingReimb =
+        request.outstanding_reimbursement !== undefined
+          ? Number(request.outstanding_reimbursement)
+          : Math.abs(Number(request.balance !== undefined && request.balance < 0 ? request.balance : request.approved_expense_amount || request.total_spent || 0));
+      if (request.status === 'PENDING_REIMBURSEMENT' && outstandingReimb > 0) {
         list.push({
           id: `FA-REIMB-${request.id}`,
           sourceType: 'FIELD_ALLOWANCE',
@@ -476,11 +486,11 @@ export const AccountsPaymentDashboard: React.FC = () => {
           employeeName: request.employee_name,
           employeeId: request.employee_id,
           department: request.department_name || 'Operations',
-          approvedAmount: reimbursementAmount,
-          requestedAmount: reimbursementAmount,
+          approvedAmount: outstandingReimb,
+          requestedAmount: outstandingReimb,
           approvedDate: (request.decided_at || request.updated_at || request.created_at).slice(0, 10),
           approvedBy: resolveApproverLabel(request.decided_by_name, employees),
-          purpose: `${request.purpose} · ${request.destination} (Claim Reimbursement)`,
+          purpose: `${request.purpose} · ${request.destination} (Approved Reimbursement Due)`,
           status: 'PENDING_DISBURSEMENT',
           employeeProofs: tripProofs,
           rawRecord: request,
@@ -798,19 +808,22 @@ export const AccountsPaymentDashboard: React.FC = () => {
         const allowance = selectedItem.rawRecord as FieldAllowanceRequest;
         if (selectedItem.id.startsWith('FA-RET-')) {
           await fieldAllowanceService.confirmBalance(allowance.id, {
+            amountReceived: amountPaid,
+            receiptDate: paymentDate,
             paymentMethod: paymentMode,
             referenceNumber: transactionRef.trim() || (paymentMode === 'Cash' ? 'CASH-SETTLEMENT' : undefined),
             paymentProofPath: paymentProofPath || undefined,
-            remarks: remarks.trim() || `Balance settlement confirmed via ${paymentMode}`,
+            remarks: remarks.trim() || `Balance return receipt confirmed via ${paymentMode}`,
           });
           addNotification({
-            title: 'Claim Balance Settled by Accounts',
-            message: `Accounts settled your balance of ${formatCurrency(amountPaid)} for field visit ${allowance.trip_code}.`,
+            title: 'Claim Balance Return Confirmed by Accounts',
+            message: `Accounts confirmed receipt of ${formatCurrency(amountPaid)} for field visit ${allowance.trip_code}.`,
             priority: 'Normal',
             category: 'Payroll',
             targetEmployeeIds: [selectedItem.employeeId],
           });
         } else {
+          const isReimb = selectedItem.id.startsWith('FA-REIMB-');
           await fieldAllowanceService.distribute(allowance.id, {
             distributedAmount: amountPaid,
             distributionDate: paymentDate,
@@ -818,11 +831,14 @@ export const AccountsPaymentDashboard: React.FC = () => {
             referenceNumber: transactionRef.trim() || (paymentMode === 'Cash' ? 'CASH-DISBURSEMENT' : undefined),
             paymentProofPath: paymentProofPath || undefined,
             remarks: remarks.trim() || undefined,
+            transactionType: isReimb ? 'REIMBURSEMENT_PAYMENT' : 'ADVANCE_DISTRIBUTION',
           });
 
           addNotification({
-            title: 'Claim Payment Distributed',
-            message: `${formatCurrency(amountPaid)} was distributed for field visit ${allowance.trip_code}. Daily expense reporting is now enabled.`,
+            title: isReimb ? 'Expense Reimbursement Paid' : 'Field Advance Distributed',
+            message: isReimb
+              ? `Reimbursement of ${formatCurrency(amountPaid)} was paid for field visit ${allowance.trip_code}.`
+              : `Advance of ${formatCurrency(amountPaid)} was distributed for field visit ${allowance.trip_code}. Daily expense reporting is now enabled.`,
             priority: 'Important',
             category: 'Payroll',
             targetEmployeeIds: [selectedItem.employeeId],

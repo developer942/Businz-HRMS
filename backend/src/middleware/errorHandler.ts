@@ -4,7 +4,7 @@ import { PayrollConfigurationError } from '../services/calculationEngine.js';
 
 export const errorHandler = (
   err: unknown,
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction
 ): void => {
@@ -39,6 +39,9 @@ export const errorHandler = (
     const typed = err as Error & {
       statusCode?: number;
       code?: string;
+      constraint?: string;
+      table?: string;
+      detail?: string;
       currentVersion?: number;
       conflictingFields?: unknown[];
       latestEmployee?: Record<string, unknown>;
@@ -51,15 +54,60 @@ export const errorHandler = (
       );
 
     if (isPostgresError) {
-      console.error('[DatabaseError]', { code: typed.code, message: rawMessage });
+      const requestPath = typeof req?.originalUrl === 'string' ? req.originalUrl : '';
+      console.error('[DatabaseError]', {
+        code: typed.code,
+        constraint: typed.constraint,
+        table: typed.table,
+        detail: typed.detail,
+        path: requestPath,
+        message: rawMessage,
+      });
       const isUniqueViolation = typed.code === '23505' || /unique constraint|unique index/i.test(rawMessage);
-      res.status(isUniqueViolation ? 409 : 500).json({
+      if (isUniqueViolation) {
+        const constraintText = `${typed.constraint || ''} ${typed.table || ''} ${rawMessage}`.toLowerCase();
+        let conflictCode = 'DUPLICATE_RECORD_CONFLICT';
+        let conflictMessage =
+          'A record with these details already exists. Please refresh and check for duplicate values.';
+
+        if (/employees_email|email_unique|email_key|\(email\)/i.test(constraintText)) {
+          conflictCode = 'DUPLICATE_EMAIL';
+          conflictMessage = 'Email ID is already assigned to another employee.';
+        } else if (/employees_employee_id|employee_id_key|\(employee_id\)/i.test(constraintText) && !/shift|attendance|weekly_off|payroll/i.test(constraintText)) {
+          conflictCode = 'DUPLICATE_EMPLOYEE_CODE';
+          conflictMessage = 'Employee ID is already assigned to another employee.';
+        } else if (/attendance|punch|idempotency_key|unique_employee_shift_date/i.test(constraintText) || /\/attendance\b/i.test(requestPath)) {
+          conflictMessage =
+            'This attendance or record update has already been saved. Please refresh and check your status.';
+        } else if (/shift_assignment|unique_shift_employee/i.test(constraintText)) {
+          conflictMessage =
+            'A shift assignment conflict occurred for this effective date. Please refresh and try saving again.';
+        } else if (/crm_contacts|phone_normalized/i.test(constraintText)) {
+          conflictMessage =
+            'This phone number conflicts with an existing contact record. Please verify the phone number and try again.';
+        } else if (/departments/i.test(constraintText)) {
+          conflictMessage =
+            'This department name or code already exists. Please select the existing department and try again.';
+        } else if (/assets_serial|assets_asset_tag/i.test(constraintText)) {
+          conflictMessage = 'An asset with this tag or serial number already exists.';
+        }
+
+        res.status(409).json({
+          success: false,
+          error: {
+            code: conflictCode,
+            message: conflictMessage,
+            details: [],
+          },
+        });
+        return;
+      }
+
+      res.status(500).json({
         success: false,
         error: {
-          code: isUniqueViolation ? 'DUPLICATE_RECORD_CONFLICT' : 'DATABASE_OPERATION_FAILED',
-          message: isUniqueViolation
-            ? 'This attendance or record update has already been saved. Please refresh and check your status.'
-            : 'Unable to complete the database operation right now. Please try again.',
+          code: 'DATABASE_OPERATION_FAILED',
+          message: 'Unable to complete the database operation right now. Please try again.',
           details: [],
         },
       });

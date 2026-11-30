@@ -23,17 +23,30 @@ class AttendanceLogScreen extends ConsumerStatefulWidget {
 
 class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
   late Future<_AttendanceLogData> _future;
+  late int _month;
+  late int _year;
   String _search = '';
   String _statusFilter = 'All';
 
   @override
   void initState() {
     super.initState();
+    final now = DateTime.now();
+    _month = now.month;
+    _year = now.year;
     _future = _load();
   }
 
   Future<_AttendanceLogData> _load() async {
-    final user = ref.read(authControllerProvider).value!;
+    final user = ref.read(authControllerProvider).value ??
+        await ref.read(authControllerProvider.future);
+    if (user == null) {
+      return const _AttendanceLogData(
+        records: [],
+        names: {},
+        codes: {},
+      );
+    }
     final repo = ref.read(hrmsRepositoryProvider);
     final results = await Future.wait<dynamic>([
       repo.attendance(
@@ -72,6 +85,84 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
 
   void _reload() => setState(() => _future = _load());
 
+  Future<void> _choosePeriod() async {
+    var month = _month;
+    var year = _year;
+    final accepted = await showModalBottomSheet<bool>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setSheetState) => Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Select Attendance Month',
+                style: Theme.of(context)
+                    .textTheme
+                    .titleLarge
+                    ?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 16),
+              DropdownButtonFormField<int>(
+                initialValue: month,
+                decoration: const InputDecoration(labelText: 'Month'),
+                items: [
+                  for (var value = 1; value <= 12; value++)
+                    DropdownMenuItem(
+                      value: value,
+                      child: Text(
+                        DateFormat.MMMM().format(DateTime(2024, value)),
+                      ),
+                    ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setSheetState(() => month = v);
+                },
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<int>(
+                initialValue: year,
+                decoration: const InputDecoration(labelText: 'Year'),
+                items: [
+                  for (var value = DateTime.now().year + 1;
+                      value >= DateTime.now().year - 3;
+                      value--)
+                    DropdownMenuItem(value: value, child: Text('$value')),
+                ],
+                onChanged: (v) {
+                  if (v != null) setSheetState(() => year = v);
+                },
+              ),
+              const SizedBox(height: 18),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Apply'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (accepted == true && mounted) {
+      setState(() {
+        _month = month;
+        _year = year;
+      });
+    }
+  }
+
+  void _stepMonth(int delta) {
+    final next = DateTime(_year, _month + delta);
+    setState(() {
+      _month = next.month;
+      _year = next.year;
+    });
+  }
+
   String _employeeName(
     Map<String, dynamic> record,
     Map<String, String> names,
@@ -104,8 +195,14 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final user = ref.watch(authControllerProvider).value!;
+    final user = ref.watch(authControllerProvider).value;
+    if (user == null) {
+      return const AppSkeletonList(itemCount: 6, height: 92);
+    }
     final showEmployee = user.isManagement;
+    final scheme = Theme.of(context).colorScheme;
+    final periodLabel = DateFormat('MMMM yyyy').format(DateTime(_year, _month));
+    final monthPrefix = '$_year-${_month.toString().padLeft(2, '0')}';
 
     return FutureBuilder<_AttendanceLogData>(
       future: _future,
@@ -117,8 +214,29 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
           return AppErrorView(error: snapshot.error!, onRetry: _reload);
         }
         final data = snapshot.data!;
-        final all = data.records;
-        final filtered = all.where((record) {
+
+        // Filter strictly to selected month (YYYY-MM)
+        final monthRecords = data.records.where((record) {
+          final iso = _isoDate(record);
+          return iso.startsWith(monthPrefix);
+        }).toList(growable: false);
+
+        final presentCount = monthRecords.where((r) {
+          final st = _text(r, ['status'], '').toLowerCase();
+          return st.contains('present') || st.contains('wfh') || st.contains('duty');
+        }).length;
+        final lateCount = monthRecords
+            .where((r) => _text(r, ['status'], '').toLowerCase().contains('late'))
+            .length;
+        final halfDayCount = monthRecords
+            .where((r) => _text(r, ['status'], '').toLowerCase().contains('half'))
+            .length;
+        final absentCount = monthRecords.where((r) {
+          final st = _text(r, ['status'], '').toLowerCase();
+          return st.contains('absent') || st.contains('leave');
+        }).length;
+
+        final filtered = monthRecords.where((record) {
           final status = _text(record, ['status'], 'Unknown').toLowerCase();
           final matchesStatus = switch (_statusFilter) {
             'All' => true,
@@ -147,6 +265,69 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 40),
             children: [
+              // Month-wise selector bar
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _choosePeriod,
+                      icon: const Icon(Icons.calendar_month_rounded, size: 18),
+                      label: Text(periodLabel),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    tooltip: 'Previous month',
+                    onPressed: () => _stepMonth(-1),
+                    icon: const Icon(Icons.chevron_left_rounded),
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton.filledTonal(
+                    tooltip: 'Next month',
+                    onPressed: () => _stepMonth(1),
+                    icon: const Icon(Icons.chevron_right_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+
+              // Compact Monthly Attendance Summary Strip
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: scheme.surface,
+                  borderRadius: BorderRadius.circular(AppTokens.radiusCard),
+                  border: Border.all(color: scheme.outlineVariant),
+                  boxShadow: AppTokens.cardShadow(context),
+                ),
+                child: Row(
+                  children: [
+                    _MonthStatCell(
+                      label: 'Logs',
+                      value: '${monthRecords.length}',
+                      color: scheme.onSurface,
+                    ),
+                    _MonthStatCell(
+                      label: 'Present',
+                      value: '$presentCount',
+                      color: AppTokens.brandPrimary,
+                    ),
+                    _MonthStatCell(
+                      label: 'Late',
+                      value: '$lateCount',
+                      color: AppTokens.warning,
+                    ),
+                    _MonthStatCell(
+                      label: 'Half/Abs',
+                      value: '${halfDayCount + absentCount}',
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+
               if (showEmployee) ...[
                 TextField(
                   onChanged: (value) => setState(() => _search = value),
@@ -175,13 +356,13 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
               ),
               const SizedBox(height: 12),
               if (filtered.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.only(top: 32),
+                Padding(
+                  padding: const EdgeInsets.only(top: 32),
                   child: EmptyState(
                     icon: Icons.fact_check_outlined,
-                    title: 'No matching attendance logs',
+                    title: 'No attendance logs for $periodLabel',
                     message:
-                        'Server-confirmed punch records matching your filter will appear here.',
+                        'Use the month arrows above to view other months or clear active filters.',
                   ),
                 )
               else
@@ -199,6 +380,14 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
                           _text(record, ['employeeId', 'employee_id'], '')
                               .toLowerCase()] ??
                       _text(record, ['employeeId', 'employee_id'], '');
+                  final method = _text(record, ['method'], '');
+                  final hasFaceHint = method.toLowerCase().contains('face') ||
+                      record['faceVerified'] == true ||
+                      record['face_verified'] == true ||
+                      _text(record, ['checkInPhoto', 'check_in_photo'], '')
+                          .isNotEmpty ||
+                      _text(record, ['checkOutPhoto', 'check_out_photo'], '')
+                          .isNotEmpty;
 
                   return Card(
                     margin: const EdgeInsets.only(bottom: 10),
@@ -216,17 +405,13 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
                                 if (showEmployee) ...[
                                   CircleAvatar(
                                     radius: 17,
-                                    backgroundColor: Theme.of(context)
-                                        .colorScheme
-                                        .primaryContainer,
+                                    backgroundColor: scheme.primaryContainer,
                                     child: Text(
                                       initialsOf(empName),
                                       style: TextStyle(
                                         fontSize: 11.5,
                                         fontWeight: FontWeight.w800,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onPrimaryContainer,
+                                        color: scheme.onPrimaryContainer,
                                       ),
                                     ),
                                   ),
@@ -268,6 +453,37 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
                                 Expanded(
                                     child: _PunchTime(
                                         label: 'Punch Out', value: checkOut)),
+                                if (hasFaceHint)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: AppTokens.pastelFor(
+                                          context, AppTokens.pastelMint),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.photo_camera_outlined,
+                                          size: 13,
+                                          color: scheme.primary,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          'Photos',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: scheme.primary,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                               ],
                             ),
                             if (address.isNotEmpty) ...[
@@ -277,9 +493,7 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
                                   Icon(
                                     Icons.location_on_outlined,
                                     size: 15,
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant,
+                                    color: scheme.onSurfaceVariant,
                                   ),
                                   const SizedBox(width: 5),
                                   Expanded(
@@ -306,6 +520,38 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
       },
     );
   }
+}
+
+class _MonthStatCell extends StatelessWidget {
+  const _MonthStatCell({
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  final String label;
+  final String value;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => Expanded(
+        child: Column(
+          children: [
+            Text(
+              value,
+              style: AppTokens.kpiStyle(context, size: 17, color: color),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
+          ],
+        ),
+      );
 }
 
 class _AttendanceLogData {
@@ -335,6 +581,98 @@ class _AttendanceDetail extends ConsumerStatefulWidget {
 }
 
 class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
+  String _checkInPhoto = '';
+  String _checkOutPhoto = '';
+  bool _loadingPhotos = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkInPhoto =
+        _text(widget.record, ['checkInPhoto', 'check_in_photo'], '');
+    _checkOutPhoto =
+        _text(widget.record, ['checkOutPhoto', 'check_out_photo'], '');
+    if (_checkInPhoto.isEmpty || _checkOutPhoto.isEmpty) {
+      _loadPhotos();
+    }
+  }
+
+  Future<void> _loadPhotos() async {
+    final recordId = _text(widget.record, ['id'], '');
+    if (recordId.isEmpty) return;
+    setState(() => _loadingPhotos = true);
+    try {
+      final fetched = await ref
+          .read(hrmsRepositoryProvider)
+          .attendanceRecordPhotos(recordId);
+      if (!mounted) return;
+      setState(() {
+        if (_checkInPhoto.isEmpty && fetched.checkInPhoto.isNotEmpty) {
+          _checkInPhoto = fetched.checkInPhoto;
+        }
+        if (_checkOutPhoto.isEmpty && fetched.checkOutPhoto.isNotEmpty) {
+          _checkOutPhoto = fetched.checkOutPhoto;
+        }
+      });
+    } catch (_) {
+      // Ignore if photos cannot be fetched on older schemas or stubs.
+    } finally {
+      if (mounted) setState(() => _loadingPhotos = false);
+    }
+  }
+
+  void _openFullScreenPhoto(String title, String photoValue) {
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black87,
+      builder: (ctx) => Dialog.fullscreen(
+        backgroundColor: Colors.black,
+        child: SafeArea(
+          child: Column(
+            children: [
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Row(
+                  children: [
+                    IconButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close_rounded, color: Colors.white),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: InteractiveViewer(
+                  minScale: 0.8,
+                  maxScale: 4.0,
+                  child: Center(
+                    child: _AttendancePhoto(
+                      value: photoValue,
+                      fit: BoxFit.contain,
+                      height: null,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _openCorrectionSheet() async {
     final record = widget.record;
     var status = _normalizeStatus(_text(record, ['status'], 'Present'));
@@ -435,10 +773,8 @@ class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
                       : () async {
                           setModalState(() => saving = true);
                           try {
-                            final rawDate = _text(record,
-                                ['shiftDate', 'date', 'shift_date'], '');
-                            final isoDate = rawDate.length >= 10
-                                ? rawDate.substring(0, 10)
+                            final isoDate = _isoDate(record).isNotEmpty
+                                ? _isoDate(record)
                                 : DateFormat('yyyy-MM-dd')
                                     .format(DateTime.now());
                             String? fmtTime(TimeOfDay? t) {
@@ -500,7 +836,9 @@ class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
     final lat = _number(record, ['locationLat', 'location_lat']);
     final lng = _number(record, ['locationLng', 'location_lng']);
     final address = _text(record, ['locationAddress', 'location_address'], '');
-    final photo = _text(record, ['checkInPhoto', 'check_in_photo'], '');
+    final checkInStr = _formatPunch(_text(record, ['checkIn', 'check_in'], '—'));
+    final checkOutStr =
+        _formatPunch(_text(record, ['checkOut', 'check_out'], '—'));
 
     return FractionallySizedBox(
       heightFactor: .93,
@@ -545,14 +883,8 @@ class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
               padding: const EdgeInsets.all(16),
               child: Column(
                 children: [
-                  DetailKeyValueRow(
-                      label: 'Punch In',
-                      value: _formatPunch(
-                          _text(record, ['checkIn', 'check_in'], '—'))),
-                  DetailKeyValueRow(
-                      label: 'Punch Out',
-                      value: _formatPunch(
-                          _text(record, ['checkOut', 'check_out'], '—'))),
+                  DetailKeyValueRow(label: 'Punch In', value: checkInStr),
+                  DetailKeyValueRow(label: 'Punch Out', value: checkOutStr),
                   DetailKeyValueRow(
                       label: 'Working Hours',
                       value: '${_text(record, [
@@ -574,7 +906,81 @@ class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
               ),
             ),
           ),
-          const SizedBox(height: 16),
+
+          // Face Attendance Punch In & Punch Out Photos
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Face Attendance Photos',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              if (_loadingPhotos)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (_loadingPhotos && _checkInPhoto.isEmpty && _checkOutPhoto.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(20),
+                child: Center(
+                  child: Text('Loading Punch In & Punch Out photos…'),
+                ),
+              ),
+            )
+          else if (_checkInPhoto.isEmpty && _checkOutPhoto.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(14),
+                child: Text(
+                  'No Face Attendance photos were captured for this record.',
+                ),
+              ),
+            )
+          else
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: _FacePhotoCard(
+                    title: 'Punch In Photo',
+                    subtitle: checkInStr,
+                    photoValue: _checkInPhoto,
+                    emptyText: 'No Punch In photo',
+                    onTap: _checkInPhoto.isNotEmpty
+                        ? () => _openFullScreenPhoto(
+                              'Punch In · $checkInStr',
+                              _checkInPhoto,
+                            )
+                        : null,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _FacePhotoCard(
+                    title: 'Punch Out Photo',
+                    subtitle: checkOutStr,
+                    photoValue: _checkOutPhoto,
+                    emptyText: 'No Punch Out photo',
+                    onTap: _checkOutPhoto.isNotEmpty
+                        ? () => _openFullScreenPhoto(
+                              'Punch Out · $checkOutStr',
+                              _checkOutPhoto,
+                            )
+                        : null,
+                  ),
+                ),
+              ],
+            ),
+
+          const SizedBox(height: 18),
           Text('GPS Proof', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           if (lat != null && lng != null) ...[
@@ -623,16 +1029,6 @@ class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
                 child: Text('No GPS coordinates recorded for this entry.'),
               ),
             ),
-          if (photo.isNotEmpty) ...[
-            const SizedBox(height: 18),
-            Text('Captured Photo',
-                style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-              child: _AttendancePhoto(value: photo),
-            ),
-          ],
         ],
       ),
     );
@@ -667,32 +1063,148 @@ class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
   }
 }
 
+class _FacePhotoCard extends StatelessWidget {
+  const _FacePhotoCard({
+    required this.title,
+    required this.subtitle,
+    required this.photoValue,
+    required this.emptyText,
+    this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final String photoValue;
+  final String emptyText;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
+        border: Border.all(color: scheme.outlineVariant),
+        boxShadow: AppTokens.cardShadow(context),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (photoValue.isNotEmpty)
+              Stack(
+                children: [
+                  _AttendancePhoto(value: photoValue, height: 170),
+                  Positioned(
+                    right: 8,
+                    bottom: 8,
+                    child: Container(
+                      padding: const EdgeInsets.all(5),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.zoom_in_rounded,
+                        size: 16,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            else
+              Container(
+                height: 170,
+                color: scheme.surfaceContainer,
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.no_photography_outlined,
+                      size: 28,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      emptyText,
+                      textAlign: TextAlign.center,
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                  ],
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 9, 10, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _AttendancePhoto extends StatelessWidget {
-  const _AttendancePhoto({required this.value});
+  const _AttendancePhoto({
+    required this.value,
+    this.height = 240,
+    this.fit = BoxFit.cover,
+  });
+
   final String value;
+  final double? height;
+  final BoxFit fit;
 
   @override
   Widget build(BuildContext context) {
     final bytes = _decodePhoto(value);
     if (bytes != null) {
-      return Image.memory(bytes,
-          height: 240, width: double.infinity, fit: BoxFit.cover);
+      return Image.memory(
+        bytes,
+        height: height,
+        width: double.infinity,
+        fit: fit,
+      );
     }
-    if (value.startsWith('https://')) {
+    if (value.startsWith('https://') || value.startsWith('http://')) {
       return Image.network(
         value,
-        height: 240,
+        height: height,
         width: double.infinity,
-        fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => const SizedBox(
-          height: 110,
-          child: Center(child: Text('Attendance photo unavailable.')),
+        fit: fit,
+        errorBuilder: (_, __, ___) => SizedBox(
+          height: height ?? 140,
+          child: const Center(child: Text('Attendance photo unavailable.')),
         ),
       );
     }
-    return const SizedBox(
-      height: 110,
-      child: Center(child: Text('Unsupported photo format.')),
+    return SizedBox(
+      height: height ?? 140,
+      child: const Center(child: Text('Unsupported photo format.')),
     );
   }
 
@@ -735,13 +1247,41 @@ class _PunchTime extends StatelessWidget {
 String _formatPunch(String raw) {
   if (raw == '—' || raw.isEmpty) return '—';
   final parsed = DateTime.tryParse(raw);
-  return parsed == null ? raw : DateFormat('hh:mm a').format(parsed.toLocal());
+  if (parsed != null) return DateFormat('hh:mm a').format(parsed.toLocal());
+  final hm = RegExp(r'^(\d{1,2}):(\d{2})(?::\d{2})?$').firstMatch(raw.trim());
+  if (hm != null) {
+    final h = int.tryParse(hm.group(1)!) ?? 0;
+    final m = int.tryParse(hm.group(2)!) ?? 0;
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      return DateFormat('hh:mm a').format(DateTime(2026, 1, 1, h, m));
+    }
+  }
+  return raw;
+}
+
+String _isoDate(Map<String, dynamic> record) {
+  final raw = _text(record, ['shiftDate', 'date', 'shift_date'], '');
+  if (raw.isEmpty) return '';
+  if (RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(raw)) return raw;
+  if (raw.contains('T') &&
+      (raw.endsWith('Z') || RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(raw))) {
+    final parsed = DateTime.tryParse(raw);
+    if (parsed != null) {
+      final ist = parsed.toUtc().add(const Duration(hours: 5, minutes: 30));
+      return DateFormat('yyyy-MM-dd').format(ist);
+    }
+  }
+  if (raw.length >= 10 && RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(raw)) {
+    return raw.substring(0, 10);
+  }
+  final parsed = DateTime.tryParse(raw);
+  return parsed == null ? raw : DateFormat('yyyy-MM-dd').format(parsed);
 }
 
 String _date(Map<String, dynamic> record) {
-  final raw = _text(record, ['shiftDate', 'date', 'shift_date'], '');
-  final parsed = DateTime.tryParse(raw);
-  return parsed == null ? raw : DateFormat('dd MMM yyyy').format(parsed);
+  final iso = _isoDate(record);
+  final parsed = DateTime.tryParse(iso);
+  return parsed == null ? iso : DateFormat('dd MMM yyyy').format(parsed);
 }
 
 String _text(Map<String, dynamic> source, List<String> keys, String fallback) {

@@ -867,6 +867,7 @@ export const Dashboard: React.FC = () => {
         {profileModalEmployee && (
           <React.Suspense fallback={null}>
             <EmployeeProfile
+              key={profileModalEmployee.id || profileModalEmployee.employeeId}
               employee={profileModalEmployee}
               onClose={() => setProfileModalEmployee(null)}
             />
@@ -2257,6 +2258,7 @@ export const Dashboard: React.FC = () => {
         return (
           <React.Suspense fallback={null}>
             <EmployeeProfile
+              key={liveEmp.id || liveEmp.employeeId}
               employee={liveEmp}
               onClose={() => setProfileModalEmployee(null)}
               onUpdate={(updatedEmp) => setProfileModalEmployee(updatedEmp)}

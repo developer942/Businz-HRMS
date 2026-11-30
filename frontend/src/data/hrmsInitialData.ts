@@ -61,7 +61,6 @@ export const isOwnerOrCEO = (emp?: {
   const dept = (emp.department || '').trim().toUpperCase();
   const empId = (emp.employeeId || emp.id || '').trim().toUpperCase();
   const email = (emp.email || '').trim().toLowerCase();
-  const fullName = `${emp.firstName || ''} ${emp.lastName || ''}`.trim().toLowerCase();
 
   return (
     empId === 'VRM-001' ||
@@ -70,11 +69,11 @@ export const isOwnerOrCEO = (emp?: {
     role === 'OWNER' ||
     dept === 'CEO' ||
     desig === 'CEO' ||
+    desig === 'OWNER' ||
+    desig === 'COMPANY OWNER' ||
     desig.includes('CHIEF EXECUTIVE') ||
-    desig.includes('OWNER') ||
     desig.includes('MANAGING DIRECTOR') ||
-    email === 'velmurugan@vrmstructures.in' ||
-    fullName.includes('velmurugan')
+    email === 'velmurugan@vrmstructures.in'
   );
 };
 

@@ -236,11 +236,6 @@ export class AuthRepository {
         // Performance fix: never run 12-round bcrypt.hash (~300ms CPU) during read-only auth lookups.
         // Legacy plaintext passwords are verified safely in verifyPassword() and upgraded once in recordLoginSuccess().
         const passwordHash = alreadyHashed ? rawDbPass : '';
-        const portalPass = typeof profileData?.portalPassword === 'string'
-            && profileData.portalPassword.trim()
-            && !isBcryptPasswordHash(profileData.portalPassword.trim())
-            ? profileData.portalPassword.trim()
-            : undefined;
         const rawPhone = data.phone || profileData?.phone || '';
         const normalizedPhone = normalizeMobileToE164(rawPhone) || (rawPhone ? String(rawPhone).trim() : undefined);
         const tokenVersion = Number(profileData?.tokenVersion) || 1;
@@ -251,7 +246,7 @@ export class AuthRepository {
             phone: normalizedPhone,
             passwordHash,
             plainPassword: alreadyHashed ? undefined : (rawDbPass || undefined),
-            additionalPlainPasswords: portalPass ? [portalPass] : undefined,
+            additionalPlainPasswords: undefined,
             name: `${data.first_name || ''} ${data.last_name || ''}`.trim() || 'Staff',
             role: userRole,
             employeeId: data.employee_id,
@@ -540,6 +535,8 @@ export class AuthRepository {
             console.warn('[authRepository] company_settings employee_profiles_data sync warning:', csErr);
         }
         this.invalidateUserCache(user);
+        memoryCache.invalidatePattern('emp_');
+        memoryCache.invalidatePattern('employees_');
         await refreshSessionRepository.revokeAllForUser(user.employeeId);
         return { success: true };
     }
@@ -573,12 +570,21 @@ export class AuthRepository {
             this.registerTestAccount(user);
         }
         await auditRepository.recordLog('CREDENTIAL_EMAIL_RESENT', user.employeeId, performedBy, { email: user.email, deliveryStatus: emailResult.status });
+        const resetChangedAt = new Date().toISOString();
         await query(`UPDATE employees
        SET password = $1, must_change_password = TRUE, credential_email_status = $2,
            credential_email_sent_at = $3,
-           profile_data = (COALESCE(profile_data, '{}'::jsonb) - 'portalPassword' - 'password' - 'plainPassword'),
+           profile_data = jsonb_set(
+             jsonb_set(
+               (COALESCE(profile_data, '{}'::jsonb) - 'portalPassword' - 'password' - 'plainPassword' - 'passwordHash' - 'password_hash'),
+               '{tokenVersion}',
+               to_jsonb($5::int)
+             ),
+             '{passwordChangedAt}',
+             to_jsonb($6::text)
+           ),
            updated_at = NOW()
-       WHERE LOWER(employee_id) = LOWER($4) OR LOWER(email) = LOWER($4)`, [user.passwordHash, emailResult.status, emailResult.sentAt, user.employeeId]);
+       WHERE LOWER(employee_id) = LOWER($4) OR LOWER(email) = LOWER($4)`, [user.passwordHash, emailResult.status, emailResult.sentAt, user.employeeId, nextTokenVersion, resetChangedAt]);
         try {
             const csResult = await query(`SELECT setting_val FROM company_settings WHERE setting_key = 'employee_profiles_data' LIMIT 1`);
             if (csResult.rows.length > 0) {
@@ -616,6 +622,8 @@ export class AuthRepository {
             console.warn('[authRepository] company_settings resetLoginCredentials sync warning:', csErr);
         }
         this.invalidateUserCache(user);
+        memoryCache.invalidatePattern('emp_');
+        memoryCache.invalidatePattern('employees_');
         await refreshSessionRepository.revokeAllForUser(user.employeeId);
         return {
             success: true,
@@ -719,6 +727,8 @@ export class AuthRepository {
         }
         await auditRepository.recordLog('PASSWORD_RESET_SUCCESS', user.employeeId, performedBy, { email: user.email, sessionsRevoked: true });
         this.invalidateUserCache(user);
+        memoryCache.invalidatePattern('emp_');
+        memoryCache.invalidatePattern('employees_');
         await refreshSessionRepository.revokeAllForUser(user.employeeId);
         return true;
     }
@@ -740,8 +750,19 @@ export class AuthRepository {
             accountStatus: status,
             email: user.email,
         });
-        const updateResult = await query(`UPDATE employees SET account_status = $1, status = $2, updated_at = NOW()
-       WHERE LOWER(employee_id) = LOWER($3) OR LOWER(email) = LOWER($4) OR id::text = $5`, [status, status === 'ACTIVE' ? 'Active' : 'Inactive', user.employeeId || '', user.email || '', user.id || '']);
+        const nextTokenVersion = status !== 'ACTIVE' ? (user.tokenVersion || 1) + 1 : (user.tokenVersion || 1);
+        user.tokenVersion = nextTokenVersion;
+        const updateResult = await query(`UPDATE employees
+       SET account_status = $1,
+           status = $2,
+           payroll_eligible = CASE WHEN $1 = 'ACTIVE' THEN TRUE ELSE FALSE END,
+           profile_data = jsonb_set(
+             COALESCE(profile_data, '{}'::jsonb) - 'portalPassword' - 'password' - 'plainPassword',
+             '{tokenVersion}',
+             to_jsonb($6::int)
+           ),
+           updated_at = NOW()
+       WHERE LOWER(employee_id) = LOWER($3) OR LOWER(email) = LOWER($4) OR id::text = $5`, [status, status === 'ACTIVE' ? 'Active' : 'Inactive', user.employeeId || '', user.email || '', user.id || '', nextTokenVersion]);
         if (!updateResult.rowCount)
             return { success: false, message: 'Database update failed: employee not found' };
         // Sync company_settings employee_profiles_data
@@ -781,6 +802,8 @@ export class AuthRepository {
             console.warn('[authRepository] company_settings updateAccountStatus sync warning:', csErr);
         }
         this.invalidateUserCache(user);
+        memoryCache.invalidatePattern('emp_');
+        memoryCache.invalidatePattern('employees_');
         if (status !== 'ACTIVE') {
             await refreshSessionRepository.revokeAllForUser(user.employeeId);
         }
@@ -860,21 +883,18 @@ export class AuthRepository {
         const accessExpiresIn = (env.JWT_ACCESS_EXPIRES_IN || '12h');
         return jwt.sign(payload, env.JWT_SECRET, { expiresIn: accessExpiresIn });
     }
-    async verifyPassword(password, hash, plain, additionalPlainPasswords = []) {
+    async verifyPassword(password, hash, plain, _ignoredAdditionalPlainPasswords) {
         if (!password)
             return false;
         if (hash && hash.startsWith('$2')) {
             try {
-                if (await bcrypt.compare(password, hash))
-                    return true;
+                return await bcrypt.compare(password, hash);
             }
             catch {
-                // Fall through to plain / additionalPlainPasswords check
+                return false;
             }
         }
         if (plain && password === plain)
-            return true;
-        if (additionalPlainPasswords.includes(password))
             return true;
         return false;
     }

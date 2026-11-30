@@ -1,4 +1,5 @@
 import { getSupabaseAdmin } from '../config/supabase.js';
+import { memoryCache } from '../services/cacheService.js';
 
 export interface DepartmentRecord {
   id: string;
@@ -173,21 +174,14 @@ export class DepartmentRepository {
       throw new Error(`Failed to update department: ${error?.message || 'Unknown database error'}`);
     }
 
-    // If name changed, synchronize org_structure and cascade to employees
+    // If name changed, synchronize org_structure and invalidate employee caches.
+    // Note: public.employees references departments via department_id (UUID FK), so joining on
+    // departments.id automatically reflects the renamed department name without writing a non-existent text column.
     if (updates.name && updates.name.trim() !== existing.name) {
       const cleanNewName = updates.name.trim();
       await this.syncOrgStructure(cleanNewName, 'RENAME', existing.name);
-
-      // Cascade update to employees table
-      await supabase
-        .from('employees')
-        .update({ department: cleanNewName })
-        .eq('department_id', id);
-
-      await supabase
-        .from('employees')
-        .update({ department: cleanNewName })
-        .ilike('department', existing.name);
+      memoryCache.invalidatePattern('emp_');
+      memoryCache.invalidatePattern('employees_');
     }
 
     return {

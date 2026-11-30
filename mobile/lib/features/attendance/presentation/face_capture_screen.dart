@@ -10,12 +10,15 @@ import 'package:uuid/uuid.dart';
 import '../../../app/providers.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../auth/application/auth_controller.dart';
+import '../application/attendance_permissions.dart';
 
 /// Direct full-screen Front Camera Face Attendance screen.
-/// When [autoPunch] is true (default), tapping Face Attendance opens the camera
-/// immediately, loads today's shift state & GPS in parallel, captures the photo
-/// on shutter tap, submits verified Punch In / Punch Out, and shows a crisp
-/// "Successfully Punched In / Out" confirmation before returning to Home.
+/// When [autoPunch] is true (default), tapping Face Attendance checks Camera
+/// and Location permissions/services immediately (prompting the user to Allow
+/// or Turn On if either is off), opens the clean full-screen front camera
+/// without an obstructing face oval, loads today's shift state & GPS in
+/// parallel, captures the photo on shutter tap, submits verified Punch In /
+/// Punch Out, and shows a crisp confirmation dialog before returning to Home.
 class FaceCaptureScreen extends ConsumerStatefulWidget {
   const FaceCaptureScreen({super.key, this.autoPunch = false});
 
@@ -29,6 +32,9 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
     with WidgetsBindingObserver {
   CameraController? _controller;
   bool _capturing = false;
+  bool _initializingCamera = false;
+  bool _promptingPermissions = false;
+  bool _cameraPermissionBlocked = false;
   String? _statusStep;
   String? _error;
 
@@ -36,18 +42,58 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
   Map<String, dynamic>? _shiftStatus;
   bool _loadingShift = false;
   Position? _prewarmedPosition;
+  LocationReadiness _locationReadiness = LocationReadiness.ready;
+
+  AttendancePermissionsService get _perms =>
+      ref.read(attendancePermissionsServiceProvider);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _initialize();
     if (widget.autoPunch) {
-      _loadShiftAndPrewarmGps();
+      _loadShiftStatus();
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _bootstrapPermissionsAndCamera();
+    });
+  }
+
+  Future<void> _bootstrapPermissionsAndCamera() async {
+    if (_promptingPermissions) return;
+    _promptingPermissions = true;
+    try {
+      // 1. Ensure Camera permission is granted; immediately prompt Allow if off.
+      final cameraAllowed =
+          await _perms.ensureCameraPermissionWithPrompt(context);
+      if (!mounted) return;
+      if (!cameraAllowed) {
+        setState(() {
+          _cameraPermissionBlocked = true;
+          _error =
+              'Camera access is turned off. Allow Camera to use Face Attendance.';
+        });
+      } else {
+        // Start camera warm-up immediately without blocking Location prompt.
+        _initialize();
+      }
+
+      // 2. Proactively check Location permission & GPS toggle immediately when
+      //    opening Face Attendance so OFF location prompts Allow / Turn On
+      //    right away instead of failing after capture.
+      if (!mounted) return;
+      final readiness = await _perms.ensureLocationReadyWithPrompt(context);
+      if (!mounted) return;
+      setState(() => _locationReadiness = readiness);
+      if (readiness == LocationReadiness.ready) {
+        _prewarmGps();
+      }
+    } finally {
+      _promptingPermissions = false;
     }
   }
 
-  Future<void> _loadShiftAndPrewarmGps() async {
+  Future<void> _loadShiftStatus() async {
     setState(() => _loadingShift = true);
     try {
       final user = ref.read(authControllerProvider).value ??
@@ -67,28 +113,25 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
     } finally {
       if (mounted) setState(() => _loadingShift = false);
     }
+  }
 
-    // Pre-warm GPS silently in background so punch is near-instant on tap
+  Future<void> _prewarmGps() async {
     try {
-      if (await Geolocator.isLocationServiceEnabled()) {
-        final perm = await Geolocator.checkPermission();
-        if (perm == LocationPermission.always ||
-            perm == LocationPermission.whileInUse) {
-          final pos = await Geolocator.getCurrentPosition(
-            locationSettings: const LocationSettings(
-              accuracy: LocationAccuracy.high,
-              timeLimit: Duration(seconds: 12),
-            ),
-          );
-          if (mounted) _prewarmedPosition = pos;
-        }
-      }
+      final readiness = await _perms.checkLocationReadiness();
+      if (!mounted) return;
+      setState(() => _locationReadiness = readiness);
+      if (readiness != LocationReadiness.ready) return;
+      final pos =
+          await _perms.getCurrentPosition(timeLimit: const Duration(seconds: 12));
+      if (mounted) _prewarmedPosition = pos;
     } catch (_) {
-      // GPS will be requested interactively when capturing if needed.
+      // GPS will be fetched interactively when capturing if needed.
     }
   }
 
   Future<void> _initialize() async {
+    if (_initializingCamera) return;
+    _initializingCamera = true;
     try {
       final cameras = await availableCameras();
       if (cameras.isEmpty) {
@@ -109,54 +152,117 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
         await controller.dispose();
         return;
       }
-      setState(() => _controller = controller);
+      setState(() {
+        _controller = controller;
+        _error = null;
+        _cameraPermissionBlocked = false;
+      });
     } on CameraException catch (error) {
-      if (mounted) setState(() => _error = _friendly(error));
+      final denied = error.code.toLowerCase().contains('denied') ||
+          error.code.toLowerCase().contains('permission');
+      if (mounted) {
+        setState(() {
+          _cameraPermissionBlocked = denied;
+          _error = _friendly(error);
+        });
+      }
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
+    } finally {
+      _initializingCamera = false;
+    }
+  }
+
+  Future<void> _recheckOnResume() async {
+    // Re-check camera when returning from Settings (even if _controller is null).
+    if (_controller == null || !_controller!.value.isInitialized) {
+      final camState = await _perms.checkCameraPermission();
+      if (!mounted) return;
+      if (camState == CameraPermissionState.granted ||
+          camState == CameraPermissionState.unknown) {
+        setState(() {
+          _error = null;
+          _cameraPermissionBlocked = false;
+        });
+        await _initialize();
+      }
+    }
+
+    // Re-check Location Services & Permission and auto-prewarm GPS.
+    final readiness = await _perms.checkLocationReadiness();
+    if (!mounted) return;
+    setState(() => _locationReadiness = readiness);
+    if (readiness == LocationReadiness.ready) {
+      _prewarmGps();
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final controller = _controller;
-    if (controller == null || !controller.value.isInitialized) return;
     if (state == AppLifecycleState.inactive) {
-      controller.dispose();
-      _controller = null;
+      final controller = _controller;
+      if (controller != null) {
+        controller.dispose();
+        _controller = null;
+      }
     } else if (state == AppLifecycleState.resumed) {
-      _initialize();
+      _recheckOnResume();
     }
   }
 
-  Future<Position> _resolvePosition() async {
+  Future<void> _promptForLocation() async {
+    if (_promptingPermissions) return;
+    _promptingPermissions = true;
+    try {
+      final readiness = await _perms.ensureLocationReadyWithPrompt(context);
+      if (!mounted) return;
+      setState(() => _locationReadiness = readiness);
+      if (readiness == LocationReadiness.ready) {
+        _prewarmGps();
+      }
+    } finally {
+      _promptingPermissions = false;
+    }
+  }
+
+  Future<void> _retryCameraPermission() async {
+    setState(() => _error = null);
+    final allowed = await _perms.ensureCameraPermissionWithPrompt(context);
+    if (!mounted) return;
+    if (!allowed) {
+      setState(() {
+        _cameraPermissionBlocked = true;
+        _error =
+            'Camera access is turned off. Allow Camera to use Face Attendance.';
+      });
+      return;
+    }
+    await _initialize();
+  }
+
+  Future<Position?> _resolvePosition() async {
     if (_prewarmedPosition != null) {
       final age = DateTime.now()
           .difference(_prewarmedPosition!.timestamp)
           .inSeconds
           .abs();
-      if (age <= 45) return _prewarmedPosition!;
+      if (age <= 45 && await _perms.isLocationServiceEnabled()) {
+        return _prewarmedPosition!;
+      }
     }
-    if (!await Geolocator.isLocationServiceEnabled()) {
-      throw Exception('Turn on device location services to record attendance.');
+
+    var readiness = await _perms.checkLocationReadiness();
+    if (readiness != LocationReadiness.ready) {
+      if (!mounted) return null;
+      readiness = await _perms.ensureLocationReadyWithPrompt(context);
+      if (!mounted) return null;
+      setState(() => _locationReadiness = readiness);
+      if (readiness != LocationReadiness.ready) {
+        return null;
+      }
     }
-    var permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-    }
-    if (permission == LocationPermission.denied) {
-      throw Exception('Location permission is required for attendance.');
-    }
-    if (permission == LocationPermission.deniedForever) {
-      throw Exception(
-          'Location access is blocked. Enable it from device settings.');
-    }
-    return Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        timeLimit: Duration(seconds: 25),
-      ),
-    );
+
+    return _perms.getCurrentPosition(timeLimit: const Duration(seconds: 25));
   }
 
   Future<void> _capture() async {
@@ -169,6 +275,15 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
       _statusStep = 'Capturing photo…';
     });
     try {
+      // Ensure Location is ready before submitting punch (prompts Allow/Turn On if off)
+      Position? location;
+      if (widget.autoPunch) {
+        if (mounted) setState(() => _statusStep = 'Checking location…');
+        location = await _resolvePosition();
+        if (location == null || !mounted) return;
+      }
+
+      if (mounted) setState(() => _statusStep = 'Capturing photo…');
       final file = await controller.takePicture();
       final bytes = await file.readAsBytes();
       final photoBase64 = base64Encode(bytes);
@@ -206,9 +321,6 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
         );
       }
 
-      if (mounted) setState(() => _statusStep = 'Getting verified GPS…');
-      final location = await _resolvePosition();
-
       if (mounted) setState(() => _statusStep = 'Verifying face…');
       await repo.verifyFace(user.employeeId, photoBase64);
 
@@ -216,19 +328,20 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
         setState(() => _statusStep =
             canOut ? 'Recording Punch Out…' : 'Recording Punch In…');
       }
+      final gps = location!;
       final result = await repo.punch({
         'employeeId': user.employeeId,
         'type': canOut ? 'OUT' : 'IN',
         'method': 'Face Recognition',
-        'locationLat': location.latitude,
-        'locationLng': location.longitude,
-        'accuracyMeters': location.accuracy,
-        'locationTimestamp': location.timestamp.toUtc().toIso8601String(),
+        'locationLat': gps.latitude,
+        'locationLng': gps.longitude,
+        'accuracyMeters': gps.accuracy,
+        'locationTimestamp': gps.timestamp.toUtc().toIso8601String(),
         'locationAddress': 'Device GPS',
         'photoBase64': photoBase64,
         'idempotencyKey': const Uuid().v4(),
         'gpsReadingAgeMs':
-            DateTime.now().difference(location.timestamp).inMilliseconds.abs(),
+            DateTime.now().difference(gps.timestamp).inMilliseconds.abs(),
         'gpsSampleCount': 1,
         'browserDeviceCategory': 'Flutter Mobile',
         if (status['shiftDate'] != null) 'shiftDate': status['shiftDate'],
@@ -334,10 +447,8 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
     final controller = _controller;
     final canOut = _shiftStatus?['canCheckOut'] == true;
     final canIn = _shiftStatus?['canCheckIn'] == true;
-    final isCompleted = widget.autoPunch &&
-        _shiftStatus != null &&
-        !canIn &&
-        !canOut;
+    final isCompleted =
+        widget.autoPunch && _shiftStatus != null && !canIn && !canOut;
     final actionBadge = !widget.autoPunch
         ? 'Face Verification'
         : _loadingShift
@@ -353,10 +464,9 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
       body: _error != null
           ? _CameraError(
               message: _error!,
-              onRetry: () {
-                setState(() => _error = null);
-                _initialize();
-              },
+              isPermissionError: _cameraPermissionBlocked,
+              onAllow: _retryCameraPermission,
+              onOpenSettings: () => _perms.openAppSettings(),
             )
           : controller == null || !controller.value.isInitialized
               ? const Center(
@@ -380,25 +490,6 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
                             Color(0xC8000000),
                           ],
                           stops: [0, .22, .64, 1],
-                        ),
-                      ),
-                    ),
-                    // Subtle Neo-Bento Face Alignment Oval Guide
-                    IgnorePointer(
-                      child: Center(
-                        child: Container(
-                          width: 248,
-                          height: 304,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(140),
-                            border: Border.all(
-                              color: (canOut
-                                      ? AppTokens.brandPrimary
-                                      : AppTokens.brandEmerald)
-                                  .withValues(alpha: 0.85),
-                              width: 2.5,
-                            ),
-                          ),
                         ),
                       ),
                     ),
@@ -434,6 +525,99 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
                                 const SizedBox(width: 48),
                               ],
                             ),
+                            const SizedBox(height: 10),
+                            if (_locationReadiness != LocationReadiness.ready)
+                              InkWell(
+                                onTap: _promptForLocation,
+                                borderRadius: BorderRadius.circular(999),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppTokens.warning
+                                        .withValues(alpha: 0.92),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(
+                                        Icons.location_off_rounded,
+                                        color: Colors.white,
+                                        size: 16,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        _locationReadiness ==
+                                                LocationReadiness
+                                                    .serviceDisabled
+                                            ? '${DateFormat('hh:mm a').format(DateTime.now())} · Location is off · Tap to Turn On'
+                                            : '${DateFormat('hh:mm a').format(DateTime.now())} · Location permission off · Tap to Allow',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                            else
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 7,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0x73000000),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.18),
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.schedule_rounded,
+                                      color: Colors.white,
+                                      size: 14,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      DateFormat('hh:mm a')
+                                          .format(DateTime.now()),
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Icon(
+                                      Icons.my_location_rounded,
+                                      color: _prewarmedPosition != null
+                                          ? AppTokens.brandEmerald
+                                          : Colors.white70,
+                                      size: 14,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      _prewarmedPosition != null
+                                          ? 'GPS Verified'
+                                          : 'GPS Ready',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             const Spacer(),
                             Container(
                               padding: const EdgeInsets.symmetric(
@@ -453,7 +637,7 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
                                             ? (canOut
                                                 ? 'Tap button to Punch Out'
                                                 : 'Tap button to Punch In')
-                                            : 'Align your face inside the oval & tap capture',
+                                            : 'Tap button to capture photo',
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 13,
@@ -533,8 +717,9 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
   }
 
   static String _friendly(CameraException error) {
-    if (error.code.toLowerCase().contains('denied')) {
-      return 'Camera access is required for face attendance. Enable it in device settings.';
+    if (error.code.toLowerCase().contains('denied') ||
+        error.code.toLowerCase().contains('permission')) {
+      return 'Camera access is turned off. Allow Camera to use Face Attendance.';
     }
     return error.description ?? 'The camera could not be opened.';
   }
@@ -558,10 +743,17 @@ class _FullScreenPreview extends StatelessWidget {
 }
 
 class _CameraError extends StatelessWidget {
-  const _CameraError({required this.message, required this.onRetry});
+  const _CameraError({
+    required this.message,
+    required this.isPermissionError,
+    required this.onAllow,
+    required this.onOpenSettings,
+  });
 
   final String message;
-  final VoidCallback onRetry;
+  final bool isPermissionError;
+  final VoidCallback onAllow;
+  final VoidCallback onOpenSettings;
 
   @override
   Widget build(BuildContext context) => SafeArea(
@@ -571,36 +763,69 @@ class _CameraError extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(
-                  Icons.camera_alt_outlined,
-                  color: Colors.white,
-                  size: 42,
+                Container(
+                  width: 68,
+                  height: 68,
+                  decoration: BoxDecoration(
+                    color: AppTokens.brandPrimary.withValues(alpha: 0.22),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.camera_alt_rounded,
+                    color: Colors.white,
+                    size: 34,
+                  ),
                 ),
                 const SizedBox(height: 16),
                 Text(
+                  isPermissionError
+                      ? 'Allow Camera Access'
+                      : 'Camera Unavailable',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
                   message,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.white),
+                  style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 14,
+                  ),
                 ),
-                const SizedBox(height: 20),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
+                const SizedBox(height: 22),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  alignment: WrapAlignment.center,
                   children: [
+                    FilledButton.icon(
+                      onPressed: onAllow,
+                      icon: const Icon(Icons.check_circle_outline_rounded,
+                          size: 18),
+                      label: Text(
+                          isPermissionError ? 'Allow Camera' : 'Try Again'),
+                    ),
+                    if (isPermissionError)
+                      OutlinedButton.icon(
+                        onPressed: onOpenSettings,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white54),
+                        ),
+                        icon: const Icon(Icons.settings_rounded, size: 18),
+                        label: const Text('Open Settings'),
+                      ),
                     TextButton(
                       onPressed: () => Navigator.pop(context),
                       style: TextButton.styleFrom(
                         foregroundColor: Colors.white70,
                       ),
                       child: const Text('Close'),
-                    ),
-                    const SizedBox(width: 12),
-                    OutlinedButton(
-                      onPressed: onRetry,
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        side: const BorderSide(color: Colors.white54),
-                      ),
-                      child: const Text('Try again'),
                     ),
                   ],
                 ),

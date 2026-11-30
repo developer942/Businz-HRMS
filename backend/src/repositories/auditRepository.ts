@@ -4,16 +4,25 @@ import { query } from '../config/database.js';
 
 const SENSITIVE_KEYS = new Set([
   'password',
+  'portalpassword',
+  'plainpassword',
   'temppassword',
   'currentpassword',
   'newpassword',
   'confirmpassword',
-  'temporary_password',
+  'temporarypassword',
   'passwordhash',
   'hash',
   'token',
   'accesstoken',
+  'refreshtoken',
+  'setuptoken',
   'secret',
+  'pannumber',
+  'pan',
+  'uannumber',
+  'uan',
+  'accountnumber',
 ]);
 
 /**

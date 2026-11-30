@@ -21,16 +21,16 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
 
   static (Color pastel, Color accent) _paletteForSection(ModuleSection section) =>
       switch (section) {
-        ModuleSection.organization => (AppTokens.pastelBlue, AppTokens.info),
+        ModuleSection.organization => (AppTokens.pastelBlue, AppTokens.brandPrimary),
         ModuleSection.timeAndAttendance =>
           (AppTokens.pastelMint, AppTokens.brandPrimary),
         ModuleSection.workflowAndOps =>
-          (AppTokens.pastelLavender, AppTokens.cobaltAccent),
+          (AppTokens.pastelLavender, AppTokens.brandPrimary),
         ModuleSection.financeAndPayroll =>
-          (AppTokens.pastelAmber, AppTokens.warning),
+          (AppTokens.pastelAmber, AppTokens.brandPrimary),
         ModuleSection.workspaceAndReports =>
           (AppTokens.pastelBlue, AppTokens.brandDeep),
-        ModuleSection.account => (AppTokens.pastelRose, AppTokens.danger),
+        ModuleSection.account => (AppTokens.pastelMint, AppTokens.brandPrimary),
       };
 
   @override

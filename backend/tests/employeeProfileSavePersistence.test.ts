@@ -4,6 +4,8 @@ import { env } from '../src/config/env.js';
 import { app } from '../src/app.js';
 import * as dbModule from '../src/config/database.js';
 import { employeeRepository } from '../src/repositories/employeeRepository.js';
+import { resetProfileSyncSchemaCache } from '../src/services/employeeProfileSyncService.js';
+import { errorHandler } from '../src/middleware/errorHandler.js';
 
 describe('BUSINZ HRMS — Employee Profile Save & PostgreSQL Persistence Suite', () => {
   const hrToken = jwt.sign(
@@ -43,9 +45,13 @@ describe('BUSINZ HRMS — Employee Profile Save & PostgreSQL Persistence Suite',
   let dbDocuments: Record<string, any>[];
   let dbAuditLogs: Record<string, any>[];
   let dbCompanySettings: Record<string, any>;
+  let executedSqlLog: string[];
+  let customQueryInterceptor: ((sql: string, params: any[]) => any) | null;
 
   beforeEach(() => {
     vi.restoreAllMocks();
+    executedSqlLog = [];
+    customQueryInterceptor = null;
 
     dbEmployeeRow = {
       id: 'e01a1111-0000-0000-0000-000000000004',
@@ -186,6 +192,11 @@ describe('BUSINZ HRMS — Employee Profile Save & PostgreSQL Persistence Suite',
     vi.spyOn(dbModule, 'withTransaction').mockImplementation(async (work: any) => {
       const mockClient: any = {
         query: async (sql: string, params: any[] = []) => {
+          executedSqlLog.push(sql);
+          if (customQueryInterceptor) {
+            const intercepted = customQueryInterceptor(sql, params);
+            if (intercepted !== undefined) return intercepted;
+          }
           const norm = sql.replace(/\s+/g, ' ').trim();
           if (norm.startsWith('ALTER TABLE') || norm.startsWith('CREATE TABLE')) {
             return { rows: [], rowCount: 0 };
@@ -983,5 +994,189 @@ describe('BUSINZ HRMS — Employee Profile Save & PostgreSQL Persistence Suite',
     } finally {
       server.close();
     }
+  });
+
+  it('VRM-035 Regression: schema sync deduplicates shift_assignments before creating unique index, drops legacy unique_shift_employee, and guards attendance_records against unique_employee_shift_date collisions', async () => {
+    resetProfileSyncSchemaCache();
+
+    const server = app.listen(0);
+    const port = (server.address() as any).port;
+    try {
+      const res = await fetch(`http://localhost:${port}/api/v1/employees/EMP-004/profile-sync`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${hrToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          employee: {
+            firstName: 'Mohamed',
+            lastName: 'Noorisha Bilaly',
+            workShift: 'Night Shift',
+            shiftDetails: { shiftType: 'Night Shift', weeklyOff: 'Sunday' },
+          },
+          options: {
+            expectedVersion: 1,
+            changedFields: ['firstName', 'lastName', 'workShift'],
+            shiftEffectiveFrom: '2026-10-28',
+          },
+        }),
+      });
+      const body = await res.json();
+      expect(res.status).toBe(200);
+      expect(body.success).toBe(true);
+
+      const ddlSql = executedSqlLog.find(s => s.includes('uq_shift_assignment_employee_effective')) || '';
+      expect(ddlSql).toContain('DROP CONSTRAINT IF EXISTS unique_shift_employee');
+      expect(ddlSql).toContain('DELETE FROM public.shift_assignments');
+      expect(ddlSql.indexOf('DELETE FROM public.shift_assignments')).toBeLessThan(
+        ddlSql.indexOf('CREATE UNIQUE INDEX IF NOT EXISTS uq_shift_assignment_employee_effective')
+      );
+
+      const attUpdateSql = executedSqlLog.find(s => s.includes('UPDATE public.attendance_records SET shift_id=$2::uuid')) || '';
+      expect(attUpdateSql).toContain('ROW_NUMBER() OVER');
+      expect(attUpdateSql).toContain('PARTITION BY ar.shift_date');
+      expect(attUpdateSql).toContain('NOT EXISTS');
+    } finally {
+      server.close();
+    }
+  });
+
+  it('VRM-035 Regression: weeklyOff-only edit persists weekly off without triggering shift reassignment or attendance updates', async () => {
+    const server = app.listen(0);
+    const port = (server.address() as any).port;
+    try {
+      const res = await fetch(`http://localhost:${port}/api/v1/employees/EMP-004/profile-sync`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${hrToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          employee: {
+            workShift: 'Night Shift',
+            shiftDetails: {
+              shiftType: 'Night Shift',
+              weeklyOff: 'Saturday & Sunday',
+            },
+          },
+          options: {
+            expectedVersion: 1,
+            changedFields: ['weeklyOff'],
+            weeklyOffEffectiveFrom: '2026-11-30',
+          },
+        }),
+      });
+      const body = await res.json();
+      expect(res.status).toBe(200);
+      expect(body.success).toBe(true);
+      expect(body.dependencies.weeklyOffChanged).toBe(true);
+      expect(body.dependencies.shiftChanged).toBe(false);
+      expect(dbWeeklyOffAssignments).toHaveLength(1);
+      expect(dbWeeklyOffAssignments[0].schedule_name).toBe('Saturday & Sunday');
+      expect(dbEmployeeRow.work_shift).toBe('General Shift');
+    } finally {
+      server.close();
+    }
+  });
+
+  it('VRM-035 Regression: duplicate email detected in transaction returns 409 DUPLICATE_EMAIL instead of misleading attendance message', async () => {
+    customQueryInterceptor = (sql: string) => {
+      if (sql.includes('FROM public.employees') && sql.includes('lower(trim(email::text))')) {
+        return { rows: [{ id: 'other-emp-uuid', employee_id: 'VRM-099' }], rowCount: 1 };
+      }
+      return undefined;
+    };
+
+    const server = app.listen(0);
+    const port = (server.address() as any).port;
+    try {
+      const res = await fetch(`http://localhost:${port}/api/v1/employees/EMP-004/profile-sync`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${hrToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          employee: { email: 'taken@vrmstructures.com' },
+          options: { expectedVersion: 1, changedFields: ['email'] },
+        }),
+      });
+      const body = await res.json();
+      expect(res.status).toBe(409);
+      expect(body.error.code).toBe('DUPLICATE_EMAIL');
+      expect(body.error.message).toContain('already assigned to another employee');
+      expect(body.error.message).not.toContain('attendance');
+    } finally {
+      server.close();
+    }
+  });
+
+  it('VRM-035 Regression: explicit reportingManagerId clear to blank sets reporting_manager_id to null', async () => {
+    const server = app.listen(0);
+    const port = (server.address() as any).port;
+    try {
+      const res = await fetch(`http://localhost:${port}/api/v1/employees/EMP-004/profile-sync`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${hrToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          employee: { reportingManagerId: '', reportingManagerName: '' },
+          options: { expectedVersion: 1, changedFields: ['reportingManagerId'] },
+        }),
+      });
+      const body = await res.json();
+      expect(res.status).toBe(200);
+      expect(dbEmployeeRow.reporting_manager_id).toBeNull();
+    } finally {
+      server.close();
+    }
+  });
+
+  it('errorHandler returns context-specific sanitized 409 messages for non-attendance 23505 errors while preserving attendance message', () => {
+    const runHandler = (err: any, originalUrl = '/api/v1/employees/VRM-035/profile-sync') => {
+      const res: any = {
+        statusCode: 200,
+        body: null,
+        status(code: number) {
+          this.statusCode = code;
+          return this;
+        },
+        json(payload: any) {
+          this.body = payload;
+          return this;
+        },
+      };
+      errorHandler(err, { originalUrl } as any, res, (() => {}) as any);
+      return res;
+    };
+
+    const emailErr: any = new Error('duplicate key value violates unique constraint "employees_email_unique"');
+    emailErr.code = '23505';
+    emailErr.constraint = 'employees_email_unique';
+    const emailRes = runHandler(emailErr);
+    expect(emailRes.statusCode).toBe(409);
+    expect(emailRes.body.error.code).toBe('DUPLICATE_EMAIL');
+    expect(emailRes.body.error.message).toBe('Email ID is already assigned to another employee.');
+    expect(emailRes.body.error.message).not.toContain('employees_email_unique');
+
+    const shiftErr: any = new Error('could not create unique index "uq_shift_assignment_employee_effective"');
+    shiftErr.code = '23505';
+    const shiftRes = runHandler(shiftErr);
+    expect(shiftRes.statusCode).toBe(409);
+    expect(shiftRes.body.error.code).toBe('DUPLICATE_RECORD_CONFLICT');
+    expect(shiftRes.body.error.message).toContain('shift assignment conflict');
+    expect(shiftRes.body.error.message).not.toContain('uq_shift_assignment_employee_effective');
+    expect(shiftRes.body.error.message).not.toContain('attendance');
+
+    const attErr: any = new Error('duplicate key value violates unique constraint "unique_employee_shift_date"');
+    attErr.code = '23505';
+    attErr.constraint = 'unique_employee_shift_date';
+    const attRes = runHandler(attErr, '/api/v1/attendance/punch-in');
+    expect(attRes.statusCode).toBe(409);
+    expect(attRes.body.error.message).toContain('This attendance or record update has already been saved');
+    expect(attRes.body.error.message).not.toContain('unique_employee_shift_date');
   });
 });
