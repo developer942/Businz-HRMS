@@ -6663,6 +6663,362 @@ div[style*="overflow-x: auto"] {
   background-color: #0891B2;
 }
 
+/* Date Filter Popover & Selected Date Download Strip */
+.customer-date-dropdown-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.customer-date-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid #E2E8F0;
+  background-color: #FFFFFF;
+  color: #334155;
+  font-size: 0.84rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.customer-date-trigger:hover,
+.customer-date-trigger.open {
+  border-color: #0E7490;
+  color: #0E7490;
+  background-color: #F8FAFC;
+}
+
+.customer-date-trigger.has-date {
+  background-color: #ECFEFF;
+  border-color: #0E7490;
+  color: #0E7490;
+  font-weight: 600;
+}
+
+.customer-date-trigger-icon {
+  color: #0E7490;
+  flex-shrink: 0;
+}
+
+.customer-date-inline-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background-color: rgba(14, 116, 144, 0.12);
+  color: #0E7490;
+  margin-left: 2px;
+}
+
+.customer-date-inline-clear:hover {
+  background-color: rgba(14, 116, 144, 0.24);
+}
+
+.customer-date-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 1260;
+  width: 296px;
+  max-width: calc(100vw - 32px);
+  background-color: #FFFFFF;
+  border-radius: 16px;
+  border: 1px solid #E7ECF3;
+  box-shadow: 0 20px 25px -5px rgba(15, 23, 42, 0.12), 0 8px 10px -6px rgba(15, 23, 42, 0.06);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+}
+
+.customer-date-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #1E293B;
+}
+
+.customer-date-reset-link {
+  border: none;
+  background: transparent;
+  color: #0E7490;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.customer-date-reset-link:hover {
+  background-color: #ECFEFF;
+}
+
+.customer-date-presets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.customer-date-preset-btn {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid #E2E8F0;
+  background-color: #F8FAFC;
+  color: #334155;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.customer-date-preset-btn:hover {
+  background-color: #ECFEFF;
+  border-color: #A5F3FC;
+  color: #0E7490;
+}
+
+.customer-date-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  background-color: #F1F5F9;
+  padding: 3px;
+  border-radius: 10px;
+}
+
+.customer-date-mode-tab {
+  border: none;
+  background: transparent;
+  color: #64748B;
+  font-size: 0.76rem;
+  font-weight: 600;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.customer-date-mode-tab.active {
+  background-color: #FFFFFF;
+  color: #0E7490;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.customer-date-range-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.customer-date-field-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.customer-date-field-block label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #64748B;
+}
+
+.customer-date-input {
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid #CBD5E1;
+  background-color: #FFFFFF;
+  color: #1E293B;
+  font-size: 0.8rem;
+  font-family: inherit;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.customer-date-input:focus {
+  border-color: #0E7490;
+  box-shadow: 0 0 0 3px rgba(14, 116, 144, 0.12);
+}
+
+.customer-date-popover-footer {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid #F1F5F9;
+}
+
+.customer-date-download-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.customer-date-download-btn.csv {
+  background-color: #ECFEFF;
+  border-color: #A5F3FC;
+  color: #0E7490;
+}
+
+.customer-date-download-btn.excel {
+  background-color: #DCFCE7;
+  border-color: #BBF7D0;
+  color: #15803D;
+}
+
+.customer-date-download-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Active Selected-Date Banner */
+.customer-selected-date-bar {
+  padding: 10px 20px;
+  background-color: #ECFEFF;
+  border-bottom: 1px solid #CFFAFE;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.customer-selected-date-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  color: #155E75;
+  flex-wrap: wrap;
+}
+
+.customer-selected-date-count {
+  padding: 2px 9px;
+  border-radius: 9999px;
+  background-color: #FFFFFF;
+  border: 1px solid #A5F3FC;
+  color: #0E7490;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.customer-selected-date-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.customer-date-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.customer-date-bar-btn.csv {
+  background-color: #FFFFFF;
+  border: 1px solid #A5F3FC;
+  color: #0E7490;
+}
+
+.customer-date-bar-btn.csv:hover:not(:disabled) {
+  background-color: #CFFAFE;
+}
+
+.customer-date-bar-btn.excel {
+  background-color: #0E7490;
+  border: 1px solid #0E7490;
+  color: #FFFFFF;
+}
+
+.customer-date-bar-btn.excel:hover:not(:disabled) {
+  background-color: #0891B2;
+}
+
+.customer-date-bar-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.customer-date-bar-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid #CBD5E1;
+  background-color: #FFFFFF;
+  color: #475569;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.customer-date-bar-clear:hover {
+  color: #0F172A;
+  border-color: #94A3B8;
+}
+
+/* Clickable Date Pill inside Rows */
+.customer-collected-date-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  margin-left: -6px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #64748B;
+  font-size: 0.74rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  width: fit-content;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+
+.customer-collected-date-btn:hover {
+  background-color: #ECFEFF;
+  border-color: #BAE6FD;
+  color: #0E7490;
+}
+
+.customer-collected-date-btn.active {
+  background-color: #ECFEFF;
+  border-color: #0E7490;
+  color: #0E7490;
+  font-weight: 700;
+}
+
 /* Download Dropdown Menu */
 .customer-download-dropdown-wrap {
   position: relative;
@@ -7669,6 +8025,41 @@ div[style*="overflow-x: auto"] {
     width: 100% !important;
     min-height: 44px !important;
     font-size: 0.86rem !important;
+  }
+
+  .customer-date-dropdown-wrap {
+    width: 100% !important;
+  }
+
+  .customer-date-trigger {
+    width: 100% !important;
+    min-height: 44px !important;
+    justify-content: space-between !important;
+    font-size: 0.86rem !important;
+  }
+
+  .customer-date-popover {
+    width: 100% !important;
+    left: 0 !important;
+    right: 0 !important;
+  }
+
+  .customer-selected-date-bar {
+    padding: 10px 12px !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
+  }
+
+  .customer-selected-date-actions {
+    width: 100% !important;
+    display: grid !important;
+    grid-template-columns: 1fr 1fr auto !important;
+  }
+
+  .customer-date-bar-btn,
+  .customer-date-bar-clear {
+    justify-content: center !important;
+    min-height: 36px !important;
   }
 
   /* Mobile Toolbar Row: [X Contacts] [Download] [Scan / Add Card] */

@@ -148,6 +148,8 @@ async function setupRoutes(page: any, contacts: any[]) {
     const reqUrl = new URL(route.request().url());
     const search = (reqUrl.searchParams.get('search') || '').trim().toLowerCase();
     const consentStatus = reqUrl.searchParams.get('consentStatus') || '';
+    const collectedFrom = (reqUrl.searchParams.get('collectedFrom') || '').slice(0, 10);
+    const collectedTo = (reqUrl.searchParams.get('collectedTo') || '').slice(0, 10);
     const pageNum = Math.max(1, parseInt(reqUrl.searchParams.get('page') || '1', 10));
     const pageSize = Math.max(1, parseInt(reqUrl.searchParams.get('pageSize') || '10', 10));
 
@@ -163,6 +165,12 @@ async function setupRoutes(page: any, contacts: any[]) {
     }
     if (consentStatus) {
       filtered = filtered.filter(c => c.consentStatus === consentStatus);
+    }
+    if (collectedFrom) {
+      filtered = filtered.filter(c => (c.collectedDate || '').slice(0, 10) >= collectedFrom);
+    }
+    if (collectedTo) {
+      filtered = filtered.filter(c => (c.collectedDate || '').slice(0, 10) <= collectedTo);
     }
 
     const total = filtered.length;
@@ -320,6 +328,61 @@ test.describe('Contact Card Scanner — Alignment, UI Polish & CSV/Excel Downloa
     ]);
     expect(singleCsv.suggestedFilename()).toContain('CUST-2026-0007');
     expect(singleCsv.suggestedFilename()).toMatch(/\.csv$/);
+    await page.getByRole('button', { name: 'Close' }).last().click();
+
+    // 5. Click collected date directly in a row (30/11/2026) -> Selected Date Bar -> Download CSV & Excel for ONLY 30/11/2026
+    await page.getByTestId('contact-row-date-CUST-2026-0007').click();
+    const dateBar = page.getByTestId('contact-selected-date-bar');
+    await expect(dateBar).toBeVisible();
+    await expect(dateBar).toContainText('30/11/2026');
+    await expect(dateBar).toContainText('3 Contacts');
+    await expect(page.getByTestId('contact-row-CUST-2026-0006')).toHaveCount(0);
+
+    await page.screenshot({
+      path: 'e2e/screenshots/contact-card-scanner-date-filter.png',
+      fullPage: false,
+    });
+
+    const [dateCsvDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('contact-date-bar-csv').click(),
+    ]);
+    expect(dateCsvDownload.suggestedFilename()).toBe('BUSINZ_Contact_Data_2026-11-30.csv');
+    const dateCsvText = fs.readFileSync((await dateCsvDownload.path())!, 'utf8');
+    expect(dateCsvText).toContain('CUST-2026-0007');
+    expect(dateCsvText).toContain('CUST-2026-0008');
+    expect(dateCsvText).toContain('CUST-2026-0009');
+    expect(dateCsvText).not.toContain('CUST-2026-0006');
+    expect(dateCsvText).not.toContain('CUST-2026-0010');
+
+    const [dateExcelDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('contact-date-bar-excel').click(),
+    ]);
+    expect(dateExcelDownload.suggestedFilename()).toBe('BUSINZ_Contact_Data_2026-11-30.xlsx');
+    const dateExcelBuf = fs.readFileSync((await dateExcelDownload.path())!);
+    expect(dateExcelBuf[0]).toBe(0x50);
+    expect(dateExcelBuf[1]).toBe(0x4b);
+
+    // 6. Clear date filter & select 2026-11-25 via toolbar Date Filter Popover -> download ONLY Paramasivam K
+    await page.getByTestId('contact-date-bar-clear').click();
+    await expect(dateBar).toHaveCount(0);
+    await page.getByTestId('contact-date-filter-trigger').click();
+    await expect(page.getByTestId('contact-date-filter-popover')).toBeVisible();
+    await page.getByTestId('contact-single-date-input').fill('2026-11-25');
+    await expect(dateBar).toBeVisible();
+    await expect(dateBar).toContainText('25/11/2026');
+    await expect(dateBar).toContainText('1 Contact');
+    await expect(page.getByTestId('contact-row-CUST-2026-0006')).toBeVisible();
+
+    const [nov25Csv] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('contact-date-bar-csv').click(),
+    ]);
+    expect(nov25Csv.suggestedFilename()).toBe('BUSINZ_Contact_Data_2026-11-25.csv');
+    const nov25Text = fs.readFileSync((await nov25Csv.path())!, 'utf8');
+    expect(nov25Text).toContain('Paramasivam K');
+    expect(nov25Text).not.toContain('N. Dharmarajan');
 
     expect(pageErrors).toEqual([]);
   });

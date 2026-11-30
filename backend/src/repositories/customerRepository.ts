@@ -313,10 +313,16 @@ export class CustomerRepository {
           query = query.eq('consent_status', consentStatus);
         }
         if (collectedFrom) {
-          query = query.gte('collected_date', collectedFrom);
+          const fromIso = /^\d{4}-\d{2}-\d{2}$/.test(collectedFrom)
+            ? `${collectedFrom}T00:00:00.000Z`
+            : collectedFrom;
+          query = query.gte('collected_date', fromIso);
         }
         if (collectedTo) {
-          query = query.lte('collected_date', `${collectedTo}T23:59:59.999Z`);
+          const toIso = /^\d{4}-\d{2}-\d{2}$/.test(collectedTo)
+            ? `${collectedTo}T23:59:59.999Z`
+            : collectedTo;
+          query = query.lte('collected_date', toIso);
         }
 
         const fromIndex = (page - 1) * pageSize;
@@ -358,10 +364,12 @@ export class CustomerRepository {
       filtered = filtered.filter(c => c.consentStatus === consentStatus);
     }
     if (collectedFrom) {
-      filtered = filtered.filter(c => c.collectedDate >= collectedFrom);
+      const fromDay = collectedFrom.slice(0, 10);
+      filtered = filtered.filter(c => (c.collectedDate || '').slice(0, 10) >= fromDay);
     }
     if (collectedTo) {
-      filtered = filtered.filter(c => c.collectedDate <= `${collectedTo}T23:59:59.999Z`);
+      const toDay = collectedTo.slice(0, 10);
+      filtered = filtered.filter(c => (c.collectedDate || '').slice(0, 10) <= toDay);
     }
 
     const total = filtered.length;

@@ -262,6 +262,14 @@ export const customerService = {
       if (params.consentStatus) {
         all = all.filter(c => c.consentStatus === params.consentStatus);
       }
+      if (params.collectedFrom) {
+        const fromDay = params.collectedFrom.slice(0, 10);
+        all = all.filter(c => (c.collectedDate || '').slice(0, 10) >= fromDay);
+      }
+      if (params.collectedTo) {
+        const toDay = params.collectedTo.slice(0, 10);
+        all = all.filter(c => (c.collectedDate || '').slice(0, 10) <= toDay);
+      }
 
       const page = params.page || 1;
       const pageSize = params.pageSize || 10;

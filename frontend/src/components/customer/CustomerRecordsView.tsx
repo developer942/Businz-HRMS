@@ -33,7 +33,8 @@ import {
   Camera,
   User,
   Building2,
-  Loader2
+  Loader2,
+  Calendar
 } from 'lucide-react';
 
 interface CustomerRecordsViewProps {
@@ -41,6 +42,25 @@ interface CustomerRecordsViewProps {
   onOpenSendWhatsApp?: (customer: CustomerContact) => void;
   onNavigateToAddCustomer?: () => void;
 }
+
+const toLocalIsoDate = (d: Date): string => {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const extractIsoDate = (raw?: string): string => {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  const isoMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (isoMatch) return isoMatch[1];
+  const dmyMatch = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (dmyMatch) return `${dmyMatch[3]}-${dmyMatch[2]}-${dmyMatch[1]}`;
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) return toLocalIsoDate(parsed);
+  return '';
+};
 
 const getInitials = (name: string): string => {
   const parts = (name || '')
@@ -63,8 +83,11 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [employeeFilter] = useState('');
   const [consentFilter, setConsentFilter] = useState('');
-  const [dateFrom] = useState('');
-  const [dateTo] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [dateMode, setDateMode] = useState<'single' | 'range'>('single');
+  const [dateMenuOpen, setDateMenuOpen] = useState(false);
+  const dateMenuRef = useRef<HTMLDivElement>(null);
 
   // Pagination (Strictly [5, 10] per design system spec)
   const [page, setPage] = useState(1);
@@ -102,7 +125,78 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
   const [savingEdit, setSavingEdit] = useState(false);
 
   const companyId = currentUser?.company_id || 'company-a';
-  const hasActiveFilter = Boolean(searchQuery.trim() || consentFilter || employeeFilter || dateFrom || dateTo);
+  const hasDateFilter = Boolean(dateFrom || dateTo);
+  const hasActiveFilter = Boolean(searchQuery.trim() || consentFilter || employeeFilter || hasDateFilter);
+
+  const dateFilterLabel = (() => {
+    if (!hasDateFilter) return 'Select Date';
+    if (dateFrom && dateFrom === dateTo) return formatDateDDMMYYYY(dateFrom) || dateFrom;
+    if (dateFrom && dateTo) {
+      return `${formatDateDDMMYYYY(dateFrom) || dateFrom} – ${formatDateDDMMYYYY(dateTo) || dateTo}`;
+    }
+    if (dateFrom) return `From ${formatDateDDMMYYYY(dateFrom) || dateFrom}`;
+    return `Until ${formatDateDDMMYYYY(dateTo) || dateTo}`;
+  })();
+
+  const dateFileSuffix = (() => {
+    if (dateFrom && dateFrom === dateTo) return dateFrom;
+    if (dateFrom && dateTo) return `${dateFrom}_to_${dateTo}`;
+    if (dateFrom) return `from_${dateFrom}`;
+    if (dateTo) return `until_${dateTo}`;
+    return undefined;
+  })();
+
+  const applySingleDate = (isoDate: string) => {
+    setDateMode('single');
+    setDateFrom(isoDate);
+    setDateTo(isoDate);
+    setPage(1);
+    setDateMenuOpen(false);
+  };
+
+  const applyDateRange = (fromIso: string, toIso: string) => {
+    if (fromIso && toIso && fromIso > toIso) {
+      setDateFrom(toIso);
+      setDateTo(fromIso);
+    } else {
+      setDateFrom(fromIso);
+      setDateTo(toIso);
+    }
+    setDateMode(fromIso && fromIso === toIso ? 'single' : 'range');
+    setPage(1);
+  };
+
+  const clearDateFilter = () => {
+    setDateFrom('');
+    setDateTo('');
+    setPage(1);
+    setDateMenuOpen(false);
+  };
+
+  const applyDatePreset = (preset: 'today' | 'yesterday' | 'last7' | 'thisMonth') => {
+    const now = new Date();
+    const today = toLocalIsoDate(now);
+    if (preset === 'today') {
+      applySingleDate(today);
+      return;
+    }
+    if (preset === 'yesterday') {
+      const y = new Date(now);
+      y.setDate(y.getDate() - 1);
+      applySingleDate(toLocalIsoDate(y));
+      return;
+    }
+    if (preset === 'last7') {
+      const start = new Date(now);
+      start.setDate(start.getDate() - 6);
+      applyDateRange(toLocalIsoDate(start), today);
+      setDateMenuOpen(false);
+      return;
+    }
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    applyDateRange(toLocalIsoDate(monthStart), today);
+    setDateMenuOpen(false);
+  };
 
   const fetchRecords = async () => {
     try {
@@ -136,16 +230,22 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
     fetchRecords();
   }, [searchQuery, employeeFilter, consentFilter, dateFrom, dateTo, page, pageSize, refreshTrigger]);
 
-  // Close Download dropdown on click outside / Escape
+  // Close Download & Date Filter dropdowns on click outside / Escape
   useEffect(() => {
-    if (!downloadMenuOpen) return;
+    if (!downloadMenuOpen && !dateMenuOpen) return;
     const handleOutside = (event: MouseEvent | TouchEvent) => {
-      if (downloadMenuRef.current && !downloadMenuRef.current.contains(event.target as Node)) {
+      if (downloadMenuOpen && downloadMenuRef.current && !downloadMenuRef.current.contains(event.target as Node)) {
         setDownloadMenuOpen(false);
+      }
+      if (dateMenuOpen && dateMenuRef.current && !dateMenuRef.current.contains(event.target as Node)) {
+        setDateMenuOpen(false);
       }
     };
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setDownloadMenuOpen(false);
+      if (event.key === 'Escape') {
+        setDownloadMenuOpen(false);
+        setDateMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('touchstart', handleOutside);
@@ -155,7 +255,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
       document.removeEventListener('touchstart', handleOutside);
       document.removeEventListener('keydown', handleKey);
     };
-  }, [downloadMenuOpen]);
+  }, [downloadMenuOpen, dateMenuOpen]);
 
   // Checkbox Selection
   const handleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -243,14 +343,15 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
       }
 
       if (listToExport.length === 0) {
-        alert('No contact records available to download.');
+        alert('No contact records available to download for the selected filter.');
         return;
       }
 
+      const suffix = scope === 'selected' ? undefined : dateFileSuffix;
       if (format === 'csv') {
-        exportCustomersToCsv(listToExport, prefix);
+        exportCustomersToCsv(listToExport, prefix, suffix);
       } else {
-        await exportCustomersToExcel(listToExport, prefix);
+        await exportCustomersToExcel(listToExport, prefix, suffix);
       }
     } catch (err: any) {
       alert(`Failed to download contacts: ${err?.message || 'Unknown error'}`);
@@ -421,6 +522,163 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
               <option value="Not Opted In">Not Opted In</option>
               <option value="Unknown">Unknown</option>
             </select>
+
+            {/* Date Filter Popover (Single Date, Date Range & Quick Presets) */}
+            <div ref={dateMenuRef} className="customer-date-dropdown-wrap">
+              <button
+                type="button"
+                onClick={() => setDateMenuOpen(prev => !prev)}
+                className={`customer-date-trigger ${hasDateFilter ? 'has-date' : ''} ${dateMenuOpen ? 'open' : ''}`}
+                aria-haspopup="dialog"
+                aria-expanded={dateMenuOpen}
+                title="Filter & download contacts by selected date"
+                data-testid="contact-date-filter-trigger"
+              >
+                <Calendar size={14} className="customer-date-trigger-icon" />
+                <span className="customer-date-trigger-label">{dateFilterLabel}</span>
+                {hasDateFilter ? (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    onClick={e => {
+                      e.stopPropagation();
+                      clearDateFilter();
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        clearDateFilter();
+                      }
+                    }}
+                    aria-label="Clear date filter"
+                    title="Clear date filter"
+                    className="customer-date-inline-clear"
+                  >
+                    <X size={13} />
+                  </span>
+                ) : (
+                  <ChevronDown size={13} />
+                )}
+              </button>
+
+              {dateMenuOpen && (
+                <div className="customer-date-popover" role="dialog" aria-label="Filter contacts by date" data-testid="contact-date-filter-popover">
+                  <div className="customer-date-popover-header">
+                    <span>Filter by Collected Date</span>
+                    {hasDateFilter && (
+                      <button type="button" onClick={clearDateFilter} className="customer-date-reset-link">
+                        Reset
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Quick Presets */}
+                  <div className="customer-date-presets">
+                    <button type="button" onClick={() => applyDatePreset('today')} className="customer-date-preset-btn">
+                      Today
+                    </button>
+                    <button type="button" onClick={() => applyDatePreset('yesterday')} className="customer-date-preset-btn">
+                      Yesterday
+                    </button>
+                    <button type="button" onClick={() => applyDatePreset('last7')} className="customer-date-preset-btn">
+                      Last 7 Days
+                    </button>
+                    <button type="button" onClick={() => applyDatePreset('thisMonth')} className="customer-date-preset-btn">
+                      This Month
+                    </button>
+                  </div>
+
+                  {/* Single Date vs Range Mode */}
+                  <div className="customer-date-mode-tabs">
+                    <button
+                      type="button"
+                      onClick={() => setDateMode('single')}
+                      className={`customer-date-mode-tab ${dateMode === 'single' ? 'active' : ''}`}
+                    >
+                      Single Date
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDateMode('range')}
+                      className={`customer-date-mode-tab ${dateMode === 'range' ? 'active' : ''}`}
+                    >
+                      Date Range
+                    </button>
+                  </div>
+
+                  {dateMode === 'single' ? (
+                    <div className="customer-date-field-block">
+                      <label htmlFor="contact-single-date-input">Select Date</label>
+                      <input
+                        id="contact-single-date-input"
+                        type="date"
+                        value={dateFrom || ''}
+                        onChange={e => {
+                          const val = e.target.value;
+                          if (val) applySingleDate(val);
+                          else clearDateFilter();
+                        }}
+                        className="customer-date-input"
+                        data-testid="contact-single-date-input"
+                      />
+                    </div>
+                  ) : (
+                    <div className="customer-date-range-grid">
+                      <div className="customer-date-field-block">
+                        <label htmlFor="contact-date-from-input">From Date</label>
+                        <input
+                          id="contact-date-from-input"
+                          type="date"
+                          value={dateFrom || ''}
+                          onChange={e => applyDateRange(e.target.value, dateTo)}
+                          className="customer-date-input"
+                          data-testid="contact-date-from-input"
+                        />
+                      </div>
+                      <div className="customer-date-field-block">
+                        <label htmlFor="contact-date-to-input">To Date</label>
+                        <input
+                          id="contact-date-to-input"
+                          type="date"
+                          value={dateTo || ''}
+                          onChange={e => applyDateRange(dateFrom, e.target.value)}
+                          className="customer-date-input"
+                          data-testid="contact-date-to-input"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {hasDateFilter && (
+                    <div className="customer-date-popover-footer">
+                      <button
+                        type="button"
+                        disabled={Boolean(exportingFormat) || totalRecords === 0}
+                        onClick={() => {
+                          setDateMenuOpen(false);
+                          void handleDownload('csv', 'all');
+                        }}
+                        className="customer-date-download-btn csv"
+                      >
+                        <FileText size={13} /> CSV
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(exportingFormat) || totalRecords === 0}
+                        onClick={() => {
+                          setDateMenuOpen(false);
+                          void handleDownload('excel', 'all');
+                        }}
+                        className="customer-date-download-btn excel"
+                      >
+                        <FileSpreadsheet size={13} /> Excel
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="customer-toolbar-right">
@@ -458,7 +716,11 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
               {downloadMenuOpen && (
                 <div className="customer-download-menu" role="menu" data-testid="contact-download-menu">
                   <div className="customer-download-section-label">
-                    {hasActiveFilter ? `Filtered Contacts (${totalRecords})` : `All Contacts (${totalRecords})`}
+                    {hasDateFilter
+                      ? `Date: ${dateFilterLabel} (${totalRecords})`
+                      : hasActiveFilter
+                      ? `Filtered Contacts (${totalRecords})`
+                      : `All Contacts (${totalRecords})`}
                   </div>
 
                   <button
@@ -549,6 +811,53 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
             )}
           </div>
         </div>
+
+        {/* Active Selected Date Strip — One-Click Download CSV / Excel for Selected Date(s) */}
+        {hasDateFilter && (
+          <div className="customer-selected-date-bar" data-testid="contact-selected-date-bar">
+            <div className="customer-selected-date-info">
+              <Calendar size={15} color="#0E7490" style={{ flexShrink: 0 }} />
+              <span>
+                Selected Date: <strong>{dateFilterLabel}</strong>
+              </span>
+              <span className="customer-selected-date-count">
+                {totalRecords} {totalRecords === 1 ? 'Contact' : 'Contacts'}
+              </span>
+            </div>
+
+            <div className="customer-selected-date-actions">
+              <button
+                type="button"
+                onClick={() => void handleDownload('csv', 'all')}
+                disabled={Boolean(exportingFormat) || totalRecords === 0}
+                className="customer-date-bar-btn csv"
+                data-testid="contact-date-bar-csv"
+              >
+                <FileText size={13} />
+                <span>Download CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDownload('excel', 'all')}
+                disabled={Boolean(exportingFormat) || totalRecords === 0}
+                className="customer-date-bar-btn excel"
+                data-testid="contact-date-bar-excel"
+              >
+                <FileSpreadsheet size={13} />
+                <span>Download Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={clearDateFilter}
+                className="customer-date-bar-clear"
+                data-testid="contact-date-bar-clear"
+              >
+                <X size={13} />
+                <span>Clear</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Desktop Professional 7-Column Table (>= 768px) — Balanced, Unclipped & Scannable */}
         <div className="customer-desktop-table">
@@ -666,15 +975,31 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                         </div>
                       </td>
 
-                      {/* Collected By + Date */}
+                      {/* Collected By + Clickable Date (Click any date to filter & download) */}
                       <td className="col-collected">
                         <div className="customer-collected-stack">
                           <span className="customer-collector-name" title={c.collectedByName}>
                             {c.collectedByName || '—'}
                           </span>
-                          <span className="customer-collected-date">
-                            {formatDateDDMMYYYY(c.collectedDate) || c.collectedDate || '—'}
-                          </span>
+                          {(() => {
+                            const isoDay = extractIsoDate(c.collectedDate);
+                            const label = formatDateDDMMYYYY(c.collectedDate) || c.collectedDate || '—';
+                            const isActiveDate = Boolean(isoDay && dateFrom === isoDay && dateTo === isoDay);
+                            return isoDay ? (
+                              <button
+                                type="button"
+                                onClick={() => applySingleDate(isoDay)}
+                                className={`customer-collected-date-btn ${isActiveDate ? 'active' : ''}`}
+                                title={`Click to select ${label} and download contacts for this date`}
+                                data-testid={`contact-row-date-${c.customerId}`}
+                              >
+                                <Calendar size={11} />
+                                <span>{label}</span>
+                              </button>
+                            ) : (
+                              <span className="customer-collected-date">{label}</span>
+                            );
+                          })()}
                         </div>
                       </td>
 
@@ -802,7 +1127,23 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
 
                     <div className="customer-mobile-meta-row">
                       <span>By: {c.collectedByName}</span>
-                      <span>{formatDateDDMMYYYY(c.collectedDate) || c.collectedDate}</span>
+                      {(() => {
+                        const isoDay = extractIsoDate(c.collectedDate);
+                        const label = formatDateDDMMYYYY(c.collectedDate) || c.collectedDate;
+                        return isoDay ? (
+                          <button
+                            type="button"
+                            onClick={() => applySingleDate(isoDay)}
+                            className={`customer-collected-date-btn ${dateFrom === isoDay && dateTo === isoDay ? 'active' : ''}`}
+                            title={`Filter by ${label}`}
+                          >
+                            <Calendar size={11} />
+                            <span>{label}</span>
+                          </button>
+                        ) : (
+                          <span>{label}</span>
+                        );
+                      })()}
                     </div>
                   </div>
 

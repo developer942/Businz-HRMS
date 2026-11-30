@@ -39,34 +39,38 @@ export function buildCustomerExportRows(customers: CustomerContact[]): Record<st
   }));
 }
 
-function buildSafeFilename(prefix: string, ext: 'xlsx' | 'csv'): string {
-  const today = new Date().toISOString().split('T')[0];
+function buildSafeFilename(prefix: string, ext: 'xlsx' | 'csv', dateSuffix?: string): string {
+  const stamp = (dateSuffix || new Date().toISOString().split('T')[0])
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
   const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'BUSINZ_Contacts';
-  return `${safePrefix}_${today}.${ext}`;
+  return `${safePrefix}_${stamp}.${ext}`;
 }
 
 export async function exportCustomersToExcel(
   customers: CustomerContact[],
-  filenamePrefix = 'BUSINZ_Contact_Data'
+  filenamePrefix = 'BUSINZ_Contact_Data',
+  dateSuffix?: string
 ): Promise<void> {
   if (!customers || customers.length === 0) {
     alert('No contact records available to download.');
     return;
   }
   const rows = buildCustomerExportRows(customers);
-  await downloadExcel(rows, buildSafeFilename(filenamePrefix, 'xlsx'), CUSTOMER_EXPORT_COLUMNS);
+  await downloadExcel(rows, buildSafeFilename(filenamePrefix, 'xlsx', dateSuffix), CUSTOMER_EXPORT_COLUMNS);
 }
 
 export function exportCustomersToCsv(
   customers: CustomerContact[],
-  filenamePrefix = 'BUSINZ_Contact_Data'
+  filenamePrefix = 'BUSINZ_Contact_Data',
+  dateSuffix?: string
 ): void {
   if (!customers || customers.length === 0) {
     alert('No contact records available to download.');
     return;
   }
   const rows = buildCustomerExportRows(customers);
-  downloadCSV(rows, buildSafeFilename(filenamePrefix, 'csv'), CUSTOMER_EXPORT_COLUMNS);
+  downloadCSV(rows, buildSafeFilename(filenamePrefix, 'csv', dateSuffix), CUSTOMER_EXPORT_COLUMNS);
 }
 
 /**

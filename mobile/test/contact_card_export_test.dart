@@ -284,5 +284,62 @@ void main() {
       expect(csvText, contains('N. Dharmarajan'));
       expect(csvText, isNot(contains('I. JAYAKUMAR')));
     });
+
+    testWidgets('filters by selected date from sheet or card tap and downloads only that date CSV & Excel', (tester) async {
+      await pumpContactsScreen(tester);
+
+      // 1. Open Date Filter sheet and pick 30/11/2026 (2 contacts)
+      await tester.tap(find.byKey(const Key('contacts_date_filter_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('available_date_chip_2026-11-30')), findsOneWidget);
+      expect(find.byKey(const Key('available_date_chip_2026-11-25')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('available_date_chip_2026-11-30')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('contacts_selected_date_bar')), findsOneWidget);
+      expect(find.text('2 of 3 Contacts'), findsOneWidget);
+      expect(find.text('N. Dharmarajan'), findsOneWidget);
+      expect(find.text('I. JAYAKUMAR'), findsOneWidget);
+      expect(find.text('S. REKSHAN RAJA'), findsNothing);
+
+      // Download CSV for 2026-11-30
+      await tester.tap(find.byKey(const Key('contacts_date_csv_button')));
+      await tester.pumpAndSettle();
+
+      expect(channelCalls.length, equals(1));
+      final csvArgs = Map<String, dynamic>.from(channelCalls.first.arguments as Map);
+      expect(csvArgs['fileName'], equals('BUSINZ_Contact_Data_2026-11-30.csv'));
+      final csvText = utf8.decode((csvArgs['bytes'] as Uint8List).sublist(3));
+      expect(csvText, contains('N. Dharmarajan'));
+      expect(csvText, contains('I. JAYAKUMAR'));
+      expect(csvText, isNot(contains('S. REKSHAN RAJA')));
+
+      // Download Excel for 2026-11-30
+      await tester.tap(find.byKey(const Key('contacts_date_excel_button')));
+      await tester.pumpAndSettle();
+
+      expect(channelCalls.length, equals(2));
+      final xlsArgs = Map<String, dynamic>.from(channelCalls[1].arguments as Map);
+      expect(xlsArgs['fileName'], equals('BUSINZ_Contact_Data_2026-11-30.xls'));
+      final xlsText = utf8.decode(xlsArgs['bytes'] as Uint8List);
+      expect(xlsText, contains('Date: 30/11/2026'));
+      expect(xlsText, contains('N. Dharmarajan'));
+      expect(xlsText, isNot(contains('S. REKSHAN RAJA')));
+
+      // 2. Clear date filter, then tap date badge directly on S. REKSHAN RAJA card (25/11/2026)
+      await tester.tap(find.byKey(const Key('contacts_date_clear_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('3 Contacts'), findsOneWidget);
+
+      await tester.ensureVisible(find.byKey(const Key('contact_card_date_CUST-2026-0009')));
+      await tester.tap(find.byKey(const Key('contact_card_date_CUST-2026-0009')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('1 of 3 Contacts'), findsOneWidget);
+      expect(find.text('S. REKSHAN RAJA'), findsOneWidget);
+      expect(find.text('N. Dharmarajan'), findsNothing);
+    });
   });
 }

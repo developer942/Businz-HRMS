@@ -60,6 +60,7 @@ Uint8List buildContactsExportBytes(
   List<Map<String, dynamic>> contacts,
   ContactExportFormat format, {
   String title = 'BUSINZ Contact Card Directory',
+  String? dateLabel,
 }) {
   final rows = buildContactExportRows(contacts);
   if (format == ContactExportFormat.csv) {
@@ -69,10 +70,13 @@ Uint8List buildContactsExportBytes(
     );
   }
   final today = _todayIsoDate();
+  final rangePart =
+      (dateLabel != null && dateLabel.isNotEmpty) ? ' • Date: $dateLabel' : '';
   return FileShareHelper.buildExcelSpreadsheetXml(
     sheetName: 'Contacts',
     title: title,
-    subtitle: 'Exported on $today • Total Contacts: ${contacts.length}',
+    subtitle:
+        'Exported on $today$rangePart • Total Contacts: ${contacts.length}',
     headers: contactExportHeaders,
     rows: rows,
   );
@@ -90,6 +94,32 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
   final _search = TextEditingController();
   bool _scanning = false;
   bool _exporting = false;
+  String? _dateFrom;
+  String? _dateTo;
+
+  bool get _hasDateFilter =>
+      (_dateFrom != null && _dateFrom!.isNotEmpty) ||
+      (_dateTo != null && _dateTo!.isNotEmpty);
+
+  String get _dateFilterLabel {
+    if (!_hasDateFilter) return 'Date';
+    if (_dateFrom != null && _dateFrom == _dateTo) {
+      return _formatDateDmy(_dateFrom!);
+    }
+    if (_dateFrom != null && _dateTo != null) {
+      return '${_formatDateDmy(_dateFrom!)} – ${_formatDateDmy(_dateTo!)}';
+    }
+    if (_dateFrom != null) return 'From ${_formatDateDmy(_dateFrom!)}';
+    return 'Until ${_formatDateDmy(_dateTo!)}';
+  }
+
+  String? get _dateFileSuffix {
+    if (_dateFrom != null && _dateFrom == _dateTo) return _dateFrom;
+    if (_dateFrom != null && _dateTo != null) return '${_dateFrom}_to_$_dateTo';
+    if (_dateFrom != null) return 'from_$_dateFrom';
+    if (_dateTo != null) return 'until_$_dateTo';
+    return null;
+  }
 
   @override
   void initState() {
@@ -99,6 +129,32 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
 
   void _reload() =>
       setState(() => _future = ref.read(hrmsRepositoryProvider).customers());
+
+  void _selectSingleDate(String isoDate) {
+    setState(() {
+      _dateFrom = isoDate;
+      _dateTo = isoDate;
+    });
+  }
+
+  void _selectDateRange(String fromIso, String toIso) {
+    setState(() {
+      if (fromIso.compareTo(toIso) > 0) {
+        _dateFrom = toIso;
+        _dateTo = fromIso;
+      } else {
+        _dateFrom = fromIso;
+        _dateTo = toIso;
+      }
+    });
+  }
+
+  void _clearDateFilter() {
+    setState(() {
+      _dateFrom = null;
+      _dateTo = null;
+    });
+  }
 
   @override
   void dispose() {
@@ -110,23 +166,31 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
     List<Map<String, dynamic>> contacts,
     ContactExportFormat format, {
     String prefix = 'BUSINZ_Contact_Data',
+    String? dateSuffix,
+    String? dateLabel,
   }) async {
     if (contacts.isEmpty) {
-      _error('No contact records available to download.');
+      _error('No contact records available to download for this selection.');
       return;
     }
     if (_exporting) return;
     setState(() => _exporting = true);
     try {
-      final today = _todayIsoDate();
+      final stamp = (dateSuffix ?? _todayIsoDate())
+          .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+          .replaceAll(RegExp(r'^_+|_+$'), '');
       final safePrefix = prefix
           .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
           .replaceAll(RegExp(r'^_+|_+$'), '');
       final isCsv = format == ContactExportFormat.csv;
       final fileName =
-          '${safePrefix.isEmpty ? 'BUSINZ_Contact_Data' : safePrefix}_$today.${isCsv ? 'csv' : 'xls'}';
+          '${safePrefix.isEmpty ? 'BUSINZ_Contact_Data' : safePrefix}_$stamp.${isCsv ? 'csv' : 'xls'}';
       final mimeType = isCsv ? 'text/csv' : 'application/vnd.ms-excel';
-      final bytes = buildContactsExportBytes(contacts, format);
+      final bytes = buildContactsExportBytes(
+        contacts,
+        format,
+        dateLabel: dateLabel,
+      );
 
       await FileShareHelper.saveToDownloads(
         fileName: fileName,
@@ -167,6 +231,8 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
     List<Map<String, dynamic>> contacts, {
     required String scopeLabel,
     String prefix = 'BUSINZ_Contact_Data',
+    String? dateSuffix,
+    String? dateLabel,
   }) async {
     if (contacts.isEmpty) {
       _error('No contact records available to download.');
@@ -182,7 +248,79 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
       ),
     );
     if (format != null) {
-      await _exportContacts(contacts, format, prefix: prefix);
+      await _exportContacts(
+        contacts,
+        format,
+        prefix: prefix,
+        dateSuffix: dateSuffix,
+        dateLabel: dateLabel,
+      );
+    }
+  }
+
+  Future<void> _showDateFilterSheet(List<Map<String, dynamic>> allContacts) async {
+    final dateCounts = <String, int>{};
+    for (final c in allContacts) {
+      final iso = _extractIsoDate(
+        _value(c, ['collectedDate', 'collected_date']),
+      );
+      if (iso.isNotEmpty) {
+        dateCounts[iso] = (dateCounts[iso] ?? 0) + 1;
+      }
+    }
+    final availableDates = dateCounts.keys.toList()..sort((a, b) => b.compareTo(a));
+
+    final result = await showModalBottomSheet<_DateFilterSelection>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheetContext) => _ContactDateFilterSheet(
+        currentFrom: _dateFrom,
+        currentTo: _dateTo,
+        availableDates: availableDates,
+        dateCounts: dateCounts,
+      ),
+    );
+
+    if (result == null || !mounted) return;
+    if (result.pickSingleCalendar) {
+      final initial = DateTime.tryParse(_dateFrom ?? '') ?? DateTime.now();
+      final picked = await showDatePicker(
+        context: context,
+        initialDate: initial,
+        firstDate: DateTime(2020),
+        lastDate: DateTime(2100),
+      );
+      if (picked != null && mounted) {
+        _selectSingleDate(_toIsoDate(picked));
+      }
+      return;
+    }
+    if (result.pickRangeCalendar) {
+      final now = DateTime.now();
+      final start = DateTime.tryParse(_dateFrom ?? '') ?? now;
+      final end = DateTime.tryParse(_dateTo ?? '') ?? start;
+      final range = await showDateRangePicker(
+        context: context,
+        firstDate: DateTime(2020),
+        lastDate: DateTime(2100),
+        initialDateRange: DateTimeRange(
+          start: start.isAfter(end) ? end : start,
+          end: start.isAfter(end) ? start : end,
+        ),
+      );
+      if (range != null && mounted) {
+        _selectDateRange(_toIsoDate(range.start), _toIsoDate(range.end));
+      }
+      return;
+    }
+    if (result.clear) {
+      _clearDateFilter();
+      return;
+    }
+    if (result.fromIso != null && result.toIso != null) {
+      _selectDateRange(result.fromIso!, result.toIso!);
     }
   }
 
@@ -240,7 +378,8 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                   _showExportSheet(
                     [savedContact],
                     scopeLabel: savedName,
-                    prefix: 'BUSINZ_Contact_${savedId.isNotEmpty ? savedId : savedName}',
+                    prefix:
+                        'BUSINZ_Contact_${savedId.isNotEmpty ? savedId : savedName}',
                   );
                 },
               ),
@@ -319,6 +458,22 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
           final all = snapshot.data ?? const [];
           final query = _search.text.trim().toLowerCase();
           final contacts = all.where((contact) {
+            if (_hasDateFilter) {
+              final isoDay = _extractIsoDate(
+                _value(contact, ['collectedDate', 'collected_date']),
+              );
+              if (isoDay.isEmpty) return false;
+              if (_dateFrom != null &&
+                  _dateFrom!.isNotEmpty &&
+                  isoDay.compareTo(_dateFrom!) < 0) {
+                return false;
+              }
+              if (_dateTo != null &&
+                  _dateTo!.isNotEmpty &&
+                  isoDay.compareTo(_dateTo!) > 0) {
+                return false;
+              }
+            }
             if (query.isEmpty) return true;
             return [
               _value(contact, ['customerId', 'customer_id']),
@@ -330,12 +485,15 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
             ].any((value) => value.toLowerCase().contains(query));
           }).toList(growable: false);
 
-          final countText = query.isEmpty
+          final isFiltered = query.isNotEmpty || _hasDateFilter;
+          final countText = !isFiltered
               ? '${all.length} ${all.length == 1 ? 'Contact' : 'Contacts'}'
               : '${contacts.length} of ${all.length} Contacts';
-          final exportScopeLabel = query.isEmpty
-              ? 'All ${contacts.length} contacts'
-              : '${contacts.length} filtered contacts';
+          final exportScopeLabel = _hasDateFilter
+              ? 'Date: $_dateFilterLabel (${contacts.length} ${contacts.length == 1 ? 'contact' : 'contacts'})'
+              : query.isEmpty
+                  ? 'All ${contacts.length} contacts'
+                  : '${contacts.length} filtered contacts';
 
           return RefreshIndicator(
             onRefresh: () async {
@@ -369,11 +527,14 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                                 ],
                         ),
                         const SizedBox(height: 12),
-                        Row(
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Container(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
+                                horizontal: 11,
                                 vertical: 8,
                               ),
                               decoration: BoxDecoration(
@@ -404,7 +565,32 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                                 ],
                               ),
                             ),
-                            const Spacer(),
+                            OutlinedButton.icon(
+                              key: const Key('contacts_date_filter_button'),
+                              onPressed: () => _showDateFilterSheet(all),
+                              style: OutlinedButton.styleFrom(
+                                backgroundColor: _hasDateFilter
+                                    ? scheme.primaryContainer
+                                    : scheme.surfaceContainerLowest,
+                                side: BorderSide(
+                                  color: _hasDateFilter
+                                      ? scheme.primary
+                                      : scheme.outlineVariant,
+                                ),
+                                foregroundColor: _hasDateFilter
+                                    ? scheme.primary
+                                    : scheme.onSurface,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 8,
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.calendar_today_rounded,
+                                size: 15,
+                              ),
+                              label: Text(_dateFilterLabel),
+                            ),
                             FilledButton.tonalIcon(
                               key: const Key('contacts_download_button'),
                               onPressed: (_exporting || contacts.isEmpty)
@@ -412,6 +598,10 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                                   : () => _showExportSheet(
                                         contacts,
                                         scopeLabel: exportScopeLabel,
+                                        dateSuffix: _dateFileSuffix,
+                                        dateLabel: _hasDateFilter
+                                            ? _dateFilterLabel
+                                            : null,
                                       ),
                               icon: _exporting
                                   ? const SizedBox.square(
@@ -430,18 +620,133 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                             ),
                           ],
                         ),
+                        if (_hasDateFilter) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            key: const Key('contacts_selected_date_bar'),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: scheme.primaryContainer.withValues(
+                                alpha: 0.65,
+                              ),
+                              borderRadius: BorderRadius.circular(
+                                AppTokens.radiusCard,
+                              ),
+                              border: Border.all(
+                                color: scheme.primary.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.event_available_rounded,
+                                      size: 17,
+                                      color: scheme.primary,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        'Selected Date: $_dateFilterLabel (${contacts.length})',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelLarge
+                                            ?.copyWith(
+                                              color: scheme.primary,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      key: const Key(
+                                        'contacts_date_clear_button',
+                                      ),
+                                      visualDensity: VisualDensity.compact,
+                                      tooltip: 'Clear date filter',
+                                      onPressed: _clearDateFilter,
+                                      icon: Icon(
+                                        Icons.close_rounded,
+                                        size: 18,
+                                        color: scheme.primary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: OutlinedButton.icon(
+                                        key: const Key(
+                                          'contacts_date_csv_button',
+                                        ),
+                                        onPressed:
+                                            (_exporting || contacts.isEmpty)
+                                                ? null
+                                                : () => _exportContacts(
+                                                      contacts,
+                                                      ContactExportFormat.csv,
+                                                      dateSuffix:
+                                                          _dateFileSuffix,
+                                                      dateLabel:
+                                                          _dateFilterLabel,
+                                                    ),
+                                        icon: const Icon(
+                                          Icons.description_outlined,
+                                          size: 16,
+                                        ),
+                                        label: const Text('Download CSV'),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: FilledButton.icon(
+                                        key: const Key(
+                                          'contacts_date_excel_button',
+                                        ),
+                                        onPressed:
+                                            (_exporting || contacts.isEmpty)
+                                                ? null
+                                                : () => _exportContacts(
+                                                      contacts,
+                                                      ContactExportFormat.excel,
+                                                      dateSuffix:
+                                                          _dateFileSuffix,
+                                                      dateLabel:
+                                                          _dateFilterLabel,
+                                                    ),
+                                        icon: const Icon(
+                                          Icons.table_chart_outlined,
+                                          size: 16,
+                                        ),
+                                        label: const Text('Download Excel'),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
                 ),
                 if (contacts.isEmpty)
-                  const SliverFillRemaining(
+                  SliverFillRemaining(
                     hasScrollBody: false,
                     child: EmptyState(
                       icon: Icons.contact_page_outlined,
-                      title: 'No contacts found',
-                      message:
-                          'Scan a visiting card, review the extracted details, and save it to the existing customer directory.',
+                      title: _hasDateFilter
+                          ? 'No contacts on $_dateFilterLabel'
+                          : 'No contacts found',
+                      message: _hasDateFilter
+                          ? 'Try picking another date or clear the date filter to see all contacts.'
+                          : 'Scan a visiting card, review the extracted details, and save it to the existing customer directory.',
+                      actionLabel: _hasDateFilter ? 'Clear Date Filter' : null,
+                      onAction: _hasDateFilter ? _clearDateFilter : null,
                     ),
                   )
                 else
@@ -473,6 +778,12 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                           contact,
                           ['contactNumber', 'contact_number', 'phone'],
                         );
+                        final rawDate = _value(
+                          contact,
+                          ['collectedDate', 'collected_date'],
+                        );
+                        final isoDate = _extractIsoDate(rawDate);
+                        final formattedDate = _formatDateDmy(rawDate);
                         final consent = _value(
                           contact,
                           ['consentStatus', 'consent_status'],
@@ -575,6 +886,57 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                                                 .bodySmall,
                                           ),
                                         ],
+                                        if (formattedDate.isNotEmpty &&
+                                            isoDate.isNotEmpty) ...[
+                                          const SizedBox(height: 6),
+                                          InkWell(
+                                            key: Key(
+                                              'contact_card_date_${customerId.isNotEmpty ? customerId : index}',
+                                            ),
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            onTap: () =>
+                                                _selectSingleDate(isoDate),
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 8,
+                                                vertical: 3,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: (_dateFrom == isoDate &&
+                                                        _dateTo == isoDate)
+                                                    ? scheme.primaryContainer
+                                                    : scheme.surfaceContainer,
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    Icons
+                                                        .calendar_today_outlined,
+                                                    size: 12,
+                                                    color: scheme.primary,
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  Text(
+                                                    formattedDate,
+                                                    style: Theme.of(context)
+                                                        .textTheme
+                                                        .labelSmall
+                                                        ?.copyWith(
+                                                          color: scheme.primary,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                        ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ],
                                     ),
                                   ),
@@ -590,6 +952,177 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+class _DateFilterSelection {
+  const _DateFilterSelection({
+    this.fromIso,
+    this.toIso,
+    this.clear = false,
+    this.pickSingleCalendar = false,
+    this.pickRangeCalendar = false,
+  });
+
+  final String? fromIso;
+  final String? toIso;
+  final bool clear;
+  final bool pickSingleCalendar;
+  final bool pickRangeCalendar;
+}
+
+class _ContactDateFilterSheet extends StatelessWidget {
+  const _ContactDateFilterSheet({
+    required this.currentFrom,
+    required this.currentTo,
+    required this.availableDates,
+    required this.dateCounts,
+  });
+
+  final String? currentFrom;
+  final String? currentTo;
+  final List<String> availableDates;
+  final Map<String, int> dateCounts;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final now = DateTime.now();
+    final todayIso = _toIsoDate(now);
+    final yesterdayIso = _toIsoDate(now.subtract(const Duration(days: 1)));
+    final last7Iso = _toIsoDate(now.subtract(const Duration(days: 6)));
+    final monthStartIso = _toIsoDate(DateTime(now.year, now.month, 1));
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Filter Contacts by Date',
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleLarge
+                      ?.copyWith(fontWeight: FontWeight.w800),
+                ),
+              ),
+              if (currentFrom != null || currentTo != null)
+                TextButton(
+                  onPressed: () => Navigator.pop(
+                    context,
+                    const _DateFilterSelection(clear: true),
+                  ),
+                  child: const Text('Clear'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Pick a date or range, then download CSV or Excel for that date.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ActionChip(
+                label: const Text('Today'),
+                onPressed: () => Navigator.pop(
+                  context,
+                  _DateFilterSelection(fromIso: todayIso, toIso: todayIso),
+                ),
+              ),
+              ActionChip(
+                label: const Text('Yesterday'),
+                onPressed: () => Navigator.pop(
+                  context,
+                  _DateFilterSelection(
+                    fromIso: yesterdayIso,
+                    toIso: yesterdayIso,
+                  ),
+                ),
+              ),
+              ActionChip(
+                label: const Text('Last 7 Days'),
+                onPressed: () => Navigator.pop(
+                  context,
+                  _DateFilterSelection(fromIso: last7Iso, toIso: todayIso),
+                ),
+              ),
+              ActionChip(
+                label: const Text('This Month'),
+                onPressed: () => Navigator.pop(
+                  context,
+                  _DateFilterSelection(fromIso: monthStartIso, toIso: todayIso),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  key: const Key('date_sheet_pick_single'),
+                  onPressed: () => Navigator.pop(
+                    context,
+                    const _DateFilterSelection(pickSingleCalendar: true),
+                  ),
+                  icon: const Icon(Icons.event_outlined, size: 18),
+                  label: const Text('Pick Single Date'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const Key('date_sheet_pick_range'),
+                  onPressed: () => Navigator.pop(
+                    context,
+                    const _DateFilterSelection(pickRangeCalendar: true),
+                  ),
+                  icon: const Icon(Icons.date_range_outlined, size: 18),
+                  label: const Text('Pick Date Range'),
+                ),
+              ),
+            ],
+          ),
+          if (availableDates.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            Text(
+              'Collected Dates',
+              style: Theme.of(context)
+                  .textTheme
+                  .labelLarge
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: availableDates.take(12).map((iso) {
+                final selected = currentFrom == iso && currentTo == iso;
+                final count = dateCounts[iso] ?? 0;
+                return ChoiceChip(
+                  key: Key('available_date_chip_$iso'),
+                  selected: selected,
+                  selectedColor: scheme.primaryContainer,
+                  label: Text('${_formatDateDmy(iso)} ($count)'),
+                  onSelected: (_) => Navigator.pop(
+                    context,
+                    _DateFilterSelection(fromIso: iso, toIso: iso),
+                  ),
+                );
+              }).toList(growable: false),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1102,12 +1635,27 @@ String _initials(String name) => name
     .map((part) => part[0].toUpperCase())
     .join();
 
-String _todayIsoDate() {
-  final now = DateTime.now();
-  final y = now.year.toString().padLeft(4, '0');
-  final m = now.month.toString().padLeft(2, '0');
-  final d = now.day.toString().padLeft(2, '0');
-  return '$y-$m-$d';
+String _toIsoDate(DateTime d) {
+  final y = d.year.toString().padLeft(4, '0');
+  final m = d.month.toString().padLeft(2, '0');
+  final day = d.day.toString().padLeft(2, '0');
+  return '$y-$m-$day';
+}
+
+String _todayIsoDate() => _toIsoDate(DateTime.now());
+
+String _extractIsoDate(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+  final isoMatch = RegExp(r'^(\d{4}-\d{2}-\d{2})').firstMatch(trimmed);
+  if (isoMatch != null) return isoMatch.group(1)!;
+  final dmyMatch = RegExp(r'^(\d{2})/(\d{2})/(\d{4})$').firstMatch(trimmed);
+  if (dmyMatch != null) {
+    return '${dmyMatch.group(3)}-${dmyMatch.group(2)}-${dmyMatch.group(1)}';
+  }
+  final parsed = DateTime.tryParse(trimmed);
+  if (parsed != null) return _toIsoDate(parsed);
+  return '';
 }
 
 String _formatDateDmy(String raw) {
