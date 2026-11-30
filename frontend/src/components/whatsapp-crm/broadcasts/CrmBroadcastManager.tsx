@@ -3,18 +3,25 @@
  * Desktop: Clean Campaign Table | Mobile: Compact Campaign List + 3-Step Wizard
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Send,
   Plus,
   CheckCircle2,
   AlertCircle,
   ShieldCheck,
+  ShieldAlert,
   RefreshCw,
   CheckCheck,
   X,
   Sparkles,
-  Smartphone
+  Smartphone,
+  Search,
+  Users,
+  CheckSquare,
+  Square,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { crmService } from '../../../services/crmService';
 import type { CrmBroadcast, CrmContact, CrmTemplate } from '../../../types/crm';
@@ -23,6 +30,16 @@ interface VariableMapping {
   source: 'name' | 'company' | 'phone' | 'custom';
   customValue: string;
 }
+
+const getInitials = (name?: string): string => {
+  const parts = (name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'C';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+};
 
 export const CrmBroadcastManager: React.FC = () => {
   const [broadcasts, setBroadcasts] = useState<CrmBroadcast[]>([]);
@@ -38,11 +55,13 @@ export const CrmBroadcastManager: React.FC = () => {
   // Dynamic variable mappings: { [varNumber: number]: VariableMapping }
   const [variableMappings, setVariableMappings] = useState<{ [key: number]: VariableMapping }>({});
 
-  // Audience targeting
+  // Audience targeting & individual recipient selection
   const [targetCategory, setTargetCategory] = useState<string>('All');
   const [contacts, setContacts] = useState<CrmContact[]>([]);
-  const [eligibleCount, setEligibleCount] = useState<number>(0);
-  const [excludedCount, setExcludedCount] = useState<number>(0);
+  const [loadingAudience, setLoadingAudience] = useState<boolean>(false);
+  const [recipientSearch, setRecipientSearch] = useState<string>('');
+  const [selectedContactIds, setSelectedContactIds] = useState<Set<string>>(new Set());
+  const [showExcludedList, setShowExcludedList] = useState<boolean>(false);
 
   // Sending status
   const [isDispatching, setIsDispatching] = useState<boolean>(false);
@@ -67,6 +86,10 @@ export const CrmBroadcastManager: React.FC = () => {
   const startNewBroadcastWizard = async () => {
     setShowWizard(true);
     setStep(1);
+    setTargetCategory('All');
+    setRecipientSearch('');
+    setSelectedContactIds(new Set());
+    setShowExcludedList(false);
     setCampaignName(`Broadcast ${new Date().toLocaleDateString()}`);
     try {
       const tmpls = await crmService.getTemplates();
@@ -114,19 +137,114 @@ export const CrmBroadcastManager: React.FC = () => {
   }, [showWizard, step, targetCategory]);
 
   const calculateAudience = async () => {
+    setLoadingAudience(true);
+    setRecipientSearch('');
+    setShowExcludedList(false);
     try {
-      const res = await crmService.getContacts({
-        category: targetCategory === 'All' ? undefined : targetCategory,
-        limit: 500
-      });
-      const all = res.contacts;
-      setContacts(all);
-      const eligible = all.filter(c => c.consentStatus === 'Opted In');
-      setEligibleCount(eligible.length);
-      setExcludedCount(all.length - eligible.length);
+      const chunkSize = 500;
+      const allLoaded: CrmContact[] = [];
+      const seenIds = new Set<string>();
+      let offset = 0;
+
+      for (let pageIdx = 0; pageIdx < 10; pageIdx++) {
+        const res = await crmService.getContacts({
+          category: targetCategory === 'All' ? undefined : targetCategory,
+          limit: chunkSize,
+          offset
+        });
+        const batch = res.contacts || [];
+        for (const c of batch) {
+          if (!seenIds.has(c.id)) {
+            seenIds.add(c.id);
+            allLoaded.push(c);
+          }
+        }
+        if (batch.length < chunkSize || allLoaded.length >= (res.total || allLoaded.length)) {
+          break;
+        }
+        offset += chunkSize;
+      }
+
+      setContacts(allLoaded);
+      const eligibleIds = allLoaded
+        .filter(c => c.consentStatus === 'Opted In')
+        .map(c => c.id);
+      setSelectedContactIds(new Set(eligibleIds));
     } catch (err) {
       console.error('Error calculating audience:', err);
+      setContacts([]);
+      setSelectedContactIds(new Set());
+    } finally {
+      setLoadingAudience(false);
     }
+  };
+
+  const eligibleContacts = useMemo(
+    () => contacts.filter(c => c.consentStatus === 'Opted In'),
+    [contacts]
+  );
+
+  const excludedContacts = useMemo(
+    () => contacts.filter(c => c.consentStatus !== 'Opted In'),
+    [contacts]
+  );
+
+  const filteredEligibleContacts = useMemo(() => {
+    const q = recipientSearch.trim().toLowerCase();
+    if (!q) return eligibleContacts;
+    return eligibleContacts.filter(c =>
+      (c.name || '').toLowerCase().includes(q) ||
+      (c.phone || '').toLowerCase().includes(q) ||
+      (c.companyName || '').toLowerCase().includes(q) ||
+      (c.designation || '').toLowerCase().includes(q) ||
+      (c.category || '').toLowerCase().includes(q)
+    );
+  }, [eligibleContacts, recipientSearch]);
+
+  const selectedEligibleContacts = useMemo(
+    () => eligibleContacts.filter(c => selectedContactIds.has(c.id)),
+    [eligibleContacts, selectedContactIds]
+  );
+
+  const allVisibleSelected =
+    filteredEligibleContacts.length > 0 &&
+    filteredEligibleContacts.every(c => selectedContactIds.has(c.id));
+
+  const isAllEligibleSelected =
+    eligibleContacts.length > 0 &&
+    selectedEligibleContacts.length === eligibleContacts.length;
+
+  const handleToggleContact = (contactId: string) => {
+    setSelectedContactIds(prev => {
+      const next = new Set(prev);
+      if (next.has(contactId)) next.delete(contactId);
+      else next.add(contactId);
+      return next;
+    });
+  };
+
+  const handleSelectAllVisible = () => {
+    setSelectedContactIds(prev => {
+      const next = new Set(prev);
+      for (const c of filteredEligibleContacts) {
+        next.add(c.id);
+      }
+      return next;
+    });
+  };
+
+  const handleDeselectAllVisible = () => {
+    if (!recipientSearch.trim()) {
+      setSelectedContactIds(new Set());
+      return;
+    }
+    setSelectedContactIds(prev => {
+      const next = new Set(prev);
+      for (const c of filteredEligibleContacts) {
+        next.delete(c.id);
+      }
+      return next;
+    });
   };
 
   const resolveVariableForContact = (varNum: number, contact: CrmContact): string => {
@@ -157,12 +275,12 @@ export const CrmBroadcastManager: React.FC = () => {
   };
 
   const handleDispatchBroadcast = async () => {
-    if (!selectedTemplate || eligibleCount === 0) return;
+    if (!selectedTemplate || selectedEligibleContacts.length === 0) return;
     setIsDispatching(true);
     setDispatchProgress('Initializing broadcast campaign...');
 
     try {
-      const eligible = contacts.filter(c => c.consentStatus === 'Opted In');
+      const recipientsToSend = selectedEligibleContacts;
       const vars = extractVariables(selectedTemplate);
 
       const created = await crmService.createBroadcast({
@@ -170,18 +288,23 @@ export const CrmBroadcastManager: React.FC = () => {
         templateName: selectedTemplate.name,
         templateLanguage: selectedTemplate.language || 'en',
         templateVariables: variableMappings,
-        audienceFilter: { category: targetCategory },
+        audienceFilter: {
+          category: targetCategory,
+          selectionMode: isAllEligibleSelected ? 'all' : 'selected',
+          contactIds: recipientsToSend.map(c => c.id),
+          consentStatus: 'Opted In'
+        },
         status: 'sending',
-        totalRecipients: eligible.length
+        totalRecipients: recipientsToSend.length
       });
 
       let successCount = 0;
       let failCount = 0;
       let restrictedCount = 0;
 
-      for (let i = 0; i < eligible.length; i++) {
-        const contact = eligible[i];
-        setDispatchProgress(`Dispatching message ${i + 1} of ${eligible.length} to ${contact.name}...`);
+      for (let i = 0; i < recipientsToSend.length; i++) {
+        const contact = recipientsToSend[i];
+        setDispatchProgress(`Dispatching message ${i + 1} of ${recipientsToSend.length} to ${contact.name}...`);
 
         const bodyParameters = vars.map(v => resolveVariableForContact(v, contact));
 
@@ -207,8 +330,16 @@ export const CrmBroadcastManager: React.FC = () => {
         }
       }
 
+      if (created?.id) {
+        await crmService.updateBroadcastStatus(
+          created.id,
+          successCount > 0 ? 'completed' : 'failed'
+        );
+      }
+
       const summaryMsg =
         `Broadcast Dispatch Finished!\n\n` +
+        `• Recipients Selected: ${recipientsToSend.length}\n` +
         `• Accepted by Meta: ${successCount}\n` +
         `• Immediate Failures: ${failCount}` +
         (restrictedCount > 0 ? ` (${restrictedCount} restricted by Meta marketing limits)` : '') +
@@ -323,7 +454,16 @@ export const CrmBroadcastManager: React.FC = () => {
                     </td>
                     <td>
                       <span className="crm-subtle-pill">
-                        {b.targetCategory || b.audienceFilter?.category || 'All Contacts'}
+                        {(() => {
+                          const cat = b.targetCategory || b.audienceFilter?.category || 'All Contacts';
+                          if (b.audienceFilter?.selectionMode === 'selected') {
+                            const count = Array.isArray(b.audienceFilter?.contactIds)
+                              ? b.audienceFilter.contactIds.length
+                              : b.totalRecipients || 0;
+                            return `${cat} (${count} Selected)`;
+                          }
+                          return cat;
+                        })()}
                       </span>
                     </td>
                     <td style={{ fontWeight: 600, color: '#17212C' }}>{b.totalRecipients || 0}</td>
@@ -801,58 +941,211 @@ export const CrmBroadcastManager: React.FC = () => {
               </div>
             )}
 
-            {/* STEP 3: Target Audience & Consent Check */}
+            {/* STEP 3: Target Audience, Individual Person Picker & Consent Check */}
             {step === 3 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                {/* Target Audience Segment Selector */}
                 <div>
-                  <label className="crm-form-label">Target Audience Segment</label>
+                  <label className="crm-form-label" htmlFor="broadcast-audience-select">
+                    Target Audience Segment
+                  </label>
                   <select
+                    id="broadcast-audience-select"
                     value={targetCategory}
                     onChange={e => setTargetCategory(e.target.value)}
+                    disabled={isDispatching}
                     className="crm-form-input"
+                    data-testid="broadcast-audience-select"
                   >
                     <option value="All">All Contacts</option>
+                    <option value="Employees">Employees Only</option>
                     <option value="Customers">Customers Only</option>
                     <option value="Scanned Contacts">Scanned Business Cards Only</option>
-                    <option value="Employees">Employees Only</option>
                     <option value="Others">Others</option>
                   </select>
                 </div>
 
-                {/* Consent Guardrail Summary */}
-                <div
-                  style={{
-                    padding: '14px',
-                    borderRadius: '12px',
-                    backgroundColor: '#F8FAFC',
-                    border: '1px solid #E5E7EB',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '10px'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <ShieldCheck size={18} color="#16A34A" />
-                    <span style={{ fontWeight: 700, fontSize: '0.88rem', color: '#17212C' }}>
-                      Consent &amp; Anti-Spam Check
-                    </span>
+                {/* Compact Selection & Consent Summary */}
+                <div className="crm-audience-summary-grid">
+                  <div className="crm-audience-stat selected" data-testid="broadcast-selected-count">
+                    <div className="crm-audience-stat-label">Selected to Send</div>
+                    <div className="crm-audience-stat-value">{selectedEligibleContacts.length}</div>
                   </div>
+                  <div className="crm-audience-stat eligible" data-testid="broadcast-eligible-count">
+                    <div className="crm-audience-stat-label">Eligible (Opted In)</div>
+                    <div className="crm-audience-stat-value">{eligibleContacts.length}</div>
+                  </div>
+                  <div className="crm-audience-stat excluded" data-testid="broadcast-excluded-count">
+                    <div className="crm-audience-stat-label">Excluded (Unconsented)</div>
+                    <div className="crm-audience-stat-value">{excludedContacts.length}</div>
+                  </div>
+                </div>
 
-                  <div className="crm-form-row-2col">
-                    <div style={{ padding: '10px 12px', backgroundColor: '#DCFCE7', borderRadius: '10px', border: '1px solid #BBF7D0' }}>
-                      <div style={{ fontSize: '0.74rem', color: '#166534', fontWeight: 600 }}>Eligible (Opted In)</div>
-                      <div style={{ fontSize: '1.35rem', fontWeight: 700, color: '#15803D', marginTop: '2px' }}>
-                        {eligibleCount}
-                      </div>
+                {/* Interactive Recipient Picker (Search + Select All / Deselect All + Per-Person Checkboxes) */}
+                <div className="crm-recipient-picker-card" data-testid="broadcast-recipient-picker">
+                  <div className="crm-recipient-picker-header">
+                    <div className="crm-recipient-picker-title">
+                      <Users size={15} color="#0E7490" />
+                      <span>
+                        Select Recipients ({selectedEligibleContacts.length} of {eligibleContacts.length})
+                      </span>
                     </div>
 
-                    <div style={{ padding: '10px 12px', backgroundColor: '#FEE2E2', borderRadius: '10px', border: '1px solid #FECACA' }}>
-                      <div style={{ fontSize: '0.74rem', color: '#991B1B', fontWeight: 600 }}>Excluded (Unconsented)</div>
-                      <div style={{ fontSize: '1.35rem', fontWeight: 700, color: '#DC2626', marginTop: '2px' }}>
-                        {excludedCount}
-                      </div>
+                    <div className="crm-recipient-picker-actions">
+                      <button
+                        type="button"
+                        onClick={handleSelectAllVisible}
+                        disabled={isDispatching || filteredEligibleContacts.length === 0 || allVisibleSelected}
+                        className="crm-recipient-bulk-btn primary"
+                        data-testid="broadcast-select-all-btn"
+                      >
+                        <CheckSquare size={13} />
+                        <span>
+                          {recipientSearch.trim()
+                            ? `Select Filtered (${filteredEligibleContacts.length})`
+                            : `Select All (${eligibleContacts.length})`}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleDeselectAllVisible}
+                        disabled={isDispatching || selectedEligibleContacts.length === 0}
+                        className="crm-recipient-bulk-btn"
+                        data-testid="broadcast-deselect-all-btn"
+                      >
+                        <Square size={13} />
+                        <span>{recipientSearch.trim() ? 'Clear Filtered' : 'Deselect All'}</span>
+                      </button>
                     </div>
                   </div>
+
+                  {/* Recipient Search */}
+                  <div className="crm-recipient-search-wrap">
+                    <Search size={14} className="crm-recipient-search-icon" />
+                    <input
+                      type="text"
+                      value={recipientSearch}
+                      onChange={e => setRecipientSearch(e.target.value)}
+                      disabled={isDispatching}
+                      placeholder="Search person by name, phone, company, designation..."
+                      className="crm-recipient-search-input"
+                      data-testid="broadcast-recipient-search"
+                    />
+                    {recipientSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setRecipientSearch('')}
+                        aria-label="Clear recipient search"
+                        className="crm-recipient-search-clear"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Eligible Contacts Checklist */}
+                  <div className="crm-recipient-list" data-testid="broadcast-recipient-list">
+                    {loadingAudience ? (
+                      <div className="crm-recipient-empty">
+                        <RefreshCw size={15} className="animate-spin" color="#0E7490" />
+                        <span>Loading audience contacts...</span>
+                      </div>
+                    ) : filteredEligibleContacts.length === 0 ? (
+                      <div className="crm-recipient-empty">
+                        <AlertCircle size={16} color="#94A3B8" />
+                        <span>
+                          {eligibleContacts.length === 0
+                            ? 'No opted-in contacts found in this segment.'
+                            : 'No matching contacts found for your search.'}
+                        </span>
+                      </div>
+                    ) : (
+                      filteredEligibleContacts.map(contact => {
+                        const isChecked = selectedContactIds.has(contact.id);
+                        const metaParts = [contact.category, contact.designation, contact.companyName]
+                          .filter(Boolean)
+                          .slice(0, 2);
+
+                        return (
+                          <label
+                            key={contact.id}
+                            className={`crm-recipient-row ${isChecked ? 'selected' : ''}`}
+                            data-testid={`broadcast-recipient-row-${contact.id}`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              disabled={isDispatching}
+                              onChange={() => handleToggleContact(contact.id)}
+                              style={{ accentColor: '#0E7490', width: '16px', height: '16px', cursor: 'pointer', flexShrink: 0 }}
+                            />
+                            <div className="crm-recipient-avatar" aria-hidden="true">
+                              {getInitials(contact.name)}
+                            </div>
+                            <div className="crm-recipient-info">
+                              <div className="crm-recipient-name-row">
+                                <span className="crm-recipient-name">{contact.name || contact.phone}</span>
+                                <span className="crm-recipient-phone">{contact.phone}</span>
+                              </div>
+                              {metaParts.length > 0 && (
+                                <div className="crm-recipient-meta">{metaParts.join(' • ')}</div>
+                              )}
+                            </div>
+                            <span className="crm-recipient-consent-pill opted-in">
+                              <ShieldCheck size={11} />
+                              <span>Opted In</span>
+                            </span>
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Collapsible Excluded (Unconsented) Transparency Section */}
+                  {excludedContacts.length > 0 && (
+                    <div className="crm-recipient-excluded-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setShowExcludedList(prev => !prev)}
+                        className="crm-recipient-excluded-toggle"
+                        data-testid="broadcast-excluded-toggle"
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          <ShieldAlert size={13} color="#DC2626" />
+                          <span>
+                            {excludedContacts.length} unconsented {excludedContacts.length === 1 ? 'contact' : 'contacts'} automatically excluded
+                          </span>
+                        </span>
+                        {showExcludedList ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                      </button>
+
+                      {showExcludedList && (
+                        <div className="crm-recipient-excluded-list">
+                          {excludedContacts.map(contact => (
+                            <div key={contact.id} className="crm-recipient-row excluded">
+                              <input
+                                type="checkbox"
+                                checked={false}
+                                disabled
+                                aria-label={`${contact.name} excluded (unconsented)`}
+                                style={{ width: '15px', height: '15px', flexShrink: 0 }}
+                              />
+                              <div className="crm-recipient-info">
+                                <div className="crm-recipient-name-row">
+                                  <span className="crm-recipient-name">{contact.name || contact.phone}</span>
+                                  <span className="crm-recipient-phone">{contact.phone}</span>
+                                </div>
+                              </div>
+                              <span className="crm-recipient-consent-pill excluded">
+                                {contact.consentStatus || 'Unknown'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {isDispatching && (
@@ -887,15 +1180,20 @@ export const CrmBroadcastManager: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleDispatchBroadcast}
-                    disabled={isDispatching || eligibleCount === 0}
+                    disabled={isDispatching || selectedEligibleContacts.length === 0}
                     className="crm-primary-btn"
+                    data-testid="broadcast-send-btn"
                     style={{
-                      backgroundColor: eligibleCount > 0 && !isDispatching ? '#16A34A' : '#E5E7EB',
-                      color: eligibleCount > 0 && !isDispatching ? '#FFFFFF' : '#94A3B8'
+                      backgroundColor: selectedEligibleContacts.length > 0 && !isDispatching ? '#16A34A' : '#E5E7EB',
+                      color: selectedEligibleContacts.length > 0 && !isDispatching ? '#FFFFFF' : '#94A3B8'
                     }}
                   >
                     <Send size={15} />
-                    <span>{isDispatching ? 'Sending...' : `Send Broadcast (${eligibleCount})`}</span>
+                    <span>
+                      {isDispatching
+                        ? 'Sending...'
+                        : `Send Broadcast (${selectedEligibleContacts.length})`}
+                    </span>
                   </button>
                 </div>
               </div>

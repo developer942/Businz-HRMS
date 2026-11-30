@@ -7,6 +7,7 @@ import '../../../app/providers.dart';
 import '../../../core/models/app_user.dart';
 import '../../../core/models/permission_matrix.dart';
 import '../../../core/theme/app_tokens.dart';
+import '../../../core/utils/employee_filters.dart';
 import '../../../core/utils/overtime_calculator.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../../core/widgets/businz_design_system.dart';
@@ -153,7 +154,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ? repo.shiftRequests().catchError((_) => <Map<String, dynamic>>[])
         : Future.value(<Map<String, dynamic>>[]);
 
-    // Single range query for the 7-day attendance trend instead of 7 separate calls.
+    // Single range query for the 7-day attendance trend instead of 7 separate calls,
+    // strictly scoped to active non-CEO workforce and deduplicated per employee/day.
     final trendFuture = user.isManagement
         ? () async {
             final now = DateTime.now();
@@ -163,20 +165,58 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   .format(now.subtract(Duration(days: 6 - offset))),
             );
             final fromDate = dates.first;
-            final rows = await repo
-                .gatewayList(
-                  'attendance_records',
-                  query:
-                      'select=date,shift_date,status&date=gte.$fromDate&limit=1000',
-                )
-                .catchError((_) => <Map<String, dynamic>>[]);
+            final trendResults = await Future.wait<List<Map<String, dynamic>>>([
+              repo
+                  .gatewayList(
+                    'attendance_records',
+                    query:
+                        'select=employee_id,date,shift_date,status&date=gte.$fromDate&limit=1000',
+                  )
+                  .catchError((_) => <Map<String, dynamic>>[]),
+              repo
+                  .employees(activeOnly: true)
+                  .catchError((_) => <Map<String, dynamic>>[]),
+            ]);
+            final rows = trendResults[0];
+            final activeEmps = excludeCeoEmployees(trendResults[1]);
+            final canonicalByKey = <String, String>{};
+            for (final emp in activeEmps) {
+              final code = (emp['employeeId'] ?? emp['employee_id'] ?? '')
+                  .toString()
+                  .trim()
+                  .toLowerCase();
+              final uuid = (emp['id'] ?? '').toString().trim().toLowerCase();
+              final canonical = code.isNotEmpty ? code : uuid;
+              if (canonical.isEmpty) continue;
+              if (code.isNotEmpty) canonicalByKey[code] = canonical;
+              if (uuid.isNotEmpty) canonicalByKey[uuid] = canonical;
+            }
+
             final byDate = <String, List<Map<String, dynamic>>>{
               for (final d in dates) d: <Map<String, dynamic>>[],
+            };
+            final seenPerDate = <String, Set<String>>{
+              for (final d in dates) d: <String>{},
             };
             for (final row in rows) {
               final raw = (row['date'] ?? row['shift_date'] ?? '').toString();
               final key = raw.length >= 10 ? raw.substring(0, 10) : raw;
-              byDate[key]?.add(row);
+              final bucket = byDate[key];
+              if (bucket == null) continue;
+              final rawEmpId =
+                  (row['employee_id'] ?? row['employeeId'] ?? '')
+                      .toString()
+                      .trim()
+                      .toLowerCase();
+              if (canonicalByKey.isNotEmpty && rawEmpId.isNotEmpty) {
+                final canonical = canonicalByKey[rawEmpId];
+                if (canonical == null) continue; // Skip inactive / CEO staff
+                if (!seenPerDate[key]!.add(canonical)) continue;
+              } else if (rawEmpId.isNotEmpty) {
+                if (rawEmpId == 'vrm-001' || rawEmpId == 'emp-000') continue;
+                if (!seenPerDate[key]!.add(rawEmpId)) continue;
+              }
+              bucket.add(row);
             }
             return dates
                 .map((d) => byDate[d] ?? const <Map<String, dynamic>>[])

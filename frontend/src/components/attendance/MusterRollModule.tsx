@@ -38,6 +38,13 @@ import { normalizeToYYYYMMDD, formatDateDDMMYYYY, formatTimeDisplay, formatHours
 import { toNum } from '../../utils/numbers';
 import { isShiftEnded, resolveEmployeeAssignedShift } from '../../services/shiftAttendanceEngine';
 import { resolveOvernightAttendanceSession } from '../../services/attendanceCalculationEngine';
+import { resolveEffectiveLatePolicy } from '../../services/policyEngine';
+import {
+  getEmployeeLeaveTypeBalances,
+  isMatchingLeaveType,
+  isWfhOrRemoteLeaveType,
+  EmployeeLeaveTypeBalance
+} from '../../services/leaveQuotaService';
 import { correctAttendanceRecord, getStoredAuthToken } from '../../services/attendanceApi';
 import { supabaseDirect } from '../../services/supabaseDirectService';
 import { 
@@ -102,7 +109,7 @@ export const ATTENDANCE_STATUS_CONFIG: Record<string, StatusConfig> = {
   H: { code: 'H', label: 'Holiday', badgeBg: '#DBEAFE', badgeColor: '#1E40AF', borderColor: '#93C5FD', weight: 0.0 },
   WFH: { code: 'WFH', label: 'Work From Home', badgeBg: '#E0E7FF', badgeColor: '#4338CA', borderColor: '#A5B4FC', weight: 1.0 },
   FV: { code: 'FV', label: 'Field Visit', badgeBg: '#CFFAFE', badgeColor: '#0E7490', borderColor: '#67E8F9', weight: 1.0 },
-  MU: { code: 'MU', label: 'Missed Punch-Out', badgeBg: '#FEF3C7', badgeColor: '#B45309', borderColor: '#FDE68A', weight: 0.0 },
+  MU: { code: 'MU', label: 'Missed Punch (In/Out)', badgeBg: '#FEF3C7', badgeColor: '#B45309', borderColor: '#FDE68A', weight: 0.0 },
   '-': { code: '-', label: 'Not Employed', badgeBg: '#F8FAFC', badgeColor: '#94A3B8', borderColor: '#E2E8F0', weight: 0.0 },
   NA: { code: 'NA', label: 'Not Applicable', badgeBg: '#F8FAFC', badgeColor: '#94A3B8', borderColor: '#E2E8F0', weight: 0.0 },
   // Backward-compatible aliases
@@ -123,7 +130,7 @@ export const DISPLAYED_STATUS_CONFIGS: StatusConfig[] = [
   { code: 'H', label: 'Holiday', badgeBg: '#DBEAFE', badgeColor: '#1E40AF', borderColor: '#93C5FD', weight: 0.0 },
   { code: 'WFH', label: 'Work From Home', badgeBg: '#E0E7FF', badgeColor: '#4338CA', borderColor: '#A5B4FC', weight: 1.0 },
   { code: 'FV', label: 'Field Visit', badgeBg: '#CFFAFE', badgeColor: '#0E7490', borderColor: '#67E8F9', weight: 1.0 },
-  { code: 'MU', label: 'Missed Punch-Out', badgeBg: '#FEF3C7', badgeColor: '#B45309', borderColor: '#FDE68A', weight: 0.0 },
+  { code: 'MU', label: 'Missed Punch (In/Out)', badgeBg: '#FEF3C7', badgeColor: '#B45309', borderColor: '#FDE68A', weight: 0.0 },
 ];
 
 const MONTH_NAMES = [
@@ -166,7 +173,13 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
     employeeOtPolicies,
     payrollSettingsConfig,
     attendancePolicies,
-    addManualAttendanceRecord
+    masterAttendancePolicies,
+    attendanceConfig,
+    masterLeavePolicies,
+    leavePolicies,
+    addManualAttendanceRecord,
+    applyMusterRollPaidLeave,
+    clearMusterRollLeaveForDate
   } = useHRMS();
 
   const isHrOrAdmin = isOwnerOrCEO(currentUser) || ['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'HR'].includes(currentUser?.role || '');
@@ -226,8 +239,19 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
     status: AttendanceStatusCode;
     checkIn: string;
     checkOut: string;
+    isMissedCheckIn: boolean;
+    isMissedCheckOut: boolean;
+    paidLeaveType: string;
     remarks: string;
-  }>({ status: 'P', checkIn: '09:00 AM', checkOut: '06:00 PM', remarks: '' });
+  }>({
+    status: 'P',
+    checkIn: '09:00 AM',
+    checkOut: '06:00 PM',
+    isMissedCheckIn: false,
+    isMissedCheckOut: false,
+    paidLeaveType: '',
+    remarks: ''
+  });
 
   // Custom User Edits Map: Key = `empId_dateStr`
   const [customEdits, setCustomEdits] = useState<Record<string, CustomCellEdit>>({});
@@ -281,6 +305,105 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
   }
   const shiftStartTimeStr = normalizeTimeString(resolvedShiftStartTime || selectedEmpShift?.startTime || '09:00 AM') || '09:00 AM';
   const shiftEndTimeStr = normalizeTimeString(resolvedShiftEndTime || selectedEmpShift?.endTime || '06:00 PM') || '06:00 PM';
+
+  const effectiveGraceMins = useMemo(() => {
+    const emp = selectedCellDetail?.employee;
+    if (!emp) return Number((selectedEmpShift as any)?.gracePeriodMins ?? attendanceConfig?.lateGraceMinutes ?? 40);
+    const latePol = resolveEffectiveLatePolicy(
+      emp,
+      masterAttendancePolicies || [],
+      selectedEmpShift?.id,
+      selectedEmpShift?.shiftName || emp.workShift
+    )?.policy;
+    return Number(
+      latePol?.graceTimeMinutes ??
+      latePol?.gracePeriodMinutes ??
+      (selectedEmpShift as any)?.gracePeriodMinutes ??
+      (selectedEmpShift as any)?.gracePeriodMins ??
+      (attendanceConfig?.lateGraceMinutes ?? 40)
+    );
+  }, [selectedCellDetail, selectedEmpShift, masterAttendancePolicies, attendanceConfig]);
+
+  // Helper to resolve employee's paid leave policy balances & any existing approved leave on a given date
+  const getPaidLeaveContextForCell = (emp: Employee, dateStr: string) => {
+    const normDate = normalizeToYYYYMMDD(dateStr) || dateStr;
+    const empCode = (emp.employeeId || '').toLowerCase().trim();
+    const empUid = (emp.id || '').toLowerCase().trim();
+    const empName = `${emp.firstName || ''} ${emp.lastName || ''}`.trim().toLowerCase();
+
+    const allBalances = getEmployeeLeaveTypeBalances(
+      emp.employeeId || emp.id,
+      `${emp.firstName || ''} ${emp.lastName || ''}`.trim(),
+      masterLeavePolicies || [],
+      leavePolicies || [],
+      leaveRequests || [],
+      emp
+    );
+    const paidBalances: EmployeeLeaveTypeBalance[] = allBalances.filter(b => b.isPaid);
+
+    const existingApprovedLeave = (leaveRequests || []).find(l => {
+      if (l.status !== 'Approved' || isWfhOrRemoteLeaveType(l.leaveType)) return false;
+      const lEmp = (l.employeeId || '').toLowerCase().trim();
+      const lName = (l.employeeName || '').toLowerCase().trim();
+      const matchEmp =
+        (empCode && lEmp === empCode) ||
+        (empUid && lEmp === empUid) ||
+        (empName && lName === empName);
+      if (!matchEmp) return false;
+      const s = normalizeToYYYYMMDD(l.startDate) || l.startDate;
+      const e = normalizeToYYYYMMDD(l.endDate) || l.endDate || s;
+      return normDate >= s && normDate <= e;
+    }) || null;
+
+    const existingPaidTypeMatch = existingApprovedLeave
+      ? paidBalances.find(b => isMatchingLeaveType(existingApprovedLeave.leaveType, b.name)) || null
+      : null;
+
+    return { paidBalances, existingApprovedLeave, existingPaidTypeMatch };
+  };
+
+  const selectedCellPaidLeaveContext = useMemo(() => {
+    if (!selectedCellDetail) {
+      return {
+        paidBalances: [] as EmployeeLeaveTypeBalance[],
+        existingApprovedLeave: null,
+        existingPaidTypeMatch: null as EmployeeLeaveTypeBalance | null,
+      };
+    }
+    return getPaidLeaveContextForCell(selectedCellDetail.employee, selectedCellDetail.dateStr);
+  }, [selectedCellDetail, masterLeavePolicies, leavePolicies, leaveRequests]);
+
+  const selectedCellJoiningIso = useMemo(() => {
+    if (!selectedCellDetail?.employee) return '';
+    return normalizeToYYYYMMDD(
+      selectedCellDetail.employee.joiningDate ||
+      (selectedCellDetail.employee as any).dateOfJoining ||
+      (selectedCellDetail.employee as any).profile_data?.joiningDate
+    );
+  }, [selectedCellDetail]);
+
+  const isSelectedCellPreJoining = Boolean(
+    selectedCellDetail &&
+    selectedCellJoiningIso &&
+    normalizeToYYYYMMDD(selectedCellDetail.dateStr) < selectedCellJoiningIso
+  );
+
+  // Evaluate live punctuality badge for Check-In inside Modal B
+  const checkInPunctualityBadge = useMemo((): { label: 'On Time' | 'Late' | 'Early' | null; bg: string; color: string; border: string } => {
+    if (editForm.isMissedCheckIn || !editForm.checkIn || !editForm.checkIn.trim()) {
+      return { label: null, bg: '', color: '', border: '' };
+    }
+    const inMins = parseTimeToMinutes(editForm.checkIn);
+    const startMins = parseTimeToMinutes(shiftStartTimeStr);
+    if (!inMins || !startMins) return { label: null, bg: '', color: '', border: '' };
+    if (inMins > startMins + effectiveGraceMins) {
+      return { label: 'Late', bg: '#FEF3C7', color: '#B45309', border: '#FDE68A' };
+    }
+    if (inMins < startMins) {
+      return { label: 'Early', bg: '#ECFEFF', color: '#0E7490', border: '#A5F3FC' };
+    }
+    return { label: 'On Time', bg: '#ECFDF5', color: '#047857', border: '#A7F3D0' };
+  }, [editForm.checkIn, editForm.isMissedCheckIn, shiftStartTimeStr, effectiveGraceMins]);
 
   // Trigger brief skeleton loader on month/year change
   useEffect(() => {
@@ -388,7 +511,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       return {
         status: edit.status,
         checkIn: edit.checkIn,
-        checkOut: edit.status === 'MU' ? '-' : edit.checkOut,
+        checkOut: edit.checkOut,
         workingHours:
           edit.workingHours ||
           (edit.status === 'P' || edit.status === 'OD' || edit.status === 'FV' || edit.status === 'WFH'
@@ -398,7 +521,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
               : '00:00'),
         shift: employee.workShift || shifts[0]?.shiftName || 'Shift 1 (09:00 AM - 06:00 PM)',
         location: employee.address || 'Corporate HQ',
-        remarks: edit.remarks || (edit.status === 'MU' ? 'Missed Punch-Out' : 'Manually updated')
+        remarks: edit.remarks || (edit.status === 'MU' ? 'Missed Punch' : 'Manually updated')
       };
     }
 
@@ -407,11 +530,27 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
     const empFullName = `${employee.firstName || ''} ${employee.lastName || ''}`.trim().toLowerCase();
     const targetDateNorm = normalizeToYYYYMMDD(dayItem.dateStr);
 
-    const attRec = attendanceRecords.find(a => {
+    // Collect all matching records for (employee, date) and prioritize explicit Manual corrections / Absent overrides
+    const matchingAttRecs = attendanceRecords.filter(a => {
       const aEmp = (a.employeeId || '').toLowerCase().trim();
       const aDate = normalizeToYYYYMMDD(a.date || a.shiftDate);
       return (aEmp === empCode || (empUid && aEmp === empUid)) && aDate === targetDateNorm;
     });
+    const attRec = matchingAttRecs.length <= 1
+      ? matchingAttRecs[0]
+      : [...matchingAttRecs].sort((a, b) => {
+          const score = (r: AttendanceRecord) => {
+            const m = String(r.method || '').toLowerCase();
+            const s = String(r.status || '').toLowerCase();
+            let pts = 0;
+            if (m.includes('manual') || m.includes('override')) pts += 10;
+            if (s === 'absent' || s === 'missing punch') pts += 4;
+            if (r.checkOut && r.checkOut !== '--:--') pts += 2;
+            if (r.checkIn && r.checkIn !== '--:--') pts += 1;
+            return pts;
+          };
+          return score(b) - score(a);
+        })[0];
 
     // Check Approved Leave / WFH / Field Visit Requests (with ID, UUID, name & normalized date matching)
     const leaveRec = leaveRequests.find(l => {
@@ -469,11 +608,25 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       };
     }
 
-    // Check explicit Attendance Record first (including HR/CEO overrides on Sundays or Holidays!)
+    // Check explicit Attendance Record first (including HR/CEO overrides on Sundays, Holidays, or Pre-joining dates!)
     if (attRec) {
       const st = String(attRec.status || '').toLowerCase().trim();
       const methodLower = String(attRec.method || '').toLowerCase().trim();
       const reasonLower = String(attRec.reason || '').toLowerCase().trim();
+
+      // Explicit Absent (or Unpaid Leave) ALWAYS wins over Holiday/Week Off (even if an older method said Holiday)
+      if (st === 'absent') {
+        const isUl = methodLower.includes('unpaid') || reasonLower.includes('unpaid');
+        return {
+          status: (isUl ? 'UL' : 'A') as AttendanceStatusCode,
+          checkIn: '-',
+          checkOut: '-',
+          workingHours: '00:00',
+          shift: employee.workShift || shifts[0]?.shiftName || 'Shift 1 (09:00 AM - 06:00 PM)',
+          location: attRec.location?.address || employee.address || 'Main Campus',
+          remarks: attRec.reason || (isUl ? 'Unpaid Leave (LOP)' : 'Marked Absent by HR/CEO')
+        };
+      }
 
       if (st === 'holiday' || st === 'week off' || methodLower.includes('holiday')) {
         return {
@@ -506,6 +659,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
         attRec.checkIn !== '--:--' &&
         String(attRec.checkIn).trim() !== '' &&
         !String(attRec.checkIn).toLowerCase().includes('absent') &&
+        !String(attRec.checkIn).toLowerCase().includes('missed') &&
         !String(attRec.checkIn).toLowerCase().includes('none')
       );
       const hasOut = Boolean(
@@ -524,15 +678,25 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       let code: AttendanceStatusCode = 'P';
       let isMu = false;
 
-      if (st === 'mu' || st === 'missed punch-out' || st === 'missed punch out' || st === 'missing punch') {
+      if (
+        st === 'mu' ||
+        st === 'missed punch' ||
+        st === 'missed punch-in' ||
+        st === 'missed punch in' ||
+        st === 'missed punch-out' ||
+        st === 'missed punch out' ||
+        st === 'missing punch'
+      ) {
         code = 'MU';
         isMu = true;
-      } else if (hasIn && !hasOut && shiftEnded && st !== 'absent' && st !== 'half day' && st !== 'hd') {
-        // Recorded Check-In but no Check-Out after applicable shift has ended -> Missed Punch-Out (MU)
+      } else if (
+        ((hasIn && !hasOut && shiftEnded) || (!hasIn && hasOut)) &&
+        st !== 'half day' &&
+        st !== 'hd'
+      ) {
+        // Recorded only one punch (Missed Punch-In or Missed Punch-Out) -> MU
         code = 'MU';
         isMu = true;
-      } else if (st === 'absent') {
-        code = (methodLower.includes('unpaid') || reasonLower.includes('unpaid')) ? 'UL' : 'A';
       } else if (st === 'half day' || st === 'half-day' || st === 'hd') {
         code = 'HD';
       } else if (st.includes('wfo') || st.includes('office') || st.includes('wfh') || st.includes('home')) {
@@ -547,7 +711,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       let workedDecimalHours = 0;
 
       let whDisplay = '--:--';
-      if (code === 'A' || code === 'UL' || isMu) {
+      if (isMu) {
         whDisplay = '00:00';
       } else if (hasIn && hasOut) {
         const inM = parseTimeToMinutes ? parseTimeToMinutes(attRec.checkIn) : 0;
@@ -572,21 +736,27 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
         code = 'HD';
       }
 
-      const outDisplay = (code === 'A' || code === 'UL' || isMu)
-        ? '-'
-        : (hasOut ? formatTimeDisplay(attRec.checkOut, '--:--') : (hasIn && !shiftEnded ? 'In Progress' : '-'));
+      const inDisplay = hasIn ? formatTimeDisplay(attRec.checkIn, '--:--') : '-';
+      const outDisplay = hasOut
+        ? formatTimeDisplay(attRec.checkOut, '--:--')
+        : (hasIn && !shiftEnded && !isMu ? 'In Progress' : '-');
+
+      const muRemark =
+        !hasIn && hasOut
+          ? 'Missed Punch-In — Check-out recorded but no Check-in'
+          : hasIn && !hasOut
+            ? 'Missed Punch-Out — Check-in recorded but no Check-out'
+            : 'Missed Punch — Both Check-in and Check-out missed';
 
       return {
         status: code,
-        checkIn: (code === 'A' || code === 'UL') ? '-' : formatTimeDisplay(attRec.checkIn, '--:--'),
+        checkIn: inDisplay,
         checkOut: outDisplay,
         workingHours: whDisplay,
         shift: employee.workShift || assignedShift.shiftName || 'Shift 1 (09:00 AM - 06:00 PM)',
         location: attRec.location?.address || employee.address || 'Main Campus',
         remarks: attRec.reason || (
-          isMu ? 'Missed Punch-Out — Check-in recorded but no Check-out after shift ended' :
-          code === 'A' ? 'Marked Absent by HR/CEO' :
-          code === 'UL' ? 'Unpaid Leave (LOP)' :
+          isMu ? muRemark :
           code === 'HD' ? `Half Day (< 70% of ${stdShiftHours}h shift — 0.5 Day Salary)` :
           attRec.status === 'Late' ? 'Late Check-in logged' :
           code === 'FV' ? 'Field Visit active' :
@@ -597,7 +767,43 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       };
     }
 
-    // Check Official Holiday (only when not overridden by an explicit attendance record)
+    // Check Employee Joining and Exit Boundaries BEFORE Holidays/Sundays/Absent:
+    // If date is strictly before joining date (and no explicit attendance record or approved leave exists) -> Not Employed (-)
+    const empJoiningIso = normalizeToYYYYMMDD(
+      employee.joiningDate ||
+      (employee as any).dateOfJoining ||
+      (employee as any).profile_data?.joiningDate
+    );
+    if (empJoiningIso && targetDateNorm < empJoiningIso) {
+      return {
+        status: '-' as AttendanceStatusCode,
+        checkIn: '-',
+        checkOut: '-',
+        workingHours: '00:00',
+        shift: employee.workShift || shifts[0]?.shiftName || 'Shift 1 (09:00 AM - 06:00 PM)',
+        location: employee.address || 'Corporate HQ',
+        remarks: `Not Employed / Pre-joining (Joined: ${formatDateDDMMYYYY(empJoiningIso)})`
+      };
+    }
+
+    const empExitIso = normalizeToYYYYMMDD(
+      (employee as any).exitDate ||
+      (employee as any).relievingDate ||
+      (employee as any).lastWorkingDate
+    );
+    if (empExitIso && targetDateNorm > empExitIso) {
+      return {
+        status: '-' as AttendanceStatusCode,
+        checkIn: '-',
+        checkOut: '-',
+        workingHours: '00:00',
+        shift: employee.workShift || shifts[0]?.shiftName || 'Shift 1 (09:00 AM - 06:00 PM)',
+        location: employee.address || 'Corporate HQ',
+        remarks: 'Relieved / Post-exit'
+      };
+    }
+
+    // Check Official Holiday (only when eligible and not overridden by an explicit attendance record)
     if (dayItem.isHoliday) {
       return {
         status: 'H' as AttendanceStatusCode,
@@ -610,7 +816,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       };
     }
 
-    // Check Sunday / Weekly Off -> Mapped to Holiday (only when not overridden by an explicit attendance record)
+    // Check Sunday / Weekly Off -> Mapped to Holiday (only when eligible and not overridden by an explicit attendance record)
     if (dayItem.isSunday) {
       return {
         status: 'H' as AttendanceStatusCode,
@@ -634,42 +840,6 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       const lEnd = normalizeToYYYYMMDD(l.endDate) || l.endDate;
       return targetDateNorm >= lStart && targetDateNorm <= lEnd;
     });
-
-    // Check Employee Joining and Exit Boundaries:
-    // If date is strictly before joining date (and no explicit attendance record exists) -> Not Employed / Pre-joining
-    const empJoiningIso = normalizeToYYYYMMDD(
-      employee.joiningDate ||
-      (employee as any).dateOfJoining ||
-      (employee as any).profile_data?.joiningDate
-    );
-    if (empJoiningIso && targetDateNorm < empJoiningIso) {
-      return {
-        status: '-' as AttendanceStatusCode,
-        checkIn: '-',
-        checkOut: '-',
-        workingHours: '00:00',
-        shift: employee.workShift || shifts[0]?.shiftName || 'Shift 1 (09:00 AM - 06:00 PM)',
-        location: employee.address || 'Corporate HQ',
-        remarks: 'Not Employed / Pre-joining'
-      };
-    }
-
-    const empExitIso = normalizeToYYYYMMDD(
-      (employee as any).exitDate ||
-      (employee as any).relievingDate ||
-      (employee as any).lastWorkingDate
-    );
-    if (empExitIso && targetDateNorm > empExitIso) {
-      return {
-        status: '-' as AttendanceStatusCode,
-        checkIn: '-',
-        checkOut: '-',
-        workingHours: '00:00',
-        shift: employee.workShift || shifts[0]?.shiftName || 'Shift 1 (09:00 AM - 06:00 PM)',
-        location: employee.address || 'Corporate HQ',
-        remarks: 'Relieved / Post-exit'
-      };
-    }
 
     // Unmarked / No attendance record found in database -> Mark as Absent (A - Loss of Pay)
     return {
@@ -814,6 +984,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
   const handleOpenCellModal = (employee: Employee, dayItem: { dayNum: number; dateStr: string; dayName: string; isSunday: boolean; isHoliday: boolean }) => {
     const data = getCellAttendance(employee, dayItem);
     const isMu = data.status === 'MU';
+    const isUnemployedCell = data.status === '-' || data.status === 'NA';
 
     const assignedShift = resolveEmployeeAssignedShift(employee, shifts);
     const rangeMatch = (employee.workShift || '').match(/\(([^)]+)\)/)?.[1]?.trim();
@@ -843,24 +1014,103 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
     setValidationError(null);
     setActiveTimePicker(null);
 
-    const hasValidIn = data.checkIn && data.checkIn !== '-' && data.checkIn !== '--:--';
-    const hasValidOut = data.checkOut && data.checkOut !== '-' && data.checkOut !== '--:--' && data.checkOut !== 'In Progress';
+    const hasValidIn = Boolean(data.checkIn && data.checkIn !== '-' && data.checkIn !== '--:--');
+    const hasValidOut = Boolean(data.checkOut && data.checkOut !== '-' && data.checkOut !== '--:--' && data.checkOut !== 'In Progress');
+
+    const { paidBalances, existingPaidTypeMatch } = getPaidLeaveContextForCell(employee, dayItem.dateStr);
+    const defaultPaidLeaveType =
+      existingPaidTypeMatch?.name ||
+      paidBalances.find(b => b.remainingDays >= 1)?.name ||
+      paidBalances[0]?.name ||
+      'Earned Leave (EL)';
+
+    // If cell is currently '-' (Pre-joining / Not Employed), initialize editable status to 'P' with shift defaults
+    // so HR/CEO can immediately save Present (or switch to any other status) without stale '-' mismatch!
+    const initialEditableStatus: AttendanceStatusCode = isUnemployedCell ? 'P' : data.status;
+    const isInitialNonWork = ['A', 'UL', 'H', 'WO', 'PL', 'L'].includes(initialEditableStatus);
+    const initialMissedIn = isMu && !hasValidIn;
+    const initialMissedOut = isMu && !hasValidOut;
 
     setEditForm({
-      status: data.status,
-      checkIn: hasValidIn ? (normalizeTimeString(data.checkIn) || data.checkIn) : (data.status === 'P' || data.status === 'HD' || isMu ? defaultIn : ''),
-      checkOut: isMu ? '' : (hasValidOut ? (normalizeTimeString(data.checkOut) || data.checkOut) : ''),
+      status: initialEditableStatus,
+      checkIn: isInitialNonWork || initialMissedIn
+        ? ''
+        : (hasValidIn ? (normalizeTimeString(data.checkIn) || data.checkIn) : defaultIn),
+      checkOut: isInitialNonWork || initialMissedOut
+        ? ''
+        : (hasValidOut ? (normalizeTimeString(data.checkOut) || data.checkOut) : defaultOut),
+      isMissedCheckIn: initialMissedIn,
+      isMissedCheckOut: initialMissedOut,
+      paidLeaveType: defaultPaidLeaveType,
       remarks: ''
     });
+  };
+
+  const updateCheckInTime = (newTime: string) => {
+    setEditForm(prev => {
+      const trimmed = newTime.trim();
+      const nextMissedIn = trimmed ? false : prev.isMissedCheckIn;
+      const hasBothPunches = Boolean(trimmed) && !nextMissedIn && Boolean(prev.checkOut.trim()) && !prev.isMissedCheckOut;
+      const nextStatus: AttendanceStatusCode =
+        hasBothPunches && prev.status === 'MU' ? 'P' : prev.status;
+      return { ...prev, checkIn: newTime, isMissedCheckIn: nextMissedIn, status: nextStatus };
+    });
+    setValidationError(null);
   };
 
   const updateCheckOutTime = (newTime: string) => {
     setEditForm(prev => {
       const trimmed = newTime.trim();
+      const nextMissedOut = trimmed ? false : prev.isMissedCheckOut;
+      const hasBothPunches = Boolean(prev.checkIn.trim()) && !prev.isMissedCheckIn && Boolean(trimmed) && !nextMissedOut;
       const nextStatus: AttendanceStatusCode =
-        trimmed && prev.status === 'MU' ? 'P' : prev.status;
-      return { ...prev, checkOut: newTime, status: nextStatus };
+        hasBothPunches && prev.status === 'MU' ? 'P' : prev.status;
+      return { ...prev, checkOut: newTime, isMissedCheckOut: nextMissedOut, status: nextStatus };
     });
+    setValidationError(null);
+  };
+
+  const handleToggleMissedIn = (checked: boolean) => {
+    setEditForm(prev => {
+      const nextCheckIn = checked ? '' : (prev.checkIn.trim() || shiftStartTimeStr);
+      const nextCheckOut = checked && !prev.isMissedCheckOut && !prev.checkOut.trim()
+        ? shiftEndTimeStr
+        : prev.checkOut;
+      const hasBothPunches = !checked && Boolean(nextCheckIn) && !prev.isMissedCheckOut && Boolean(nextCheckOut.trim());
+      const nextStatus: AttendanceStatusCode = checked
+        ? 'MU'
+        : (hasBothPunches && prev.status === 'MU' ? 'P' : prev.status);
+      return {
+        ...prev,
+        isMissedCheckIn: checked,
+        checkIn: nextCheckIn,
+        checkOut: nextCheckOut,
+        status: nextStatus
+      };
+    });
+    if (checked && activeTimePicker === 'checkIn') setActiveTimePicker(null);
+    setValidationError(null);
+  };
+
+  const handleToggleMissedOut = (checked: boolean) => {
+    setEditForm(prev => {
+      const nextCheckOut = checked ? '' : (prev.checkOut.trim() || shiftEndTimeStr);
+      const nextCheckIn = checked && !prev.isMissedCheckIn && !prev.checkIn.trim()
+        ? shiftStartTimeStr
+        : prev.checkIn;
+      const hasBothPunches = !prev.isMissedCheckIn && Boolean(nextCheckIn.trim()) && !checked && Boolean(nextCheckOut);
+      const nextStatus: AttendanceStatusCode = checked
+        ? 'MU'
+        : (hasBothPunches && prev.status === 'MU' ? 'P' : prev.status);
+      return {
+        ...prev,
+        isMissedCheckOut: checked,
+        checkIn: nextCheckIn,
+        checkOut: nextCheckOut,
+        status: nextStatus
+      };
+    });
+    if (checked && activeTimePicker === 'checkOut') setActiveTimePicker(null);
     setValidationError(null);
   };
 
@@ -878,19 +1128,32 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
     }
 
     const rawCheckInStr =
-      editForm.checkIn && editForm.checkIn !== '-' && editForm.checkIn !== '--:--'
+      !editForm.isMissedCheckIn && editForm.checkIn && editForm.checkIn !== '-' && editForm.checkIn !== '--:--'
         ? (normalizeTimeString(editForm.checkIn) || editForm.checkIn.trim())
         : null;
     const rawCheckOutStr =
-      editForm.checkOut && editForm.checkOut !== '-' && editForm.checkOut !== '--:--'
+      !editForm.isMissedCheckOut && editForm.checkOut && editForm.checkOut !== '-' && editForm.checkOut !== '--:--'
         ? (normalizeTimeString(editForm.checkOut) || editForm.checkOut.trim())
         : null;
 
-    // If user entered a valid Check-Out time while status was still MU, auto-regularize to Present ('P')
-    // instead of discarding their check-out time!
     let effectiveStatus: AttendanceStatusCode = editForm.status;
-    if (effectiveStatus === 'MU' && rawCheckOutStr) {
-      effectiveStatus = 'P';
+
+    const isNonWorkingSelected =
+      effectiveStatus === 'A' ||
+      effectiveStatus === 'UL' ||
+      effectiveStatus === 'H' ||
+      effectiveStatus === 'WO' ||
+      effectiveStatus === 'PL' ||
+      effectiveStatus === 'L';
+
+    // Handle Missed In / Missed Out checkboxes on working statuses
+    if (!isNonWorkingSelected) {
+      if (editForm.isMissedCheckIn || editForm.isMissedCheckOut) {
+        effectiveStatus = 'MU';
+      } else if (effectiveStatus === 'MU' && rawCheckInStr && rawCheckOutStr) {
+        // Both punches restored -> auto-regularize to Present ('P')
+        effectiveStatus = 'P';
+      }
     }
 
     const isNonWorking =
@@ -903,10 +1166,36 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
 
     const isMu = effectiveStatus === 'MU';
 
-    let cleanCheckIn = isNonWorking ? null : rawCheckInStr;
-    let cleanCheckOut = isNonWorking || isMu ? null : rawCheckOutStr;
+    // Validate Paid Leave Policy & Balance before saving PL
+    let selectedPaidLeaveName = editForm.paidLeaveType;
+    if (effectiveStatus === 'PL') {
+      const { paidBalances, existingPaidTypeMatch } = getPaidLeaveContextForCell(emp, dateStr);
+      const chosenType =
+        paidBalances.find(b => b.name === selectedPaidLeaveName) ||
+        paidBalances.find(b => b.remainingDays >= 1) ||
+        paidBalances[0];
 
-    // If status is Present or Half Day, ensure valid checkIn and checkOut exist so it never reverts to MU
+      if (!chosenType) {
+        setValidationError('No active Paid Leave policy configured for this employee. Configure a leave policy or mark as UL - Unpaid Leave (LOP).');
+        return;
+      }
+
+      selectedPaidLeaveName = chosenType.name;
+      const alreadyConsumesThisType = Boolean(existingPaidTypeMatch && existingPaidTypeMatch.name === chosenType.name);
+      const availableForDate = alreadyConsumesThisType ? chosenType.remainingDays + 1 : chosenType.remainingDays;
+
+      if (availableForDate < 1) {
+        setValidationError(
+          `Insufficient ${chosenType.name} balance (${chosenType.remainingDays} day remaining). Select another paid leave type with balance or choose UL - Unpaid Leave (LOP).`
+        );
+        return;
+      }
+    }
+
+    let cleanCheckIn = isNonWorking || editForm.isMissedCheckIn ? null : rawCheckInStr;
+    let cleanCheckOut = isNonWorking || editForm.isMissedCheckOut ? null : rawCheckOutStr;
+
+    // If status is Present or Half Day (and NEITHER Missed In nor Missed Out is checked), fill shift defaults if blank
     if (!isNonWorking && !isMu && (effectiveStatus === 'P' || effectiveStatus === 'HD')) {
       if (!cleanCheckIn) {
         cleanCheckIn = shiftStartTimeStr || '09:00 AM';
@@ -960,9 +1249,16 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
         ? 'Half Day'
         : 'Present';
 
+    const muBackendLabel =
+      editForm.isMissedCheckIn && !editForm.isMissedCheckOut
+        ? 'Missed Punch-In'
+        : !editForm.isMissedCheckIn && editForm.isMissedCheckOut
+          ? 'Missed Punch-Out'
+          : 'Missing Punch';
+
     const backendApiStatus =
       effectiveStatus === 'MU'
-        ? 'Missing Punch'
+        ? muBackendLabel
         : effectiveStatus === 'FV' || effectiveStatus === 'OD' || effectiveStatus === 'FD'
         ? 'Field Visit'
         : effectiveStatus === 'UL'
@@ -980,7 +1276,13 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
         : 'Present';
 
     const reasonToSave = effectiveStatus === 'MU'
-      ? 'Missed Punch-Out'
+      ? (editForm.isMissedCheckIn && editForm.isMissedCheckOut
+          ? 'Missed Punch-In & Punch-Out'
+          : editForm.isMissedCheckIn
+            ? 'Missed Punch-In'
+            : 'Missed Punch-Out')
+      : effectiveStatus === 'PL'
+      ? `Manual Paid Leave (${selectedPaidLeaveName}) applied via Muster Roll`
       : effectiveStatus === 'FV' || effectiveStatus === 'OD' || effectiveStatus === 'FD'
       ? 'Regularized from Muster Roll: Field Visit'
       : effectiveStatus === 'UL'
@@ -1045,7 +1347,15 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
                 checkOut: null,
               }).checkInIso
             : null);
-        const directOutIso = resolvedSession?.checkOutIso || null;
+        const directOutIso =
+          resolvedSession?.checkOutIso ||
+          (cleanCheckOut
+            ? resolveOvernightAttendanceSession({
+                attendanceDate: dateStr,
+                checkIn: cleanCheckOut,
+                checkOut: null,
+              }).checkInIso
+            : null);
         const resolvedMethod =
           effectiveStatus === 'H' || effectiveStatus === 'WO'
             ? 'Holiday'
@@ -1081,7 +1391,25 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
         }
       }
 
-      // 2. Sync authoritative saved record into in-memory HRMS context, audit logs & notifications
+      // 2. Synchronize Paid Leave Balance (deduct 1 day from chosen Earned/Sick leave on PL, or restore when changed away from PL)
+      const approverLabel = `${currentUser?.name || 'Admin'} (${currentUser?.role || 'HR/CEO'})`;
+      if (effectiveStatus === 'PL' && selectedPaidLeaveName) {
+        await applyMusterRollPaidLeave({
+          employee: emp,
+          dateStr,
+          leaveType: selectedPaidLeaveName,
+          reason: reasonToSave,
+          approvedBy: approverLabel,
+        });
+      } else if (effectiveStatus !== 'WFH' && effectiveStatus !== 'FV') {
+        await clearMusterRollLeaveForDate({
+          employee: emp,
+          dateStr,
+          reason: reasonToSave,
+        });
+      }
+
+      // 3. Sync authoritative saved record into in-memory HRMS context, audit logs & notifications
       //    (skipRemoteSync avoids conflicting duplicate writes after confirmed DB persistence)
       addManualAttendanceRecord({
         employeeId: emp.id || emp.employeeId,
@@ -1093,7 +1421,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
         halfDayType: effectiveStatus === 'HD' ? 'First Half' : undefined,
         otHours: isNonWorking || isMu ? 0 : computedOtHours,
         reason: reasonToSave,
-        addedBy: `${currentUser?.name || 'Admin'} (${currentUser?.role || 'HR/CEO'})`,
+        addedBy: approverLabel,
         skipRemoteSync: true,
         persistedRecordId,
       });
@@ -1107,7 +1435,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
               ? '4h 00m'
               : '00:00';
 
-      // 3. Update custom user edits map for immediate local feedback
+      // 4. Update custom user edits map for immediate local feedback
       setCustomEdits(prev => {
         const next: Record<string, CustomCellEdit> = {
           ...prev,
@@ -1586,6 +1914,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
                           return (
                             <td
                               key={dayItem.dateStr}
+                              data-testid={`muster-cell-${employee.employeeId}-${dayItem.dateStr}`}
                               onClick={() => handleOpenCellModal(employee, dayItem)}
                               style={{
                                 padding: '6px 2px',
@@ -1619,14 +1948,14 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
                         })}
 
                         {/* Summary Columns: P, HD, PL, A/LOP, H, WFH, FV and % Rate */}
-                        <td style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#15803D', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #F1F5F9', backgroundColor: '#F0FDF4' }}>{p}</td>
-                        <td style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#C2410C', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #F1F5F9', backgroundColor: '#FFF7ED' }}>{hd}</td>
-                        <td style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#7E22CE', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #F1F5F9', backgroundColor: '#FAF5FF' }}>{pl}</td>
-                        <td style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#B91C1C', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #F1F5F9', backgroundColor: '#FEF2F2' }}>{a}</td>
-                        <td style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#1E40AF', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #F1F5F9', backgroundColor: '#EFF6FF' }}>{h}</td>
-                        <td style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#4338CA', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #F1F5F9', backgroundColor: '#EEF2FF' }}>{wfh}</td>
-                        <td style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#0E7490', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #F1F5F9', backgroundColor: '#ECFEFF' }}>{fv}</td>
-                        <td style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#0F172A', borderBottom: '1px solid #F1F5F9', backgroundColor: '#ECFEFF' }}>{attendanceRate}%</td>
+                        <td data-testid={`muster-summary-${employee.employeeId}-p`} style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#15803D', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #F1F5F9', backgroundColor: '#F0FDF4' }}>{p}</td>
+                        <td data-testid={`muster-summary-${employee.employeeId}-hd`} style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#C2410C', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #F1F5F9', backgroundColor: '#FFF7ED' }}>{hd}</td>
+                        <td data-testid={`muster-summary-${employee.employeeId}-pl`} style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#7E22CE', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #F1F5F9', backgroundColor: '#FAF5FF' }}>{pl}</td>
+                        <td data-testid={`muster-summary-${employee.employeeId}-a`} style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#B91C1C', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #F1F5F9', backgroundColor: '#FEF2F2' }}>{a}</td>
+                        <td data-testid={`muster-summary-${employee.employeeId}-h`} style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#1E40AF', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #F1F5F9', backgroundColor: '#EFF6FF' }}>{h}</td>
+                        <td data-testid={`muster-summary-${employee.employeeId}-wfh`} style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#4338CA', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #F1F5F9', backgroundColor: '#EEF2FF' }}>{wfh}</td>
+                        <td data-testid={`muster-summary-${employee.employeeId}-fv`} style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#0E7490', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #F1F5F9', backgroundColor: '#ECFEFF' }}>{fv}</td>
+                        <td data-testid={`muster-summary-${employee.employeeId}-rate`} style={{ padding: '10px 6px', textAlign: 'center', fontWeight: 800, color: '#0F172A', borderBottom: '1px solid #F1F5F9', backgroundColor: '#ECFEFF' }}>{attendanceRate}%</td>
 
                       </tr>
                     );
@@ -1785,14 +2114,17 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
           justifyContent: 'center',
           padding: '20px'
         }}>
-          <div style={{
-            backgroundColor: '#FFFFFF',
-            borderRadius: '20px',
-            maxWidth: '520px',
-            width: '100%',
-            overflow: 'visible',
-            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)'
-          }}>
+          <div
+            data-testid="muster-roll-cell-modal"
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: '20px',
+              maxWidth: '560px',
+              width: '100%',
+              overflow: 'visible',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)'
+            }}
+          >
             {/* Header */}
             <div style={{
               padding: '18px 22px',
@@ -1812,6 +2144,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setSelectedCellDetail(null)}
                 style={{ background: 'rgba(255,255,255,0.1)', border: 'none', color: '#FFFFFF', borderRadius: '8px', padding: '6px', cursor: 'pointer' }}
               >
@@ -1824,21 +2157,49 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
               
               {/* Validation / Error banner */}
               {validationError && (
-                <div style={{
-                  backgroundColor: '#FEF2F2',
-                  border: '1px solid #FCA5A5',
-                  color: '#991B1B',
-                  padding: '10px 14px',
-                  borderRadius: '10px',
-                  fontSize: '0.82rem',
-                  fontWeight: 600,
-                  marginBottom: '16px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px'
-                }}>
+                <div
+                  data-testid="muster-roll-validation-error"
+                  style={{
+                    backgroundColor: '#FEF2F2',
+                    border: '1px solid #FCA5A5',
+                    color: '#991B1B',
+                    padding: '10px 14px',
+                    borderRadius: '10px',
+                    fontSize: '0.82rem',
+                    fontWeight: 600,
+                    marginBottom: '16px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px'
+                  }}
+                >
                   <AlertCircle size={16} style={{ flexShrink: 0 }} />
                   <span>{validationError}</span>
+                </div>
+              )}
+
+              {/* Pre-joining date info banner */}
+              {isSelectedCellPreJoining && (
+                <div
+                  data-testid="muster-roll-prejoining-banner"
+                  style={{
+                    backgroundColor: '#ECFEFF',
+                    border: '1px solid #A5F3FC',
+                    color: '#0E7490',
+                    padding: '10px 14px',
+                    borderRadius: '10px',
+                    fontSize: '0.8rem',
+                    fontWeight: 600,
+                    marginBottom: '16px',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '8px'
+                  }}
+                >
+                  <AlertCircle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <span>
+                    Pre-joining date (Joined: <strong>{formatDateDDMMYYYY(selectedCellJoiningIso)}</strong>). Currently marked <strong>{selectedCellDetail.currentStatus === '-' ? 'Not Employed (-)' : selectedCellDetail.currentStatus}</strong>. Select any status below and click <strong>Save Attendance</strong> to override.
+                  </span>
                 </div>
               )}
 
@@ -1859,12 +2220,22 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
                 }}>
                   <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: '1px', color: '#B45309' }} />
                   <div>
-                    <strong style={{ display: 'block', marginBottom: '2px', color: '#92400E' }}>Missed Punch-Out (MU):</strong>
-                    Check-in was recorded at {selectedCellDetail.checkIn}, but no check-out was logged. Pick a Check-Out time below to automatically regularize to Present, or keep Blank (MU).
+                    <strong style={{ display: 'block', marginBottom: '2px', color: '#92400E' }}>
+                      {editForm.isMissedCheckIn && editForm.isMissedCheckOut
+                        ? 'Missed Punch-In & Punch-Out (MU):'
+                        : editForm.isMissedCheckIn
+                          ? 'Missed Punch-In (MU):'
+                          : 'Missed Punch-Out (MU):'}
+                    </strong>
+                    {editForm.isMissedCheckIn && !editForm.isMissedCheckOut
+                      ? `Check-out was logged (${editForm.checkOut || selectedCellDetail.checkOut}), but Check-In was missed. Uncheck Missed In and set a Check-In time to regularize to Present.`
+                      : !editForm.isMissedCheckIn && editForm.isMissedCheckOut
+                        ? `Check-in was logged (${editForm.checkIn || selectedCellDetail.checkIn}), but Check-Out was missed. Uncheck Missed Out and set a Check-Out time to regularize to Present.`
+                        : 'One or both punches are marked missed. Uncheck Missed In / Missed Out and fill both times to regularize to Present.'}
                   </div>
                 </div>
               )}
-              {selectedCellDetail.currentStatus === 'MU' && editForm.status !== 'MU' && editForm.checkOut && (
+              {selectedCellDetail.currentStatus === 'MU' && editForm.status !== 'MU' && editForm.checkIn && editForm.checkOut && !editForm.isMissedCheckIn && !editForm.isMissedCheckOut && (
                 <div style={{
                   backgroundColor: '#ECFDF5',
                   border: '1px solid #A7F3D0',
@@ -1880,7 +2251,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
                 }}>
                   <CheckCircle2 size={16} style={{ flexShrink: 0, color: '#059669' }} />
                   <span>
-                    Ready to regularize Missed Punch-Out: Check-Out set to <strong>{editForm.checkOut}</strong> ({ATTENDANCE_STATUS_CONFIG[editForm.status]?.label || editForm.status}). Click <strong>Save Attendance</strong> to apply.
+                    Ready to regularize Missed Punch: <strong>{editForm.checkIn}</strong> – <strong>{editForm.checkOut}</strong> ({ATTENDANCE_STATUS_CONFIG[editForm.status]?.label || editForm.status}). Click <strong>Save Attendance</strong> to apply.
                   </span>
                 </div>
               )}
@@ -1901,11 +2272,12 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
               )}
 
               {/* ATTENDANCE STATUS SELECTOR */}
-              <div style={{ marginBottom: '18px' }}>
+              <div style={{ marginBottom: '16px' }}>
                 <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '6px' }}>
                   ATTENDANCE STATUS
                 </label>
                 <select
+                  data-testid="muster-roll-status-select"
                   className="form-select"
                   value={editForm.status}
                   disabled={!isHrOrAdmin || isSavingEdit}
@@ -1913,20 +2285,40 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
                     const newStatus = e.target.value as AttendanceStatusCode;
                     const isNonWork = ['A', 'UL', 'H', 'WO', 'PL', 'L'].includes(newStatus);
                     if (isNonWork) {
-                      setEditForm(prev => ({ ...prev, status: newStatus, checkIn: '', checkOut: '' }));
+                      const nextPaidType =
+                        newStatus === 'PL'
+                          ? (editForm.paidLeaveType ||
+                              selectedCellPaidLeaveContext.existingPaidTypeMatch?.name ||
+                              selectedCellPaidLeaveContext.paidBalances.find(b => b.remainingDays >= 1)?.name ||
+                              selectedCellPaidLeaveContext.paidBalances[0]?.name ||
+                              'Earned Leave (EL)')
+                          : editForm.paidLeaveType;
+                      setEditForm(prev => ({
+                        ...prev,
+                        status: newStatus,
+                        checkIn: '',
+                        checkOut: '',
+                        isMissedCheckIn: false,
+                        isMissedCheckOut: false,
+                        paidLeaveType: nextPaidType
+                      }));
                     } else if (newStatus === 'MU') {
                       setEditForm(prev => ({
                         ...prev,
                         status: newStatus,
-                        checkIn: prev.checkIn || shiftStartTimeStr,
-                        checkOut: ''
+                        checkIn: prev.isMissedCheckIn ? '' : (prev.checkIn || shiftStartTimeStr),
+                        checkOut: '',
+                        isMissedCheckIn: prev.isMissedCheckIn,
+                        isMissedCheckOut: true
                       }));
                     } else {
                       setEditForm(prev => ({
                         ...prev,
                         status: newStatus,
                         checkIn: prev.checkIn || shiftStartTimeStr,
-                        checkOut: prev.checkOut || shiftEndTimeStr
+                        checkOut: prev.checkOut || shiftEndTimeStr,
+                        isMissedCheckIn: false,
+                        isMissedCheckOut: false
                       }));
                     }
                     setValidationError(null);
@@ -1939,386 +2331,620 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
                 </select>
               </div>
 
-              {/* CHECK-IN & CHECK-OUT TIME PICKERS (Manual Attendance Style) */}
-              {(() => {
-                const isNonWork = ['A', 'UL', 'H', 'WO', 'PL', 'L'].includes(editForm.status);
+              {/* PAID LEAVE POLICY TYPE & BALANCE DEDUCTION PANEL (when PL is selected) */}
+              {editForm.status === 'PL' && (
+                <div
+                  data-testid="muster-roll-paid-leave-panel"
+                  style={{
+                    backgroundColor: '#F8FAFC',
+                    border: '1px solid #E2E8F0',
+                    borderRadius: '14px',
+                    padding: '14px 16px',
+                    marginBottom: '20px'
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', gap: '8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '0.76rem', fontWeight: 800, color: '#0F172A', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                      Select Paid Leave Type (Deducts 1 Day)
+                    </span>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#0E7490', backgroundColor: '#ECFEFF', padding: '2px 8px', borderRadius: '9999px', border: '1px solid #CFFAFE' }}>
+                      {selectedCellPaidLeaveContext.paidBalances[0]?.policyName || 'Leave Policy'}
+                    </span>
+                  </div>
+
+                  {selectedCellPaidLeaveContext.paidBalances.length === 0 ? (
+                    <div style={{ fontSize: '0.8rem', color: '#B91C1C', fontWeight: 600 }}>
+                      No paid leave types configured for this employee. Choose UL - Unpaid Leave (LOP) instead.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', gap: '10px' }}>
+                      {selectedCellPaidLeaveContext.paidBalances.map(bal => {
+                        const isSelected = editForm.paidLeaveType === bal.name;
+                        const isExistingOnThisDate = Boolean(
+                          selectedCellPaidLeaveContext.existingPaidTypeMatch &&
+                          selectedCellPaidLeaveContext.existingPaidTypeMatch.name === bal.name
+                        );
+                        const availableForDate = isExistingOnThisDate ? bal.remainingDays + 1 : bal.remainingDays;
+                        const hasBalance = availableForDate >= 1;
+                        const afterSaveBalance = isExistingOnThisDate
+                          ? bal.remainingDays
+                          : Math.max(0, bal.remainingDays - 1);
+
+                        return (
+                          <button
+                            key={bal.id}
+                            type="button"
+                            data-testid={`paid-leave-option-${bal.code.toLowerCase()}`}
+                            disabled={!isHrOrAdmin || isSavingEdit}
+                            onClick={() => {
+                              setEditForm(prev => ({ ...prev, paidLeaveType: bal.name }));
+                              setValidationError(null);
+                            }}
+                            style={{
+                              textAlign: 'left',
+                              padding: '10px 12px',
+                              borderRadius: '10px',
+                              border: isSelected
+                                ? `2px solid ${hasBalance ? '#0E7490' : '#EF4444'}`
+                                : '1px solid #CBD5E1',
+                              backgroundColor: isSelected
+                                ? (hasBalance ? '#ECFEFF' : '#FEF2F2')
+                                : '#FFFFFF',
+                              cursor: (!isHrOrAdmin || isSavingEdit) ? 'not-allowed' : 'pointer',
+                              transition: 'all 0.15s ease'
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                              <span style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0F172A' }}>
+                                {bal.name}
+                              </span>
+                              <span
+                                data-testid={`paid-leave-balance-${bal.code.toLowerCase()}`}
+                                style={{
+                                  fontSize: '0.72rem',
+                                  fontWeight: 800,
+                                  padding: '2px 7px',
+                                  borderRadius: '9999px',
+                                  backgroundColor: hasBalance ? '#DCFCE7' : '#FEE2E2',
+                                  color: hasBalance ? '#15803D' : '#B91C1C'
+                                }}
+                              >
+                                {bal.remainingDays} left
+                              </span>
+                            </div>
+                            <div style={{ fontSize: '0.72rem', color: '#64748B', marginTop: '4px', fontWeight: 600 }}>
+                              Quota: {bal.annualQuota} · Used: {bal.usedDays}
+                            </div>
+                            {isSelected && (
+                              <div style={{
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                marginTop: '6px',
+                                color: hasBalance ? '#0E7490' : '#B91C1C'
+                              }}>
+                                {isExistingOnThisDate
+                                  ? `Already applied (${bal.remainingDays} remaining)`
+                                  : hasBalance
+                                    ? `After save: ${bal.remainingDays} → ${afterSaveBalance} remaining`
+                                    : 'Insufficient balance — choose another type or UL'}
+                              </div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* PUNCH TIMINGS CARD (with Missed In & Missed Out checkboxes matching Manual Attendance UI) */}
+              {editForm.status !== 'PL' && (() => {
+                const isNonWork = ['A', 'UL', 'H', 'WO', 'L'].includes(editForm.status);
                 const inParts = parse12Parts(editForm.checkIn, shiftStartTimeStr);
                 const outParts = parse12Parts(editForm.checkOut, shiftEndTimeStr);
 
                 return (
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', marginBottom: '22px' }}>
-                    
-                    {/* CHECK-IN TIME */}
-                    <div style={{ position: 'relative' }} ref={checkInPickerRef}>
-                      <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '6px' }}>
-                        CHECK-IN TIME
-                      </label>
-                      <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                        <input
-                          type="text"
-                          value={isNonWork ? '-' : editForm.checkIn}
-                          disabled={!isHrOrAdmin || isSavingEdit || isNonWork}
-                          placeholder="e.g. 09:30 AM"
-                          readOnly
-                          onClick={() => {
-                            if (isHrOrAdmin && !isSavingEdit && !isNonWork) {
-                              if (!editForm.checkIn.trim()) setEditForm(prev => ({ ...prev, checkIn: shiftStartTimeStr }));
-                              setActiveTimePicker(prev => (prev === 'checkIn' ? null : 'checkIn'));
-                            }
-                          }}
-                          style={{
-                            width: '100%',
-                            padding: '10px 38px 10px 12px',
-                            fontSize: '0.88rem',
-                            fontWeight: 700,
-                            borderRadius: '10px',
-                            border: '1px solid #CBD5E1',
-                            backgroundColor: isNonWork ? '#F1F5F9' : '#FFFFFF',
-                            color: isNonWork ? '#94A3B8' : '#0F172A',
-                            cursor: isNonWork ? 'not-allowed' : 'pointer',
-                            boxSizing: 'border-box'
-                          }}
-                        />
-                        <button
-                          type="button"
-                          disabled={!isHrOrAdmin || isSavingEdit || isNonWork}
-                          onClick={() => {
-                            if (!editForm.checkIn.trim()) setEditForm(prev => ({ ...prev, checkIn: shiftStartTimeStr }));
-                            setActiveTimePicker(prev => (prev === 'checkIn' ? null : 'checkIn'));
-                          }}
-                          title="Pick check-in time"
-                          style={{
-                            position: 'absolute',
-                            right: '6px',
-                            top: '50%',
-                            transform: 'translateY(-50%)',
-                            width: '28px',
-                            height: '28px',
-                            borderRadius: '6px',
-                            border: 'none',
-                            background: activeTimePicker === 'checkIn' ? '#ECFEFF' : 'transparent',
-                            color: activeTimePicker === 'checkIn' ? '#0E7490' : '#64748B',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            cursor: isNonWork ? 'not-allowed' : 'pointer',
-                            padding: 0
-                          }}
-                        >
-                          <Clock size={16} />
-                        </button>
+                  <div
+                    data-testid="muster-roll-punch-timings"
+                    style={{
+                      backgroundColor: '#F8FAFC',
+                      border: '1px solid #E2E8F0',
+                      borderRadius: '14px',
+                      padding: '16px',
+                      marginBottom: '20px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '14px'
+                    }}
+                  >
+                    {/* Header */}
+                    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                        <span style={{ fontSize: '0.9rem', fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <Clock size={16} color="#0E7490" />
+                          Punch Timings
+                        </span>
+                        <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#475569' }}>
+                          Shift: {shiftStartTimeStr} – {shiftEndTimeStr} · Grace: {effectiveGraceMins} min
+                        </span>
                       </div>
-
-                      {/* Native time input synchronized */}
-                      {!isNonWork && (
-                        <input
-                          ref={checkInNativeRef}
-                          type="time"
-                          tabIndex={-1}
-                          value={format12to24(editForm.checkIn || shiftStartTimeStr)}
-                          onChange={e => {
-                            if (e.target.value) {
-                              setEditForm(prev => ({ ...prev, checkIn: format24to12(e.target.value) }));
-                              setValidationError(null);
-                            }
-                          }}
-                          style={{ position: 'absolute', width: '1px', height: '1px', opacity: 0, pointerEvents: 'none' }}
-                        />
-                      )}
-
-                      {/* Check-In Popover */}
-                      {activeTimePicker === 'checkIn' && !isNonWork && (
-                        <div
-                          role="dialog"
-                          style={{
-                            position: 'absolute',
-                            top: 'calc(100% + 6px)',
-                            left: 0,
-                            minWidth: '250px',
-                            zIndex: 100,
-                            backgroundColor: '#FFFFFF',
-                            border: '1px solid #CBD5E1',
-                            borderRadius: '12px',
-                            boxShadow: '0 12px 30px -4px rgba(15, 23, 42, 0.2)',
-                            padding: '12px',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: '10px'
-                          }}
-                        >
-                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: '8px', alignItems: 'center' }}>
-                            <div>
-                              <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>Hour</label>
-                              <select
-                                value={inParts.hh}
-                                onChange={e => {
-                                  const newTime = `${e.target.value}:${inParts.mm} ${inParts.mer}`;
-                                  setEditForm(prev => ({ ...prev, checkIn: newTime }));
-                                  setValidationError(null);
-                                }}
-                                style={{ width: '100%', height: '34px', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '0 8px', fontSize: '0.84rem', fontWeight: 700, color: '#0F172A', backgroundColor: '#FFFFFF' }}
-                              >
-                                {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map(h => (
-                                  <option key={h} value={h}>{h}</option>
-                                ))}
-                              </select>
-                            </div>
-                            <div>
-                              <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>Minute</label>
-                              <select
-                                value={inParts.mm}
-                                onChange={e => {
-                                  const newTime = `${inParts.hh}:${e.target.value} ${inParts.mer}`;
-                                  setEditForm(prev => ({ ...prev, checkIn: newTime }));
-                                  setValidationError(null);
-                                }}
-                                style={{ width: '100%', height: '34px', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '0 8px', fontSize: '0.84rem', fontWeight: 700, color: '#0F172A', backgroundColor: '#FFFFFF' }}
-                              >
-                                {Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0')).map(m => (
-                                  <option key={m} value={m}>{m}</option>
-                                ))}
-                              </select>
-                            </div>
-                            <div>
-                              <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>Period</label>
-                              <div style={{ display: 'flex', borderRadius: '8px', border: '1px solid #CBD5E1', overflow: 'hidden', height: '34px' }}>
-                                {(['AM', 'PM'] as const).map(p => (
-                                  <button
-                                    key={p}
-                                    type="button"
-                                    onClick={() => {
-                                      const newTime = `${inParts.hh}:${inParts.mm} ${p}`;
-                                      setEditForm(prev => ({ ...prev, checkIn: newTime }));
-                                      setValidationError(null);
-                                    }}
-                                    style={{
-                                      border: 'none',
-                                      padding: '0 10px',
-                                      fontSize: '0.78rem',
-                                      fontWeight: 700,
-                                      cursor: 'pointer',
-                                      backgroundColor: inParts.mer === p ? '#0E7490' : '#FFFFFF',
-                                      color: inParts.mer === p ? '#FFFFFF' : '#475569'
-                                    }}
-                                  >
-                                    {p}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          </div>
-                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', paddingTop: '4px', borderTop: '1px solid #F1F5F9' }}>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditForm(prev => ({ ...prev, checkIn: shiftStartTimeStr }));
-                                setValidationError(null);
-                              }}
-                              style={{ padding: '3px 8px', fontSize: '0.72rem', fontWeight: 600, border: '1px solid #CBD5E1', borderRadius: '6px', background: '#F8FAFC', cursor: 'pointer', color: '#475569' }}
-                            >
-                              Shift Start ({shiftStartTimeStr})
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setActiveTimePicker(null)}
-                              style={{ padding: '4px 12px', fontSize: '0.74rem', fontWeight: 700, border: 'none', borderRadius: '6px', background: '#0E7490', color: '#FFFFFF', cursor: 'pointer' }}
-                            >
-                              Done
-                            </button>
-                          </div>
-                        </div>
-                      )}
+                      <span style={{ fontSize: '0.74rem', color: '#64748B', fontWeight: 500 }}>
+                        Check boxes if punch was missed
+                      </span>
                     </div>
 
-                    {/* CHECK-OUT TIME */}
-                    <div style={{ position: 'relative' }} ref={checkOutPickerRef}>
-                      <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '6px' }}>
-                        CHECK-OUT TIME {editForm.status === 'MU' && <span style={{ color: '#94A3B8', fontWeight: 500, fontSize: '0.7rem' }}>(Blank for MU)</span>}
-                      </label>
-                      <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                        <input
-                          type="text"
-                          value={isNonWork ? '-' : (editForm.checkOut || '')}
-                          disabled={!isHrOrAdmin || isSavingEdit || isNonWork}
-                          placeholder={editForm.status === 'MU' ? 'Click to set Check-Out' : 'e.g. 06:00 PM'}
-                          readOnly
-                          onClick={() => {
-                            if (isHrOrAdmin && !isSavingEdit && !isNonWork) {
-                              if (!editForm.checkOut.trim()) updateCheckOutTime(shiftEndTimeStr);
-                              setActiveTimePicker(prev => (prev === 'checkOut' ? null : 'checkOut'));
-                            }
-                          }}
-                          style={{
-                            width: '100%',
-                            padding: '10px 38px 10px 12px',
-                            fontSize: '0.88rem',
-                            fontWeight: 700,
-                            borderRadius: '10px',
-                            border: '1px solid #CBD5E1',
-                            backgroundColor: isNonWork ? '#F1F5F9' : '#FFFFFF',
-                            color: isNonWork ? '#94A3B8' : (editForm.checkOut ? '#0F172A' : '#94A3B8'),
-                            cursor: isNonWork ? 'not-allowed' : 'pointer',
-                            boxSizing: 'border-box'
-                          }}
-                        />
+                    {/* Two-column Check-In & Check-Out Grid */}
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', alignItems: 'start' }}>
+
+                      {/* CHECK-IN COLUMN */}
+                      <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: '6px' }} ref={checkInPickerRef}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                          <label style={{ fontSize: '0.8rem', fontWeight: 700, color: '#1E293B' }}>
+                            Check-In
+                          </label>
+                          <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#B91C1C', display: 'flex', alignItems: 'center', gap: '5px', cursor: (!isHrOrAdmin || isSavingEdit) ? 'not-allowed' : 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              data-testid="muster-roll-missed-in-checkbox"
+                              checked={editForm.isMissedCheckIn}
+                              disabled={!isHrOrAdmin || isSavingEdit}
+                              onChange={e => handleToggleMissedIn(e.target.checked)}
+                              style={{ accentColor: '#0E7490', width: '14px', height: '14px', cursor: (!isHrOrAdmin || isSavingEdit) ? 'not-allowed' : 'pointer' }}
+                            />
+                            <span>Missed In</span>
+                          </label>
+                        </div>
+
+                        <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                          <input
+                            type="text"
+                            data-testid="muster-roll-checkin-input"
+                            value={editForm.isMissedCheckIn ? 'Missed / None' : (isNonWork ? '-' : editForm.checkIn)}
+                            disabled={!isHrOrAdmin || isSavingEdit}
+                            placeholder={shiftStartTimeStr}
+                            readOnly
+                            onClick={() => {
+                              if (!isHrOrAdmin || isSavingEdit) return;
+                              if (editForm.isMissedCheckIn) {
+                                handleToggleMissedIn(false);
+                                setActiveTimePicker('checkIn');
+                                return;
+                              }
+                              if (isNonWork) {
+                                setEditForm(prev => ({ ...prev, status: 'P', checkIn: shiftStartTimeStr, checkOut: prev.checkOut || shiftEndTimeStr, isMissedCheckIn: false, isMissedCheckOut: false }));
+                                setActiveTimePicker('checkIn');
+                                return;
+                              }
+                              if (!editForm.checkIn.trim()) updateCheckInTime(shiftStartTimeStr);
+                              setActiveTimePicker(prev => (prev === 'checkIn' ? null : 'checkIn'));
+                            }}
+                            style={{
+                              width: '100%',
+                              height: '42px',
+                              padding: '8px 38px 8px 12px',
+                              fontSize: '0.88rem',
+                              fontWeight: 700,
+                              borderRadius: '10px',
+                              border: '1px solid #CBD5E1',
+                              backgroundColor: (editForm.isMissedCheckIn || isNonWork) ? '#F1F5F9' : '#FFFFFF',
+                              color: (editForm.isMissedCheckIn || isNonWork) ? '#94A3B8' : '#0F172A',
+                              cursor: (!isHrOrAdmin || isSavingEdit) ? 'not-allowed' : 'pointer',
+                              boxSizing: 'border-box'
+                            }}
+                          />
+                          <button
+                            type="button"
+                            disabled={!isHrOrAdmin || isSavingEdit}
+                            onClick={() => {
+                              if (editForm.isMissedCheckIn) {
+                                handleToggleMissedIn(false);
+                                setActiveTimePicker('checkIn');
+                                return;
+                              }
+                              if (isNonWork) {
+                                setEditForm(prev => ({ ...prev, status: 'P', checkIn: shiftStartTimeStr, checkOut: prev.checkOut || shiftEndTimeStr, isMissedCheckIn: false, isMissedCheckOut: false }));
+                                setActiveTimePicker('checkIn');
+                                return;
+                              }
+                              if (!editForm.checkIn.trim()) updateCheckInTime(shiftStartTimeStr);
+                              setActiveTimePicker(prev => (prev === 'checkIn' ? null : 'checkIn'));
+                            }}
+                            title="Pick check-in time"
+                            style={{
+                              position: 'absolute',
+                              right: '6px',
+                              top: '50%',
+                              transform: 'translateY(-50%)',
+                              width: '28px',
+                              height: '28px',
+                              borderRadius: '6px',
+                              border: 'none',
+                              background: activeTimePicker === 'checkIn' ? '#ECFEFF' : 'transparent',
+                              color: activeTimePicker === 'checkIn' ? '#0E7490' : '#64748B',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              cursor: (!isHrOrAdmin || isSavingEdit) ? 'not-allowed' : 'pointer',
+                              padding: 0
+                            }}
+                          >
+                            <Clock size={16} />
+                          </button>
+                        </div>
+
+                        {/* Punctuality badge & Shift Start quick action */}
+                        {!isNonWork && checkInPunctualityBadge.label && (
+                          <div>
+                            <span style={{
+                              display: 'inline-block',
+                              padding: '2px 8px',
+                              borderRadius: '6px',
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              backgroundColor: checkInPunctualityBadge.bg,
+                              color: checkInPunctualityBadge.color,
+                              border: `1px solid ${checkInPunctualityBadge.border}`
+                            }}>
+                              {checkInPunctualityBadge.label}
+                            </span>
+                          </div>
+                        )}
                         <button
                           type="button"
-                          disabled={!isHrOrAdmin || isSavingEdit || isNonWork}
+                          disabled={!isHrOrAdmin || isSavingEdit}
                           onClick={() => {
-                            if (!editForm.checkOut.trim()) updateCheckOutTime(shiftEndTimeStr);
-                            setActiveTimePicker(prev => (prev === 'checkOut' ? null : 'checkOut'));
-                          }}
-                          title="Pick check-out time"
-                          style={{
-                            position: 'absolute',
-                            right: '6px',
-                            top: '50%',
-                            transform: 'translateY(-50%)',
-                            width: '28px',
-                            height: '28px',
-                            borderRadius: '6px',
-                            border: 'none',
-                            background: activeTimePicker === 'checkOut' ? '#ECFEFF' : 'transparent',
-                            color: activeTimePicker === 'checkOut' ? '#0E7490' : '#64748B',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            cursor: isNonWork ? 'not-allowed' : 'pointer',
-                            padding: 0
-                          }}
-                        >
-                          <Clock size={16} />
-                        </button>
-                      </div>
-
-                      {/* Native time input synchronized */}
-                      {!isNonWork && (
-                        <input
-                          ref={checkOutNativeRef}
-                          type="time"
-                          tabIndex={-1}
-                          value={format12to24(editForm.checkOut || shiftEndTimeStr)}
-                          onChange={e => {
-                            if (e.target.value) {
-                              updateCheckOutTime(format24to12(e.target.value));
+                            if (isNonWork) {
+                              setEditForm(prev => ({ ...prev, status: 'P', checkIn: shiftStartTimeStr, checkOut: prev.checkOut || shiftEndTimeStr, isMissedCheckIn: false, isMissedCheckOut: false }));
+                            } else {
+                              updateCheckInTime(shiftStartTimeStr);
                             }
                           }}
-                          style={{ position: 'absolute', width: '1px', height: '1px', opacity: 0, pointerEvents: 'none' }}
-                        />
-                      )}
-
-                      {/* Check-Out Popover */}
-                      {activeTimePicker === 'checkOut' && !isNonWork && (
-                        <div
-                          role="dialog"
                           style={{
-                            position: 'absolute',
-                            top: 'calc(100% + 6px)',
-                            right: 0,
-                            minWidth: '250px',
-                            zIndex: 100,
-                            backgroundColor: '#FFFFFF',
-                            border: '1px solid #CBD5E1',
-                            borderRadius: '12px',
-                            boxShadow: '0 12px 30px -4px rgba(15, 23, 42, 0.2)',
-                            padding: '12px',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: '10px'
+                            alignSelf: 'flex-start',
+                            background: 'none',
+                            border: 'none',
+                            padding: 0,
+                            fontSize: '0.75rem',
+                            fontWeight: 700,
+                            color: '#0E7490',
+                            cursor: (!isHrOrAdmin || isSavingEdit) ? 'not-allowed' : 'pointer'
                           }}
                         >
-                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: '8px', alignItems: 'center' }}>
-                            <div>
-                              <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>Hour</label>
-                              <select
-                                value={outParts.hh}
-                                onChange={e => {
-                                  const newTime = `${e.target.value}:${outParts.mm} ${outParts.mer}`;
-                                  updateCheckOutTime(newTime);
-                                }}
-                                style={{ width: '100%', height: '34px', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '0 8px', fontSize: '0.84rem', fontWeight: 700, color: '#0F172A', backgroundColor: '#FFFFFF' }}
-                              >
-                                {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map(h => (
-                                  <option key={h} value={h}>{h}</option>
-                                ))}
-                              </select>
-                            </div>
-                            <div>
-                              <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>Minute</label>
-                              <select
-                                value={outParts.mm}
-                                onChange={e => {
-                                  const newTime = `${outParts.hh}:${e.target.value} ${outParts.mer}`;
-                                  updateCheckOutTime(newTime);
-                                }}
-                                style={{ width: '100%', height: '34px', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '0 8px', fontSize: '0.84rem', fontWeight: 700, color: '#0F172A', backgroundColor: '#FFFFFF' }}
-                              >
-                                {Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0')).map(m => (
-                                  <option key={m} value={m}>{m}</option>
-                                ))}
-                              </select>
-                            </div>
-                            <div>
-                              <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>Period</label>
-                              <div style={{ display: 'flex', borderRadius: '8px', border: '1px solid #CBD5E1', overflow: 'hidden', height: '34px' }}>
-                                {(['AM', 'PM'] as const).map(p => (
-                                  <button
-                                    key={p}
-                                    type="button"
-                                    onClick={() => {
-                                      const newTime = `${outParts.hh}:${outParts.mm} ${p}`;
-                                      updateCheckOutTime(newTime);
-                                    }}
-                                    style={{
-                                      border: 'none',
-                                      padding: '0 10px',
-                                      fontSize: '0.78rem',
-                                      fontWeight: 700,
-                                      cursor: 'pointer',
-                                      backgroundColor: outParts.mer === p ? '#0E7490' : '#FFFFFF',
-                                      color: outParts.mer === p ? '#FFFFFF' : '#475569'
-                                    }}
-                                  >
-                                    {p}
-                                  </button>
-                                ))}
+                          Use shift start: {shiftStartTimeStr}
+                        </button>
+
+                        {/* Native time input synchronized */}
+                        {!isNonWork && !editForm.isMissedCheckIn && (
+                          <input
+                            ref={checkInNativeRef}
+                            type="time"
+                            tabIndex={-1}
+                            value={format12to24(editForm.checkIn || shiftStartTimeStr)}
+                            onChange={e => {
+                              if (e.target.value) {
+                                updateCheckInTime(format24to12(e.target.value));
+                              }
+                            }}
+                            style={{ position: 'absolute', width: '1px', height: '1px', opacity: 0, pointerEvents: 'none' }}
+                          />
+                        )}
+
+                        {/* Check-In Popover */}
+                        {activeTimePicker === 'checkIn' && !isNonWork && !editForm.isMissedCheckIn && (
+                          <div
+                            role="dialog"
+                            style={{
+                              position: 'absolute',
+                              top: 'calc(100% + 6px)',
+                              left: 0,
+                              minWidth: '250px',
+                              zIndex: 100,
+                              backgroundColor: '#FFFFFF',
+                              border: '1px solid #CBD5E1',
+                              borderRadius: '12px',
+                              boxShadow: '0 12px 30px -4px rgba(15, 23, 42, 0.2)',
+                              padding: '12px',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '10px'
+                            }}
+                          >
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: '8px', alignItems: 'center' }}>
+                              <div>
+                                <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>Hour</label>
+                                <select
+                                  value={inParts.hh}
+                                  onChange={e => updateCheckInTime(`${e.target.value}:${inParts.mm} ${inParts.mer}`)}
+                                  style={{ width: '100%', height: '34px', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '0 8px', fontSize: '0.84rem', fontWeight: 700, color: '#0F172A', backgroundColor: '#FFFFFF' }}
+                                >
+                                  {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map(h => (
+                                    <option key={h} value={h}>{h}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>Minute</label>
+                                <select
+                                  value={inParts.mm}
+                                  onChange={e => updateCheckInTime(`${inParts.hh}:${e.target.value} ${inParts.mer}`)}
+                                  style={{ width: '100%', height: '34px', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '0 8px', fontSize: '0.84rem', fontWeight: 700, color: '#0F172A', backgroundColor: '#FFFFFF' }}
+                                >
+                                  {Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0')).map(m => (
+                                    <option key={m} value={m}>{m}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>Period</label>
+                                <div style={{ display: 'flex', borderRadius: '8px', border: '1px solid #CBD5E1', overflow: 'hidden', height: '34px' }}>
+                                  {(['AM', 'PM'] as const).map(p => (
+                                    <button
+                                      key={p}
+                                      type="button"
+                                      onClick={() => updateCheckInTime(`${inParts.hh}:${inParts.mm} ${p}`)}
+                                      style={{
+                                        border: 'none',
+                                        padding: '0 10px',
+                                        fontSize: '0.78rem',
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                        backgroundColor: inParts.mer === p ? '#0E7490' : '#FFFFFF',
+                                        color: inParts.mer === p ? '#FFFFFF' : '#475569'
+                                      }}
+                                    >
+                                      {p}
+                                    </button>
+                                  ))}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', paddingTop: '4px', borderTop: '1px solid #F1F5F9' }}>
-                            <div style={{ display: 'flex', gap: '4px' }}>
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', paddingTop: '4px', borderTop: '1px solid #F1F5F9' }}>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  updateCheckOutTime(shiftEndTimeStr);
-                                }}
+                                onClick={() => updateCheckInTime(shiftStartTimeStr)}
+                                style={{ padding: '3px 8px', fontSize: '0.72rem', fontWeight: 600, border: '1px solid #CBD5E1', borderRadius: '6px', background: '#F8FAFC', cursor: 'pointer', color: '#475569' }}
+                              >
+                                Shift Start ({shiftStartTimeStr})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActiveTimePicker(null)}
+                                style={{ padding: '4px 12px', fontSize: '0.74rem', fontWeight: 700, border: 'none', borderRadius: '6px', background: '#0E7490', color: '#FFFFFF', cursor: 'pointer' }}
+                              >
+                                Done
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* CHECK-OUT COLUMN */}
+                      <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: '6px' }} ref={checkOutPickerRef}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                          <label style={{ fontSize: '0.8rem', fontWeight: 700, color: '#1E293B' }}>
+                            Check-Out
+                          </label>
+                          <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#B91C1C', display: 'flex', alignItems: 'center', gap: '5px', cursor: (!isHrOrAdmin || isSavingEdit) ? 'not-allowed' : 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              data-testid="muster-roll-missed-out-checkbox"
+                              checked={editForm.isMissedCheckOut}
+                              disabled={!isHrOrAdmin || isSavingEdit}
+                              onChange={e => handleToggleMissedOut(e.target.checked)}
+                              style={{ accentColor: '#0E7490', width: '14px', height: '14px', cursor: (!isHrOrAdmin || isSavingEdit) ? 'not-allowed' : 'pointer' }}
+                            />
+                            <span>Missed Out</span>
+                          </label>
+                        </div>
+
+                        <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                          <input
+                            type="text"
+                            data-testid="muster-roll-checkout-input"
+                            value={editForm.isMissedCheckOut ? 'Missed / None' : (isNonWork ? '-' : (editForm.checkOut || ''))}
+                            disabled={!isHrOrAdmin || isSavingEdit}
+                            placeholder={shiftEndTimeStr}
+                            readOnly
+                            onClick={() => {
+                              if (!isHrOrAdmin || isSavingEdit) return;
+                              if (editForm.isMissedCheckOut) {
+                                handleToggleMissedOut(false);
+                                setActiveTimePicker('checkOut');
+                                return;
+                              }
+                              if (isNonWork) {
+                                setEditForm(prev => ({ ...prev, status: 'P', checkIn: prev.checkIn || shiftStartTimeStr, checkOut: shiftEndTimeStr, isMissedCheckIn: false, isMissedCheckOut: false }));
+                                setActiveTimePicker('checkOut');
+                                return;
+                              }
+                              if (!editForm.checkOut.trim()) updateCheckOutTime(shiftEndTimeStr);
+                              setActiveTimePicker(prev => (prev === 'checkOut' ? null : 'checkOut'));
+                            }}
+                            style={{
+                              width: '100%',
+                              height: '42px',
+                              padding: '8px 38px 8px 12px',
+                              fontSize: '0.88rem',
+                              fontWeight: 700,
+                              borderRadius: '10px',
+                              border: '1px solid #CBD5E1',
+                              backgroundColor: (editForm.isMissedCheckOut || isNonWork) ? '#F1F5F9' : '#FFFFFF',
+                              color: (editForm.isMissedCheckOut || isNonWork) ? '#94A3B8' : (editForm.checkOut ? '#0F172A' : '#94A3B8'),
+                              cursor: (!isHrOrAdmin || isSavingEdit) ? 'not-allowed' : 'pointer',
+                              boxSizing: 'border-box'
+                            }}
+                          />
+                          <button
+                            type="button"
+                            disabled={!isHrOrAdmin || isSavingEdit}
+                            onClick={() => {
+                              if (editForm.isMissedCheckOut) {
+                                handleToggleMissedOut(false);
+                                setActiveTimePicker('checkOut');
+                                return;
+                              }
+                              if (isNonWork) {
+                                setEditForm(prev => ({ ...prev, status: 'P', checkIn: prev.checkIn || shiftStartTimeStr, checkOut: shiftEndTimeStr, isMissedCheckIn: false, isMissedCheckOut: false }));
+                                setActiveTimePicker('checkOut');
+                                return;
+                              }
+                              if (!editForm.checkOut.trim()) updateCheckOutTime(shiftEndTimeStr);
+                              setActiveTimePicker(prev => (prev === 'checkOut' ? null : 'checkOut'));
+                            }}
+                            title="Pick check-out time"
+                            style={{
+                              position: 'absolute',
+                              right: '6px',
+                              top: '50%',
+                              transform: 'translateY(-50%)',
+                              width: '28px',
+                              height: '28px',
+                              borderRadius: '6px',
+                              border: 'none',
+                              background: activeTimePicker === 'checkOut' ? '#ECFEFF' : 'transparent',
+                              color: activeTimePicker === 'checkOut' ? '#0E7490' : '#64748B',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              cursor: (!isHrOrAdmin || isSavingEdit) ? 'not-allowed' : 'pointer',
+                              padding: 0
+                            }}
+                          >
+                            <Clock size={16} />
+                          </button>
+                        </div>
+
+                        {/* Shift End quick action */}
+                        <button
+                          type="button"
+                          disabled={!isHrOrAdmin || isSavingEdit}
+                          onClick={() => {
+                            if (isNonWork) {
+                              setEditForm(prev => ({ ...prev, status: 'P', checkIn: prev.checkIn || shiftStartTimeStr, checkOut: shiftEndTimeStr, isMissedCheckIn: false, isMissedCheckOut: false }));
+                            } else {
+                              updateCheckOutTime(shiftEndTimeStr);
+                            }
+                          }}
+                          style={{
+                            alignSelf: 'flex-start',
+                            background: 'none',
+                            border: 'none',
+                            padding: 0,
+                            fontSize: '0.75rem',
+                            fontWeight: 700,
+                            color: '#0E7490',
+                            cursor: (!isHrOrAdmin || isSavingEdit) ? 'not-allowed' : 'pointer'
+                          }}
+                        >
+                          Use shift end: {shiftEndTimeStr}
+                        </button>
+
+                        {/* Native time input synchronized */}
+                        {!isNonWork && !editForm.isMissedCheckOut && (
+                          <input
+                            ref={checkOutNativeRef}
+                            type="time"
+                            tabIndex={-1}
+                            value={format12to24(editForm.checkOut || shiftEndTimeStr)}
+                            onChange={e => {
+                              if (e.target.value) {
+                                updateCheckOutTime(format24to12(e.target.value));
+                              }
+                            }}
+                            style={{ position: 'absolute', width: '1px', height: '1px', opacity: 0, pointerEvents: 'none' }}
+                          />
+                        )}
+
+                        {/* Check-Out Popover */}
+                        {activeTimePicker === 'checkOut' && !isNonWork && !editForm.isMissedCheckOut && (
+                          <div
+                            role="dialog"
+                            style={{
+                              position: 'absolute',
+                              top: 'calc(100% + 6px)',
+                              right: 0,
+                              minWidth: '250px',
+                              zIndex: 100,
+                              backgroundColor: '#FFFFFF',
+                              border: '1px solid #CBD5E1',
+                              borderRadius: '12px',
+                              boxShadow: '0 12px 30px -4px rgba(15, 23, 42, 0.2)',
+                              padding: '12px',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '10px'
+                            }}
+                          >
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: '8px', alignItems: 'center' }}>
+                              <div>
+                                <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>Hour</label>
+                                <select
+                                  value={outParts.hh}
+                                  onChange={e => updateCheckOutTime(`${e.target.value}:${outParts.mm} ${outParts.mer}`)}
+                                  style={{ width: '100%', height: '34px', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '0 8px', fontSize: '0.84rem', fontWeight: 700, color: '#0F172A', backgroundColor: '#FFFFFF' }}
+                                >
+                                  {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map(h => (
+                                    <option key={h} value={h}>{h}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>Minute</label>
+                                <select
+                                  value={outParts.mm}
+                                  onChange={e => updateCheckOutTime(`${outParts.hh}:${e.target.value} ${outParts.mer}`)}
+                                  style={{ width: '100%', height: '34px', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '0 8px', fontSize: '0.84rem', fontWeight: 700, color: '#0F172A', backgroundColor: '#FFFFFF' }}
+                                >
+                                  {Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0')).map(m => (
+                                    <option key={m} value={m}>{m}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div>
+                                <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>Period</label>
+                                <div style={{ display: 'flex', borderRadius: '8px', border: '1px solid #CBD5E1', overflow: 'hidden', height: '34px' }}>
+                                  {(['AM', 'PM'] as const).map(p => (
+                                    <button
+                                      key={p}
+                                      type="button"
+                                      onClick={() => updateCheckOutTime(`${outParts.hh}:${outParts.mm} ${p}`)}
+                                      style={{
+                                        border: 'none',
+                                        padding: '0 10px',
+                                        fontSize: '0.78rem',
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                        backgroundColor: outParts.mer === p ? '#0E7490' : '#FFFFFF',
+                                        color: outParts.mer === p ? '#FFFFFF' : '#475569'
+                                      }}
+                                    >
+                                      {p}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', paddingTop: '4px', borderTop: '1px solid #F1F5F9' }}>
+                              <button
+                                type="button"
+                                onClick={() => updateCheckOutTime(shiftEndTimeStr)}
                                 style={{ padding: '3px 8px', fontSize: '0.72rem', fontWeight: 600, border: '1px solid #CBD5E1', borderRadius: '6px', background: '#F8FAFC', cursor: 'pointer', color: '#475569' }}
                               >
                                 Shift End ({shiftEndTimeStr})
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setEditForm(prev => ({ ...prev, checkOut: '', status: 'MU' }));
-                                  setValidationError(null);
-                                }}
-                                style={{ padding: '3px 8px', fontSize: '0.72rem', fontWeight: 600, border: '1px solid #CBD5E1', borderRadius: '6px', background: '#F8FAFC', cursor: 'pointer', color: '#64748B' }}
+                                onClick={() => setActiveTimePicker(null)}
+                                style={{ padding: '4px 12px', fontSize: '0.74rem', fontWeight: 700, border: 'none', borderRadius: '6px', background: '#0E7490', color: '#FFFFFF', cursor: 'pointer' }}
                               >
-                                Blank (MU)
+                                Done
                               </button>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => setActiveTimePicker(null)}
-                              style={{ padding: '4px 12px', fontSize: '0.74rem', fontWeight: 700, border: 'none', borderRadius: '6px', background: '#0E7490', color: '#FFFFFF', cursor: 'pointer' }}
-                            >
-                              Done
-                            </button>
                           </div>
-                        </div>
-                      )}
-                    </div>
+                        )}
+                      </div>
 
+                    </div>
                   </div>
                 );
               })()}
@@ -2337,6 +2963,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
                 {isHrOrAdmin && (
                   <button
                     type="button"
+                    data-testid="muster-roll-save-btn"
                     onClick={handleSaveCellEdit}
                     disabled={isSavingEdit}
                     style={{

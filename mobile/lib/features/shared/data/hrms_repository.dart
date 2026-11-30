@@ -1003,6 +1003,7 @@ class HrmsRepository {
       'master_attendance_policies_data',
       'payroll_settings_config',
       'loan_records_data',
+      'leave_requests_data',
       'overtime_policy_data',
       'department_ot_policies_data',
       'employee_ot_policies_data',
@@ -1013,7 +1014,7 @@ class HrmsRepository {
     final rows = await gatewayList(
       'company_settings',
       query:
-          'select=setting_key,setting_val&setting_key=in.(${keys.join(',')})&limit=20',
+          'select=setting_key,setting_val&setting_key=in.(${keys.join(',')})&limit=30',
     ).catchError((_) => <Map<String, dynamic>>[]);
 
     for (final row in rows) {
@@ -1085,6 +1086,7 @@ class HrmsRepository {
       // Strictly verified public.employees columns (NOTE: exit_date lives inside
       // profile_data / employee_profiles_data, NOT as a top-level SQL column).
       for (final q in const [
+        'select=id,employee_id,first_name,last_name,designation,status,account_status,phone,basic_salary,joining_date,work_shift,bank_name,account_number,ifsc_code,company_id,department_id,profile_data,departments!employees_department_id_fkey(name)&limit=500',
         'select=id,employee_id,first_name,last_name,designation,status,account_status,phone,basic_salary,joining_date,bank_name,account_number,ifsc_code,company_id,department_id,profile_data,departments!employees_department_id_fkey(name)&limit=500',
         'select=id,employee_id,first_name,last_name,designation,status,account_status,phone,basic_salary,joining_date,bank_name,account_number,ifsc_code,company_id,department_id,profile_data&limit=500',
         'select=*,departments!employees_department_id_fkey(name)&limit=500',
@@ -1135,11 +1137,13 @@ class HrmsRepository {
                 ? pick(['department', 'departmentName', 'department_name'])
                 : (embeddedDept['name']?.toString().trim() ?? '');
 
-        final profileStatus = (profile['status'] ?? '').toString().trim();
+        // Authoritative SQL employees.status ALWAYS wins over legacy JSONB profile_data.status
+        // so deactivated staff whose profile_data still says "Active" are never resurrected.
         final rowStatus =
             (row['status'] ?? row['account_status'] ?? '').toString().trim();
+        final profileStatus = (profile['status'] ?? '').toString().trim();
         final resolvedStatus =
-            profileStatus.isNotEmpty ? profileStatus : rowStatus;
+            rowStatus.isNotEmpty ? rowStatus : profileStatus;
 
         return <String, dynamic>{
           ...row,
@@ -1219,14 +1223,19 @@ class HrmsRepository {
         if (extBank != null) ...extBank,
       };
 
+      final authoritativeSqlStatus = (emp['status'] ?? '').toString().trim();
+      final extStatus = (ext['status'] ?? '').toString().trim();
+      final finalStatus =
+          authoritativeSqlStatus.isNotEmpty ? authoritativeSqlStatus : extStatus;
+
       final mergedProfile = <String, dynamic>{
         ...existingProfile,
         ...ext,
+        if (finalStatus.isNotEmpty) 'status': finalStatus,
         if (mergedSalary.isNotEmpty) 'salaryDetails': mergedSalary,
         if (mergedBank.isNotEmpty) 'bankDetails': mergedBank,
       };
 
-      final extStatus = (ext['status'] ?? '').toString().trim();
       final extJoin =
           (ext['joiningDate'] ?? ext['dateOfJoining'] ?? '').toString().trim();
       return <String, dynamic>{
@@ -1235,7 +1244,7 @@ class HrmsRepository {
         if (ext.containsKey('withPf')) 'withPf': ext['withPf'],
         if (extJoin.isNotEmpty && '${emp['joining_date'] ?? ''}'.trim().isEmpty)
           'joining_date': extJoin,
-        if (extStatus.isNotEmpty) 'status': extStatus,
+        if (finalStatus.isNotEmpty) 'status': finalStatus,
       };
     }).toList(growable: false);
   }
@@ -1244,8 +1253,9 @@ class HrmsRepository {
     final profile = emp['profile_data'] is Map
         ? Map<String, dynamic>.from(emp['profile_data'] as Map)
         : const <String, dynamic>{};
+    // Check authoritative SQL status FIRST; only fall back to profile_data.status if empty.
     final st =
-        (profile['status'] ?? emp['status'] ?? emp['account_status'] ?? '')
+        (emp['status'] ?? emp['account_status'] ?? profile['status'] ?? '')
             .toString()
             .trim()
             .toLowerCase();
@@ -1408,10 +1418,12 @@ class HrmsRepository {
     // Single parallel round-trip:
     // 1) Batched company_settings (payroll_records_data, employee_profiles_data,
     //    company_info, holidays, master_attendance_policies_data,
-    //    payroll_settings_config, loan_records_data)
-    // 2) Full photo-free employee master directory
+    //    payroll_settings_config, loan_records_data, leave_requests_data)
+    // 2) Full photo-free employee master directory (with authoritative SQL status)
     // 3) Photo-free attendance_records for the target month (verified columns + fallback)
     // 4) Leaves for the target employee/company
+    // 5) Authoritative relational public.payroll_records (matches Web HRMSContext:14190)
+    // 6) Shift definitions & assignments for shift-aware late attendance deduction
     final results = await Future.wait<dynamic>([
       _companySettingsBundle().catchError((_) => <String, dynamic>{}),
       _payrollEmployees().catchError((_) => <Map<String, dynamic>>[]),
@@ -1423,6 +1435,17 @@ class HrmsRepository {
       ).catchError((_) => <Map<String, dynamic>>[]),
       leaves(employeeId: employeeId)
           .catchError((_) => <Map<String, dynamic>>[]),
+      _payrollRecordsFromGateway(
+        month: month,
+        year: year,
+        employeeId: employeeId,
+      ).catchError((_) => <Map<String, dynamic>>[]),
+      overtimeShiftContext().catchError(
+        (_) => (
+          shifts: <Map<String, dynamic>>[],
+          shiftAssignments: <Map<String, dynamic>>[],
+        ),
+      ),
     ]);
 
     final settingsBundle = results[0] as Map<String, dynamic>;
@@ -1431,7 +1454,7 @@ class HrmsRepository {
             settingsBundle['employee_profiles_data'] as Map)
         : null;
     // Merge Web `employee_profiles_data` overrides (withPf, salaryDetails, bankDetails,
-    // panNumber, exitDate) onto employees — 0 extra HTTP calls because base list is cached!
+    // panNumber, exitDate) onto employees — SQL status stays authoritative!
     final allEmployees = profilesOverlay != null && profilesOverlay.isNotEmpty
         ? await _payrollEmployees(profilesOverlay: profilesOverlay)
             .catchError((_) => results[1] as List<Map<String, dynamic>>)
@@ -1443,7 +1466,42 @@ class HrmsRepository {
       monthAttendance = await attendance(employeeId: employeeId)
           .catchError((_) => <Map<String, dynamic>>[]);
     }
-    final allLeaves = results[3] as List<Map<String, dynamic>>;
+    final dbLeaves = results[3] as List<Map<String, dynamic>>;
+    final gatewayRecords = results[4] as List<Map<String, dynamic>>;
+    final shiftCtx = results[5] as ({
+      List<Map<String, dynamic>> shifts,
+      List<Map<String, dynamic>> shiftAssignments,
+    });
+
+    // Merge Web `company_settings.leave_requests_data` with `public.leave_requests`
+    // so leaves approved via Web (such as same-day Paid Leave approvals) match 100%.
+    final settingsLeaves = settingsBundle['leave_requests_data'] is List
+        ? (settingsBundle['leave_requests_data'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final mergedLeavesById = <String, Map<String, dynamic>>{};
+    for (final l in dbLeaves) {
+      final lid = (l['id'] ?? '').toString().trim();
+      final k = lid.isNotEmpty
+          ? lid
+          : '${l['employeeId'] ?? l['employee_id']}_${l['startDate'] ?? l['start_date']}_${l['endDate'] ?? l['end_date']}';
+      mergedLeavesById[k] = l;
+    }
+    for (final l in settingsLeaves) {
+      final lid = (l['id'] ?? '').toString().trim();
+      final k = lid.isNotEmpty
+          ? lid
+          : '${l['employeeId'] ?? l['employee_id']}_${l['startDate'] ?? l['start_date']}_${l['endDate'] ?? l['end_date']}';
+      final existing = mergedLeavesById[k];
+      final nextSt = (l['status'] ?? '').toString().trim().toLowerCase();
+      final prevSt = (existing?['status'] ?? '').toString().trim().toLowerCase();
+      if (existing == null || (nextSt == 'approved' && prevSt != 'approved')) {
+        mergedLeavesById[k] = l;
+      }
+    }
+    final allLeaves = mergedLeavesById.values.toList(growable: false);
 
     final settingsRecords = _normalizeSettingsPayrollList(
       settingsBundle['payroll_records_data'],
@@ -1489,24 +1547,51 @@ class HrmsRepository {
       if (uuid.isNotEmpty) empById[uuid] = emp;
     }
 
-    // Use Web authoritative `payroll_records_data` when available for this period;
-    // only hit `/payroll/records` or `payroll_records` table as fallback so
-    // deleted/archived DB rows never re-appear and inflate employee counts.
-    List<Map<String, dynamic>> rawSourceRecords = settingsRecords;
-    if (rawSourceRecords.isEmpty) {
+    // Mirror Web HRMSContext.tsx:14190-14298 strictly:
+    // 1) When relational `public.payroll_records` has rows for this period, use them
+    //    as the authoritative batch roster and overlay matching metadata from
+    //    `company_settings.payroll_records_data` (preserving exact Web staff count!).
+    // 2) Otherwise fall back to `settingsRecords`, then `/payroll/records`.
+    final settingsByKey = <String, Map<String, dynamic>>{};
+    for (final sr in settingsRecords) {
+      final code = (sr['employeeId'] ?? sr['employee_id'] ?? '')
+          .toString()
+          .trim()
+          .toUpperCase();
+      if (code.isEmpty) continue;
+      final sp = _parsePayrollPeriod(sr);
+      settingsByKey['${code}_${sp.year}_${sp.month}'] = sr;
+    }
+
+    List<Map<String, dynamic>> rawSourceRecords;
+    if (gatewayRecords.isNotEmpty) {
+      rawSourceRecords = gatewayRecords.map((gr) {
+        final code = (gr['employeeId'] ?? gr['employee_id'] ?? '')
+            .toString()
+            .trim()
+            .toUpperCase();
+        final gp = _parsePayrollPeriod(gr);
+        final saved = settingsByKey['${code}_${gp.year}_${gp.month}'];
+        if (saved == null) return gr;
+        return <String, dynamic>{
+          ...gr,
+          ...saved,
+          // Keep relational id/status authoritative when relational status is Paid
+          'id': gr['id'] ?? saved['id'],
+          'status': (gr['status']?.toString().toLowerCase() == 'paid')
+              ? gr['status']
+              : (saved['status'] ?? gr['status'] ?? 'Processed'),
+        };
+      }).toList(growable: false);
+    } else if (settingsRecords.isNotEmpty) {
+      rawSourceRecords = settingsRecords;
+    } else {
       rawSourceRecords = await _list('/payroll/records', query: {
         if (month != null) 'month': month,
         if (year != null) 'year': year,
         if (employeeId != null && employeeId.isNotEmpty)
           'employeeId': employeeId,
       }).catchError((_) => <Map<String, dynamic>>[]);
-    }
-    if (rawSourceRecords.isEmpty) {
-      rawSourceRecords = await _payrollRecordsFromGateway(
-        month: month,
-        year: year,
-        employeeId: employeeId,
-      );
     }
 
     // Strict deduplication per (employeeId, year, month) matching Web PayrollManagement.tsx:278-290.
@@ -1549,7 +1634,7 @@ class HrmsRepository {
               .toLowerCase();
           final emp = empById[code];
 
-          // Match Web PayrollManagement.tsx:253-266 + HRMSContext.tsx:14534-14561:
+          // Match Web PayrollManagement.tsx:253-266 + HRMSContext.tsx:14495-14502:
           // Exclude secondary-company rows, CEO/Owner, deleted employees, and Inactive staff.
           if (_isSecondaryCompanyRecord(rec, emp)) return null;
           if (emp != null) {
@@ -1574,6 +1659,8 @@ class HrmsRepository {
             payrollConfig: payrollConfig,
             attendancePolicies: attendancePolicies,
             loanRecords: loanList,
+            shifts: shiftCtx.shifts,
+            shiftAssignments: shiftCtx.shiftAssignments,
           );
         })
         .whereType<Map<String, dynamic>>()
@@ -1594,7 +1681,7 @@ class HrmsRepository {
     final rows = await gatewayList(
       'payroll_records',
       query:
-          'select=*,employee:employees(id,employee_id,first_name,last_name,designation)&order=payroll_month.desc&limit=200',
+          'select=*,employee:employees(id,employee_id,first_name,last_name,designation,status)&order=payroll_month.desc&limit=500',
     ).catchError((_) => <Map<String, dynamic>>[]);
 
     final normalized = <Map<String, dynamic>>[];

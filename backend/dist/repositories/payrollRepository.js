@@ -1,5 +1,5 @@
 import { getSupabaseAdmin, isRealSupabaseConfigured } from '../config/supabase.js';
-import { getCalendarDaysInMonth, countWeeklyOffDaysInMonth } from '../services/calculationEngine.js';
+import { getCalendarDaysInMonth, countWeeklyOffDaysInMonth, isCeoOrOwnerEmployee } from '../services/calculationEngine.js';
 import { employeeRepository } from './employeeRepository.js';
 import { settingsRepository } from './settingsRepository.js';
 import { randomUUID } from 'crypto';
@@ -554,12 +554,17 @@ export class PayrollRepository {
     async getRecordsForRun(runId) {
         if (isRealSupabaseConfigured()) {
             try {
-                const result = await query(`SELECT pr.*,e.employee_id AS employee_code,ss.monthly_salary,pa.working_days,pa.present_days,pa.overtime_hours
+                const result = await query(`SELECT pr.*,e.employee_id AS employee_code,e.status AS employee_status,e.designation,ss.monthly_salary,pa.working_days,pa.present_days,pa.overtime_hours
              FROM public.payroll_records pr JOIN public.employees e ON e.id=pr.employee_id
              LEFT JOIN public.salary_structures ss ON ss.id=pr.salary_structure_id
              LEFT JOIN public.payroll_attendance pa ON pa.payroll_record_id=pr.id
-            WHERE pr.payroll_run_id=$1 ORDER BY e.employee_id`, [runId]);
-                return result.rows.map(mapPayrollRecord).filter(r => r.employeeId !== 'VRM-001' && r.employeeId !== 'EMP-000');
+            WHERE pr.payroll_run_id=$1
+              AND LOWER(COALESCE(e.status::text, 'active')) = 'active'
+            ORDER BY e.employee_id`, [runId]);
+                return result.rows
+                    .filter(row => !isCeoOrOwnerEmployee({ employeeId: row.employee_code, designation: row.designation }))
+                    .map(mapPayrollRecord)
+                    .filter(r => r.employeeId !== 'VRM-001' && r.employeeId !== 'EMP-000');
             }
             catch (err) {
                 throw err;
@@ -569,8 +574,38 @@ export class PayrollRepository {
     }
     async getAllProcessedRecords() {
         if (isRealSupabaseConfigured()) {
-            const merged = new Map();
-            // 1. Read Web HRMS authoritative payroll_records_data from company_settings FIRST
+            // Build authoritative SQL-Active non-CEO employee set so Inactive/CEO records never leak
+            const activeEmpSet = new Set();
+            let hasActiveDirectory = false;
+            try {
+                const activeEmps = await employeeRepository.getAllEmployees({ includeInactive: false });
+                hasActiveDirectory = true;
+                for (const emp of activeEmps) {
+                    const st = String(emp.status || 'Active').trim().toLowerCase();
+                    if (st !== 'active' || isCeoOrOwnerEmployee(emp))
+                        continue;
+                    if (emp.employeeId)
+                        activeEmpSet.add(String(emp.employeeId).trim().toUpperCase());
+                    if (emp.id)
+                        activeEmpSet.add(String(emp.id).trim().toUpperCase());
+                }
+            }
+            catch (err) {
+                console.warn('[PayrollRepository] active employee lookup warning:', err);
+            }
+            const isAllowedActiveEmployee = (code, row) => {
+                if (!code || code === 'VRM-001' || code === 'EMP-000')
+                    return false;
+                if (row && isCeoOrOwnerEmployee({ employeeId: code, designation: row.designation, departmentName: row.department_name || row.department })) {
+                    return false;
+                }
+                if (hasActiveDirectory) {
+                    return activeEmpSet.has(code);
+                }
+                return true;
+            };
+            // Pre-load Web company_settings payroll_records_data indexed by (CODE_YEAR_MONTH)
+            const settingsByKey = new Map();
             try {
                 const settingsRes = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = 'payroll_records_data' LIMIT 1`);
                 const val = settingsRes.rows[0]?.setting_val;
@@ -580,17 +615,21 @@ export class PayrollRepository {
                             continue;
                         const mapped = mapSettingsPayrollRecord(raw);
                         const code = (mapped.employeeId || '').toUpperCase();
-                        if (!code || code === 'VRM-001' || code === 'EMP-000')
+                        if (!isAllowedActiveEmployee(code, raw))
                             continue;
                         const key = `${code}_${mapped.payrollYear}_${mapped.payrollMonth}`;
-                        merged.set(key, mapped);
+                        settingsByKey.set(key, mapped);
                     }
                 }
             }
             catch (err) {
                 console.warn('[PayrollRepository] company_settings payroll_records_data read warning:', err);
             }
-            // 2. Supplement from relational public.payroll_records when a record is absent in settings
+            // Mirror Web HRMSContext.tsx:14190-14288:
+            // 1. Read relational public.payroll_records (joined to SQL-Active employees) FIRST,
+            //    overlaying rich saved settings metadata for matching active employees.
+            const merged = new Map();
+            const relationalMonths = new Set();
             try {
                 const [hasPayrollYear, hasSalaryStructureId, hasPayrollAttendance] = await Promise.all([
                     hasDatabaseColumn('payroll_records', 'payroll_year'),
@@ -598,7 +637,7 @@ export class PayrollRepository {
                     hasDatabaseColumn('payroll_attendance', 'payroll_record_id'),
                 ]);
                 const sql = hasPayrollYear && hasSalaryStructureId && hasPayrollAttendance
-                    ? `SELECT pr.*, e.employee_id AS employee_code,
+                    ? `SELECT pr.*, e.employee_id AS employee_code, e.status AS employee_status,
                     TRIM(COALESCE(e.first_name, '') || ' ' || COALESCE(e.last_name, '')) AS employee_name,
                     e.designation, d.name AS department_name,
                     ss.monthly_salary, pa.working_days, pa.present_days, pa.overtime_hours
@@ -608,31 +647,43 @@ export class PayrollRepository {
                LEFT JOIN public.salary_structures ss ON ss.id = pr.salary_structure_id
                LEFT JOIN public.payroll_attendance pa ON pa.payroll_record_id = pr.id
               WHERE pr.status::text IN ('PROCESSED','APPROVED','PAID','Processed','Paid','Verified')
+                AND LOWER(COALESCE(e.status::text, 'active')) = 'active'
               ORDER BY pr.payroll_year DESC, pr.payroll_month DESC, e.employee_id`
-                    : `SELECT pr.*, e.employee_id AS employee_code,
+                    : `SELECT pr.*, e.employee_id AS employee_code, e.status AS employee_status,
                     TRIM(COALESCE(e.first_name, '') || ' ' || COALESCE(e.last_name, '')) AS employee_name,
                     e.designation, d.name AS department_name
                FROM public.payroll_records pr
                JOIN public.employees e ON e.id = pr.employee_id
                LEFT JOIN public.departments d ON d.id = e.department_id
               WHERE pr.status::text IN ('PROCESSED','APPROVED','PAID','Processed','Paid','Verified','Pending')
+                AND LOWER(COALESCE(e.status::text, 'active')) = 'active'
               ORDER BY pr.payroll_month DESC, e.employee_id`;
                 const result = await query(sql);
                 for (const row of result.rows) {
                     const mapped = mapPayrollRecord(row);
                     const code = (mapped.employeeId || '').toUpperCase();
-                    if (!code || code === 'VRM-001' || code === 'EMP-000')
+                    if (!isAllowedActiveEmployee(code, row))
                         continue;
-                    const key = `${code}_${mapped.payrollYear}_${mapped.payrollMonth}`;
+                    const periodKey = `${mapped.payrollYear}_${mapped.payrollMonth}`;
+                    relationalMonths.add(periodKey);
+                    const key = `${code}_${periodKey}`;
+                    const savedOverlay = settingsByKey.get(key);
                     if (!merged.has(key)) {
-                        merged.set(key, mapped);
+                        merged.set(key, savedOverlay ? { ...mapped, ...savedOverlay } : mapped);
                     }
                 }
             }
             catch (err) {
-                if (merged.size === 0)
+                if (settingsByKey.size === 0)
                     throw err;
-                console.warn('[PayrollRepository] relational payroll_records fallback warning:', err);
+                console.warn('[PayrollRepository] relational payroll_records read warning:', err);
+            }
+            // 2. Fallback to company_settings.payroll_records_data ONLY for months with no relational rows
+            for (const [key, rec] of settingsByKey.entries()) {
+                const periodKey = `${rec.payrollYear}_${rec.payrollMonth}`;
+                if (!relationalMonths.has(periodKey) && !merged.has(key)) {
+                    merged.set(key, rec);
+                }
             }
             return Array.from(merged.values()).sort((a, b) => b.payrollYear - a.payrollYear ||
                 b.payrollMonth - a.payrollMonth ||

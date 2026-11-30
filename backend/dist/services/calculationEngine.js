@@ -483,8 +483,25 @@ export function calculateCalendarDayPayrollAttendance(params) {
     const hasDailyRecords = isPunchLogAttendanceMode || monthAttMap.size > 0 || approvedLeavesInMonth.length > 0;
     let actualPunchedDays = 0;
     let pendingAttendanceDays = 0;
-    // Step 1: Evaluate all eligible Scheduled Working Days
+    // Step 1: Evaluate all eligible Scheduled Working Days (plus any pre-joining date explicitly marked worked by HR)
+    const isExplicitPreJoiningWorkStatus = (st) => st === 'present' ||
+        st === 'late' ||
+        st === 'half day' ||
+        st === 'half-day' ||
+        st === 'hd' ||
+        st === 'work from home' ||
+        st === 'wfh' ||
+        st === 'on duty' ||
+        st === 'field visit';
     for (const dayObj of dayList) {
+        const attForPreCheck = monthAttMap.get(dayObj.dateStr);
+        if (!dayObj.isEligible && attForPreCheck) {
+            const preSt = String(attForPreCheck.status || '').trim().toLowerCase();
+            if (isExplicitPreJoiningWorkStatus(preSt)) {
+                dayObj.isEligible = true;
+                eligibleDays += 1;
+            }
+        }
         if (!dayObj.isEligible || !dayObj.isScheduledWorkingDay)
             continue;
         const leaveInfo = leaveDatesInRequestRange.get(dayObj.dateStr);
@@ -644,11 +661,23 @@ export function calculateCalendarDayPayrollAttendance(params) {
         const dayObj = dayList[i];
         if (!dayObj.isEligible || dayObj.isScheduledWorkingDay)
             continue;
+        const holidayAtt = monthAttMap.get(dayObj.dateStr);
+        const holidayAttStatus = String(holidayAtt?.status || '').trim().toLowerCase();
+        const holidayLeave = leaveDatesInRequestRange.get(dayObj.dateStr);
         if (isPunchLogAttendanceMode &&
             dayObj.dateStr > evaluationCutoffDate &&
-            !monthAttMap.has(dayObj.dateStr) &&
-            !leaveDatesInRequestRange.has(dayObj.dateStr)) {
+            !holidayAtt &&
+            !holidayLeave) {
             // Future weekly off or future holiday in the ongoing month: has not occurred yet
+            continue;
+        }
+        // Explicit manual HR/CEO override marking a Holiday/Weekly Off as Absent (or Unpaid Leave) ALWAYS counts as Absent (LOP)
+        if (holidayAttStatus === 'absent' || (holidayLeave && holidayLeave.isUnpaid)) {
+            dayObj.hasLeaveOrAbsence = true;
+            dayObj.isUnpaidLeaveOrAbsence = true;
+            if (lopEnabled) {
+                dayObj.dayLop = 1;
+            }
             continue;
         }
         let convertToLop = false;

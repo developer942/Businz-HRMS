@@ -926,6 +926,18 @@ interface HRMSContextType {
   approveLeave: (id: string, approvedBy: string, comment?: string) => void;
   rejectLeave: (id: string, approvedBy: string, comment?: string) => void;
   deleteLeaveRequest: (id: string, reason?: string) => Promise<boolean>;
+  applyMusterRollPaidLeave: (params: {
+    employee: Employee;
+    dateStr: string;
+    leaveType: string;
+    reason: string;
+    approvedBy: string;
+  }) => Promise<{ success: boolean; leaveId?: string; error?: string }>;
+  clearMusterRollLeaveForDate: (params: {
+    employee: Employee;
+    dateStr: string;
+    reason?: string;
+  }) => Promise<void>;
 
   shifts: Shift[];
   shiftRequests: ShiftRequest[];
@@ -1647,7 +1659,14 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       designation: raw?.designation || d.designation || 'Staff',
       reportingManagerId: raw?.reporting_manager_id || d.reportingManagerId || d.reporting_manager_id || '',
       reportingManagerName: raw?.reporting_manager_name || d.reportingManagerName || d.reporting_manager_name || '',
-      joiningDate: String(raw?.joining_date || d.joiningDate || d.joining_date || d.created_at?.split('T')[0] || '2026-01-01').slice(0, 10),
+      joiningDate: (
+        normalizeToYYYYMMDD(raw?.joining_date) ||
+        normalizeToYYYYMMDD(d.joiningDate) ||
+        normalizeToYYYYMMDD(d.joining_date) ||
+        normalizeToYYYYMMDD(d.profile_data?.joiningDate) ||
+        normalizeToYYYYMMDD(d.created_at) ||
+        '2026-01-01'
+      ),
       employmentType: (d.profile_data?.employmentType || raw?.employment_type || d.employmentType || d.employment_type || 'Full-Time') as any,
       status: (d.profile_data?.status || raw?.status || d.status) === 'Inactive' ? 'Inactive' : ((d.status === 'Active' || d.status === 'Terminated' || d.status === 'On Leave' || d.status === 'Inactive') ? d.status : 'Active'),
       avatar: raw?.avatar_url || d.avatar || d.avatar_url || '',
@@ -3970,28 +3989,41 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     setAttendanceRecords(prev => {
-      const idx = prev.findIndex(a =>
-        (a.employeeId === emp.id || a.employeeId === emp.employeeId || a.employeeId === entry.employeeId) &&
-        (a.date === entry.date || a.shiftDate === entry.date)
-      );
-      if (idx !== -1) {
+      const targetNormDate = normalizeToYYYYMMDD(entry.date) || entry.date;
+      const empIdLower = String(emp.id || '').toLowerCase().trim();
+      const empCodeLower = String(emp.employeeId || '').toLowerCase().trim();
+      const entryEmpLower = String(entry.employeeId || '').toLowerCase().trim();
+
+      const matchesSameEmpAndDate = (a: AttendanceRecord) => {
+        const aEmp = String(a.employeeId || '').toLowerCase().trim();
+        const aDate = normalizeToYYYYMMDD(a.date || a.shiftDate) || a.date || a.shiftDate;
+        const sameEmp = Boolean(
+          aEmp &&
+          ((empIdLower && aEmp === empIdLower) ||
+            (empCodeLower && aEmp === empCodeLower) ||
+            (entryEmpLower && aEmp === entryEmpLower))
+        );
+        return sameEmp && aDate === targetNormDate;
+      };
+
+      const existingMatch = prev.find(matchesSameEmpAndDate);
+      const withoutDuplicates = prev.filter(a => !matchesSameEmpAndDate(a));
+      if (existingMatch) {
         const updated: AttendanceRecord = {
-          ...prev[idx],
+          ...existingMatch,
           ...committedRecord,
-          id: entry.persistedRecordId || prev[idx].id,
-          department: emp.department || prev[idx].department,
-          approvedOtHours: otHrs > 0 ? otHrs : prev[idx].approvedOtHours,
-          otStatus: otHrs > 0 ? 'Approved' : prev[idx].otStatus,
+          id: entry.persistedRecordId || existingMatch.id,
+          department: emp.department || existingMatch.department,
+          approvedOtHours: otHrs > 0 ? otHrs : existingMatch.approvedOtHours,
+          otStatus: otHrs > 0 ? 'Approved' : existingMatch.otStatus,
         };
         if (updated.id) {
           recentServerPunchesRef.current.set(updated.id, { record: updated, committedAt: Date.now() });
         }
         recentServerPunchesRef.current.set(compKey, { record: updated, committedAt: Date.now() });
-        const copy = [...prev];
-        copy[idx] = updated;
-        return copy;
+        return [updated, ...withoutDuplicates];
       } else {
-        return [committedRecord, ...prev];
+        return [committedRecord, ...withoutDuplicates];
       }
     });
 
@@ -9061,6 +9093,325 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return true;
   };
 
+  const addDaysIsoHelper = (iso: string, delta: number): string => {
+    const dt = new Date(`${iso.slice(0, 10)}T12:00:00Z`);
+    if (Number.isNaN(dt.getTime())) return iso;
+    dt.setUTCDate(dt.getUTCDate() + delta);
+    return dt.toISOString().slice(0, 10);
+  };
+
+  const daysBetweenInclusiveHelper = (startIso: string, endIso: string): number => {
+    const s = new Date(`${startIso.slice(0, 10)}T12:00:00Z`).getTime();
+    const e = new Date(`${endIso.slice(0, 10)}T12:00:00Z`).getTime();
+    if (Number.isNaN(s) || Number.isNaN(e) || e < s) return 1;
+    return Math.max(1, Math.round((e - s) / 86400000) + 1);
+  };
+
+  const matchesEmployeeLeaveHelper = (l: LeaveRequest, employee: Employee): boolean => {
+    const empCode = String(employee.employeeId || '').toLowerCase().trim();
+    const empUid = String(employee.id || '').toLowerCase().trim();
+    const empName = `${employee.firstName || ''} ${employee.lastName || ''}`.trim().toLowerCase();
+    const lEmp = String(l.employeeId || '').toLowerCase().trim();
+    const lName = String(l.employeeName || '').toLowerCase().trim();
+    return Boolean(
+      (empCode && lEmp === empCode) ||
+      (empUid && lEmp === empUid) ||
+      (empName && lName === empName)
+    );
+  };
+
+  const isWfhOrRemoteTypeHelper = (leaveType?: string): boolean => {
+    const lt = String(leaveType || '').toLowerCase().trim();
+    return (
+      lt.includes('work from home') ||
+      lt === 'wfh' ||
+      lt.includes('wfo') ||
+      lt.includes('work from office') ||
+      lt.includes('field visit') ||
+      lt.includes('on duty')
+    );
+  };
+
+  const applyMusterRollPaidLeave = async (params: {
+    employee: Employee;
+    dateStr: string;
+    leaveType: string;
+    reason: string;
+    approvedBy: string;
+  }): Promise<{ success: boolean; leaveId?: string; error?: string }> => {
+    const { employee, dateStr, leaveType, reason, approvedBy } = params;
+    const normDate = normalizeToYYYYMMDD(dateStr) || dateStr;
+    const empCode = employee.employeeId || employee.id;
+    const fullName = `${employee.firstName || ''} ${employee.lastName || ''}`.trim() || 'Staff';
+    const nowIso = new Date().toISOString();
+    const safeReason = (reason && reason.trim().length >= 5)
+      ? reason.trim()
+      : `Manual ${leaveType} regularized via Muster Roll by ${approvedBy}`;
+
+    const persistLeaves = (list: LeaveRequest[]) => {
+      setLeaveRequests(list);
+      try {
+        localStorage.setItem('vrm_hrms_leave_requests_persistent', JSON.stringify(list));
+      } catch { }
+      supabaseDirect.saveCompanySetting('leave_requests_data', list).catch(() => { });
+    };
+
+    const existingApproved = leaveRequests.find(l => {
+      if (l.status !== 'Approved' || isWfhOrRemoteTypeHelper(l.leaveType)) return false;
+      if (!matchesEmployeeLeaveHelper(l, employee)) return false;
+      const s = normalizeToYYYYMMDD(l.startDate) || l.startDate;
+      const e = normalizeToYYYYMMDD(l.endDate) || l.endDate || s;
+      return normDate >= s && normDate <= e;
+    });
+
+    if (existingApproved) {
+      const s = normalizeToYYYYMMDD(existingApproved.startDate) || existingApproved.startDate;
+      const e = normalizeToYYYYMMDD(existingApproved.endDate) || existingApproved.endDate || s;
+      const sameType =
+        String(existingApproved.leaveType || '').trim().toLowerCase() === leaveType.trim().toLowerCase() &&
+        !existingApproved.hrOverride?.isOverridden &&
+        Number(existingApproved.paidDaysCount ?? 1) > 0;
+
+      if (sameType) {
+        return { success: true, leaveId: existingApproved.id };
+      }
+
+      if (s === normDate && e === normDate) {
+        // Single-day approved leave on this date -> switch its leaveType cleanly so old type restores +1 and new type deducts -1
+        const updatedList = leaveRequests.map(l =>
+          l.id === existingApproved.id
+            ? {
+                ...l,
+                leaveType,
+                daysCount: 1,
+                paidDaysCount: 1,
+                unpaidDaysCount: 0,
+                reason: safeReason,
+                approvedBy,
+                approvedAt: nowIso,
+                hrOverride: undefined,
+              }
+            : l
+        );
+        persistLeaves(updatedList);
+        if (existingApproved.id.length === 36) {
+          await supabaseDirect.updateLeaveRequest(existingApproved.id, {
+            leave_type: leaveType,
+            days_count: 1,
+            reason: safeReason,
+            status: 'Approved',
+            approved_by: approvedBy,
+            approved_at: nowIso,
+          }).catch(() => false);
+        }
+        return { success: true, leaveId: existingApproved.id };
+      }
+
+      // Multi-day leave covering normDate with a different type -> carve out normDate and insert single-day leave
+      await clearMusterRollLeaveForDate({
+        employee,
+        dateStr: normDate,
+        reason: `Switched ${normDate} to ${leaveType} via Muster Roll`,
+      });
+    }
+
+    const tempLeaveId = `LR-MR-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const newLeave: LeaveRequest = {
+      id: tempLeaveId,
+      employeeId: empCode,
+      employeeName: fullName,
+      department: employee.department || 'General',
+      leaveType,
+      startDate: normDate,
+      endDate: normDate,
+      daysCount: 1,
+      paidDaysCount: 1,
+      unpaidDaysCount: 0,
+      reason: safeReason,
+      status: 'Approved',
+      appliedDate: getTodayKolkata(),
+      approvedBy,
+      approvedAt: nowIso,
+      isSandwichApplied: false,
+      sandwichDays: 0,
+      unpaidSandwichDays: 0,
+    };
+
+    setLeaveRequests(prev => {
+      const next = [newLeave, ...prev];
+      try {
+        localStorage.setItem('vrm_hrms_leave_requests_persistent', JSON.stringify(next));
+      } catch { }
+      supabaseDirect.saveCompanySetting('leave_requests_data', next).catch(() => { });
+      return next;
+    });
+
+    if (supabaseDirect.isRestAvailable()) {
+      try {
+        const res = await supabaseDirect.insertLeaveRequest({
+          employee_id: employee.id || empCode,
+          leave_type: leaveType,
+          start_date: normDate,
+          end_date: normDate,
+          days_count: 1,
+          reason: safeReason,
+          status: 'Approved',
+          approved_by: approvedBy,
+          approved_at: nowIso,
+        });
+        if (res.success && res.data?.id) {
+          const dbId = String(res.data.id);
+          setLeaveRequests(curr => {
+            const updated = curr.map(l => (l.id === tempLeaveId ? { ...l, id: dbId } : l));
+            try {
+              localStorage.setItem('vrm_hrms_leave_requests_persistent', JSON.stringify(updated));
+            } catch { }
+            supabaseDirect.saveCompanySetting('leave_requests_data', updated).catch(() => { });
+            return updated;
+          });
+          return { success: true, leaveId: dbId };
+        }
+      } catch (err) {
+        console.warn('[HRMSContext] applyMusterRollPaidLeave cloud insert notice:', err);
+      }
+    }
+
+    return { success: true, leaveId: tempLeaveId };
+  };
+
+  const clearMusterRollLeaveForDate = async (params: {
+    employee: Employee;
+    dateStr: string;
+    reason?: string;
+  }): Promise<void> => {
+    const { employee, dateStr } = params;
+    const normDate = normalizeToYYYYMMDD(dateStr) || dateStr;
+    const nowIso = new Date().toISOString();
+
+    const matchingLeaves = leaveRequests.filter(l => {
+      if (l.status !== 'Approved') return false;
+      if (!matchesEmployeeLeaveHelper(l, employee)) return false;
+      const s = normalizeToYYYYMMDD(l.startDate) || l.startDate;
+      const e = normalizeToYYYYMMDD(l.endDate) || l.endDate || s;
+      return normDate >= s && normDate <= e;
+    });
+
+    if (matchingLeaves.length === 0) return;
+
+    const idsToDelete: string[] = [];
+    const patchesToApply: Array<{ id: string; startDate: string; endDate: string; daysCount: number }> = [];
+    const splitRightInserts: LeaveRequest[] = [];
+
+    const nextLeaves: LeaveRequest[] = [];
+    for (const l of leaveRequests) {
+      const isMatch = matchingLeaves.some(m => m.id === l.id);
+      if (!isMatch) {
+        nextLeaves.push(l);
+        continue;
+      }
+
+      const s = normalizeToYYYYMMDD(l.startDate) || l.startDate;
+      const e = normalizeToYYYYMMDD(l.endDate) || l.endDate || s;
+      if (s === normDate && e === normDate) {
+        if (l.id.length === 36) idsToDelete.push(l.id);
+        continue;
+      }
+
+      if (s === normDate && e > normDate) {
+        const newStart = addDaysIsoHelper(normDate, 1);
+        const newDays = daysBetweenInclusiveHelper(newStart, e);
+        const isUnpaid = Number(l.paidDaysCount ?? newDays) <= 0 && Number(l.unpaidDaysCount ?? 0) > 0;
+        nextLeaves.push({
+          ...l,
+          startDate: newStart,
+          daysCount: newDays,
+          paidDaysCount: isUnpaid ? 0 : newDays,
+          unpaidDaysCount: isUnpaid ? newDays : 0,
+        });
+        if (l.id.length === 36) {
+          patchesToApply.push({ id: l.id, startDate: newStart, endDate: e, daysCount: newDays });
+        }
+      } else if (e === normDate && s < normDate) {
+        const newEnd = addDaysIsoHelper(normDate, -1);
+        const newDays = daysBetweenInclusiveHelper(s, newEnd);
+        const isUnpaid = Number(l.paidDaysCount ?? newDays) <= 0 && Number(l.unpaidDaysCount ?? 0) > 0;
+        nextLeaves.push({
+          ...l,
+          endDate: newEnd,
+          daysCount: newDays,
+          paidDaysCount: isUnpaid ? 0 : newDays,
+          unpaidDaysCount: isUnpaid ? newDays : 0,
+        });
+        if (l.id.length === 36) {
+          patchesToApply.push({ id: l.id, startDate: s, endDate: newEnd, daysCount: newDays });
+        }
+      } else {
+        // normDate is strictly in the middle of [s, e]: split into [s, normDate-1] and [normDate+1, e]
+        const leftEnd = addDaysIsoHelper(normDate, -1);
+        const leftDays = daysBetweenInclusiveHelper(s, leftEnd);
+        const rightStart = addDaysIsoHelper(normDate, 1);
+        const rightDays = daysBetweenInclusiveHelper(rightStart, e);
+        const isUnpaid = Number(l.paidDaysCount ?? leftDays) <= 0 && Number(l.unpaidDaysCount ?? 0) > 0;
+
+        nextLeaves.push({
+          ...l,
+          endDate: leftEnd,
+          daysCount: leftDays,
+          paidDaysCount: isUnpaid ? 0 : leftDays,
+          unpaidDaysCount: isUnpaid ? leftDays : 0,
+        });
+        if (l.id.length === 36) {
+          patchesToApply.push({ id: l.id, startDate: s, endDate: leftEnd, daysCount: leftDays });
+        }
+
+        const rightSegment: LeaveRequest = {
+          ...l,
+          id: `LR-SPLIT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          startDate: rightStart,
+          endDate: e,
+          daysCount: rightDays,
+          paidDaysCount: isUnpaid ? 0 : rightDays,
+          unpaidDaysCount: isUnpaid ? rightDays : 0,
+          approvedAt: l.approvedAt || nowIso,
+        };
+        nextLeaves.push(rightSegment);
+        splitRightInserts.push(rightSegment);
+      }
+    }
+
+    setLeaveRequests(nextLeaves);
+    try {
+      localStorage.setItem('vrm_hrms_leave_requests_persistent', JSON.stringify(nextLeaves));
+    } catch { }
+    supabaseDirect.saveCompanySetting('leave_requests_data', nextLeaves).catch(() => { });
+
+    if (supabaseDirect.isRestAvailable()) {
+      for (const id of idsToDelete) {
+        await supabaseDirect.deleteLeaveRequest(id).catch(() => false);
+      }
+      for (const patch of patchesToApply) {
+        await supabaseDirect.updateLeaveRequest(patch.id, {
+          start_date: patch.startDate,
+          end_date: patch.endDate,
+          days_count: patch.daysCount,
+        }).catch(() => false);
+      }
+      for (const seg of splitRightInserts) {
+        await supabaseDirect.insertLeaveRequest({
+          employee_id: employee.id || seg.employeeId,
+          leave_type: seg.leaveType,
+          start_date: seg.startDate,
+          end_date: seg.endDate,
+          days_count: seg.daysCount,
+          reason: seg.reason || 'Approved leave (adjusted via Muster Roll)',
+          status: 'Approved',
+          approved_by: seg.approvedBy,
+          approved_at: seg.approvedAt,
+        }).catch(() => null);
+      }
+    }
+  };
+
   const addShift = (shiftData: Omit<Shift, 'id' | 'assignedEmployeeCount'>) => {
     const assignmentsList = Array.isArray(shiftData.assignments) ? shiftData.assignments : [];
     const tempId = `SH-${Date.now()}`;
@@ -13396,7 +13747,7 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
           employeeId: l.employee?.employee_id || emp?.employeeId || l.employee_id,
           employeeName: fullName || 'Staff',
           department: emp?.department || 'General',
-          leaveType: l.leave_type || 'Casual Leave',
+          leaveType: (cached?.leaveType && cached.leaveType.trim()) ? cached.leaveType : (l.leave_type || 'Casual Leave'),
           startDate: normStart,
           endDate: normEnd,
           daysCount: finalDays,
@@ -13557,18 +13908,40 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
               return real || vals.find(Boolean) || undefined;
             };
 
+            const resolvedStatus = recentRec?.status || rec.status;
+            const isExplicitNonWorking =
+              resolvedStatus === 'Absent' ||
+              resolvedStatus === 'Holiday' ||
+              resolvedStatus === 'Week Off' ||
+              resolvedStatus === 'On Leave';
+            const isExplicitMissingPunch = resolvedStatus === 'Missing Punch';
+
+            const mergedCheckIn = isExplicitNonWorking
+              ? null
+              : isExplicitMissingPunch
+                ? (recentRec ? (recentRec.checkIn ?? null) : (rec.checkIn ?? null))
+                : (recentRec ? (recentRec.checkIn ?? null) : (rec.checkIn || prevRec?.checkIn || null));
+            const mergedCheckOut = isExplicitNonWorking
+              ? null
+              : isExplicitMissingPunch
+                ? (recentRec ? (recentRec.checkOut ?? null) : (rec.checkOut ?? null))
+                : (recentRec ? (recentRec.checkOut ?? null) : (rec.checkOut || prevRec?.checkOut || null));
+            const mergedWorkingHours = isExplicitNonWorking || isExplicitMissingPunch
+              ? 0
+              : Math.max(Number(rec.workingHours || 0), Number(recentRec?.workingHours || 0), Number(prevRec?.workingHours || 0));
+
             return {
               ...rec,
-              status: recentRec?.status || rec.status,
+              status: resolvedStatus,
               method: recentRec?.method || rec.method,
               reason: recentRec?.reason || prevRec?.reason || rec.reason,
-              checkIn: rec.checkIn || recentRec?.checkIn || prevRec?.checkIn || null,
-              checkOut: rec.checkOut || recentRec?.checkOut || prevRec?.checkOut || null,
+              checkIn: mergedCheckIn,
+              checkOut: mergedCheckOut,
               checkInPhoto: rec.checkInPhoto || recentRec?.checkInPhoto || prevRec?.checkInPhoto,
               checkOutPhoto: rec.checkOutPhoto || recentRec?.checkOutPhoto || prevRec?.checkOutPhoto,
               checkInLocation: pickRealLoc(rec.checkInLocation, recentRec?.checkInLocation, prevRec?.checkInLocation),
               checkOutLocation: pickRealLoc(rec.checkOutLocation, recentRec?.checkOutLocation, prevRec?.checkOutLocation),
-              workingHours: Math.max(Number(rec.workingHours || 0), Number(recentRec?.workingHours || 0), Number(prevRec?.workingHours || 0)),
+              workingHours: mergedWorkingHours,
             };
           });
 
@@ -14752,6 +15125,8 @@ return (
     approveLeave,
     rejectLeave,
     deleteLeaveRequest,
+    applyMusterRollPaidLeave,
+    clearMusterRollLeaveForDate,
     shifts,
     shiftRequests,
     addShift,

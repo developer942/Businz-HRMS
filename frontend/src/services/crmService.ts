@@ -310,6 +310,18 @@ export const crmService = {
     return data.data;
   },
 
+  async updateBroadcastStatus(id: string, status: 'draft' | 'scheduled' | 'sending' | 'sent' | 'completed' | 'failed'): Promise<void> {
+    try {
+      await fetch(`${getApiBase()}/broadcasts/${encodeURIComponent(id)}/status`, {
+        method: 'PATCH',
+        headers: getHeaders(),
+        body: JSON.stringify({ status })
+      });
+    } catch {
+      // Non-fatal status sync
+    }
+  },
+
   async getBroadcastById(id: string): Promise<{ broadcast: CrmBroadcast; recipients: any[] }> {
     const res = await fetch(`${getApiBase()}/broadcasts/${id}`, { headers: getHeaders() });
     const data = await res.json();

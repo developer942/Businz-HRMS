@@ -89,6 +89,8 @@ export const attendanceCorrectionSchema = z.object({
     'Work From Home',
     'Field Visit',
     'Missing Punch',
+    'Missed Punch',
+    'Missed Punch-In',
     'Missed Punch-Out',
     'MU',
   ]),

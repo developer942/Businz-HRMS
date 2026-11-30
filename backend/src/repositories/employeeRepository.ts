@@ -140,6 +140,32 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 const isUuid = (v: unknown): v is string => typeof v === 'string' && UUID_REGEX.test(v.trim());
 
+const formatDbDateIso = (val: unknown): string | undefined => {
+  if (val === null || val === undefined || val === '') return undefined;
+  if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) return undefined;
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, '0');
+    const d = String(val.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const raw = String(val).trim();
+  if (!raw) return undefined;
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+  const dmy = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  }
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime()) && /\d{4}/.test(raw)) {
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  return undefined;
+};
+
 const isUnmockedTestEnv = (): boolean =>
   (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') &&
   !(query as any)?.mock &&
@@ -230,7 +256,7 @@ export function mapDbRowToEmployee(data: any): EmployeeRecord {
     reportingManagerId: data.reporting_manager_id || profile.reportingManagerId || undefined,
     reportingManagerName: data.reporting_manager_name || profile.reportingManagerName || undefined,
     employmentType: profile.employmentType || data.employment_type || 'Full-Time',
-    dob: data.dob ? String(data.dob).slice(0, 10) : (profile.dob || undefined),
+    dob: formatDbDateIso(data.dob) || formatDbDateIso(profile.dob) || undefined,
     gender: data.gender || profile.gender || undefined,
     basicSalary: basic,
     grossSalary: gross,
@@ -277,7 +303,7 @@ export function mapDbRowToEmployee(data: any): EmployeeRecord {
     phone: data.phone || profile.phone || undefined,
     branch: data.branch || profile.workLocation || undefined,
     workLocation: data.branch || profile.workLocation || undefined,
-    joiningDate: data.joining_date ? String(data.joining_date).slice(0, 10) : (profile.joiningDate || undefined),
+    joiningDate: formatDbDateIso(data.joining_date) || formatDbDateIso(profile.joiningDate) || undefined,
     attendanceMethod: data.attendance_method || profile.attendanceMethod || 'Face Scan',
     gpsAllowed: data.gps_allowed ?? profile.gpsAllowed ?? true,
     workShift: resolvedWorkShift,
@@ -336,8 +362,8 @@ export function mapDbRowToEmployee(data: any): EmployeeRecord {
     previousCompany: data.previous_company || profile.experienceDetails?.previousCompany || undefined,
     previousDesignation: data.previous_designation || profile.experienceDetails?.previousDesignation || undefined,
     previousDepartment: data.previous_department || profile.experienceDetails?.previousDepartment || undefined,
-    employmentStartDate: data.employment_start_date || profile.experienceDetails?.startDate || undefined,
-    employmentEndDate: data.employment_end_date || profile.experienceDetails?.endDate || undefined,
+    employmentStartDate: formatDbDateIso(data.employment_start_date) || formatDbDateIso(profile.experienceDetails?.startDate) || undefined,
+    employmentEndDate: formatDbDateIso(data.employment_end_date) || formatDbDateIso(profile.experienceDetails?.endDate) || undefined,
     lastDrawnSalary: data.last_drawn_salary != null ? Number(data.last_drawn_salary) : (profile.experienceDetails?.lastDrawnSalary || undefined),
     previousCompanyLocation: data.previous_company_location || profile.experienceDetails?.companyLocation || undefined,
     rowVersion: Number(data.row_version ?? profile.rowVersion ?? 1),

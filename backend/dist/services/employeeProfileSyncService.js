@@ -168,7 +168,17 @@ const ensureProfileSyncSchema = async (client, force = false) => {
   `);
 };
 const normalizeDateText = (value) => {
-    const raw = String(value ?? '').trim();
+    if (value === null || value === undefined || value === '')
+        return '';
+    if (value instanceof Date) {
+        if (Number.isNaN(value.getTime()))
+            return '';
+        const y = value.getFullYear();
+        const m = String(value.getMonth() + 1).padStart(2, '0');
+        const d = String(value.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+    }
+    const raw = String(value).trim();
     if (!raw)
         return '';
     if (/^\d{4}-\d{2}-\d{2}$/.test(raw))
@@ -187,6 +197,14 @@ const normalizeDateText = (value) => {
                 return candidate;
             }
         }
+    }
+    // Handle JS Date.toString() format (e.g. "Mon Nov 30 2026 00:00:00 GMT+0000")
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime()) && /\d{4}/.test(raw)) {
+        const y = parsed.getFullYear();
+        const m = String(parsed.getMonth() + 1).padStart(2, '0');
+        const d = String(parsed.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
     }
     return raw.slice(0, 10);
 };
@@ -325,7 +343,7 @@ const buildCanonicalSnapshot = (emp, profile) => {
         designation: emp.designation ?? p.designation ?? '',
         reportingManagerId: emp.reporting_manager_id ?? p.reportingManagerId ?? '',
         reportingManagerName: emp.reporting_manager_name ?? p.reportingManagerName ?? '',
-        joiningDate: emp.joining_date ? String(emp.joining_date).slice(0, 10) : (p.joiningDate ? normalizeDateText(p.joiningDate) : ''),
+        joiningDate: normalizeDateText(emp.joining_date) || (p.joiningDate ? normalizeDateText(p.joiningDate) : ''),
         employmentType: p.employmentType ?? emp.employment_type ?? 'Full-Time',
         status: p.status ?? emp.status ?? 'Active',
         workLocation: emp.branch ?? p.workLocation ?? '',
@@ -1037,9 +1055,9 @@ export class EmployeeProfileSyncService {
                 profileData.status = statusRawVal;
                 profileData.employmentType = input.employmentType !== undefined ? input.employmentType : (oldProfile.employmentType || employmentTypeDbVal);
                 if (dobVal)
-                    profileData.dob = String(dobVal).slice(0, 10);
+                    profileData.dob = normalizeDateText(dobVal);
                 if (joiningDateVal)
-                    profileData.joiningDate = String(joiningDateVal).slice(0, 10);
+                    profileData.joiningDate = normalizeDateText(joiningDateVal);
                 const avatarVal = input.avatar !== undefined && String(input.avatar).trim() !== '' ? input.avatar : oldEmployee.avatar_url;
                 const basicSalaryVal = input.basicSalary !== undefined
                     ? amount(input.basicSalary)
@@ -1391,7 +1409,7 @@ export class EmployeeProfileSyncService {
                             designation: updatedEmployee.designation || '',
                             reportingManagerId: managerId || '',
                             reportingManagerName: resolvedManagerName || '',
-                            joiningDate: updatedEmployee.joining_date ? String(updatedEmployee.joining_date).slice(0, 10) : (profileData.joiningDate || ''),
+                            joiningDate: normalizeDateText(updatedEmployee.joining_date) || normalizeDateText(profileData.joiningDate) || '',
                             employmentType: profileData.employmentType || updatedEmployee.employment_type,
                             status: statusRawVal,
                             workShift: workShiftVal || 'General Shift',
@@ -1470,7 +1488,7 @@ export class EmployeeProfileSyncService {
                         lastName: updatedEmployee.last_name,
                         email: updatedEmployee.email,
                         phone: updatedEmployee.phone || '',
-                        dob: updatedEmployee.dob ? String(updatedEmployee.dob).slice(0, 10) : (profileData.dob || ''),
+                        dob: normalizeDateText(updatedEmployee.dob) || normalizeDateText(profileData.dob) || '',
                         gender: updatedEmployee.gender || profileData.gender || 'Male',
                         address: updatedEmployee.address || profileData.address || '',
                         department: resolvedDepartmentName,
@@ -1479,7 +1497,7 @@ export class EmployeeProfileSyncService {
                         designation: updatedEmployee.designation || '',
                         reportingManagerId: updatedEmployee.reporting_manager_id || '',
                         reportingManagerName: updatedEmployee.reporting_manager_name || '',
-                        joiningDate: updatedEmployee.joining_date ? String(updatedEmployee.joining_date).slice(0, 10) : (profileData.joiningDate || ''),
+                        joiningDate: normalizeDateText(updatedEmployee.joining_date) || normalizeDateText(profileData.joiningDate) || '',
                         employmentType: profileData.employmentType || updatedEmployee.employment_type || 'Full-Time',
                         status: statusRawVal,
                         avatar: updatedEmployee.avatar_url || profileData.avatar || '',

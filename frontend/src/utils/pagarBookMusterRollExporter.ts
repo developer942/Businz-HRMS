@@ -14,6 +14,7 @@ import {
 } from '../types/attendanceEnterprise';
 import type * as XLSXType from 'xlsx';
 import { applyBoldStylesToXlsxBuffer } from './exportUtils';
+import { normalizeToYYYYMMDD } from './dateUtils';
 
 const loadXlsx = async () => await import('xlsx');
 import { calculateEnterpriseOvertimeRateAndAmount } from '../services/attendanceCalculationEngine';
@@ -428,13 +429,18 @@ export async function buildPagarBookMusterRollExcelData(
         const methodLower = (rec.method || '').toLowerCase();
         const isMuStatus =
           stLower === 'mu' ||
+          stLower === 'missed punch' ||
+          stLower === 'missed punch-in' ||
           stLower === 'missed punch-out' ||
           stLower === 'missing punch';
-        const hasRecIn = Boolean(rec.checkIn && rec.checkIn !== '--:--' && String(rec.checkIn).trim() !== '');
-        const hasRecOut = Boolean(rec.checkOut && rec.checkOut !== '--:--' && String(rec.checkOut).trim() !== '' && !String(rec.checkOut).toLowerCase().includes('progress'));
+        const hasRecIn = Boolean(rec.checkIn && rec.checkIn !== '--:--' && String(rec.checkIn).trim() !== '' && !String(rec.checkIn).toLowerCase().includes('missed') && !String(rec.checkIn).toLowerCase().includes('none'));
+        const hasRecOut = Boolean(rec.checkOut && rec.checkOut !== '--:--' && String(rec.checkOut).trim() !== '' && !String(rec.checkOut).toLowerCase().includes('progress') && !String(rec.checkOut).toLowerCase().includes('missed') && !String(rec.checkOut).toLowerCase().includes('none'));
         const shiftEnded = isShiftEnded(dStr, assignedShift);
 
-        if (isMuStatus || (hasRecIn && !hasRecOut && shiftEnded)) {
+        if (stLower === 'absent') {
+          state = (methodLower.includes('unpaid') || (rec.reason || '').toLowerCase().includes('unpaid')) ? 'UL' : 'A';
+          totalAbsent++;
+        } else if (isMuStatus || (hasRecIn && !hasRecOut && shiftEnded) || (!hasRecIn && hasRecOut)) {
           state = 'MU';
           // Incomplete attendance / MU must not earn present days or hours
         } else if (stLower === 'holiday' || stLower === 'week off' || methodLower.includes('holiday')) {
@@ -454,9 +460,6 @@ export async function buildPagarBookMusterRollExcelData(
           totalHalfDays++;
           totalPresent += 0.5;
           totalAbsent += 0.5;
-        } else if (rec.status === 'Absent') {
-          state = 'A';
-          totalAbsent++;
         } else if (rec.status === 'On Leave') {
           state = 'PL';
           totalPaidLeaves++;
@@ -468,8 +471,8 @@ export async function buildPagarBookMusterRollExcelData(
           totalAbsent++;
         }
 
-        inTime = state === 'A' || state === 'H' || state === 'WO' ? '-' : formatPunchTimeForSheet(rec.checkIn);
-        outTime = state === 'A' || state === 'H' || state === 'WO' || state === 'MU' ? '-' : formatPunchTimeForSheet(rec.checkOut);
+        inTime = state === 'A' || state === 'UL' || state === 'H' || state === 'WO' ? '-' : (hasRecIn ? formatPunchTimeForSheet(rec.checkIn) : '-');
+        outTime = state === 'A' || state === 'UL' || state === 'H' || state === 'WO' ? '-' : (hasRecOut ? formatPunchTimeForSheet(rec.checkOut) : '-');
 
         let whMins = 0;
         if (state !== 'A' && state !== 'H' && state !== 'WO' && state !== 'PL' && state !== 'MU') {
@@ -601,9 +604,15 @@ export async function buildPagarBookMusterRollExcelData(
           fineAmtStr = `₹${dayFineAmt}`;
           totalFineAmount += dayFineAmt;
         }
-      } else if (!leave && !rec && (emp.joiningDate || (emp as any).dateOfJoining || (emp as any).profile_data?.joiningDate) && dStr < String(emp.joiningDate || (emp as any).dateOfJoining || (emp as any).profile_data?.joiningDate).slice(0, 10)) {
+      } else if (!leave && !rec && (() => {
+        const joinIso = normalizeToYYYYMMDD(emp.joiningDate || (emp as any).dateOfJoining || (emp as any).profile_data?.joiningDate);
+        return Boolean(joinIso && dStr < joinIso);
+      })()) {
         state = '-';
-      } else if (!leave && !rec && ((emp as any).exitDate || (emp as any).relievingDate || (emp as any).lastWorkingDate) && dStr > String((emp as any).exitDate || (emp as any).relievingDate || (emp as any).lastWorkingDate).slice(0, 10)) {
+      } else if (!leave && !rec && (() => {
+        const exitIso = normalizeToYYYYMMDD((emp as any).exitDate || (emp as any).relievingDate || (emp as any).lastWorkingDate);
+        return Boolean(exitIso && dStr > exitIso);
+      })()) {
         state = '-';
       } else if (isSunday || isHoliday) {
         state = isHoliday && !isSunday ? 'H' : 'WO';

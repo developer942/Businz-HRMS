@@ -484,6 +484,8 @@ export const mapCorrectionStatusToDbEnum = (status) => {
     const s = String(status || '').trim();
     switch (s) {
         case 'MU':
+        case 'Missed Punch':
+        case 'Missed Punch-In':
         case 'Missed Punch-Out':
         case 'Missing Punch':
             return { dbStatus: 'Missing Punch', dbMethod: 'Manual Punch', lateStatus: 'N/A' };
@@ -551,15 +553,19 @@ export const correctAttendance = async (req, res, next) => {
         let otHours = validated.otHours || 0;
         let effectiveRequestedStatus = validated.status;
         const isRequestedMu = effectiveRequestedStatus === 'MU' ||
+            effectiveRequestedStatus === 'Missed Punch' ||
+            effectiveRequestedStatus === 'Missed Punch-In' ||
             effectiveRequestedStatus === 'Missed Punch-Out' ||
             effectiveRequestedStatus === 'Missing Punch';
-        // If HR/CEO entered a valid Check-Out time while status was still MU / Missing Punch,
-        // automatically regularize to Present instead of discarding the entered Check-Out time!
+        // If HR/CEO entered both valid Check-In and Check-Out times while status was still MU / Missing Punch,
+        // automatically regularize to Present instead of discarding the entered times!
         if (isRequestedMu && rawCheckIn && rawCheckOut) {
             effectiveRequestedStatus = 'Present';
         }
         const isNonWorking = ['Absent', 'Holiday', 'Week Off', 'Paid Leave', 'On Leave', 'Unpaid Leave'].includes(effectiveRequestedStatus);
         const isFinalMu = effectiveRequestedStatus === 'MU' ||
+            effectiveRequestedStatus === 'Missed Punch' ||
+            effectiveRequestedStatus === 'Missed Punch-In' ||
             effectiveRequestedStatus === 'Missed Punch-Out' ||
             effectiveRequestedStatus === 'Missing Punch';
         if (isNonWorking) {
@@ -569,7 +575,8 @@ export const correctAttendance = async (req, res, next) => {
             otHours = 0;
         }
         else if (isFinalMu) {
-            // Missed punch-out: keep converted TIMESTAMPTZ check-in, clear check-out, zero hours & OT
+            // Missed Punch-In (checkIn null, checkOut present), Missed Punch-Out (checkIn present, checkOut null),
+            // or both punches missed (both null): preserve whichever punch was recorded, zero hours & OT.
             if (rawCheckIn) {
                 const parsedIn = parseTimeOrIsoInTimezone(rawCheckIn, validated.date);
                 if (!parsedIn) {
@@ -584,7 +591,26 @@ export const correctAttendance = async (req, res, next) => {
                 }
                 cleanCheckIn = parsedIn.instant.toISOString();
             }
-            cleanCheckOut = null;
+            else {
+                cleanCheckIn = null;
+            }
+            if (rawCheckOut) {
+                const parsedOut = parseTimeOrIsoInTimezone(rawCheckOut, validated.date);
+                if (!parsedOut) {
+                    res.status(422).json({
+                        success: false,
+                        error: {
+                            code: 'INVALID_TIMESTAMPS',
+                            message: `Invalid check-out time format: '${rawCheckOut}'.`,
+                        },
+                    });
+                    return;
+                }
+                cleanCheckOut = parsedOut.instant.toISOString();
+            }
+            else {
+                cleanCheckOut = null;
+            }
             computedHours = 0;
             otHours = 0;
         }
@@ -651,19 +677,18 @@ export const correctAttendance = async (req, res, next) => {
             }
         }
         const { dbStatus, dbMethod, lateStatus } = mapCorrectionStatusToDbEnum(effectiveRequestedStatus);
-        // Find existing record in PostgreSQL without passing non-UUID codes into UUID columns
+        // Find existing record(s) in PostgreSQL without passing non-UUID codes into UUID columns
         const existingRecResult = UUID_REGEX.test(String(employeeDbId || ''))
             ? await query(`SELECT * FROM public.attendance_records
            WHERE employee_id = $1::uuid
              AND (date = $2::date OR shift_date = $2::date)
-           ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST
-           LIMIT 1`, [employeeDbId, validated.date])
+           ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST`, [employeeDbId, validated.date])
             : await query(`SELECT * FROM public.attendance_records
            WHERE employee_id::text = $1
              AND (date = $2::date OR shift_date = $2::date)
-           ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST
-           LIMIT 1`, [String(employeeDbId || canonicalEmpId), validated.date]);
+           ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST`, [String(employeeDbId || canonicalEmpId), validated.date]);
         const existingRec = existingRecResult.rows[0] || null;
+        const hasDuplicateExistingRows = existingRecResult.rows.length > 1;
         const oldValues = existingRec
             ? {
                 status: existingRec.status,
@@ -701,6 +726,18 @@ export const correctAttendance = async (req, res, next) => {
                 existingRec.id,
             ]);
             updatedRecord = updateResult.rows[0];
+            // Remove any duplicate attendance rows for the same employee & date so stale Holiday/Absent rows never shadow this correction
+            if (hasDuplicateExistingRows && UUID_REGEX.test(String(employeeDbId || ''))) {
+                try {
+                    await query(`DELETE FROM public.attendance_records
+              WHERE employee_id = $1::uuid
+                AND (date = $2::date OR shift_date = $2::date)
+                AND id <> $3::uuid`, [employeeDbId, validated.date, existingRec.id]);
+                }
+                catch (dedupeErr) {
+                    console.warn('[correctAttendance] Duplicate cleanup notice:', dedupeErr?.message || dedupeErr);
+                }
+            }
         }
         else {
             const insertResult = await query(`INSERT INTO public.attendance_records (

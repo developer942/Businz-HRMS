@@ -507,19 +507,61 @@ export class AttendanceRepository {
   async getTodaySummary(dateStr?: string): Promise<AttendanceTodaySummary> {
     const timeZone = await this.getCompanyTimezone();
     const today = dateStr || toDateStr(toTimezoneWallClockDate(new Date(), timeZone));
-    const rawRecords = await this.getAll({ date: today });
-    const records = rawRecords.filter((r) => !isCeoOrOwnerEmployee(r as any));
-    const allEmpsRaw = await employeeRepository.getAllEmployees();
-    const allEmps = allEmpsRaw.filter((e) => !isCeoOrOwnerEmployee(e as any));
-    const totalEmployees = allEmps.length || 1;
+    const [rawRecords, activeEmpsRaw] = await Promise.all([
+      this.getAll({ date: today }),
+      employeeRepository.getAllEmployees({ includeInactive: false }),
+    ]);
+
+    const activeEmps = activeEmpsRaw.filter((e) => {
+      const statusNorm = String(e.status || 'Active').trim().toLowerCase();
+      return statusNorm === 'active' && !isCeoOrOwnerEmployee(e as any);
+    });
+
+    const canonicalKeyById = new Map<string, string>();
+    for (const emp of activeEmps) {
+      const canonical = String(emp.employeeId || emp.id || '').trim().toLowerCase();
+      if (!canonical) continue;
+      if (emp.employeeId) canonicalKeyById.set(String(emp.employeeId).trim().toLowerCase(), canonical);
+      if (emp.id) canonicalKeyById.set(String(emp.id).trim().toLowerCase(), canonical);
+    }
+
+    // Restrict today's attendance strictly to active non-CEO staff and deduplicate per employee
+    const activeRecordsByEmp = new Map<string, AttendanceLogRecord>();
+    for (const r of rawRecords) {
+      if (isCeoOrOwnerEmployee(r as any)) continue;
+      const rawKey = String(r.employeeId || '').trim().toLowerCase();
+      const canonical = canonicalKeyById.get(rawKey);
+      if (!canonical) continue;
+      const existing = activeRecordsByEmp.get(canonical);
+      if (!existing || (Boolean(r.checkIn) && !existing.checkIn)) {
+        activeRecordsByEmp.set(canonical, r);
+      }
+    }
+
+    const records = Array.from(activeRecordsByEmp.values());
+    const totalEmployees = activeEmps.length;
 
     const presentCount = records.filter(
-      (r) => r.status === 'Present' || r.status === 'Late' || r.status === 'Half Day'
+      (r) =>
+        r.status === 'Present' ||
+        r.status === 'Late' ||
+        r.status === 'Half Day' ||
+        r.status === 'Work From Home'
     ).length;
     const lateCount = records.filter(
-      (r) => r.status === 'Late' || (r.lateDurationMinutes && r.lateDurationMinutes > 0)
+      (r) =>
+        r.status === 'Late' ||
+        (r.lateDurationMinutes && r.lateDurationMinutes > 0) ||
+        (r.lateStatus && r.lateStatus.toLowerCase().includes('late') && r.lateStatus !== 'On Time')
     ).length;
-    const onDutyCount = records.filter((r) => r.status === 'On Duty' || r.method === 'Field Duty').length;
+    const onDutyCount = records.filter(
+      (r) =>
+        (r.status === 'On Duty' || r.method === 'Field Duty') &&
+        r.status !== 'Present' &&
+        r.status !== 'Late' &&
+        r.status !== 'Half Day' &&
+        r.status !== 'Work From Home'
+    ).length;
     const absentCount = Math.max(0, totalEmployees - presentCount - onDutyCount);
 
     return {
@@ -528,7 +570,10 @@ export class AttendanceRepository {
       absentCount,
       lateCount,
       onDutyCount,
-      attendancePercentage: Math.round(((presentCount + onDutyCount) / totalEmployees) * 100),
+      attendancePercentage:
+        totalEmployees > 0
+          ? Math.round(((presentCount + onDutyCount) / totalEmployees) * 100)
+          : 0,
     };
   }
 

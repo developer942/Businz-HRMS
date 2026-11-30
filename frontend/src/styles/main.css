@@ -12623,3 +12623,53 @@ textarea,
     }
   }
 }
+
+/* ==========================================================================
+   HR DASHBOARD ONLY — 5-KPI + 4-Column Control Room Layout
+   Strictly scoped to HR role (.hr-dashboard-desktop-view / .hr-dashboard-widget-grid)
+   so CEO, Employee, and Accounts dashboards remain 100% untouched.
+   ========================================================================== */
+.hr-dashboard-desktop-view .welcome-banner-card {
+  margin-bottom: 16px;
+}
+
+.hr-dashboard-desktop-view .welcome-banner-title {
+  margin: 0;
+}
+
+.hr-dashboard-widget-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 16px !important;
+  margin-bottom: 24px;
+}
+
+.hr-dashboard-widget-grid .dashboard-widget-card {
+  padding: 20px 18px !important;
+  height: 396px !important;
+  min-height: 396px !important;
+  max-height: 396px !important;
+}
+
+.hr-dashboard-widget-grid .dashboard-widget-header {
+  gap: 8px;
+}
+
+.hr-dashboard-widget-grid .dashboard-widget-title {
+  font-size: 0.78rem;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 1180px) {
+  .hr-dashboard-widget-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .hr-dashboard-widget-grid {
+    grid-template-columns: 1fr !important;
+  }
+}

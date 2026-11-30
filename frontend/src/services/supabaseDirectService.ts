@@ -1198,6 +1198,9 @@ export const supabaseDirect = {
     days_count: number;
     reason: string;
     status?: string;
+    approved_by?: string;
+    approved_at?: string;
+    comment?: string;
   }): Promise<{ success: boolean; data?: any; error?: any }> {
     try {
       const reasonValidation = validateRequestReason(req.reason);
@@ -1222,7 +1225,7 @@ export const supabaseDirect = {
       const validStatuses = ['Pending', 'Approved', 'Rejected'];
       const normStatus = validStatuses.includes(req.status || '') ? req.status : 'Pending';
 
-      const payload = {
+      const payload: Record<string, any> = {
         employee_id: employeeUuid,
         leave_type: normType,
         start_date: req.start_date,
@@ -1232,6 +1235,13 @@ export const supabaseDirect = {
         status: normStatus,
         applied_date: new Date().toISOString().split('T')[0],
       };
+      if (normStatus === 'Approved') {
+        if (req.approved_by) payload.approved_by = req.approved_by;
+        payload.approved_at = req.approved_at || new Date().toISOString();
+      }
+      if (req.comment !== undefined) {
+        payload.comment = req.comment;
+      }
 
       const res = await fetch(`${DATABASE_REST_URL}/rest/v1/leave_requests`, {
         method: 'POST',
@@ -1294,6 +1304,55 @@ export const supabaseDirect = {
       return res.ok;
     } catch (err) {
       console.warn('[DatabaseRest] updateLeaveRequestDaysCount error:', err);
+      return false;
+    }
+  },
+
+  async updateLeaveRequest(
+    id: string,
+    updates: {
+      leave_type?: string;
+      start_date?: string;
+      end_date?: string;
+      days_count?: number;
+      reason?: string;
+      status?: string;
+      approved_by?: string;
+      approved_at?: string;
+      comment?: string;
+    }
+  ): Promise<boolean> {
+    try {
+      const body: Record<string, any> = {
+        updated_at: new Date().toISOString(),
+      };
+      if (updates.leave_type !== undefined) {
+        const rawType = updates.leave_type.toLowerCase();
+        let normType = 'Casual Leave';
+        if (rawType.includes('sick')) normType = 'Sick Leave';
+        else if (rawType.includes('emergency')) normType = 'Emergency Leave';
+        else if (rawType.includes('unpaid') || rawType.includes('loss') || rawType.includes('lop')) normType = 'Unpaid Leave';
+        else if (rawType.includes('paid') || rawType.includes('earn') || rawType.includes('annual')) normType = 'Paid Leave';
+        else if (rawType.includes('wfh') || rawType.includes('home')) normType = 'Work From Home';
+        body.leave_type = normType;
+      }
+      if (updates.start_date !== undefined) body.start_date = updates.start_date;
+      if (updates.end_date !== undefined) body.end_date = updates.end_date;
+      if (updates.days_count !== undefined) body.days_count = Math.max(1, Math.round(updates.days_count));
+      if (updates.reason !== undefined) body.reason = updates.reason;
+      if (updates.status !== undefined) body.status = updates.status;
+      if (updates.approved_by !== undefined) body.approved_by = updates.approved_by;
+      if (updates.approved_at !== undefined) body.approved_at = updates.approved_at;
+      if (updates.comment !== undefined) body.comment = updates.comment;
+
+      const res = await fetch(`${DATABASE_REST_URL}/rest/v1/leave_requests?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { ...getHeaders(), 'Prefer': 'return=representation' },
+        body: JSON.stringify(body),
+      });
+      return res.ok;
+    } catch (err) {
+      console.warn('[DatabaseRest] updateLeaveRequest error:', err);
       return false;
     }
   },

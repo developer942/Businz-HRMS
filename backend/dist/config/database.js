@@ -1,6 +1,9 @@
 import pg from 'pg';
 import { env } from './env.js';
-const { Pool } = pg;
+const { Pool, types } = pg;
+// Preserve PostgreSQL DATE (OID 1082) columns as exact YYYY-MM-DD calendar strings
+// instead of local-timezone JS Date objects (which stringify to "Mon Nov 30 ..." and shift across TZs).
+types.setTypeParser(1082, (val) => val);
 export const getNonSecretDatabaseIdentity = () => {
     let host = 'localhost';
     let port = 5432;

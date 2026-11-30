@@ -714,6 +714,21 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
           });
           const approvedLeaveType = (approvedLeave?.leaveType || '').toLowerCase();
 
+          // Check Pre-Joining / Post-Exit before Holiday or Absent (unless explicit attendance or leave exists)
+          const empJoinIso = normalizeToYYYYMMDD(emp.joiningDate || (emp as any).dateOfJoining || (emp as any).profile_data?.joiningDate);
+          if (!rec && !approvedLeave && empJoinIso && d < empJoinIso) {
+            row[`day_${d}`] = '-';
+            return;
+          }
+
+          // Explicit manual Absent override on a Sunday/Holiday stays Absent (A)
+          if (st === 'absent' && !approvedLeave) {
+            eligibleWorkingDays++;
+            aCount++;
+            row[`day_${d}`] = 'A';
+            return;
+          }
+
           // If Sunday or Official Holiday AND not overridden by an explicit attendance record or approved leave -> Holiday (H)
           if ((isSunday || isHoliday) && !rec && !approvedLeave) {
             hCount++;
@@ -793,6 +808,10 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
             const rDate = normalizeToYYYYMMDD(r.date || r.shiftDate);
             return (rEmp === empCode || rEmp === empUid) && rDate === d;
           });
+
+          // Skip pre-joining dates unless HR/CEO explicitly marked the employee Absent
+          const empJoinIso = normalizeToYYYYMMDD(emp.joiningDate || (emp as any).dateOfJoining || (emp as any).profile_data?.joiningDate);
+          if (empJoinIso && d < empJoinIso && rec?.status !== 'Absent') return;
 
           // Skip Sundays/Holidays unless HR/CEO explicitly marked the employee Absent on that date
           if ((isSunday || isHoliday) && rec?.status !== 'Absent') return;
@@ -1638,6 +1657,10 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                         const rDate = normalizeToYYYYMMDD(r.date || r.shiftDate);
                         return (rEmp === empCode || rEmp === empUid) && rDate === d;
                       });
+
+                      // 2b. Exclude pre-joining dates unless HR/CEO explicitly marked Absent
+                      const empJoinIso = normalizeToYYYYMMDD(emp.joiningDate || (emp as any).dateOfJoining || (emp as any).profile_data?.joiningDate);
+                      if (empJoinIso && d < empJoinIso && rec?.status !== 'Absent') return;
 
                       // 3. Exclude Sundays (Weekly Off) and Official Company Holidays unless HR/CEO explicitly marked Absent
                       const dateObj = new Date(d + 'T12:00:00');

@@ -113,15 +113,24 @@ export const Dashboard: React.FC = () => {
     currentUser.designation === 'CEO' || 
     (currentUser.designation && currentUser.designation.toLowerCase().includes('ceo')) || 
     currentUser.employeeId === 'EMP-000';
-  const isHRApprover = currentUser.role === 'HR Admin' || currentUser.role === 'HR Manager' || currentUser.role === 'HR' || (currentUser.department && currentUser.department.toLowerCase().includes('hr'));
-  const canApproveLeave = isCEO || isHRApprover;
   const isAccountsStaff = 
     currentUser.role === 'Finance Manager' ||
     (currentUser.department && (
       currentUser.department.toLowerCase().includes('account') ||
       currentUser.department.toLowerCase().includes('finance')
     ));
-  const isEmployee = (currentUser.role === 'Employee' || isAccountsStaff) && !isCEO;
+  const isHR =
+    !isCEO &&
+    !isAccountsStaff &&
+    (
+      currentUser.role === 'HR Admin' ||
+      currentUser.role === 'HR Manager' ||
+      currentUser.role === 'HR' ||
+      (Boolean(currentUser.department) && /\bhr\b|human\s*resource/i.test(currentUser.department)) ||
+      (Boolean(currentUser.designation) && /\bhr\b|human\s*resource/i.test(currentUser.designation))
+    );
+  const canApproveLeave = isCEO || isHR;
+  const isEmployee = (currentUser.role === 'Employee' || isAccountsStaff) && !isCEO && !isHR;
   const [profileModalEmployee, setProfileModalEmployee] = useState<Employee | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<AttendanceCategoryType | null>(null);
   const [isOtDetailsModalOpen, setIsOtDetailsModalOpen] = useState<boolean>(false);
@@ -741,7 +750,8 @@ export const Dashboard: React.FC = () => {
     return [...fromEnhanced, ...fromLegacy];
   }, [enhancedTasks, tasks, currentUser, employees, todayStr]);
 
-  const displayedTasks = isCEO ? dueTasks : ownTasks;
+  const showOrgTasks = isCEO || isHR;
+  const displayedTasks = showOrgTasks ? dueTasks : ownTasks;
 
   // Metrics for Today's Attendance Donut Card
   const totalAttendanceCount = totalStaff;
@@ -799,7 +809,7 @@ export const Dashboard: React.FC = () => {
     });
 
     return results;
-  }, [employees]);
+  }, [filteredEmployees]);
 
   const getGreeting = () => {
     const hr = new Date().getHours();
@@ -808,8 +818,8 @@ export const Dashboard: React.FC = () => {
     return 'Good Evening';
   };
 
-  // Authoritative Executive CEO Dashboard (Matches media_1795415068954_78ab4ec5.jpg 100% across all viewports)
-  if (!isEmployee) {
+  // Authoritative Executive CEO Dashboard (Unchanged for CEO / Super Admin / Admin; HR uses dedicated HR Dashboard below)
+  if (!isEmployee && !isHR) {
     return (
       <div className="ceo-dashboard-page-wrapper" style={{ width: '100%', minWidth: 0, paddingBottom: '48px' }}>
         <CeoDashboardView
@@ -1396,9 +1406,12 @@ export const Dashboard: React.FC = () => {
 
       {/* ============================================================
           DESKTOP DASHBOARD VIEW (Visible on Desktop >= 769px)
-          Unchanged Enterprise Control Room
+          HR Control Room & Unchanged Employee/Accounts Dashboard
           ============================================================ */}
-      <div className="dashboard-desktop-view">
+      <div
+        className={isHR ? 'dashboard-desktop-view hr-dashboard-desktop-view' : 'dashboard-desktop-view'}
+        data-testid={isHR ? 'hr-dashboard-view' : 'employee-dashboard-view'}
+      >
         {/* Welcome Banner Card (ControlRoom Style) */}
         <div className="welcome-banner-card">
         <div>
@@ -1467,7 +1480,7 @@ export const Dashboard: React.FC = () => {
               </button>
             </>
           )}
-          {!isCEO && (
+          {!isCEO && !isHR && (
             <button 
               type="button"
               className="btn btn-primary" 
@@ -1828,7 +1841,7 @@ export const Dashboard: React.FC = () => {
       </div>
 
       {/* Second Row Widgets (ControlRoom Uniform Grid: Same Size All Boxes) */}
-      <div className="dashboard-widget-grid">
+      <div className={isHR ? 'dashboard-widget-grid hr-dashboard-widget-grid' : 'dashboard-widget-grid'}>
         {/* 1. Today's Attendance Donut Card (Employee view shows own Monthly Attendance Chart) */}
         {isEmployee ? (
           <EmployeeMonthlyAttendanceCard
@@ -2106,17 +2119,17 @@ export const Dashboard: React.FC = () => {
           </div>
         )}
 
-        {/* 3. Tasks: Tasks Due Soon (CEO) vs My Tasks (Employee & HR) */}
+        {/* 3. Tasks: Tasks Due Soon (HR / CEO) vs My Tasks (Employee / Accounts) */}
         <div className="dashboard-widget-card">
           <div className="dashboard-widget-header">
             <h3 
               className="dashboard-widget-title"
               style={{ cursor: 'pointer' }}
               onClick={() => setActiveModule('tasks')}
-              title={isCEO ? "Click to view all tasks" : "Click to view your assigned tasks"}
+              title={showOrgTasks ? "Click to view all tasks" : "Click to view your assigned tasks"}
             >
               <CheckSquare size={16} color="#0891B2" />
-              <span>{isCEO ? `Tasks Due Soon (${dueTasks.length})` : `My Tasks (${ownTasks.length})`}</span>
+              <span>{showOrgTasks ? `Tasks Due Soon (${dueTasks.length})` : `My Tasks (${ownTasks.length})`}</span>
             </h3>
             <button 
               className="dashboard-widget-link"
@@ -2131,20 +2144,23 @@ export const Dashboard: React.FC = () => {
               <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '16px' }}>
                 <CheckSquare size={30} color="#94A3B8" />
                 <p style={{ fontSize: '0.84rem', color: '#64748B', margin: 0, fontWeight: 500 }}>
-                  {isCEO ? 'No upcoming tasks due' : 'No pending tasks assigned to you'}
+                  {showOrgTasks ? 'No upcoming tasks due' : 'No pending tasks assigned to you'}
                 </p>
                 <button 
                   className="btn btn-secondary btn-sm"
                   style={{ fontSize: '0.78rem', padding: '4px 12px', marginTop: '4px' }}
                   onClick={() => setActiveModule('tasks')}
                 >
-                  {isCEO ? 'Go to Tasks →' : 'Go to My Tasks →'}
+                  {showOrgTasks ? 'Go to Tasks →' : 'Go to My Tasks →'}
                 </button>
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {displayedTasks.map((t, idx) => (
-                  <div key={`${t.id}-${idx}`} style={{
+                  <div
+                    key={`${t.id}-${idx}`}
+                    onClick={isHR ? () => setActiveModule('tasks') : undefined}
+                    style={{
                     padding: '10px 12px',
                     borderRadius: '10px',
                     border: '1px solid #E2E8F0',
@@ -2155,6 +2171,7 @@ export const Dashboard: React.FC = () => {
                     gap: '6px',
                     minHeight: '64px',
                     boxSizing: 'border-box',
+                    cursor: isHR ? 'pointer' : 'default',
                     transition: 'all 0.15s ease'
                   }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', minWidth: 0 }}>
@@ -2182,7 +2199,7 @@ export const Dashboard: React.FC = () => {
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '0.74rem', color: '#64748B', minWidth: 0 }}>
                       <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, flex: 1 }}>
-                        {isCEO ? `Assigned: ${t.assignedEmployeeName}` : `Assigned by: ${t.assignedBy || 'Management'}`}
+                        {showOrgTasks ? `Assigned: ${t.assignedEmployeeName}` : `Assigned by: ${t.assignedBy || 'Management'}`}
                       </span>
                       <span style={{ fontWeight: 600, color: '#D97706', whiteSpace: 'nowrap', flexShrink: 0 }}>
                         Due: {formatDateDDMMYYYY(t.dueDate)}

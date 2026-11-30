@@ -23,6 +23,8 @@ class PayrollCalculator {
     Map<String, dynamic>? payrollConfig,
     List<Map<String, dynamic>>? attendancePolicies,
     List<Map<String, dynamic>>? loanRecords,
+    List<Map<String, dynamic>>? shifts,
+    List<Map<String, dynamic>>? shiftAssignments,
     DateTime? todayOverride,
   }) {
     final safeMonth = month.clamp(1, 12);
@@ -385,8 +387,22 @@ class PayrollCalculator {
     for (var d = 1; d <= calendarDays; d++) {
       final dt = DateTime(year, safeMonth, d);
       final dIso = '$year-$monthPad-${d.toString().padLeft(2, '0')}';
-      final isEligible = dIso.compareTo(activeStart) >= 0 &&
-          dIso.compareTo(activeEnd) <= 0;
+      final leave = leaveByDate[dIso];
+      final att = empAttByDate[dIso];
+      final attStPre = (att?['status'] ?? '').toString().trim().toLowerCase();
+      final hasExplicitPreJoiningWork = att != null &&
+          (attStPre == 'present' ||
+              attStPre == 'late' ||
+              attStPre == 'half day' ||
+              attStPre == 'half-day' ||
+              attStPre == 'hd' ||
+              attStPre == 'work from home' ||
+              attStPre == 'wfh' ||
+              attStPre == 'on duty' ||
+              attStPre == 'field visit');
+      final isEligible = (dIso.compareTo(activeStart) >= 0 &&
+              dIso.compareTo(activeEnd) <= 0) ||
+          hasExplicitPreJoiningWork;
       if (!isEligible) continue;
       eligibleDays++;
 
@@ -399,12 +415,14 @@ class PayrollCalculator {
         scheduledWorkingDays++;
       }
 
-      final leave = leaveByDate[dIso];
-      final att = empAttByDate[dIso];
       final isFuture = dIso.compareTo(cutoffDate) > 0;
 
       if (!isWorkingDay) {
         if (isFuture && att == null && leave == null) {
+          continue;
+        }
+        if (attStPre == 'absent' || (leave != null && leave.isUnpaid)) {
+          lopDays += 1;
           continue;
         }
         if (isWeeklyOff) {
@@ -571,10 +589,18 @@ class PayrollCalculator {
     final epfDeduction = (withPf && pfActive && pfBase > 0)
         ? _round2(pfBase * (pfRate / 100.0))
         : 0.0;
-    final esicCovered = withPf &&
-        esicActive &&
-        grossSalary > 0 &&
-        (regularGrossExclOt <= esicLimit || grossSalary <= esicLimit);
+    final esicCovered = _isEsicCovered(
+      withPf: withPf,
+      esicActive: esicActive,
+      grossSalary: grossSalary,
+      regularGrossExclOt: regularGrossExclOt,
+      monthlyCtc: monthlyCtc,
+      fullBasic: fullBasic,
+      esicLimit: esicLimit,
+      payrollConfig: payrollConfig,
+      empCode: empCode,
+      empUuid: empUuid,
+    );
     final esiDeduction =
         esicCovered ? _round2(grossSalary * (esicRate / 100.0)) : 0.0;
 
@@ -588,7 +614,8 @@ class PayrollCalculator {
     );
 
     // Late Attendance Deduction: recompute LIVE from active attendance policy
-    // matching Web policyEngine.ts:535-702 (never carry over stale snapshot ₹120!).
+    // AND per-employee/per-record assigned shift start time, matching Web
+    // policyEngine.ts:535-702 (never hardcode 09:30 or carry over stale ₹120!).
     final lateEval = _evaluateLiveLateDeduction(
       empAttByDate: empAttByDate,
       attendancePolicies: attendancePolicies,
@@ -596,6 +623,8 @@ class PayrollCalculator {
       empProfile: empProfile,
       fullBasic: fullBasic,
       calendarDays: calendarDays,
+      shifts: shifts,
+      shiftAssignments: shiftAssignments,
     );
     final lateDed = lateEval.deductionAmount;
 
@@ -1107,6 +1136,117 @@ class PayrollCalculator {
     return _firstPositive([payrollConfig['standardPtAmount'], 200.0]);
   }
 
+  /// Mirrors Web `componentEligibilityEngine.ts` + `policyEngine.ts:1108-1156`:
+  /// Evaluates configured ESIC deduction component `eligibilityType`
+  /// (`SALARY_CONDITION` on `CTC` / `BASIC` / `GROSS`, `SELECTED_EMPLOYEES`, or
+  /// `ALL`) before falling back to policy-level gross ceiling (`esicLimit`).
+  static bool _isEsicCovered({
+    required bool withPf,
+    required bool esicActive,
+    required double grossSalary,
+    required double regularGrossExclOt,
+    required double monthlyCtc,
+    required double fullBasic,
+    required double esicLimit,
+    required Map<String, dynamic>? payrollConfig,
+    required String empCode,
+    required String empUuid,
+  }) {
+    if (!withPf || !esicActive || grossSalary <= 0) return false;
+
+    final rawComponents = payrollConfig?['components'];
+    if (rawComponents is List && rawComponents.isNotEmpty) {
+      Map<String, dynamic>? esicComp;
+      bool hasAnyConfiguredStatutory = false;
+      for (final item in rawComponents) {
+        if (item is! Map) continue;
+        final comp = Map<String, dynamic>.from(item);
+        if (comp['active'] != true) continue;
+        if ((comp['type'] ?? '').toString().trim().toUpperCase() !=
+            'DEDUCTION') {
+          continue;
+        }
+        final code = (comp['code'] ?? '').toString().trim().toUpperCase();
+        final name = (comp['name'] ?? '').toString().trim().toLowerCase();
+        final combined = '$code $name';
+        final isPf = const [
+              'PF',
+              'EPF',
+              'ERF',
+              'PF_EMPLOYEE',
+              'EMPLOYEE_PF',
+            ].contains(code) ||
+            combined.contains('provident fund') ||
+            combined.contains('employee pf');
+        final isEsic = const ['ESIC', 'ESI'].contains(code) ||
+            combined.contains('state insurance') ||
+            combined.contains('esic') ||
+            combined.contains('esi contribution');
+        if (isPf || isEsic) hasAnyConfiguredStatutory = true;
+        if (isEsic) esicComp = comp;
+      }
+
+      if (hasAnyConfiguredStatutory) {
+        if (esicComp == null) return false;
+
+        final isStatutoryFlag = esicComp['isStatutory'] == true;
+        if (isStatutoryFlag) {
+          final limit = _firstPositive([esicComp['eligibilityLimit'], esicLimit]);
+          return regularGrossExclOt <= limit || grossSalary <= limit;
+        }
+
+        final eligType = (esicComp['eligibilityType'] ?? 'ALL')
+            .toString()
+            .trim()
+            .toUpperCase();
+        if (eligType == 'SELECTED_EMPLOYEES') {
+          final rawIds = esicComp['eligibleEmployeeIds'];
+          if (rawIds is! List || rawIds.isEmpty) return false;
+          return rawIds.any((e) {
+            final v = e.toString().trim().toLowerCase();
+            return v.isNotEmpty && (v == empCode || v == empUuid);
+          });
+        }
+        if (eligType == 'SALARY_CONDITION') {
+          final base = (esicComp['eligibilityBase'] ?? 'CTC')
+              .toString()
+              .trim()
+              .toUpperCase();
+          final op = (esicComp['eligibilityOperator'] ?? '<=')
+              .toString()
+              .trim()
+              .toUpperCase();
+          final limit = _num(esicComp['eligibilityLimit']);
+          final maxLimit = _num(esicComp['eligibilityLimitMax']);
+          final double baseVal = switch (base) {
+            'BASIC' => fullBasic,
+            'GROSS' => grossSalary,
+            _ => monthlyCtc > 0 ? monthlyCtc : grossSalary,
+          };
+          return switch (op) {
+            '<=' => baseVal <= limit,
+            '<' => baseVal < limit,
+            '>=' => baseVal >= limit,
+            '>' => baseVal > limit,
+            'BETWEEN' => baseVal >= limit && baseVal <= maxLimit,
+            _ => baseVal <= (limit > 0 ? limit : esicLimit),
+          };
+        }
+        // ALL eligibility on a non-FORMULA ESIC component still respects esicLimit
+        final method = (esicComp['calculationMethod'] ?? '')
+            .toString()
+            .trim()
+            .toUpperCase();
+        if (method != 'FORMULA') {
+          return regularGrossExclOt <= esicLimit || grossSalary <= esicLimit;
+        }
+        return true;
+      }
+    }
+
+    return regularGrossExclOt <= esicLimit || grossSalary <= esicLimit;
+  }
+
   static ({double deductionAmount, String ruleApplied})
       _evaluateLiveLateDeduction({
     required Map<String, Map<String, dynamic>> empAttByDate,
@@ -1115,6 +1255,8 @@ class PayrollCalculator {
     required Map<String, dynamic> empProfile,
     required double fullBasic,
     required int calendarDays,
+    List<Map<String, dynamic>>? shifts,
+    List<Map<String, dynamic>>? shiftAssignments,
   }) {
     if (attendancePolicies == null || attendancePolicies.isEmpty) {
       return (deductionAmount: 0.0, ruleApplied: '');
@@ -1122,6 +1264,7 @@ class PayrollCalculator {
     final activePolicies = attendancePolicies
         .where((p) =>
             (p['status'] ?? '').toString().trim().toLowerCase() == 'active')
+        .map((p) => Map<String, dynamic>.from(p))
         .toList();
     if (activePolicies.isEmpty) {
       return (deductionAmount: 0.0, ruleApplied: '');
@@ -1131,6 +1274,7 @@ class PayrollCalculator {
         .toString()
         .trim()
         .toLowerCase();
+    final empUuid = (employee?['id'] ?? '').toString().trim().toLowerCase();
     final empDept =
         (employee?['department'] ?? empProfile['department'] ?? '')
             .toString()
@@ -1171,11 +1315,86 @@ class PayrollCalculator {
       return (deductionAmount: 0.0, ruleApplied: '');
     }
 
+    // Build shift lookup maps matching Web policyEngine.ts:563-609
+    final shiftById = <String, Map<String, dynamic>>{};
+    final shiftByName = <String, Map<String, dynamic>>{};
+    for (final s in shifts ?? const <Map<String, dynamic>>[]) {
+      final sid = (s['id'] ?? '').toString().trim().toLowerCase();
+      final sName =
+          (s['shiftName'] ?? s['shift_name'] ?? s['name'] ?? '')
+              .toString()
+              .trim()
+              .toLowerCase();
+      if (sid.isNotEmpty) shiftById[sid] = s;
+      if (sName.isNotEmpty) shiftByName[sName] = s;
+    }
+
+    Map<String, dynamic>? empShift;
+    for (final sa in shiftAssignments ?? const <Map<String, dynamic>>[]) {
+      final st = (sa['status'] ?? 'ACTIVE').toString().trim().toUpperCase();
+      if (st.isNotEmpty && st != 'ACTIVE') continue;
+      final saEmp =
+          (sa['employee_id'] ?? sa['employeeId'] ?? '').toString().trim().toLowerCase();
+      if (saEmp.isNotEmpty && (saEmp == empCode || saEmp == empUuid)) {
+        final sid = (sa['shift_id'] ?? sa['shiftId'] ?? '').toString().trim().toLowerCase();
+        if (sid.isNotEmpty && shiftById.containsKey(sid)) {
+          empShift = shiftById[sid];
+          break;
+        }
+      }
+    }
+    if (empShift == null) {
+      final workShiftRaw = (employee?['work_shift'] ??
+              employee?['workShift'] ??
+              empProfile['workShift'] ??
+              (empProfile['shiftDetails'] is Map
+                  ? (empProfile['shiftDetails'] as Map)['shiftName']
+                  : null) ??
+              '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (workShiftRaw.isNotEmpty) {
+        empShift = shiftById[workShiftRaw] ?? shiftByName[workShiftRaw];
+      }
+    }
+
     final graceMins = _num(policy['graceTimeMinutes']).toInt() > 0
         ? _num(policy['graceTimeMinutes']).toInt()
         : 10;
     final policyStart = (policy['startTime'] ?? '09:30').toString();
-    final startMins = _parseTimeMinutes(policyStart) ?? (9 * 60 + 30);
+    final defaultStartMins = _parseTimeMinutes(policyStart) ?? (9 * 60 + 30);
+
+    int resolveRecordStartMins(Map<String, dynamic> rec) {
+      final recShiftId =
+          (rec['shift_id'] ?? rec['shiftId'] ?? '').toString().trim().toLowerCase();
+      if (recShiftId.isNotEmpty) {
+        final matched = shiftById[recShiftId];
+        final st = (matched?['startTime'] ?? matched?['start_time'] ?? '').toString().trim();
+        if (st.isNotEmpty) {
+          final parsed = _parseTimeMinutes(st);
+          if (parsed != null) return parsed;
+        }
+      }
+      final recShiftName =
+          (rec['shiftName'] ?? rec['shift_name'] ?? '').toString().trim().toLowerCase();
+      if (recShiftName.isNotEmpty) {
+        final matched = shiftByName[recShiftName];
+        final st = (matched?['startTime'] ?? matched?['start_time'] ?? '').toString().trim();
+        if (st.isNotEmpty) {
+          final parsed = _parseTimeMinutes(st);
+          if (parsed != null) return parsed;
+        }
+      }
+      if (empShift != null) {
+        final st = (empShift['startTime'] ?? empShift['start_time'] ?? '').toString().trim();
+        if (st.isNotEmpty) {
+          final parsed = _parseTimeMinutes(st);
+          if (parsed != null) return parsed;
+        }
+      }
+      return defaultStartMins;
+    }
 
     int lateCount = 0;
     for (final rec in empAttByDate.values) {
@@ -1191,7 +1410,8 @@ class PayrollCalculator {
       if (rawIn.isNotEmpty && rawIn != '--:--') {
         final inMins = _parseTimeMinutes(rawIn);
         if (inMins != null) {
-          isLate = inMins > (startMins + graceMins);
+          final recStartMins = resolveRecordStartMins(rec);
+          isLate = inMins > (recStartMins + graceMins);
         }
       } else {
         final lateSt =

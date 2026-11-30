@@ -90,7 +90,25 @@ export const normalizeToYYYYMMDD = (val: string | Date | null | undefined): stri
     const iso = clean.slice(0, 10);
     return isValidISODate(iso) ? iso : '';
   }
-  return parseDDMMYYYY(clean) || '';
+  const dmySlash = parseDDMMYYYY(clean);
+  if (dmySlash) return dmySlash;
+  const dmyDash = clean.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+  if (dmyDash) {
+    const iso = `${dmyDash[3]}-${dmyDash[2]}-${dmyDash[1]}`;
+    return isValidISODate(iso) ? iso : '';
+  }
+  // Full JS Date string containing a 4-digit year (e.g. "Mon Nov 30 2026 00:00:00 GMT+0530")
+  if (/\b\d{4}\b/.test(clean)) {
+    const parsed = new Date(clean);
+    if (!isNaN(parsed.getTime())) {
+      const y = parsed.getFullYear();
+      const m = String(parsed.getMonth() + 1).padStart(2, '0');
+      const d = String(parsed.getDate()).padStart(2, '0');
+      const iso = `${y}-${m}-${d}`;
+      return isValidISODate(iso) ? iso : '';
+    }
+  }
+  return '';
 };
 
 export const formatDateTimeDDMMYYYY = (value: string | Date | null | undefined): string => {
