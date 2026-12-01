@@ -419,6 +419,17 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     return Array.from(new Set(list));
   }, [orgStructure, designations]);
 
+  const normalizeAttendanceMethodOption = (raw?: string): Employee['attendanceMethod'] => {
+    const clean = String(raw || '').trim();
+    const low = clean.toLowerCase();
+    if (!clean || low === 'face scan' || low === 'face attendance' || low === 'face recognition') return 'Face Attendance';
+    if (low === 'biometric' || low === 'biometric fingerprint' || low === 'biometric device') return 'Biometric Fingerprint';
+    if (low === 'flexible' || low === 'gps location') return 'Flexible';
+    if (low === 'tracking field' || low === 'tracking field (new)' || low === 'tracking_field' || low === 'permanent field') return 'Tracking Field';
+    if (low === 'exempt') return 'Exempt';
+    return clean as Employee['attendanceMethod'];
+  };
+
   // Form State initialized from employee data
   const getInitialFormData = (emp: Employee) => {
     const isEmpCEO = emp.role === 'CEO' || emp.department === 'CEO' || emp.designation === 'CEO';
@@ -545,7 +556,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       branch: emp.bankDetails?.branch || (emp as any).branch || '',
 
       // 7. Shift & Attendance Policies
-      attendanceMethod: (isEmpCEO ? 'Exempt' : (emp.attendanceMethod || 'Face Scan')) as Employee['attendanceMethod'],
+      attendanceMethod: (isEmpCEO ? 'Exempt' : normalizeAttendanceMethodOption(emp.attendanceMethod)) as Employee['attendanceMethod'],
       shift: isEmpCEO ? 'Exempt' : (emp.upcomingShift || emp.workShift || emp.shiftDetails?.shiftType || shifts[0]?.shiftName || ''),
       shiftEffectiveFrom: normalizeToYYYYMMDD(emp.upcomingShiftEffectiveFrom || (emp as any).shiftEffectiveFrom || '') || new Date().toISOString().slice(0, 10),
       weeklyOff: isEmpCEO ? 'Flexible' : (emp.shiftDetails?.weeklyOff || 'Sunday'),
@@ -1012,126 +1023,6 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     if (savingRef.current || isSaving) return;
     setValidationError(null);
 
-    // Validate First Name
-    const cleanFname = (formData.firstName || '').trim();
-    if (!cleanFname) {
-      setValidationError('First Name is required.');
-      return;
-    }
-    if (cleanFname.length < 2) {
-      setValidationError('First Name must be at least 2 characters.');
-      return;
-    }
-    if (cleanFname.length > 50) {
-      setValidationError('First Name cannot exceed 50 characters.');
-      return;
-    }
-    if (!/^[a-zA-Z][a-zA-Z\s.'-]*$/.test(cleanFname)) {
-      setValidationError('First Name must contain letters and spaces only.');
-      return;
-    }
-
-    // Validate Last Name
-    const cleanLname = (formData.lastName || '').trim();
-    if (cleanLname) {
-      if (cleanLname.length > 50) {
-        setValidationError('Last Name cannot exceed 50 characters.');
-        return;
-      }
-      if (!/^[a-zA-Z][a-zA-Z\s.'-]*$/.test(cleanLname)) {
-        setValidationError('Last Name must contain letters and spaces only.');
-        return;
-      }
-    }
-
-    // Validate Phone
-    const cleanPhone = extractLocalDigits(formData.phone, profilePhoneCountryCode);
-    if (cleanPhone) {
-      if (profilePhoneCountryCode === '+91') {
-        if (cleanPhone.length !== 10) {
-          setValidationError('Phone number must contain exactly 10 digits.');
-          return;
-        }
-        if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
-          setValidationError('Phone number must contain 10 digits starting with 6, 7, 8, or 9.');
-          return;
-        }
-      } else {
-        if (cleanPhone.length < 6 || cleanPhone.length > 15) {
-          setValidationError('International phone number must contain between 6 and 15 digits.');
-          return;
-        }
-      }
-    }
-
-    // Validate Emergency Numbers
-    const cleanEmergencyMobile = extractLocalDigits(formData.emergencyMobile, profileEmergencyCountryCode);
-    if (cleanEmergencyMobile && profileEmergencyCountryCode === '+91' && cleanEmergencyMobile.length !== 10) {
-      setValidationError('Emergency Contact Number must contain 10 digits.');
-      return;
-    }
-    const cleanEmergencyAltMobile = extractLocalDigits(formData.emergencyAltMobile, profileAltEmergencyCountryCode);
-    if (cleanEmergencyAltMobile && profileAltEmergencyCountryCode === '+91' && cleanEmergencyAltMobile.length !== 10) {
-      setValidationError('Alternate Emergency Number must contain 10 digits.');
-      return;
-    }
-
-    // Validate Basic Salary
-    if (formData.basicSalary !== undefined && Number(formData.basicSalary) < 0) {
-      setValidationError('Basic salary cannot be negative.');
-      return;
-    }
-
-    if (formData.dob) {
-      const birthDate = new Date(normalizeToYYYYMMDD(formData.dob));
-      const today = new Date();
-      const ageInYears = (today.getTime() - birthDate.getTime()) / (1000 * 60 * 60 * 24 * 365.25);
-      if (ageInYears < 18) {
-        setValidationError('Employee must be at least 18 years of age (Date of Birth indicates under 18).');
-        return;
-      }
-    }
-
-    if (formData.currentPincode && !/^[0-9]{6}$/.test(formData.currentPincode.trim())) {
-      setValidationError('Pincode must be exactly 6 digits.');
-      return;
-    }
-
-    if (formData.panNumber && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(formData.panNumber.trim().toUpperCase())) {
-      setValidationError('Invalid PAN format (e.g. ABCDE1234F).');
-      return;
-    }
-    if (formData.uanNumber && !/^[0-9]{12}$/.test(formData.uanNumber.trim())) {
-      setValidationError('UAN must be exactly 12 digits.');
-      return;
-    }
-    if (formData.accountNumber && !/^[0-9]{9,18}$/.test(String(formData.accountNumber).trim())) {
-      setValidationError('Account number must be between 9 and 18 digits.');
-      return;
-    }
-    if (formData.ifscCode && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(String(formData.ifscCode).trim().toUpperCase())) {
-      setValidationError('Invalid IFSC format (e.g. SBIN0001234).');
-      return;
-    }
-
-    const cleanEmail = (formData.personalEmail || '').trim().toLowerCase();
-    if (!cleanEmail) {
-      setValidationError('Email ID is required.');
-      return;
-    }
-    const emailRegex = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
-    if (!emailRegex.test(cleanEmail) || /\s/.test(formData.personalEmail)) {
-      setValidationError('Please enter a valid email ID.');
-      return;
-    }
-    const isDuplicateEmail = employees.some(
-      e => e.id !== currentEmp.id && e.employeeId !== currentEmp.employeeId && e.email?.toLowerCase().trim() === cleanEmail
-    );
-    if (isDuplicateEmail) {
-      setValidationError('Email ID already exists.');
-      return;
-    }
-
     const normalizeEmploymentType = (val: string | undefined): string => {
       const trimmed = String(val || '').trim();
       const s = trimmed.toLowerCase();
@@ -1154,6 +1045,13 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       return 'Male';
     };
 
+    const cleanFname = (formData.firstName || '').trim();
+    const cleanLname = (formData.lastName || '').trim();
+    const cleanPhone = extractLocalDigits(formData.phone, profilePhoneCountryCode);
+    const cleanEmergencyMobile = extractLocalDigits(formData.emergencyMobile, profileEmergencyCountryCode);
+    const cleanEmergencyAltMobile = extractLocalDigits(formData.emergencyAltMobile, profileAltEmergencyCountryCode);
+    const cleanEmail = (formData.personalEmail || '').trim().toLowerCase();
+    const normalizedAttMethod = normalizeAttendanceMethodOption(formData.attendanceMethod);
     const isSavingFresher = formData.experienceType === 'Fresher';
 
     const updatedData: Partial<Employee> = {
@@ -1265,9 +1163,9 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         branch: formData.branch
       },
 
-      attendanceMethod: formData.attendanceMethod,
+      attendanceMethod: normalizedAttMethod,
       workShift: formData.shift,
-      gpsAllowed: formData.gpsAllowed,
+      gpsAllowed: normalizedAttMethod === 'Flexible' || normalizedAttMethod === 'Tracking Field' ? true : formData.gpsAllowed,
       shiftDetails: {
         shiftType: formData.shift,
         weeklyOff: formData.weeklyOff,
@@ -1288,6 +1186,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     };
 
     const baseForm = baselineFormRef.current || getInitialFormData(currentEmp);
+    const baseNormalizedAttMethod = normalizeAttendanceMethodOption(baseForm.attendanceMethod);
 
     const changedFields: string[] = [];
     const markIfChanged = (canonical: string, curVal: unknown, baseVal: unknown) => {
@@ -1398,15 +1297,204 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       ifscCode: baseForm.ifscCode,
       branch: baseForm.branch,
     });
-    markIfChanged('attendanceMethod', formData.attendanceMethod, baseForm.attendanceMethod);
+    markIfChanged('attendanceMethod', normalizedAttMethod, baseNormalizedAttMethod);
     markIfChanged('workShift', formData.shift, baseForm.shift);
     markIfChanged('workShift', normalizeToYYYYMMDD(formData.shiftEffectiveFrom), normalizeToYYYYMMDD(baseForm.shiftEffectiveFrom));
     markIfChanged('weeklyOff', formData.weeklyOff, baseForm.weeklyOff);
     markIfChanged('weeklyOff', formData.holidayCalendar, baseForm.holidayCalendar);
     markIfChanged('weeklyOff', formData.leavePolicy, baseForm.leavePolicy);
-    markIfChanged('gpsAllowed', Boolean(formData.gpsAllowed), Boolean(baseForm.gpsAllowed));
+    markIfChanged('gpsAllowed', Boolean(updatedData.gpsAllowed), Boolean(baseForm.gpsAllowed));
     markIfChanged('documents', formData.documents, baseForm.documents);
     markIfChanged('systemAccess', formData.role, baseForm.role);
+
+    // Scoped validation: only validate fields that were actually modified so saving
+    // Attendance Method (Face Attendance -> Flexible / Tracking Field) is never blocked
+    // by unrelated legacy profile fields.
+    const isFieldChanged = (f: string) => changedFields.includes(f);
+
+    if (isFieldChanged('firstName')) {
+      if (!cleanFname) {
+        setValidationError('First Name is required.');
+        return;
+      }
+      if (cleanFname.length < 2) {
+        setValidationError('First Name must be at least 2 characters.');
+        return;
+      }
+      if (cleanFname.length > 50) {
+        setValidationError('First Name cannot exceed 50 characters.');
+        return;
+      }
+      if (!/^[a-zA-Z][a-zA-Z\s.'-]*$/.test(cleanFname)) {
+        setValidationError('First Name must contain letters and spaces only.');
+        return;
+      }
+    }
+
+    if (isFieldChanged('lastName') && cleanLname) {
+      if (cleanLname.length > 50) {
+        setValidationError('Last Name cannot exceed 50 characters.');
+        return;
+      }
+      if (!/^[a-zA-Z][a-zA-Z\s.'-]*$/.test(cleanLname)) {
+        setValidationError('Last Name must contain letters and spaces only.');
+        return;
+      }
+    }
+
+    if (isFieldChanged('phone') && cleanPhone) {
+      if (profilePhoneCountryCode === '+91') {
+        if (cleanPhone.length !== 10) {
+          setValidationError('Phone number must contain exactly 10 digits.');
+          return;
+        }
+        if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+          setValidationError('Phone number must contain 10 digits starting with 6, 7, 8, or 9.');
+          return;
+        }
+      } else if (cleanPhone.length < 6 || cleanPhone.length > 15) {
+        setValidationError('International phone number must contain between 6 and 15 digits.');
+        return;
+      }
+    }
+
+    if (isFieldChanged('emergencyContact')) {
+      if (cleanEmergencyMobile && profileEmergencyCountryCode === '+91' && cleanEmergencyMobile.length !== 10) {
+        setValidationError('Emergency Contact Number must contain 10 digits.');
+        return;
+      }
+      if (cleanEmergencyAltMobile && profileAltEmergencyCountryCode === '+91' && cleanEmergencyAltMobile.length !== 10) {
+        setValidationError('Alternate Emergency Number must contain 10 digits.');
+        return;
+      }
+    }
+
+    if (isFieldChanged('basicSalary') && formData.basicSalary !== undefined && Number(formData.basicSalary) < 0) {
+      setValidationError('Basic salary cannot be negative.');
+      return;
+    }
+
+    if (isFieldChanged('dob') && formData.dob) {
+      const birthDate = new Date(normalizeToYYYYMMDD(formData.dob));
+      const today = new Date();
+      const ageInYears = (today.getTime() - birthDate.getTime()) / (1000 * 60 * 60 * 24 * 365.25);
+      if (ageInYears < 18) {
+        setValidationError('Employee must be at least 18 years of age (Date of Birth indicates under 18).');
+        return;
+      }
+    }
+
+    if (isFieldChanged('address') && formData.currentPincode && !/^[0-9]{6}$/.test(formData.currentPincode.trim())) {
+      setValidationError('Pincode must be exactly 6 digits.');
+      return;
+    }
+
+    if (isFieldChanged('panNumber') && formData.panNumber && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(formData.panNumber.trim().toUpperCase())) {
+      setValidationError('Invalid PAN format (e.g. ABCDE1234F).');
+      return;
+    }
+    if (isFieldChanged('uanNumber') && formData.uanNumber && !/^[0-9]{12}$/.test(formData.uanNumber.trim())) {
+      setValidationError('UAN must be exactly 12 digits.');
+      return;
+    }
+    if (isFieldChanged('bankDetails')) {
+      if (formData.accountNumber && !/^[0-9]{9,18}$/.test(String(formData.accountNumber).trim())) {
+        setValidationError('Account number must be between 9 and 18 digits.');
+        return;
+      }
+      if (formData.ifscCode && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(String(formData.ifscCode).trim().toUpperCase())) {
+        setValidationError('Invalid IFSC format (e.g. SBIN0001234).');
+        return;
+      }
+    }
+
+    if (isFieldChanged('email')) {
+      if (!cleanEmail) {
+        setValidationError('Email ID is required.');
+        return;
+      }
+      const emailRegex = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+      if (!emailRegex.test(cleanEmail) || /\s/.test(formData.personalEmail)) {
+        setValidationError('Please enter a valid email ID.');
+        return;
+      }
+      const isDuplicateEmail = employees.some(
+        e => e.id !== currentEmp.id && e.employeeId !== currentEmp.employeeId && e.email?.toLowerCase().trim() === cleanEmail
+      );
+      if (isDuplicateEmail) {
+        setValidationError('Email ID already exists.');
+        return;
+      }
+    }
+
+    if (changedFields.length === 0) {
+      setIsEditing(false);
+      setSaveNotice('No changes detected.');
+      return;
+    }
+
+    // Build strictly-scoped partial payload containing ONLY changed field groups
+    // so modifying Attendance Method never overwrites salary, shift, department, password, or bank details.
+    const scopedPayload: Partial<Employee> = {};
+    if (isFieldChanged('firstName')) scopedPayload.firstName = updatedData.firstName;
+    if (isFieldChanged('lastName')) scopedPayload.lastName = updatedData.lastName;
+    if (isFieldChanged('phone')) scopedPayload.phone = updatedData.phone;
+    if (isFieldChanged('email')) {
+      scopedPayload.email = updatedData.email;
+      scopedPayload.personalEmail = updatedData.personalEmail;
+    }
+    if (isFieldChanged('gender')) scopedPayload.gender = updatedData.gender;
+    if (isFieldChanged('dob')) scopedPayload.dob = updatedData.dob;
+    if (isFieldChanged('maritalStatus')) scopedPayload.maritalStatus = updatedData.maritalStatus;
+    if (isFieldChanged('avatar')) scopedPayload.avatar = updatedData.avatar;
+    if (isFieldChanged('joiningDate')) scopedPayload.joiningDate = updatedData.joiningDate;
+    if (isFieldChanged('department')) {
+      scopedPayload.department = updatedData.department;
+      scopedPayload.departmentId = updatedData.departmentId;
+    }
+    if (isFieldChanged('designation')) scopedPayload.designation = updatedData.designation;
+    if (isFieldChanged('employmentType')) scopedPayload.employmentType = updatedData.employmentType;
+    if (isFieldChanged('reportingManagerId')) {
+      scopedPayload.reportingManagerId = updatedData.reportingManagerId;
+      scopedPayload.reportingManagerName = updatedData.reportingManagerName;
+    }
+    if (isFieldChanged('workLocation')) scopedPayload.workLocation = updatedData.workLocation;
+    if (isFieldChanged('status')) {
+      scopedPayload.status = updatedData.status;
+      scopedPayload.payrollEligible = updatedData.payrollEligible;
+      scopedPayload.accountStatus = updatedData.accountStatus;
+    }
+    if (isFieldChanged('address')) {
+      scopedPayload.address = updatedData.address;
+      scopedPayload.currentAddress = updatedData.currentAddress;
+    }
+    if (isFieldChanged('permanentAddress')) scopedPayload.permanentAddress = updatedData.permanentAddress;
+    if (isFieldChanged('emergencyContact')) scopedPayload.emergencyContact = updatedData.emergencyContact;
+    if (isFieldChanged('educationalDetails')) scopedPayload.educationalDetails = updatedData.educationalDetails;
+    if (isFieldChanged('experienceDetails')) {
+      scopedPayload.experienceDetails = updatedData.experienceDetails;
+      scopedPayload.professionalDetails = updatedData.professionalDetails;
+    }
+    if (isFieldChanged('basicSalary') || isFieldChanged('panNumber') || isFieldChanged('uanNumber')) {
+      if (isFieldChanged('basicSalary')) {
+        scopedPayload.basicSalary = updatedData.basicSalary;
+        scopedPayload.withPf = updatedData.withPf;
+        scopedPayload.allowances = updatedData.allowances;
+      }
+      scopedPayload.salaryDetails = updatedData.salaryDetails;
+    }
+    if (isFieldChanged('bankDetails')) scopedPayload.bankDetails = updatedData.bankDetails;
+    if (isFieldChanged('attendanceMethod')) {
+      scopedPayload.attendanceMethod = updatedData.attendanceMethod;
+      scopedPayload.gpsAllowed = updatedData.gpsAllowed;
+    }
+    if (isFieldChanged('gpsAllowed')) scopedPayload.gpsAllowed = updatedData.gpsAllowed;
+    if (isFieldChanged('workShift') || isFieldChanged('weeklyOff')) {
+      if (isFieldChanged('workShift')) scopedPayload.workShift = updatedData.workShift;
+      scopedPayload.shiftDetails = updatedData.shiftDetails;
+    }
+    if (isFieldChanged('documents')) scopedPayload.documents = updatedData.documents;
+    if (isFieldChanged('systemAccess')) scopedPayload.systemAccess = updatedData.systemAccess;
 
     const baseValuesSnapshot: Record<string, any> = {
       firstName: (baseForm.firstName || '').trim(),
@@ -1423,7 +1511,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       reportingManagerId: baseForm.reportingManagerId,
       workLocation: baseForm.workLocation,
       status: baseForm.status,
-      attendanceMethod: baseForm.attendanceMethod,
+      attendanceMethod: baseNormalizedAttMethod,
       workShift: baseForm.shift,
       weeklyOff: baseForm.weeklyOff,
       gpsAllowed: Boolean(baseForm.gpsAllowed),
@@ -1446,7 +1534,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     savingRef.current = true;
     setIsSaving(true);
     try {
-      const res = await updateEmployee(currentEmp.id || currentEmp.employeeId, updatedData, {
+      const res = await updateEmployee(currentEmp.id || currentEmp.employeeId, scopedPayload, {
         expectedVersion: resolvedExpectedVersion,
         ...(typeof forceReapplyVersion === 'number' ? { forceReapplyVersion } : {}),
         changedFields,
@@ -1496,14 +1584,14 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
 
       const savedEmployee = {
         ...(currentEmp || {}),
-        ...updatedData,
+        ...scopedPayload,
         ...serverData,
         profile_data: mergedProfileData,
-        dob: updatedData.dob || currentEmp.dob,
-        gender: updatedData.gender || currentEmp.gender,
-        maritalStatus: updatedData.maritalStatus || currentEmp.maritalStatus,
-        experienceDetails: updatedData.experienceDetails,
-        professionalDetails: updatedData.professionalDetails,
+        dob: scopedPayload.dob || serverData.dob || currentEmp.dob,
+        gender: scopedPayload.gender || serverData.gender || currentEmp.gender,
+        maritalStatus: scopedPayload.maritalStatus || serverData.maritalStatus || currentEmp.maritalStatus,
+        experienceDetails: scopedPayload.experienceDetails || serverData.experienceDetails || currentEmp.experienceDetails,
+        professionalDetails: scopedPayload.professionalDetails || serverData.professionalDetails || currentEmp.professionalDetails,
       } as Employee;
       delete (savedEmployee as any).password;
       delete (savedEmployee as any).portalPassword;
@@ -3542,9 +3630,9 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             <select
               value={
                 formData.attendanceMethod === 'Face Scan' ? 'Face Attendance' :
-                formData.attendanceMethod === 'Biometric' || (formData.attendanceMethod as any) === 'Biometric Device' ? 'Biometric Fingerprint' :
-                formData.attendanceMethod === 'Tracking Field' ? 'Tracking Field' :
-                formData.attendanceMethod || 'Face Attendance'
+                  formData.attendanceMethod === 'Biometric' || (formData.attendanceMethod as any) === 'Biometric Device' ? 'Biometric Fingerprint' :
+                    formData.attendanceMethod === 'Tracking Field' ? 'Tracking Field' :
+                      formData.attendanceMethod || 'Face Attendance'
               }
               onChange={(e) => {
                 const val = e.target.value;
@@ -3572,10 +3660,10 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                 fontWeight: 700
               }}>
                 {formData.attendanceMethod === 'Face Scan' ? 'Face Attendance' :
-                 formData.attendanceMethod === 'Biometric' || (formData.attendanceMethod as any) === 'Biometric Device' ? 'Biometric Fingerprint' :
-                 formData.attendanceMethod === 'Flexible' ? 'Flexible (Daily Field Work)' :
-                 formData.attendanceMethod === 'Tracking Field' ? 'Tracking Field (Permanent GPS Duty)' :
-                 (formData.attendanceMethod || 'Face Attendance')}
+                  formData.attendanceMethod === 'Biometric' || (formData.attendanceMethod as any) === 'Biometric Device' ? 'Biometric Fingerprint' :
+                    formData.attendanceMethod === 'Flexible' ? 'Flexible (Daily Field Work)' :
+                      formData.attendanceMethod === 'Tracking Field' ? 'Tracking Field (Permanent GPS Duty)' :
+                        (formData.attendanceMethod || 'Face Attendance')}
               </span>
               {formData.attendanceMethod === 'Tracking Field' && (
                 <div style={{ marginTop: '6px', fontSize: '0.78rem', color: '#0E7490', fontWeight: 600 }}>
@@ -4213,58 +4301,58 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                       const actorVal = item.performedBy || item.actorEmail || 'System';
                       const resultVal = item.operationResult || item.result || 'SUCCESS';
                       return (
-                      <tr key={item.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                        <td style={{ padding: '10px 12px', whiteSpace: 'nowrap', color: '#475569' }}>
-                          {formatDateTimeDDMMYYYY(timestampVal)}
-                        </td>
-                        <td style={{ padding: '10px 12px', fontWeight: 700, color: '#0F172A' }}>
-                          <span style={{
-                            padding: '2px 8px',
-                            borderRadius: '9999px',
-                            fontSize: '0.72rem',
-                            fontWeight: 700,
-                            backgroundColor: item.action === 'DEACTIVATE' ? '#FEE2E2' : item.action === 'CREATE' ? '#DCFCE7' : '#ECFEFF',
-                            color: item.action === 'DEACTIVATE' ? '#B91C1C' : item.action === 'CREATE' ? '#15803D' : '#0E7490'
-                          }}>
-                            {item.action}
-                          </span>
-                        </td>
-                        <td style={{ padding: '10px 12px', color: '#334155' }}>
-                          {actorVal}
-                        </td>
-                        <td style={{ padding: '10px 12px' }}>
-                          {Array.isArray(item.changedFields) && item.changedFields.length > 0 ? (
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
-                              {item.changedFields.map((field) => (
-                                <span
-                                  key={field}
-                                  style={{
-                                    padding: '2px 7px',
-                                    borderRadius: '6px',
-                                    backgroundColor: '#F1F5F9',
-                                    color: '#334155',
-                                    fontSize: '0.72rem',
-                                    fontWeight: 600
-                                  }}
-                                >
-                                  {field}
-                                </span>
-                              ))}
-                            </div>
-                          ) : (
-                            <span style={{ color: '#94A3B8' }}>—</span>
-                          )}
-                        </td>
-                        <td style={{ padding: '10px 12px' }}>
-                          <span style={{
-                            fontSize: '0.72rem',
-                            fontWeight: 700,
-                            color: resultVal === 'SUCCESS' ? '#15803D' : '#B91C1C'
-                          }}>
-                            {resultVal}
-                          </span>
-                        </td>
-                      </tr>
+                        <tr key={item.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
+                          <td style={{ padding: '10px 12px', whiteSpace: 'nowrap', color: '#475569' }}>
+                            {formatDateTimeDDMMYYYY(timestampVal)}
+                          </td>
+                          <td style={{ padding: '10px 12px', fontWeight: 700, color: '#0F172A' }}>
+                            <span style={{
+                              padding: '2px 8px',
+                              borderRadius: '9999px',
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              backgroundColor: item.action === 'DEACTIVATE' ? '#FEE2E2' : item.action === 'CREATE' ? '#DCFCE7' : '#ECFEFF',
+                              color: item.action === 'DEACTIVATE' ? '#B91C1C' : item.action === 'CREATE' ? '#15803D' : '#0E7490'
+                            }}>
+                              {item.action}
+                            </span>
+                          </td>
+                          <td style={{ padding: '10px 12px', color: '#334155' }}>
+                            {actorVal}
+                          </td>
+                          <td style={{ padding: '10px 12px' }}>
+                            {Array.isArray(item.changedFields) && item.changedFields.length > 0 ? (
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                                {item.changedFields.map((field) => (
+                                  <span
+                                    key={field}
+                                    style={{
+                                      padding: '2px 7px',
+                                      borderRadius: '6px',
+                                      backgroundColor: '#F1F5F9',
+                                      color: '#334155',
+                                      fontSize: '0.72rem',
+                                      fontWeight: 600
+                                    }}
+                                  >
+                                    {field}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span style={{ color: '#94A3B8' }}>—</span>
+                            )}
+                          </td>
+                          <td style={{ padding: '10px 12px' }}>
+                            <span style={{
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              color: resultVal === 'SUCCESS' ? '#15803D' : '#B91C1C'
+                            }}>
+                              {resultVal}
+                            </span>
+                          </td>
+                        </tr>
                       );
                     })}
                   </tbody>

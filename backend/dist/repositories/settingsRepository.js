@@ -148,94 +148,141 @@ export class SettingsRepository {
         }
         return this.getSettings();
     }
-    async getPayrollSettingsConfig() {
-        const cacheKey = 'payroll_settings_config_cache';
+    async getPayrollSettingsConfig(companyId) {
+        const cleanCompany = String(companyId || '').trim();
+        const scopedKey = cleanCompany && cleanCompany !== 'company-a'
+            ? `payroll_settings_config:${cleanCompany}`
+            : 'payroll_settings_config';
+        const cacheKey = `payroll_settings_config_cache:${scopedKey}`;
         const cached = memoryCache.get(cacheKey);
         if (cached)
             return cached;
+        const candidateKeys = cleanCompany && cleanCompany !== 'company-a'
+            ? [scopedKey]
+            : [
+                ...(cleanCompany ? [`payroll_settings_config:${cleanCompany}`] : []),
+                'payroll_settings_config',
+            ];
+        // Prefer direct authoritative PostgreSQL query first (zero stale PostgREST/cache drift)
+        try {
+            const res = await query(`SELECT setting_key, setting_val
+           FROM public.company_settings
+          WHERE setting_key = ANY($1::text[])`, [candidateKeys]);
+            const byKey = new Map();
+            for (const row of res.rows || []) {
+                byKey.set(row.setting_key, row.setting_val);
+            }
+            for (const key of candidateKeys) {
+                const val = byKey.get(key);
+                if (val && typeof val === 'object' && Array.isArray(val.components)) {
+                    const config = val;
+                    memoryCache.set(cacheKey, config, 30000);
+                    return config;
+                }
+            }
+        }
+        catch (err) {
+            console.warn('PostgreSQL query error in getPayrollSettingsConfig:', err?.message || err);
+        }
         if (isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
-                const { data, error } = await supabase
-                    .from('company_settings')
-                    .select('setting_val')
-                    .eq('setting_key', 'payroll_settings_config')
-                    .maybeSingle();
-                if (data?.setting_val && typeof data.setting_val === 'object') {
-                    const config = data.setting_val;
-                    memoryCache.set(cacheKey, config, 30000);
-                    return config;
+                for (const key of candidateKeys) {
+                    const { data, error } = await supabase
+                        .from('company_settings')
+                        .select('setting_val')
+                        .eq('setting_key', key)
+                        .maybeSingle();
+                    if (data?.setting_val && typeof data.setting_val === 'object' && !error) {
+                        const config = data.setting_val;
+                        memoryCache.set(cacheKey, config, 30000);
+                        return config;
+                    }
                 }
             }
             catch (err) {
                 console.warn('Database error in getPayrollSettingsConfig:', err);
             }
         }
-        try {
-            const res = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = $1 LIMIT 1`, ['payroll_settings_config']);
-            if (res.rows && res.rows[0]?.setting_val) {
-                const config = res.rows[0].setting_val;
-                memoryCache.set(cacheKey, config, 30000);
-                return config;
-            }
-        }
-        catch (err) {
-            console.warn('PostgreSQL query error in getPayrollSettingsConfig:', err.message);
-        }
-        // Default fallback
+        // Default fallback aligned with canonical Payroll Settings configuration
         const fallback = {
             components: [
                 { id: 'c-basic', name: 'BASIC SALARY', code: 'BASIC', type: 'EARNING', calculationMethod: 'PERCENTAGE', defaultValue: 40, percentageBase: 'CTC', isStatutory: false, active: true, isConfidential: false, description: 'Basic Salary component', eligibilityType: 'ALL' },
                 { id: 'c-hra', name: 'House Rent Allowance', code: 'HRA', type: 'EARNING', calculationMethod: 'PERCENTAGE', defaultValue: 35, percentageBase: 'CTC', isStatutory: false, active: true, isConfidential: false, description: 'HRA allowance', eligibilityType: 'ALL' },
                 { id: 'c-da', name: 'Dearness Allowance', code: 'DA', type: 'EARNING', calculationMethod: 'PERCENTAGE', defaultValue: 20, percentageBase: 'CTC', isStatutory: false, active: true, isConfidential: false, description: 'DA allowance', eligibilityType: 'ALL' },
                 { id: 'c-conv', name: 'Conveyance', code: 'CONV', type: 'EARNING', calculationMethod: 'PERCENTAGE', defaultValue: 5, percentageBase: 'CTC', isStatutory: false, active: true, isConfidential: false, description: 'Conveyance allowance', eligibilityType: 'ALL' },
-                { id: 'c-pf', name: 'Employees\' Provident Fund', code: 'ERF', type: 'DEDUCTION', calculationMethod: 'FORMULA', defaultValue: 0, formula: '(BASIC+HRA+CONV)*12/100', percentageBase: 'GROSS', isStatutory: true, active: true, isConfidential: false, description: 'Provident Fund', eligibilityType: 'ALL' },
-                { id: 'c-esic', name: 'Employees\' State Insurance Corporation', code: 'ESIC', type: 'DEDUCTION', calculationMethod: 'FORMULA', defaultValue: 0, formula: '(BASIC+HRA+DA+CONV+OT)*0.75/100', percentageBase: 'GROSS', isStatutory: true, active: true, isConfidential: false, description: 'Statutory ESIC', eligibilityType: 'ALL', eligibilityLimit: 21000 },
-            ]
+                { id: 'c-pf', name: "Employees' Provident Fund", code: 'ERF', type: 'DEDUCTION', calculationMethod: 'FORMULA', defaultValue: 0, formula: '(BASIC+DA+CONV)*12/100', percentageBase: 'GROSS', isStatutory: true, active: true, isConfidential: false, description: 'Provident Fund', eligibilityType: 'ALL' },
+                { id: 'c-esic', name: "Employees' State Insurance Corporation", code: 'ESIC', type: 'DEDUCTION', calculationMethod: 'FORMULA', defaultValue: 0, formula: '(BASIC+HRA+DA+CONV+OT)*0.75/100', percentageBase: 'GROSS', isStatutory: true, active: true, isConfidential: false, description: 'Statutory ESIC', eligibilityType: 'SALARY_CONDITION', eligibilityBase: 'CTC', eligibilityOperator: '<=', eligibilityLimit: 21000 },
+            ],
         };
         return fallback;
     }
-    async updatePayrollSettingsConfig(updates) {
+    async updatePayrollSettingsConfig(updates, companyId) {
+        const cleanCompany = String(companyId || '').trim();
+        const scopedKey = cleanCompany && cleanCompany !== 'company-a'
+            ? `payroll_settings_config:${cleanCompany}`
+            : 'payroll_settings_config';
+        memoryCache.invalidate(`payroll_settings_config_cache:${scopedKey}`);
+        memoryCache.invalidate('payroll_settings_config_cache:payroll_settings_config');
         memoryCache.invalidate('payroll_settings_config_cache');
-        const current = await this.getPayrollSettingsConfig();
+        const current = await this.getPayrollSettingsConfig(companyId);
+        const nextVersion = Number(current?.version || 1) + 1;
         const merged = {
             ...current,
             ...updates,
-            updatedAt: new Date().toISOString()
+            version: nextVersion,
+            companyId: cleanCompany || 'company-a',
+            updatedAt: new Date().toISOString(),
         };
-        if (isRealSupabaseConfigured()) {
-            try {
-                const supabase = getSupabaseAdmin();
-                const { data: existing } = await supabase
-                    .from('company_settings')
-                    .select('id')
-                    .eq('setting_key', 'payroll_settings_config')
-                    .maybeSingle();
-                if (existing?.id) {
-                    await supabase
-                        .from('company_settings')
-                        .update({ setting_val: merged, updated_at: new Date().toISOString() })
-                        .eq('id', existing.id);
-                }
-                else {
-                    await supabase
-                        .from('company_settings')
-                        .insert({ setting_key: 'payroll_settings_config', setting_val: merged });
-                }
-            }
-            catch (err) {
-                console.warn('Could not save payroll settings config to Supabase:', err);
-            }
-        }
+        let committed = false;
         try {
-            await query(`INSERT INTO public.company_settings (setting_key, setting_val, updated_at)
-         VALUES ($1, $2, NOW())
+            const res = await query(`INSERT INTO public.company_settings (setting_key, setting_val, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
          ON CONFLICT (setting_key) DO UPDATE
-         SET setting_val = $2, updated_at = NOW()`, ['payroll_settings_config', JSON.stringify(merged)]);
+         SET setting_val = $2::jsonb, updated_at = NOW()
+         RETURNING setting_key`, [scopedKey, JSON.stringify(merged)]);
+            if (res.rows && res.rows.length > 0) {
+                committed = true;
+            }
+            // Flag DRAFT payroll runs as needing recalculation when settings change
+            await query(`UPDATE public.payroll_runs
+            SET needs_recalculation = TRUE,
+                recalculation_reason = 'Payroll settings updated (v' || $1::text || ')',
+                updated_at = NOW()
+          WHERE status = 'DRAFT'`, [nextVersion]).catch(() => { });
         }
         catch (err) {
-            console.warn('PostgreSQL query error in updatePayrollSettingsConfig:', err.message);
+            console.warn('PostgreSQL query error in updatePayrollSettingsConfig:', err?.message || err);
         }
+        if (!committed && isRealSupabaseConfigured()) {
+            const supabase = getSupabaseAdmin();
+            const { data: existing } = await supabase
+                .from('company_settings')
+                .select('id')
+                .eq('setting_key', scopedKey)
+                .maybeSingle();
+            if (existing?.id) {
+                const { error } = await supabase
+                    .from('company_settings')
+                    .update({ setting_val: merged, updated_at: new Date().toISOString() })
+                    .eq('id', existing.id);
+                if (error)
+                    throw new Error(`Failed to persist payroll settings config: ${error.message}`);
+                committed = true;
+            }
+            else {
+                const { error } = await supabase
+                    .from('company_settings')
+                    .insert({ setting_key: scopedKey, setting_val: merged });
+                if (error)
+                    throw new Error(`Failed to insert payroll settings config: ${error.message}`);
+                committed = true;
+            }
+        }
+        if (!committed) {
+            throw new Error('Failed to commit payroll settings update to authoritative database.');
+        }
+        memoryCache.set(`payroll_settings_config_cache:${scopedKey}`, merged, 30000);
         return merged;
     }
     async getCompanySettings(companyId) {

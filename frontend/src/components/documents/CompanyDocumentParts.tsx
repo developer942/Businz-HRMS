@@ -452,24 +452,42 @@ export const mapPayrollLines = (lines?: PayrollComponentLineItem[]): AmountLine[
     .filter(line => toNum(line.amount) > 0)
     .map(line => ({ label: line.name, amount: toNum(line.amount), description: line.description }));
 
-export const amountToIndianWords = (value: unknown): string => {
-  const num = Math.max(0, Math.round(toNum(value)));
-  if (num === 0) return 'INR Zero only';
+const integerToIndianWords = (num: number): string => {
+  const n = Math.max(0, Math.floor(num));
+  if (n === 0) return 'Zero';
 
   const parts: string[] = [];
-  const crore = Math.floor(num / 10000000);
-  const lakh = Math.floor((num % 10000000) / 100000);
-  const thousand = Math.floor((num % 100000) / 1000);
-  const hundred = Math.floor((num % 1000) / 100);
-  const rest = num % 100;
+  const crore = Math.floor(n / 10000000);
+  const lakh = Math.floor((n % 10000000) / 100000);
+  const thousand = Math.floor((n % 100000) / 1000);
+  const hundred = Math.floor((n % 1000) / 100);
+  const rest = n % 100;
 
-  if (crore) parts.push(`${twoDigitWords(crore)} Crore`);
+  if (crore) parts.push(`${integerToIndianWords(crore)} Crore`);
   if (lakh) parts.push(`${twoDigitWords(lakh)} Lakh`);
   if (thousand) parts.push(`${twoDigitWords(thousand)} Thousand`);
   if (hundred) parts.push(`${ones[hundred]} Hundred`);
   if (rest) parts.push(twoDigitWords(rest));
 
-  return `INR ${parts.join(' ')} only`;
+  return parts.join(' ');
+};
+
+export const amountToIndianWords = (value: unknown): string => {
+  const numeric = toNum(value);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 'INR Zero only';
+
+  const totalPaise = Math.round(numeric * 100);
+  const rupees = Math.floor(totalPaise / 100);
+  const paise = totalPaise % 100;
+
+  if (rupees === 0 && paise === 0) return 'INR Zero only';
+  if (rupees === 0 && paise > 0) {
+    return `INR ${twoDigitWords(paise)} ${paise === 1 ? 'Paisa' : 'Paise'} only`;
+  }
+  if (paise === 0) {
+    return `INR ${integerToIndianWords(rupees)} only`;
+  }
+  return `INR ${integerToIndianWords(rupees)} and ${twoDigitWords(paise)} ${paise === 1 ? 'Paisa' : 'Paise'} only`;
 };
 
 const LineLabel: React.FC<{ line: AmountLine; showDescription?: boolean }> = ({ line, showDescription = false }) => (

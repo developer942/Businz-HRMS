@@ -6,6 +6,7 @@ import {
   startTrip,
   recordLocationPoints,
   endTrip,
+  reportTrackingGap,
   getTrips,
   getTripLocationPoints,
   getAlerts,
@@ -39,6 +40,7 @@ trackingRouter.put(
 // Trips & Live Telemetry
 trackingRouter.post('/trips/start', startTrip);
 trackingRouter.post('/trips/:id/end', endTrip);
+trackingRouter.post('/trips/:id/gap', reportTrackingGap);
 trackingRouter.get('/trips', getTrips);
 trackingRouter.post('/points', recordLocationPoints);
 trackingRouter.get('/points/:tripId', getTripLocationPoints);

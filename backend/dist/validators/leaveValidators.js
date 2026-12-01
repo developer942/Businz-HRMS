@@ -51,6 +51,6 @@ export const reviewLeaveSchema = z.object({
     decision: z.enum(['Approved', 'Rejected', 'approved', 'rejected'], {
         errorMap: () => ({ message: 'decision must be either Approved or Rejected' }),
     }),
-    comment: z.string().max(500, 'Comment cannot exceed 500 characters').optional(),
+    comment: z.string().max(500, 'Comment cannot exceed 500 characters').nullable().optional(),
 });
 //# sourceMappingURL=leaveValidators.js.map

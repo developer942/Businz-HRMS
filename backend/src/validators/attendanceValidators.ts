@@ -12,7 +12,7 @@ export const punchSchema = z.object({
   inGeofence: z.boolean().optional().default(true),
   accuracyMeters: z.number().min(0).max(5000).optional(),
   locationTimestamp: z.string().optional(),
-  locationAddress: z.string().max(300, 'Location address cannot exceed 300 characters').optional(),
+  locationAddress: z.string().max(500, 'Location address cannot exceed 500 characters').optional(),
   shiftId: z.string().max(50).optional(),
   shiftDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'shiftDate must be YYYY-MM-DD').optional(),
   photoUrl: z.string().max(2_500_000).optional(),
@@ -88,6 +88,7 @@ export const attendanceCorrectionSchema = z.object({
     'Week Off',
     'Work From Home',
     'Field Visit',
+    'On Duty',
     'Missing Punch',
     'Missed Punch',
     'Missed Punch-In',
@@ -98,7 +99,14 @@ export const attendanceCorrectionSchema = z.object({
   checkOut: z.string().nullable().optional(),
   breakDurationMinutes: z.number().min(0).max(480).optional(),
   workingHours: z.number().min(0).max(24).optional(),
-  reason: z.string().trim().min(1, 'Correction reason / remarks is required').optional().default('Regularized from Muster Roll'),
+  reason: z.string().trim().min(1, 'Correction reason / remarks is required').optional(),
+  correctionReason: z.string().trim().min(1).optional(),
   halfDayType: z.enum(['First Half', 'Second Half']).optional(),
   otHours: z.number().min(0).max(24).optional(),
-});
+  waiveLate: z.boolean().optional(),
+  expectedCorrectionVersion: z.number().int().min(0).optional(),
+}).transform((data) => ({
+  ...data,
+  status: data.status === 'On Duty' ? ('Field Visit' as const) : data.status,
+  reason: data.reason || data.correctionReason || 'Regularized from Muster Roll',
+}));

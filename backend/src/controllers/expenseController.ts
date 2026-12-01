@@ -152,7 +152,8 @@ export const rejectExpenseClaim = async (req: Request, res: Response, next: Next
 export const disburseExpenseClaim = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const id = String(req.params.id);
-    const { amountPaid, paymentMode, transactionRef, paymentProofPath, paymentDate, remarks } = req.body;
+    const { paymentMode, transactionRef, paymentProofPath, paymentDate, remarks } = req.body;
+    const amountPaid = req.body.amountPaid ?? req.body.amount;
 
     if (!id) {
       res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Expense ID is required.', details: [] } });

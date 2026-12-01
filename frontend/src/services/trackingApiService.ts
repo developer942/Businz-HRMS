@@ -60,9 +60,9 @@ export const trackingApiService = {
 
   async createAssignment(assignment: Partial<FieldAssignment>): Promise<FieldAssignment | null> {
     try {
-      const res = await fetch(`${getApiBase()}/tracking/assignments`, {
+      const res = await authService.authFetch(`${getApiBase()}/tracking/assignments`, {
         method: 'POST',
-        headers: getHeaders(),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(assignment),
       });
       const data = await res.json();
@@ -75,9 +75,9 @@ export const trackingApiService = {
 
   async updateAssignment(id: string, updates: Partial<FieldAssignment>): Promise<FieldAssignment | null> {
     try {
-      const res = await fetch(`${getApiBase()}/tracking/assignments/${id}`, {
+      const res = await authService.authFetch(`${getApiBase()}/tracking/assignments/${id}`, {
         method: 'PUT',
-        headers: getHeaders(),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
       });
       const data = await res.json();
@@ -98,9 +98,9 @@ export const trackingApiService = {
     startAddress?: string;
   }): Promise<FieldTripSession | null> {
     try {
-      const res = await fetch(`${getApiBase()}/tracking/trips/start`, {
+      const res = await authService.authFetch(`${getApiBase()}/tracking/trips/start`, {
         method: 'POST',
-        headers: getHeaders(),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
       const data = await res.json();
@@ -119,9 +119,9 @@ export const trackingApiService = {
     roadMatchedKm: number;
   } | null> {
     try {
-      const res = await fetch(`${getApiBase()}/tracking/points`, {
+      const res = await authService.authFetch(`${getApiBase()}/tracking/points`, {
         method: 'POST',
-        headers: getHeaders(),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(points),
       });
       const data = await res.json();
@@ -140,7 +140,7 @@ export const trackingApiService = {
     totalKm?: number
   ): Promise<FieldTripSession | null> {
     try {
-      const res = await fetch(`${getApiBase()}/tracking/trips/${tripId}/end`, {
+      const res = await trackingFetch(`${getApiBase()}/tracking/trips/${tripId}/end`, {
         method: 'POST',
         headers: getHeaders(),
         body: JSON.stringify({ endLat, endLng, endAddress, totalKm }),
@@ -149,6 +149,25 @@ export const trackingApiService = {
       return data?.success ? data.data : null;
     } catch (err) {
       console.error('[trackingApiService] endTrip error:', err);
+      return null;
+    }
+  },
+
+  async reportTrackingGap(
+    tripId: string,
+    reason: string,
+    occurredAt?: string
+  ): Promise<FieldTripSession | null> {
+    try {
+      const res = await trackingFetch(`${getApiBase()}/tracking/trips/${tripId}/gap`, {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify({ reason, occurredAt: occurredAt || new Date().toISOString() }),
+      });
+      const data = await res.json();
+      return data?.success ? data.data : null;
+    } catch (err) {
+      console.warn('[trackingApiService] reportTrackingGap error:', err);
       return null;
     }
   },

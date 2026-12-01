@@ -8,16 +8,16 @@ import { OfferLetterModal } from './OfferLetterModal';
 import { downloadCSV, downloadExcel, downloadPDF } from '../../utils/exportUtils';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { ExportDropdown } from '../common/ExportDropdown';
-import { 
-  Users, 
-  UserCheck, 
-  UserX, 
-  Plus, 
-  Search, 
-  Download, 
+import {
+  Users,
+  UserCheck,
+  UserX,
+  Plus,
+  Search,
+  Download,
   FileSpreadsheet,
-  Eye, 
-  Trash2, 
+  Eye,
+  Trash2,
   Building,
   FileText,
   AlertCircle,
@@ -38,22 +38,22 @@ interface EmployeeListProps {
 }
 
 export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onCloseQuickAdd }) => {
-  const { 
-    employees, 
+  const {
+    employees,
     employeesError,
     isEmployeesLoading,
-    deleteEmployee, 
+    deleteEmployee,
     deleteMultipleEmployees,
     refreshEmployees,
-    canDeleteEmployee, 
-    searchQuery, 
-    setSearchQuery, 
-    departments, 
-    designations, 
-    branches, 
+    canDeleteEmployee,
+    searchQuery,
+    setSearchQuery,
+    departments,
+    designations,
+    branches,
     companyBranches,
     orgStructure,
-    currentUser 
+    currentUser
   } = useHRMS();
   const [selectedDepartment, setSelectedDepartment] = useState<string>('All');
   const [selectedDesignation, setSelectedDesignation] = useState<string>('All');
@@ -82,7 +82,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
   const [selectedEmpIds, setSelectedEmpIds] = useState<string[]>([]);
 
   const handleToggleEmp = (id: string) => {
-    setSelectedEmpIds(prev => 
+    setSelectedEmpIds(prev =>
       prev.includes(id) ? prev.filter(eId => eId !== id) : [...prev, id]
     );
   };
@@ -107,24 +107,24 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
 
   const isEmployeeRole = currentUser.role === 'Employee';
   const isManagerRole = currentUser.role === 'Department Manager';
-  const isCEO = 
-    currentUser.role === 'CEO' || 
-    currentUser.role === 'Super Admin' || 
+  const isCEO =
+    currentUser.role === 'CEO' ||
+    currentUser.role === 'Super Admin' ||
     currentUser.role === 'Admin' ||
     currentUser.role === 'ERP Administrator' ||
     currentUser.role === 'HR' ||
-    currentUser.role === 'HR Admin' || 
-    currentUser.role === 'HR Manager' || 
-    currentUser.designation === 'CEO' || 
+    currentUser.role === 'HR Admin' ||
+    currentUser.role === 'HR Manager' ||
+    currentUser.designation === 'CEO' ||
     currentUser.employeeId === 'EMP-000';
 
   // Workforce Directory Scoping:
   // All authenticated company staff can browse company colleagues in the directory
   // Management actions (Add, Delete, Offer Letter, Checkboxes) are guarded by isCEO
-  const roleScopedEmployees = employees.filter(e => 
-    e.employeeId !== 'EMP-000' && 
-    e.email?.toLowerCase() !== 'admin@businz.com' && 
-    e.email?.toLowerCase() !== 'developer@businz.com' && 
+  const roleScopedEmployees = employees.filter(e =>
+    e.employeeId !== 'EMP-000' &&
+    e.email?.toLowerCase() !== 'admin@businz.com' &&
+    e.email?.toLowerCase() !== 'developer@businz.com' &&
     e.designation !== 'Super Administrator' &&
     !isOwnerOrCEO(e)
   );
@@ -136,10 +136,10 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
     const designation = (emp.designation || '').trim().toLowerCase();
     const inferred =
       designation === 'ceo' || designation.includes('chief executive') || designation.includes('owner') ? 'CEO' :
-      designation.includes('sales') ? 'Sales' :
-      designation.includes('hr') || designation.includes('human resource') ? 'HR' :
-      designation.includes('account') || designation.includes('finance') ? 'Accounts' :
-      '';
+        designation.includes('sales') ? 'Sales' :
+          designation.includes('hr') || designation.includes('human resource') ? 'HR' :
+            designation.includes('account') || designation.includes('finance') ? 'Accounts' :
+              '';
     if (inferred) {
       return departments.find(d => d.name.toLowerCase() === inferred.toLowerCase())?.name || inferred;
     }
@@ -256,13 +256,13 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
         ? (!managerDept || departmentDisplay.toLowerCase() === managerDept)
         : (selectedDepartment === 'All' || departmentDisplay.toLowerCase() === selectedDepartment.toLowerCase());
       const matchesDesignation = selectedDesignation === 'All' || emp.designation === selectedDesignation;
-      const matchesLocation = selectedLocation === 'All' || 
+      const matchesLocation = selectedLocation === 'All' ||
         (emp.workLocation && emp.workLocation.toLowerCase().includes(selectedLocation.toLowerCase())) ||
         (emp.address && emp.address.toLowerCase().includes(selectedLocation.toLowerCase()));
-      const matchesStatus = selectedStatus === 'All' 
-        ? true 
-        : selectedStatus === 'Inactive' 
-          ? (emp.status === 'Inactive' || emp.status === 'Terminated' || emp.accountStatus === 'DEACTIVATED') 
+      const matchesStatus = selectedStatus === 'All'
+        ? true
+        : selectedStatus === 'Inactive'
+          ? (emp.status === 'Inactive' || emp.status === 'Terminated' || emp.accountStatus === 'DEACTIVATED')
           : emp.status === selectedStatus;
 
       return matchesSearch && matchesDept && matchesDesignation && matchesLocation && matchesStatus;
@@ -333,21 +333,21 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
         </div>
         <div className="header-actions">
           {isCEO && (
-            <button 
+            <button
               type="button"
-              className="btn btn-secondary btn-sm" 
+              className="btn btn-secondary btn-sm"
               onClick={() => {
                 setOfferLetterEmp(filteredEmployees[0] || null);
                 setShowOfferLetterModal(true);
               }}
               title="Offer Letter Templates"
               aria-label="Offer Letter Templates"
-              style={{ 
-                width: '36px', 
-                height: '36px', 
-                padding: 0, 
-                display: 'inline-flex', 
-                alignItems: 'center', 
+              style={{
+                width: '36px',
+                height: '36px',
+                padding: 0,
+                display: 'inline-flex',
+                alignItems: 'center',
                 justifyContent: 'center',
                 borderRadius: '10px'
               }}
@@ -355,17 +355,17 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
               <FileText size={16} color="#0E7490" />
             </button>
           )}
-          <ExportDropdown 
+          <ExportDropdown
             onExportExcel={handleExportExcel}
             onExportPDF={handleExportPDF}
             onExportCSV={handleExportCSV}
             label="Download"
           />
           {isCEO && (
-            <button 
+            <button
               type="button"
               id="add-employee-btn"
-              className="btn btn-primary btn-sm" 
+              className="btn btn-primary btn-sm"
               onClick={() => setIsAddModalOpen(true)}
               title="Add Employee"
               aria-label="Add Employee"
@@ -397,18 +397,18 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
 
       <div className="employee-mobile-search-row">
         <div className="employee-mobile-search-wrap">
-          <Search 
-            size={15} 
-            style={{ 
-              position: 'absolute', 
-              left: '10px', 
-              top: '50%', 
-              transform: 'translateY(-50%)', 
+          <Search
+            size={15}
+            style={{
+              position: 'absolute',
+              left: '10px',
+              top: '50%',
+              transform: 'translateY(-50%)',
               color: '#64748B',
-              pointerEvents: 'none' 
-            }} 
+              pointerEvents: 'none'
+            }}
           />
-          <input 
+          <input
             type="text"
             placeholder="Search name, ID, email..."
             value={searchQuery}
@@ -436,7 +436,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
             </button>
           )}
         </div>
-        <button 
+        <button
           type="button"
           className={`employee-mobile-filter-btn ${activeFilterCount > 0 ? 'active' : ''}`}
           onClick={() => setIsMobileFiltersOpen(prev => !prev)}
@@ -468,9 +468,9 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
               <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#64748B', display: 'block', marginBottom: '3px' }}>
                 Department
               </label>
-              <select 
+              <select
                 style={{ width: '100%', height: '34px', fontSize: '0.78rem', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '0 6px' }}
-                value={isManagerRole ? currentUser.department : selectedDepartment} 
+                value={isManagerRole ? currentUser.department : selectedDepartment}
                 onChange={e => setSelectedDepartment(e.target.value)}
                 disabled={isManagerRole || isEmployeeRole}
               >
@@ -485,9 +485,9 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
               <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#64748B', display: 'block', marginBottom: '3px' }}>
                 Designation
               </label>
-              <select 
+              <select
                 style={{ width: '100%', height: '34px', fontSize: '0.78rem', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '0 6px' }}
-                value={selectedDesignation} 
+                value={selectedDesignation}
                 onChange={e => setSelectedDesignation(e.target.value)}
               >
                 <option value="All">All Designations</option>
@@ -501,9 +501,9 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
               <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#64748B', display: 'block', marginBottom: '3px' }}>
                 Location
               </label>
-              <select 
+              <select
                 style={{ width: '100%', height: '34px', fontSize: '0.78rem', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '0 6px' }}
-                value={selectedLocation} 
+                value={selectedLocation}
                 onChange={e => setSelectedLocation(e.target.value)}
               >
                 <option value="All">All Locations</option>
@@ -517,9 +517,9 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
               <label style={{ fontSize: '0.7rem', fontWeight: 700, color: '#64748B', display: 'block', marginBottom: '3px' }}>
                 Status
               </label>
-              <select 
+              <select
                 style={{ width: '100%', height: '34px', fontSize: '0.78rem', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '0 6px' }}
-                value={selectedStatus} 
+                value={selectedStatus}
                 onChange={e => setSelectedStatus(e.target.value)}
               >
                 <option value="All">All Statuses</option>
@@ -692,18 +692,18 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
               Search Employee
             </label>
             <div style={{ position: 'relative' }}>
-              <Search 
-                size={16} 
-                style={{ 
-                  position: 'absolute', 
-                  left: '12px', 
-                  top: '50%', 
-                  transform: 'translateY(-50%)', 
+              <Search
+                size={16}
+                style={{
+                  position: 'absolute',
+                  left: '12px',
+                  top: '50%',
+                  transform: 'translateY(-50%)',
                   color: '#64748B',
-                  pointerEvents: 'none' 
-                }} 
+                  pointerEvents: 'none'
+                }}
               />
-              <input 
+              <input
                 type="text"
                 id="employee-search-input"
                 placeholder="Search by Employee ID (e.g. EMP-001), Name, or Email..."
@@ -754,10 +754,10 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
             <label style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--color-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
               Department
             </label>
-            <select 
-              className="form-control" 
+            <select
+              className="form-control"
               style={{ width: '100%', height: '40px', padding: '6px 12px', fontSize: '0.84rem', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF' }}
-              value={isManagerRole ? currentUser.department : selectedDepartment} 
+              value={isManagerRole ? currentUser.department : selectedDepartment}
               onChange={e => setSelectedDepartment(e.target.value)}
               disabled={isManagerRole || isEmployeeRole}
             >
@@ -773,10 +773,10 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
             <label style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--color-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
               Designation
             </label>
-            <select 
-              className="form-control" 
+            <select
+              className="form-control"
               style={{ width: '100%', height: '40px', padding: '6px 12px', fontSize: '0.84rem', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF' }}
-              value={selectedDesignation} 
+              value={selectedDesignation}
               onChange={e => setSelectedDesignation(e.target.value)}
             >
               <option value="All">All Designations</option>
@@ -791,17 +791,17 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
             <label style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--color-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
               Location
             </label>
-              <select 
-                className="form-control" 
-                style={{ width: '100%', height: '40px', padding: '6px 12px', fontSize: '0.84rem', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF' }}
-                value={selectedLocation} 
-                onChange={e => setSelectedLocation(e.target.value)}
-              >
-                <option value="All">All Locations</option>
-                {locationOptions.map(loc => (
-                  <option key={loc} value={loc}>{loc}</option>
-                ))}
-              </select>
+            <select
+              className="form-control"
+              style={{ width: '100%', height: '40px', padding: '6px 12px', fontSize: '0.84rem', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF' }}
+              value={selectedLocation}
+              onChange={e => setSelectedLocation(e.target.value)}
+            >
+              <option value="All">All Locations</option>
+              {locationOptions.map(loc => (
+                <option key={loc} value={loc}>{loc}</option>
+              ))}
+            </select>
           </div>
 
           {/* Status */}
@@ -809,10 +809,10 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
             <label style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--color-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
               Status
             </label>
-            <select 
-              className="form-control" 
+            <select
+              className="form-control"
               style={{ width: '100%', height: '40px', padding: '6px 12px', fontSize: '0.84rem', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF' }}
-              value={selectedStatus} 
+              value={selectedStatus}
               onChange={e => setSelectedStatus(e.target.value)}
             >
               <option value="All">All Statuses</option>
@@ -858,182 +858,147 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
       {/* Main Table (Desktop >= 768px) */}
       <div className="employee-desktop-table-container">
         <div className="table-responsive">
-        <table className="hrms-table" style={{ width: '100%', minWidth: '1000px' }}>
-          <thead>
-            <tr>
-              {isCEO && (
-                <th style={{ width: '40px', minWidth: '40px', textAlign: 'center' }}>
-                  <input
-                    type="checkbox"
-                    checked={paginatedEmployees.length > 0 && paginatedEmployees.every(e => selectedEmpIds.includes(e.id))}
-                    onChange={handleToggleSelectAll}
-                    style={{ accentColor: '#0E7490', cursor: 'pointer', width: '16px', height: '16px' }}
-                    aria-label="Select all employees on page"
-                  />
-                </th>
-              )}
-              <th>Employee</th>
-              <th>Department</th>
-              <th>Designation</th>
-              <th>Reporting Manager</th>
-              <th>Type</th>
-              <th>Join Date</th>
-              <th>Details % Rate</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {isEmployeesLoading && roleScopedEmployees.length === 0 ? (
+          <table className="hrms-table" style={{ width: '100%', minWidth: '1000px' }}>
+            <thead>
               <tr>
-                <td colSpan={isCEO ? 9 : 8} style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
-                  Loading employee directory from database...
-                </td>
+                {isCEO && (
+                  <th style={{ width: '40px', minWidth: '40px', textAlign: 'center' }}>
+                    <input
+                      type="checkbox"
+                      checked={paginatedEmployees.length > 0 && paginatedEmployees.every(e => selectedEmpIds.includes(e.id))}
+                      onChange={handleToggleSelectAll}
+                      style={{ accentColor: '#0E7490', cursor: 'pointer', width: '16px', height: '16px' }}
+                      aria-label="Select all employees on page"
+                    />
+                  </th>
+                )}
+                <th>Employee</th>
+                <th>Department</th>
+                <th>Designation</th>
+                <th>Reporting Manager</th>
+                <th>Type</th>
+                <th>Join Date</th>
+                <th>Details % Rate</th>
+                <th>Actions</th>
               </tr>
-            ) : employeesError && roleScopedEmployees.length === 0 ? (
-              <tr>
-                <td colSpan={isCEO ? 9 : 8} style={{ textAlign: 'center', padding: '40px', color: '#B91C1C' }}>
-                  Failed to load employee records. Use Retry Sync above to reconnect.
-                </td>
-              </tr>
-            ) : paginatedEmployees.length === 0 ? (
-              <tr>
-                <td colSpan={isCEO ? 9 : 8} style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
-                  No employees matched your criteria.
-                </td>
-              </tr>
-            ) : (
-              paginatedEmployees.map(emp => {
-                const isSelected = selectedEmpIds.includes(emp.id);
+            </thead>
+            <tbody>
+              {isEmployeesLoading && roleScopedEmployees.length === 0 ? (
+                <tr>
+                  <td colSpan={isCEO ? 9 : 8} style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
+                    Loading employee directory from database...
+                  </td>
+                </tr>
+              ) : employeesError && roleScopedEmployees.length === 0 ? (
+                <tr>
+                  <td colSpan={isCEO ? 9 : 8} style={{ textAlign: 'center', padding: '40px', color: '#B91C1C' }}>
+                    Failed to load employee records. Use Retry Sync above to reconnect.
+                  </td>
+                </tr>
+              ) : paginatedEmployees.length === 0 ? (
+                <tr>
+                  <td colSpan={isCEO ? 9 : 8} style={{ textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
+                    No employees matched your criteria.
+                  </td>
+                </tr>
+              ) : (
+                paginatedEmployees.map(emp => {
+                  const isSelected = selectedEmpIds.includes(emp.id);
 
-                return (
-                  <tr 
-                    key={emp.id}
-                    style={{
-                      backgroundColor: isSelected ? '#ECFEFF' : undefined,
-                      borderLeft: isSelected ? '4px solid #0E7490' : undefined,
-                      transition: 'background-color 0.15s ease'
-                    }}
-                  >
-                    {isCEO && (
-                      <td style={{ textAlign: 'center', verticalAlign: 'middle', width: '40px' }} onClick={e => e.stopPropagation()}>
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => handleToggleEmp(emp.id)}
-                          style={{ accentColor: '#0E7490', cursor: 'pointer', width: '16px', height: '16px' }}
-                          aria-label={`Select employee ${emp.firstName}`}
-                        />
-                      </td>
-                    )}
-                    <td>
-                      <div className="user-cell">
-                        {emp.avatar ? (
-                          <img src={emp.avatar} alt={emp.firstName} className="user-cell-img" />
-                        ) : (
-                          <div 
-                            className="user-cell-img"
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              backgroundColor: 'var(--color-primary-light)',
-                              color: 'var(--color-primary-blue)',
-                              fontWeight: 700,
-                              fontSize: '0.78rem',
-                              border: '1px solid #cffafe',
-                              borderRadius: '9999px',
-                              flexShrink: 0
-                            }}
-                          >
-                            {emp.firstName?.[0] || ''}{emp.lastName?.[0] || ''}
+                  return (
+                    <tr
+                      key={emp.id}
+                      style={{
+                        backgroundColor: isSelected ? '#ECFEFF' : undefined,
+                        borderLeft: isSelected ? '4px solid #0E7490' : undefined,
+                        transition: 'background-color 0.15s ease'
+                      }}
+                    >
+                      {isCEO && (
+                        <td style={{ textAlign: 'center', verticalAlign: 'middle', width: '40px' }} onClick={e => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => handleToggleEmp(emp.id)}
+                            style={{ accentColor: '#0E7490', cursor: 'pointer', width: '16px', height: '16px' }}
+                            aria-label={`Select employee ${emp.firstName}`}
+                          />
+                        </td>
+                      )}
+                      <td>
+                        <div className="user-cell">
+                          {emp.avatar ? (
+                            <img src={emp.avatar} alt={emp.firstName} className="user-cell-img" />
+                          ) : (
+                            <div
+                              className="user-cell-img"
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                backgroundColor: 'var(--color-primary-light)',
+                                color: 'var(--color-primary-blue)',
+                                fontWeight: 700,
+                                fontSize: '0.78rem',
+                                border: '1px solid #cffafe',
+                                borderRadius: '9999px',
+                                flexShrink: 0
+                              }}
+                            >
+                              {emp.firstName?.[0] || ''}{emp.lastName?.[0] || ''}
+                            </div>
+                          )}
+                          <div className="user-cell-info">
+                            <span className="user-cell-name">{emp.firstName} {emp.lastName}</span>
+                            <span className="user-cell-sub">{emp.employeeId} • {emp.email}</span>
                           </div>
-                        )}
-                        <div className="user-cell-info">
-                          <span className="user-cell-name">{emp.firstName} {emp.lastName}</span>
-                          <span className="user-cell-sub">{emp.employeeId} • {emp.email}</span>
                         </div>
-                      </div>
-                    </td>
-                    <td>{getEmployeeDepartmentDisplay(emp)}</td>
-                    <td>{emp.designation}</td>
-                    <td>{getReportingManagerDisplay(emp)}</td>
-                    <td>{emp.employmentType}</td>
-                    <td style={{ whiteSpace: 'nowrap' }}>{formatDateDDMMYYYY(emp.joiningDate)}</td>
-                    <td>
-                      {(() => {
-                        const { pct } = getEmployeeProfileCompletion(emp);
-                        return (
-                          <span
-                            onClick={() => setActiveProfileEmp(emp)}
-                            title={`Employee Details Completion: ${pct}%`}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              fontSize: '0.76rem',
-                              fontWeight: 700,
-                              padding: '3px 10px',
-                              borderRadius: '999px',
-                              backgroundColor: '#ECFEFF',
-                              color: '#0E7490',
-                              border: '1px solid #CFFAFE',
-                              cursor: 'pointer'
-                            }}
-                          >
-                            {pct}%
-                          </span>
-                        );
-                      })()}
-                    </td>
-                    <td style={{ whiteSpace: 'nowrap', verticalAlign: 'middle', width: '80px' }}>
-                      <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
-                        <button 
-                          type="button"
-                          title="View Profile"
-                          aria-label="View Profile"
-                          onClick={() => setActiveProfileEmp(emp)}
-                          style={{
-                            width: '28px',
-                            height: '28px',
-                            borderRadius: '6px',
-                            border: '1px solid #E2E8F0',
-                            background: '#F8FAFC',
-                            color: '#0E7490',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            cursor: 'pointer',
-                            padding: 0,
-                            transition: 'all 0.15s ease'
-                          }}
-                          onMouseEnter={(e) => {
-                            e.currentTarget.style.backgroundColor = '#ECFEFF';
-                            e.currentTarget.style.borderColor = '#A5F3FC';
-                          }}
-                          onMouseLeave={(e) => {
-                            e.currentTarget.style.backgroundColor = '#F8FAFC';
-                            e.currentTarget.style.borderColor = '#E2E8F0';
-                          }}
-                        >
-                          <Eye size={14} />
-                        </button>
-
-                        {isCEO && (
-                          <button 
+                      </td>
+                      <td>{getEmployeeDepartmentDisplay(emp)}</td>
+                      <td>{emp.designation}</td>
+                      <td>{getReportingManagerDisplay(emp)}</td>
+                      <td>{emp.employmentType}</td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{formatDateDDMMYYYY(emp.joiningDate)}</td>
+                      <td>
+                        {(() => {
+                          const { pct } = getEmployeeProfileCompletion(emp);
+                          return (
+                            <span
+                              onClick={() => setActiveProfileEmp(emp)}
+                              title={`Employee Details Completion: ${pct}%`}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                fontSize: '0.76rem',
+                                fontWeight: 700,
+                                padding: '3px 10px',
+                                borderRadius: '999px',
+                                backgroundColor: '#ECFEFF',
+                                color: '#0E7490',
+                                border: '1px solid #CFFAFE',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              {pct}%
+                            </span>
+                          );
+                        })()}
+                      </td>
+                      <td style={{ whiteSpace: 'nowrap', verticalAlign: 'middle', width: '80px' }}>
+                        <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+                          <button
                             type="button"
-                            title="Generate / View Offer Letter"
-                            aria-label="Generate / View Offer Letter"
-                            onClick={() => {
-                              setOfferLetterEmp(emp);
-                              setShowOfferLetterModal(true);
-                            }}
+                            title="View Profile"
+                            aria-label="View Profile"
+                            onClick={() => setActiveProfileEmp(emp)}
                             style={{
                               width: '28px',
                               height: '28px',
                               borderRadius: '6px',
                               border: '1px solid #E2E8F0',
                               background: '#F8FAFC',
-                              color: '#64748B',
+                              color: '#0E7490',
                               display: 'inline-flex',
                               alignItems: 'center',
                               justifyContent: 'center',
@@ -1044,72 +1009,107 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
                             onMouseEnter={(e) => {
                               e.currentTarget.style.backgroundColor = '#ECFEFF';
                               e.currentTarget.style.borderColor = '#A5F3FC';
-                              e.currentTarget.style.color = '#0E7490';
                             }}
                             onMouseLeave={(e) => {
                               e.currentTarget.style.backgroundColor = '#F8FAFC';
                               e.currentTarget.style.borderColor = '#E2E8F0';
-                              e.currentTarget.style.color = '#64748B';
                             }}
                           >
-                            <FileText size={14} />
+                            <Eye size={14} />
                           </button>
-                        )}
 
-                        {isCEO && (
-                          <button 
-                            type="button"
-                            title="Deactivate & Archive Employee"
-                            aria-label="Deactivate Employee"
-                            onClick={() => {
-                              setDeleteError(null);
-                              setDeleteTargetEmps([emp]);
-                            }}
-                            style={{
-                              width: '28px',
-                              height: '28px',
-                              borderRadius: '6px',
-                              border: '1px solid #FEE2E2',
-                              background: '#FEF2F2',
-                              color: '#EF4444',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              cursor: 'pointer',
-                              padding: 0,
-                              transition: 'all 0.15s ease'
-                            }}
-                            onMouseEnter={(e) => {
-                              e.currentTarget.style.backgroundColor = '#FEE2E2';
-                              e.currentTarget.style.borderColor = '#FCA5A5';
-                              e.currentTarget.style.color = '#DC2626';
-                            }}
-                            onMouseLeave={(e) => {
-                              e.currentTarget.style.backgroundColor = '#FEF2F2';
-                              e.currentTarget.style.borderColor = '#FEE2E2';
-                              e.currentTarget.style.color = '#EF4444';
-                            }}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
-      <StandardTablePagination
-        currentPage={safeCurrentPage}
-        totalEntries={filteredEmployees.length}
-        pageSize={pageSize}
-        onPageChange={setCurrentPage}
-        onPageSizeChange={setPageSize}
-        pageSizeOptions={[5, 10]}
-      />
+                          {isCEO && (
+                            <button
+                              type="button"
+                              title="Generate / View Offer Letter"
+                              aria-label="Generate / View Offer Letter"
+                              onClick={() => {
+                                setOfferLetterEmp(emp);
+                                setShowOfferLetterModal(true);
+                              }}
+                              style={{
+                                width: '28px',
+                                height: '28px',
+                                borderRadius: '6px',
+                                border: '1px solid #E2E8F0',
+                                background: '#F8FAFC',
+                                color: '#64748B',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                                padding: 0,
+                                transition: 'all 0.15s ease'
+                              }}
+                              onMouseEnter={(e) => {
+                                e.currentTarget.style.backgroundColor = '#ECFEFF';
+                                e.currentTarget.style.borderColor = '#A5F3FC';
+                                e.currentTarget.style.color = '#0E7490';
+                              }}
+                              onMouseLeave={(e) => {
+                                e.currentTarget.style.backgroundColor = '#F8FAFC';
+                                e.currentTarget.style.borderColor = '#E2E8F0';
+                                e.currentTarget.style.color = '#64748B';
+                              }}
+                            >
+                              <FileText size={14} />
+                            </button>
+                          )}
+
+                          {isCEO && (
+                            <button
+                              type="button"
+                              title="Deactivate & Archive Employee"
+                              aria-label="Deactivate Employee"
+                              onClick={() => {
+                                setDeleteError(null);
+                                setDeleteTargetEmps([emp]);
+                              }}
+                              style={{
+                                width: '28px',
+                                height: '28px',
+                                borderRadius: '6px',
+                                border: '1px solid #FEE2E2',
+                                background: '#FEF2F2',
+                                color: '#EF4444',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                                padding: 0,
+                                transition: 'all 0.15s ease'
+                              }}
+                              onMouseEnter={(e) => {
+                                e.currentTarget.style.backgroundColor = '#FEE2E2';
+                                e.currentTarget.style.borderColor = '#FCA5A5';
+                                e.currentTarget.style.color = '#DC2626';
+                              }}
+                              onMouseLeave={(e) => {
+                                e.currentTarget.style.backgroundColor = '#FEF2F2';
+                                e.currentTarget.style.borderColor = '#FEE2E2';
+                                e.currentTarget.style.color = '#EF4444';
+                              }}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+        <StandardTablePagination
+          currentPage={safeCurrentPage}
+          totalEntries={filteredEmployees.length}
+          pageSize={pageSize}
+          onPageChange={setCurrentPage}
+          onPageSizeChange={setPageSize}
+          pageSizeOptions={[5, 10]}
+        />
       </div>
 
       {/* Mobile Count Subheader */}
@@ -1149,12 +1149,12 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
             const initials = `${emp.firstName?.[0] || ''}${emp.lastName?.[0] || ''}`.toUpperCase();
 
             return (
-              <div 
+              <div
                 key={emp.id}
                 className="employee-mobile-card"
                 onClick={() => setActiveProfileEmp(emp)}
               >
-                <div 
+                <div
                   className="employee-mobile-avatar"
                   style={{ backgroundColor: palette.bg, color: palette.color }}
                 >
@@ -1237,12 +1237,12 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
 
       {/* Add Employee Modal */}
       {isAddModalOpen && (
-        <AddEmployeeModal 
-          isOpen={isAddModalOpen} 
+        <AddEmployeeModal
+          isOpen={isAddModalOpen}
           onClose={() => {
             setIsAddModalOpen(false);
             if (onCloseQuickAdd) onCloseQuickAdd();
-          }} 
+          }}
           onGenerateOfferLetter={(newEmp) => {
             setIsAddModalOpen(false);
             if (onCloseQuickAdd) onCloseQuickAdd();
@@ -1256,10 +1256,10 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
       {activeProfileEmp && (() => {
         const liveEmp = employees.find(e => (e.id && (e.id === activeProfileEmp.id || e.id === activeProfileEmp.employeeId)) || (e.employeeId && (e.employeeId === activeProfileEmp.employeeId || e.employeeId === activeProfileEmp.id))) || activeProfileEmp;
         return (
-          <EmployeeProfile 
+          <EmployeeProfile
             key={liveEmp.id || liveEmp.employeeId}
-            employee={liveEmp} 
-            onClose={() => setActiveProfileEmp(null)} 
+            employee={liveEmp}
+            onClose={() => setActiveProfileEmp(null)}
             onUpdate={(updatedEmp) => setActiveProfileEmp(updatedEmp)}
           />
         );
@@ -1335,14 +1335,14 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
                         : `Deactivate ${deleteTargetEmps.length} Selected Employees`}
                     </h3>
                     <p style={{ margin: '4px 0 0', fontSize: '0.82rem', color: 'var(--color-text-secondary)' }}>
-                      {isSingle 
+                      {isSingle
                         ? `User ID: ${deleteTargetEmps[0].employeeId}`
                         : `${eligibleEmps.length} eligible, ${blockedEmps.length} blocked`}
                     </p>
                   </div>
                 </div>
-                <button 
-                  className="btn-icon" 
+                <button
+                  className="btn-icon"
                   disabled={isDeleting}
                   onClick={() => {
                     setDeleteError(null);
@@ -1440,9 +1440,9 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
               </div>
 
               <div className="modal-footer" style={{ padding: '16px 24px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-                <button 
-                  type="button" 
-                  className="btn btn-secondary" 
+                <button
+                  type="button"
+                  className="btn btn-secondary"
                   disabled={isDeleting}
                   onClick={() => {
                     setDeleteError(null);
@@ -1452,16 +1452,16 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
                   Cancel
                 </button>
                 {eligibleEmps.length > 0 && (
-                  <button 
-                    type="button" 
-                    className="btn btn-danger" 
+                  <button
+                    type="button"
+                    className="btn btn-danger"
                     disabled={isDeleting}
                     onClick={handleConfirmDeletion}
                     style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
                   >
                     <Trash2 size={16} />
-                    {isDeleting 
-                      ? 'Deactivating...' 
+                    {isDeleting
+                      ? 'Deactivating...'
                       : (isSingle ? 'Confirm Deactivation' : `Deactivate ${eligibleEmps.length} Selected`)}
                   </button>
                 )}

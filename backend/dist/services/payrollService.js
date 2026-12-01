@@ -1,12 +1,16 @@
-import { validateComponentEligibility } from './componentEligibilityEngine.js';
-import { computeFullPayroll, isCeoOrOwnerEmployee, getCalendarDaysInMonth } from './calculationEngine.js';
+import { isComponentEligible, validateComponentEligibility } from './componentEligibilityEngine.js';
+import { computeFullPayroll, isCeoOrOwnerEmployee, getCalendarDaysInMonth, validateSalaryComponents, evaluateFormulaRaw, } from './calculationEngine.js';
+import { loadActiveLatePoliciesFromDb, resolveEffectiveLatePolicyForEmployee, } from './latePolicyService.js';
+import { shiftRepository } from '../repositories/shiftRepository.js';
 import { employeeRepository } from '../repositories/employeeRepository.js';
 import { settingsRepository } from '../repositories/settingsRepository.js';
 import { payrollRepository } from '../repositories/payrollRepository.js';
 import { overtimeRepository } from '../repositories/overtimeRepository.js';
 import { attendanceRepository } from '../repositories/attendanceRepository.js';
 import { leaveRepository } from '../repositories/leaveRepository.js';
-import { query } from '../config/database.js';
+import { amountToIndianWords } from '../utils/amountInWords.js';
+import { query, hasDatabaseColumn } from '../config/database.js';
+import { Decimal } from 'decimal.js';
 export class PayrollService {
     async loadCalendarSettingsFromDb() {
         let holidays = [];
@@ -15,11 +19,42 @@ export class PayrollService {
         try {
             const res = await query(`SELECT setting_key, setting_val
            FROM public.company_settings
-          WHERE setting_key IN ('holidays_data', 'holidays', 'weekly_schedules_data', 'weekly_schedules', 'sandwich_policies_data', 'sandwich_policies')`);
-            for (const row of res.rows || []) {
-                if ((row.setting_key === 'holidays_data' || row.setting_key === 'holidays') && Array.isArray(row.setting_val) && holidays.length === 0) {
-                    holidays = row.setting_val;
+          WHERE setting_key IN (
+            'holiday_policies_data', 'holidays_data', 'holidays', 'holiday_calendar',
+            'weekly_schedules_data', 'weekly_schedules',
+            'sandwich_policies_data', 'sandwich_policies'
+          )`);
+            const flattenHolidays = (raw) => {
+                if (!Array.isArray(raw))
+                    return [];
+                const out = [];
+                for (const item of raw) {
+                    if (!item || typeof item !== 'object')
+                        continue;
+                    if (Array.isArray(item.holidays)) {
+                        for (const h of item.holidays) {
+                            if (h && typeof h === 'object')
+                                out.push(h);
+                        }
+                    }
+                    else {
+                        out.push(item);
+                    }
                 }
+                return out;
+            };
+            const holidayPriority = ['holiday_policies_data', 'holidays_data', 'holidays', 'holiday_calendar'];
+            for (const hk of holidayPriority) {
+                const match = (res.rows || []).find(r => r.setting_key === hk);
+                if (match) {
+                    const flat = flattenHolidays(match.setting_val);
+                    if (flat.length > 0) {
+                        holidays = flat;
+                        break;
+                    }
+                }
+            }
+            for (const row of res.rows || []) {
                 if ((row.setting_key === 'weekly_schedules_data' || row.setting_key === 'weekly_schedules') && Array.isArray(row.setting_val) && weeklySchedules.length === 0) {
                     weeklySchedules = row.setting_val;
                 }
@@ -39,69 +74,154 @@ export class PayrollService {
     async updateSettings(updates) {
         return settingsRepository.updateSettings(updates);
     }
-    async getPayrollSettingsConfig() {
-        return settingsRepository.getPayrollSettingsConfig();
+    async getPayrollSettingsConfig(companyId) {
+        return settingsRepository.getPayrollSettingsConfig(companyId);
     }
-    async updatePayrollSettingsConfig(updates) {
-        return settingsRepository.updatePayrollSettingsConfig(updates);
+    async updatePayrollSettingsConfig(updates, companyId) {
+        if (Array.isArray(updates.components)) {
+            const check = validateSalaryComponents(updates.components);
+            if (!check.isValid) {
+                throw new Error(check.errors.join(' '));
+            }
+        }
+        return settingsRepository.updatePayrollSettingsConfig(updates, companyId);
     }
-    async getSalaryComponents() {
-        const config = await this.getPayrollSettingsConfig();
+    async getSalaryComponents(companyId) {
+        const config = await this.getPayrollSettingsConfig(companyId);
         return config.components || [];
     }
-    async updateSalaryComponents(components) {
+    async updateSalaryComponents(components, companyId) {
+        const check = validateSalaryComponents(components);
+        if (!check.isValid) {
+            throw new Error(check.errors.join(' '));
+        }
         for (const comp of components) {
             const validation = validateComponentEligibility(comp);
             if (!validation.isValid) {
                 throw new Error(`Validation error for component "${comp.name}": ${validation.error}`);
             }
         }
-        const updated = await this.updatePayrollSettingsConfig({ components });
+        const updated = await this.updatePayrollSettingsConfig({ components }, companyId);
         return updated.components || [];
     }
     /**
-     * Preview calculation for an employee without persisting records.
-     * Authoritative backend Calendar Day Based Payroll calculation using decimal.js and dynamic DB settings.
+     * Canonical Settings Preview evaluator — uses the EXACT same strict Decimal formula parser
+     * and eligibility engine as payroll runs so Settings Preview and Backend evaluation always match.
+     */
+    async previewSettingsFormula(params) {
+        const config = await this.getPayrollSettingsConfig(params.companyId);
+        const raw = evaluateFormulaRaw(params.formula, params.context || {});
+        const roundedResult = Decimal.max(0, raw).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber();
+        let eligible = true;
+        if (params.component) {
+            const compObj = {
+                id: params.component.id || 'preview',
+                name: params.component.name || 'Preview',
+                code: params.component.code || 'PREVIEW',
+                type: params.component.type || 'DEDUCTION',
+                calculationMethod: params.component.calculationMethod || 'FORMULA',
+                defaultValue: Number(params.component.defaultValue || 0),
+                formula: params.formula,
+                isStatutory: Boolean(params.component.isStatutory),
+                active: params.component.active !== false,
+                isConfidential: Boolean(params.component.isConfidential),
+                description: params.component.description || '',
+                eligibilityType: params.component.eligibilityType || 'ALL',
+                eligibilityBase: params.component.eligibilityBase || 'CTC',
+                eligibilityOperator: params.component.eligibilityOperator || '<=',
+                eligibilityLimit: params.component.eligibilityLimit,
+                eligibilityLimitMax: params.component.eligibilityLimitMax,
+                eligibleEmployeeIds: params.component.eligibleEmployeeIds,
+            };
+            eligible = isComponentEligible(compObj, {
+                monthlyCtc: Number(params.context?.CTC ?? 0),
+                basicSalary: Number(params.context?.BASIC ?? 0),
+                grossSalary: Number(params.context?.GROSS ?? params.context?.CTC ?? 0),
+                withPf: true,
+            });
+        }
+        return {
+            rawResult: raw.toFixed(6),
+            roundedResult: eligible ? roundedResult : 0,
+            eligible,
+            settingsVersion: Number(config?.version || 1),
+        };
+    }
+    /**
+     * Authoritative Payroll Preview using saved company-scoped Payroll Settings, Late Attendance Policy,
+     * Shift assignments, and Department Overtime Policy.
      */
     async previewPayroll(input) {
         const employee = await employeeRepository.getEmployeeById(input.employee_id);
         if (!employee) {
             throw new Error(`Employee with ID ${input.employee_id} not found`);
         }
-        const structure = await employeeRepository.getSalaryStructure(input.employee_id, `${input.payroll_year}-${String(input.payroll_month).padStart(2, '0')}-01`);
+        const companyId = employee.companyId || employee.company_id || 'company-a';
+        const calendarDays = getCalendarDaysInMonth(input.payroll_month, input.payroll_year);
+        const monthStartIso = `${input.payroll_year}-${String(input.payroll_month).padStart(2, '0')}-01`;
+        const monthEndIso = `${input.payroll_year}-${String(input.payroll_month).padStart(2, '0')}-${String(calendarDays).padStart(2, '0')}`;
+        const structure = await employeeRepository.getSalaryStructure(input.employee_id, monthEndIso);
         if (!structure) {
             throw new Error(`No active salary structure found for employee ${input.employee_id}`);
         }
-        const settings = await settingsRepository.getSettings();
-        const payrollConfig = await settingsRepository.getPayrollSettingsConfig();
+        const [settings, payrollConfig, otPolicies, latePolicies, allShifts, calendarCtx] = await Promise.all([
+            settingsRepository.getSettings(),
+            settingsRepository.getPayrollSettingsConfig(companyId),
+            overtimeRepository.loadOvertimePolicies(companyId),
+            loadActiveLatePoliciesFromDb(undefined, companyId),
+            shiftRepository.getShifts(companyId, monthEndIso).catch(() => []),
+            this.loadCalendarSettingsFromDb(),
+        ]);
         const isCeo = isCeoOrOwnerEmployee(employee);
-        // Check approved overtime records if not explicitly passed (exempt for CEO)
-        let otHours = isCeo ? 0 : (input.overtime_hours ?? 0);
-        let otRate = isCeo ? 0 : (input.overtime_rate ?? 0);
-        let otAmount = 0;
-        if (!isCeo && otHours === 0) {
-            const approvedOt = await overtimeRepository.getApprovedOvertimeForMonth(employee.employeeId, input.payroll_month, input.payroll_year);
-            if (approvedOt.length > 0) {
-                otHours = approvedOt.reduce((sum, r) => sum + r.hours, 0);
-                otAmount = approvedOt.reduce((sum, r) => sum + r.amount, 0);
-            }
-        }
-        const calendarCtx = await this.loadCalendarSettingsFromDb();
+        const assignedShift = await shiftRepository.resolveEmployeeShift(employee, monthEndIso, companyId).catch(() => null);
+        const effectiveLatePolicy = resolveEffectiveLatePolicyForEmployee(latePolicies, employee, assignedShift);
+        // Load authoritative approved OT records (case-insensitive Approved/APPROVED/Accepted)
+        const approvedOt = isCeo
+            ? []
+            : await overtimeRepository.getApprovedOvertimeForMonth(employee.employeeId, input.payroll_month, input.payroll_year, { employeeUuid: employee.id, companyId });
         const empAtt = input.attendance_records ?? (isCeo ? [] : await attendanceRepository.getAll({ employeeId: employee.employeeId }).catch(() => []));
         const empLeaves = input.leave_requests ?? (isCeo ? [] : await leaveRepository.getLeaves({ employeeId: employee.employeeId, status: 'Approved' }).catch(() => []));
         const profileData = employee.profile_data || {};
         const joiningDate = input.joining_date !== undefined
             ? input.joining_date
             : (employee.joiningDate || profileData.joiningDate || profileData.dateOfJoining);
-        const exitDate = input.exit_date !== undefined
+        let exitDate = input.exit_date !== undefined
             ? input.exit_date
             : (profileData.exitDate || profileData.relievingDate || profileData.lastWorkingDate || profileData.terminationDate);
+        const isInactivePreview = String(employee.status || 'Active').toLowerCase() !== 'active';
+        if (isInactivePreview && !exitDate && (empAtt.length > 0 || empLeaves.length > 0)) {
+            const mPrefix = `${input.payroll_year}-${String(input.payroll_month).padStart(2, '0')}`;
+            const workedDates = empAtt
+                .filter((a) => String(a.date || a.shiftDate || a.shift_date || '').slice(0, 10).startsWith(mPrefix) &&
+                !['absent', 'holiday', 'week off'].includes(String(a.status || '').toLowerCase()))
+                .map((a) => String(a.date || a.shiftDate || a.shift_date || '').slice(0, 10));
+            const leaveDates = empLeaves
+                .map((l) => String(l.endDate || l.end_date || l.startDate || l.start_date || '').slice(0, 10))
+                .filter((dStr) => dStr.startsWith(mPrefix));
+            const allActiveDates = [...workedDates, ...leaveDates].sort();
+            if (allActiveDates.length > 0) {
+                exitDate = allActiveDates[allActiveDates.length - 1];
+            }
+            else {
+                const anyNonAbsent = empAtt
+                    .filter((a) => String(a.date || a.shiftDate || a.shift_date || '').slice(0, 10).startsWith(mPrefix) && String(a.status || '').toLowerCase() !== 'absent')
+                    .map((a) => String(a.date || a.shiftDate || a.shift_date || '').slice(0, 10))
+                    .sort();
+                if (anyNonAbsent.length > 0)
+                    exitDate = anyNonAbsent[anyNonAbsent.length - 1];
+            }
+        }
         const weeklyOff = input.weekly_off !== undefined
             ? input.weekly_off
             : (employee.shiftDetails?.weeklyOff || profileData.shiftDetails?.weeklyOff || profileData.weeklyOff);
-        const calendarDays = getCalendarDaysInMonth(input.payroll_month, input.payroll_year);
         const lopDays = isCeo ? 0 : (input.lop_days ?? 0);
         const paidLeaveDays = isCeo ? 0 : (input.paid_leave_days ?? 0);
+        // Resolve nominal Monthly CTC from profile/structure cleanly
+        const nominalMonthlyCtc = Number(employee.salaryDetails?.monthlyCtc ??
+            profileData?.salaryDetails?.monthlyCtc ??
+            structure.monthlySalary) || structure.monthlySalary;
+        const explicitOtHours = isCeo ? 0 : (input.overtime_hours ?? 0);
+        const explicitOtRate = isCeo ? 0 : (input.overtime_rate ?? 0);
         return computeFullPayroll({
             employeeId: employee.employeeId,
             monthlySalary: structure.monthlySalary,
@@ -113,6 +233,15 @@ export class PayrollService {
             payrollYear: input.payroll_year,
             withPf: structure.withPf !== undefined ? structure.withPf : (employee.withPf !== undefined ? employee.withPf : true),
             settings,
+            settingsVersion: Number(payrollConfig?.version || 1),
+            latePolicy: effectiveLatePolicy,
+            shifts: allShifts,
+            assignedShift,
+            attendanceMethod: employee.attendanceMethod || employee.attendance_method,
+            overtimePolicy: otPolicies.overtimePolicy,
+            departmentOtPolicies: otPolicies.departmentOtPolicies,
+            employeeOtPolicies: otPolicies.employeeOtPolicies,
+            approvedOvertimeRecords: approvedOt,
             joiningDate: joiningDate || undefined,
             exitDate: exitDate || undefined,
             weeklyOff: weeklyOff || undefined,
@@ -129,13 +258,13 @@ export class PayrollService {
                 absentDays: 0,
                 halfDays: 0,
                 lopDays,
-                overtimeHours: otHours,
+                overtimeHours: explicitOtHours,
             },
             earnings: {
                 attendanceBonus: isCeo ? 0 : (input.attendance_bonus ?? 0),
-                overtimeHours: otHours,
-                overtimeRate: otRate,
-                overtimeAmount: otAmount,
+                overtimeHours: explicitOtHours,
+                overtimeRate: explicitOtRate,
+                overtimeAmount: 0,
                 bonus: input.bonus ?? 0,
                 incentive: input.incentive ?? 0,
                 commission: input.commission ?? 0,
@@ -150,12 +279,14 @@ export class PayrollService {
             employeeContext: {
                 id: employee.id,
                 employeeId: employee.employeeId,
+                companyId,
                 role: employee.role,
                 department: employee.department,
+                ...{ departmentId: employee.departmentId || employee.department_id },
                 designation: employee.designation,
                 branchId: employee.workLocation || employee.branch,
                 joiningDate: joiningDate || undefined,
-                monthlyCtc: structure.monthlySalary,
+                monthlyCtc: nominalMonthlyCtc,
                 basicSalary: structure.monthlySalary * (structure.basicPercentage / 100),
                 withPf: structure.withPf !== undefined ? structure.withPf : (employee.withPf !== undefined ? employee.withPf : true),
                 payrollMonth: input.payroll_month,
@@ -186,33 +317,99 @@ export class PayrollService {
         if (run.status === 'APPROVED' && !options?.forceApproved) {
             throw new Error('Approved payroll run is locked. Controlled recalculation requires explicit authorization.');
         }
+        const calendarDays = getCalendarDaysInMonth(run.payrollMonth, run.payrollYear);
+        const monthStartIso = `${run.payrollYear}-${String(run.payrollMonth).padStart(2, '0')}-01`;
+        const monthEndIso = `${run.payrollYear}-${String(run.payrollMonth).padStart(2, '0')}-${String(calendarDays).padStart(2, '0')}`;
+        const monthPrefix = `${run.payrollYear}-${String(run.payrollMonth).padStart(2, '0')}`;
+        const previousTotals = {
+            totalEmployees: run.totalEmployees,
+            totalGross: run.totalGross,
+            totalDeductions: run.totalDeductions,
+            totalNet: run.totalNet,
+            status: run.status,
+        };
+        const previousRecords = options?.allowRecalculateProcessed
+            ? await payrollRepository.getRecordsForRun(runId).catch(() => [])
+            : [];
         const employees = await employeeRepository.getAllEmployees();
         const settings = await settingsRepository.getSettings();
-        const payrollConfig = await settingsRepository.getPayrollSettingsConfig();
         const calendarCtx = await this.loadCalendarSettingsFromDb();
         const allAttendance = await attendanceRepository.getAll().catch(() => []);
         const allApprovedLeaves = await leaveRepository.getLeaves({ status: 'Approved' }).catch(() => []);
-        const calendarDays = getCalendarDaysInMonth(run.payrollMonth, run.payrollYear);
         const processedRecords = [];
+        // Cache per-company settings/OT/late policies/shifts so each employee uses their own company's saved rules
+        const companyContextCache = new Map();
+        const getCompanyCtx = async (cid) => {
+            const key = cid || 'company-a';
+            const hit = companyContextCache.get(key);
+            if (hit)
+                return hit;
+            const [payrollConfig, otPolicies, latePolicies, shifts] = await Promise.all([
+                settingsRepository.getPayrollSettingsConfig(key),
+                overtimeRepository.loadOvertimePolicies(key),
+                loadActiveLatePoliciesFromDb(undefined, key),
+                shiftRepository.getShifts(key, monthEndIso).catch(() => []),
+            ]);
+            const val = { payrollConfig, otPolicies, latePolicies, shifts };
+            companyContextCache.set(key, val);
+            return val;
+        };
         for (const emp of employees) {
             if (isCeoOrOwnerEmployee(emp)) {
                 continue;
             }
-            const structure = await employeeRepository.getSalaryStructure(emp.employeeId, `${run.payrollYear}-${String(run.payrollMonth).padStart(2, '0')}-01`);
-            if (!structure)
-                continue;
-            // Check approved overtime
-            const approvedOt = await overtimeRepository.getApprovedOvertimeForMonth(emp.employeeId, run.payrollMonth, run.payrollYear);
-            const otHours = approvedOt.reduce((sum, r) => sum + r.hours, 0);
-            const otAmount = approvedOt.reduce((sum, r) => sum + r.amount, 0);
-            const profileData = emp.profile_data || {};
-            const joiningDate = emp.joiningDate || profileData.joiningDate || profileData.dateOfJoining;
-            const exitDate = profileData.exitDate || profileData.relievingDate || profileData.lastWorkingDate || profileData.terminationDate;
-            const weeklyOff = emp.shiftDetails?.weeklyOff || profileData.shiftDetails?.weeklyOff || profileData.weeklyOff;
+            const empCodeLow = String(emp.employeeId || '').toLowerCase();
+            const empIdLow = String(emp.id || '').toLowerCase();
+            const empAtt = allAttendance.filter((a) => {
+                const aEmp = String(a.employeeId || a.employee_id || '').toLowerCase();
+                return (empCodeLow && aEmp === empCodeLow) || (empIdLow && aEmp === empIdLow);
+            });
             const empLeaves = allApprovedLeaves.filter(l => {
                 const lEmp = String(l.employeeId || l.employee_id || '').toLowerCase();
-                return lEmp === String(emp.employeeId || '').toLowerCase() || (emp.id && lEmp === String(emp.id).toLowerCase());
+                return (empCodeLow && lEmp === empCodeLow) || (empIdLow && lEmp === empIdLow);
             });
+            const isInactive = String(emp.status || 'Active').toLowerCase() !== 'active';
+            const hasWorkedInMonth = empAtt.some((a) => {
+                const dStr = String(a.date || a.shiftDate || a.shift_date || '').slice(0, 10);
+                const st = String(a.status || '').toLowerCase();
+                return dStr.startsWith(monthPrefix) && !['absent', 'holiday', 'week off'].includes(st);
+            });
+            // Include inactive employees ONLY if they actually worked part of this payroll month (F&F / partial-month entitlement)
+            if (isInactive && !hasWorkedInMonth) {
+                continue;
+            }
+            const companyId = emp.companyId || emp.company_id || 'company-a';
+            const structure = await employeeRepository.getSalaryStructure(emp.employeeId, monthEndIso);
+            if (!structure)
+                continue;
+            const compCtx = await getCompanyCtx(companyId);
+            const assignedShift = await shiftRepository.resolveEmployeeShift(emp, monthEndIso, companyId).catch(() => null);
+            const effectiveLatePolicy = resolveEffectiveLatePolicyForEmployee(compCtx.latePolicies, emp, assignedShift);
+            const approvedOt = await overtimeRepository.getApprovedOvertimeForMonth(emp.employeeId, run.payrollMonth, run.payrollYear, { employeeUuid: emp.id, companyId });
+            const profileData = emp.profile_data || {};
+            const joiningDate = emp.joiningDate || profileData.joiningDate || profileData.dateOfJoining;
+            let exitDate = profileData.exitDate || profileData.relievingDate || profileData.lastWorkingDate || profileData.terminationDate;
+            if (isInactive && !exitDate && hasWorkedInMonth) {
+                const workedDates = empAtt
+                    .filter((a) => String(a.date || a.shiftDate || a.shift_date || '').slice(0, 10).startsWith(monthPrefix) && !['absent', 'holiday', 'week off'].includes(String(a.status || '').toLowerCase()))
+                    .map((a) => String(a.date || a.shiftDate || a.shift_date || '').slice(0, 10))
+                    .sort();
+                if (workedDates.length > 0) {
+                    exitDate = workedDates[workedDates.length - 1];
+                }
+                else {
+                    const anyMonthDates = empAtt
+                        .filter((a) => String(a.date || a.shiftDate || a.shift_date || '').slice(0, 10).startsWith(monthPrefix) && String(a.status || '').toLowerCase() !== 'absent')
+                        .map((a) => String(a.date || a.shiftDate || a.shift_date || '').slice(0, 10))
+                        .sort();
+                    if (anyMonthDates.length > 0)
+                        exitDate = anyMonthDates[anyMonthDates.length - 1];
+                }
+            }
+            const weeklyOff = emp.shiftDetails?.weeklyOff || profileData.shiftDetails?.weeklyOff || profileData.weeklyOff;
+            const nominalMonthlyCtc = Number(emp.salaryDetails?.monthlyCtc ??
+                profileData?.salaryDetails?.monthlyCtc ??
+                structure.monthlySalary) || structure.monthlySalary;
             const calculated = computeFullPayroll({
                 employeeId: emp.employeeId,
                 monthlySalary: structure.monthlySalary,
@@ -224,12 +421,21 @@ export class PayrollService {
                 payrollYear: run.payrollYear,
                 withPf: structure.withPf !== undefined ? structure.withPf : (emp.withPf !== undefined ? emp.withPf : true),
                 settings,
+                settingsVersion: Number(compCtx.payrollConfig?.version || 1),
+                latePolicy: effectiveLatePolicy,
+                shifts: compCtx.shifts,
+                assignedShift,
+                attendanceMethod: emp.attendanceMethod || emp.attendance_method,
+                overtimePolicy: compCtx.otPolicies.overtimePolicy,
+                departmentOtPolicies: compCtx.otPolicies.departmentOtPolicies,
+                employeeOtPolicies: compCtx.otPolicies.employeeOtPolicies,
+                approvedOvertimeRecords: approvedOt,
                 joiningDate: joiningDate || undefined,
                 exitDate: exitDate || undefined,
                 weeklyOff: weeklyOff || undefined,
                 weeklySchedules: calendarCtx.weeklySchedules,
                 holidays: calendarCtx.holidays,
-                attendanceRecords: allAttendance,
+                attendanceRecords: empAtt,
                 leaveRequests: empLeaves,
                 sandwichPolicies: calendarCtx.sandwichPolicies,
                 attendance: {
@@ -240,19 +446,24 @@ export class PayrollService {
                     absentDays: 0,
                     halfDays: 0,
                     lopDays: 0,
-                    overtimeHours: otHours,
+                    overtimeHours: 0,
                 },
                 earnings: {
-                    overtimeHours: otHours,
-                    overtimeAmount: otAmount,
+                    overtimeHours: 0,
+                    overtimeAmount: 0,
                 },
-                configuredComponents: payrollConfig?.components || [],
+                configuredComponents: compCtx.payrollConfig?.components || [],
                 employeeContext: {
                     id: emp.id,
                     employeeId: emp.employeeId,
+                    companyId,
+                    role: emp.role,
+                    department: emp.department,
+                    ...{ departmentId: emp.departmentId || emp.department_id },
+                    designation: emp.designation,
                     branchId: emp.workLocation || emp.branch,
                     joiningDate: joiningDate || undefined,
-                    monthlyCtc: structure.monthlySalary,
+                    monthlyCtc: nominalMonthlyCtc,
                     basicSalary: structure.monthlySalary * (structure.basicPercentage / 100),
                     withPf: structure.withPf !== undefined ? structure.withPf : (emp.withPf !== undefined ? emp.withPf : true),
                     payrollMonth: run.payrollMonth,
@@ -261,7 +472,435 @@ export class PayrollService {
             });
             processedRecords.push(calculated);
         }
-        return payrollRepository.saveProcessedRun(runId, processedRecords, processorName, options);
+        const savedRun = await payrollRepository.saveProcessedRun(runId, processedRecords, processorName, options);
+        if (options?.allowRecalculateProcessed) {
+            try {
+                const revRes = await query(`UPDATE public.payroll_runs
+              SET revision_number = COALESCE(revision_number, 1) + 1,
+                  needs_recalculation = FALSE,
+                  recalculation_reason = NULL,
+                  updated_at = NOW()
+            WHERE id = $1
+            RETURNING revision_number`, [runId]).catch(() => ({ rows: [{ revision_number: 2 }] }));
+                const revNum = Number(revRes.rows?.[0]?.revision_number || 2);
+                const prevByEmp = new Map(previousRecords.map(r => [String(r.employeeId).toLowerCase(), r]));
+                const empDiffs = processedRecords
+                    .map(r => {
+                    const prev = prevByEmp.get(String(r.employeeId).toLowerCase());
+                    const oldNet = prev ? Number(prev.netSalary || 0) : null;
+                    const diff = oldNet !== null ? Number((r.netSalary - oldNet).toFixed(2)) : r.netSalary;
+                    return { employeeId: r.employeeId, oldNet, newNet: r.netSalary, diff };
+                })
+                    .filter(d => d.oldNet === null || Math.abs(d.diff) > 0.005);
+                await query(`INSERT INTO public.payroll_revision_audit_logs (
+             payroll_run_id, company_id, payroll_month, payroll_year, revision_number,
+             performed_by, reason, previous_totals, new_totals, employee_diffs
+           ) VALUES ($1, 'company-a', $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb)`, [
+                    runId,
+                    run.payrollMonth,
+                    run.payrollYear,
+                    revNum,
+                    processorName,
+                    options.forceApproved ? 'Authorized Approved Payroll Revision' : 'Authorized Processed Payroll Recalculation',
+                    JSON.stringify(previousTotals),
+                    JSON.stringify({
+                        totalEmployees: savedRun.totalEmployees,
+                        totalGross: savedRun.totalGross,
+                        totalDeductions: savedRun.totalDeductions,
+                        totalNet: savedRun.totalNet,
+                        status: savedRun.status,
+                    }),
+                    JSON.stringify(empDiffs),
+                ]).catch(() => { });
+            }
+            catch {
+                // Non-blocking audit log fallback if migration 043 not yet applied
+            }
+        }
+        return savedRun;
+    }
+    /**
+     * Propagates an authorized attendance correction into the affected payroll period cleanly
+     * while respecting payroll lifecycle states:
+     * - DRAFT -> recalculate & persist updated figures immediately
+     * - PROCESSED/APPROVED -> preserve snapshot and flag needs_recalculation = TRUE
+     * - PAID -> preserve Paid record immutably AND persist an auditable, idempotent payroll_adjustments record for Accounts!
+     */
+    async handleAttendanceCorrectionImpact(params) {
+        const proposed = await this.previewPayroll({
+            employee_id: params.employeeId,
+            payroll_month: params.payrollMonth,
+            payroll_year: params.payrollYear,
+        }).catch(() => null);
+        if (!proposed) {
+            return { lifecycle: 'NONE', recalculated: false, needsRevision: false, requiresAdjustment: false };
+        }
+        // Check existing relational payroll_records / payroll_runs (supports BOTH INT payroll_month+payroll_year AND live DATE payroll_month schemas!)
+        let existingRec = null;
+        let existingRun = null;
+        let hasPayrollYear = false;
+        const monthDateIso = `${params.payrollYear}-${String(params.payrollMonth).padStart(2, '0')}-01`;
+        try {
+            hasPayrollYear = await hasDatabaseColumn('payroll_records', 'payroll_year').catch(() => false);
+            if (hasPayrollYear) {
+                const recRes = await query(`SELECT * FROM public.payroll_records
+            WHERE employee_id = $1::uuid AND payroll_month = $2 AND payroll_year = $3
+            LIMIT 1`, [params.employeeUuid, params.payrollMonth, params.payrollYear]);
+                existingRec = recRes.rows?.[0] || null;
+            }
+            else {
+                const recRes = await query(`SELECT * FROM public.payroll_records
+            WHERE employee_id = $1::uuid
+              AND date_trunc('month', payroll_month::date) = date_trunc('month', $2::date)
+            LIMIT 1`, [params.employeeUuid, monthDateIso]);
+                existingRec = recRes.rows?.[0] || null;
+            }
+            const runRes = await query(`SELECT * FROM public.payroll_runs
+          WHERE payroll_month = $1 AND payroll_year = $2
+          LIMIT 1`, [params.payrollMonth, params.payrollYear]);
+            existingRun = runRes.rows?.[0] || null;
+        }
+        catch {
+            // No relational run yet
+        }
+        const rawStatus = String(existingRec?.status || existingRun?.status || '').trim().toUpperCase();
+        if (!rawStatus) {
+            return {
+                lifecycle: 'NONE',
+                recalculated: false,
+                needsRevision: false,
+                requiresAdjustment: false,
+                newNetSalary: proposed.netSalary,
+                newLateDeduction: proposed.lateAttendanceDeduction ?? 0,
+            };
+        }
+        const oldNet = Number(existingRec?.net_salary ?? 0);
+        const oldLate = Number(existingRec?.late_attendance_deduction ?? 0);
+        const netDiff = Number((proposed.netSalary - oldNet).toFixed(2));
+        if (rawStatus === 'DRAFT') {
+            if (existingRec?.id) {
+                if (hasPayrollYear) {
+                    await query(`UPDATE public.payroll_records
+                SET basic_salary = $2, da = $3, conveyance = $4, hra = $5,
+                    overtime_amount = $6, gross_salary = $7,
+                    pf_base = $8, pf_rate = $9, pf_amount = $10,
+                    esic_base = $11, esic_rate = $12, esic_amount = $13,
+                    professional_tax = $14, lop_days = $15, lop_amount = $16,
+                    late_attendance_deduction = $17, total_deductions = $18,
+                    net_salary = $19, needs_recalculation = FALSE,
+                    calculation_version = COALESCE(calculation_version, 1) + 1,
+                    calculation_snapshot = $20::jsonb,
+                    updated_at = NOW()
+              WHERE id = $1::uuid AND UPPER(status::text) = 'DRAFT'`, [
+                        existingRec.id,
+                        proposed.basicSalary, proposed.da, proposed.conveyance, proposed.hra,
+                        proposed.overtimeAmount, proposed.grossSalary,
+                        proposed.pfBase, proposed.pfRate, proposed.pfAmount,
+                        proposed.esicBase, proposed.esicRate, proposed.esicAmount,
+                        proposed.professionalTax, proposed.lopDays, proposed.lopAmount,
+                        proposed.lateAttendanceDeduction ?? 0, proposed.totalDeductions,
+                        proposed.netSalary, JSON.stringify(proposed),
+                    ]).catch(() => { });
+                }
+                else {
+                    await query(`UPDATE public.payroll_records
+                SET basic_salary = $2,
+                    allowances = $3,
+                    tax_deduction = $4,
+                    leave_deduction = $5,
+                    overtime_hours = $6,
+                    overtime_rate = $7,
+                    ot_variable_amount = $8,
+                    net_salary = $9,
+                    updated_at = NOW()
+              WHERE id = $1::uuid AND UPPER(status::text) = 'DRAFT'`, [
+                        existingRec.id,
+                        proposed.basicSalary,
+                        proposed.da + proposed.conveyance + proposed.hra,
+                        proposed.pfAmount + proposed.esicAmount + proposed.professionalTax,
+                        proposed.lopAmount,
+                        proposed.overtimeHours,
+                        proposed.overtimeRate,
+                        proposed.overtimeAmount,
+                        proposed.netSalary,
+                    ]).catch(() => { });
+                }
+            }
+            return {
+                lifecycle: 'DRAFT',
+                recalculated: true,
+                needsRevision: false,
+                requiresAdjustment: false,
+                oldNetSalary: oldNet,
+                newNetSalary: proposed.netSalary,
+                oldLateDeduction: oldLate,
+                newLateDeduction: proposed.lateAttendanceDeduction ?? 0,
+                netDifference: netDiff,
+                payrollRunId: existingRun?.id,
+            };
+        }
+        if (rawStatus === 'PAID') {
+            // NEVER overwrite PAID payroll — persist an auditable, idempotent payroll_adjustments record for Accounts!
+            const requiresAdj = Math.abs(netDiff) > 0.005;
+            let adjustmentId;
+            let adjustmentStatus;
+            const idempotencyKey = `paid-adj:${existingRec?.id || params.employeeUuid}:${params.payrollYear}-${String(params.payrollMonth).padStart(2, '0')}:net:${proposed.netSalary.toFixed(2)}:late:${(proposed.lateAttendanceDeduction ?? 0).toFixed(2)}`;
+            if (requiresAdj) {
+                try {
+                    const empObj = await employeeRepository.getEmployeeById(params.employeeId).catch(() => null);
+                    const empName = empObj ? `${empObj.firstName || empObj.first_name || ''} ${empObj.lastName || empObj.last_name || ''}`.trim() : params.employeeId;
+                    const companyId = empObj?.companyId || empObj?.company_id || 'company-a';
+                    const adjRes = await query(`INSERT INTO public.payroll_adjustments (
+               company_id, original_payroll_record_id, employee_id, employee_code, employee_name,
+               payroll_month, payroll_year, source_event_type, source_event_id, idempotency_key,
+               old_net_salary, new_net_salary, adjustment_amount, old_late_deduction, new_late_deduction,
+               reason, status, created_by, calculation_diff
+             )
+             VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, 'ATTENDANCE_CORRECTION', $8, $9,
+                     $10, $11, $12, $13, $14, $15, 'PENDING_APPROVAL', $16, $17::jsonb)
+             ON CONFLICT (idempotency_key) DO UPDATE SET
+               updated_at = NOW()
+             RETURNING id, status`, [
+                        companyId,
+                        existingRec?.id || null,
+                        params.employeeUuid,
+                        params.employeeId,
+                        empName || params.employeeId,
+                        params.payrollMonth,
+                        params.payrollYear,
+                        `corr-v${params.correctionVersion}`,
+                        idempotencyKey,
+                        oldNet,
+                        proposed.netSalary,
+                        netDiff,
+                        oldLate,
+                        proposed.lateAttendanceDeduction ?? 0,
+                        params.reason,
+                        params.actorEmail,
+                        JSON.stringify({
+                            oldNetSalary: oldNet,
+                            newNetSalary: proposed.netSalary,
+                            netDifference: netDiff,
+                            oldLateDeduction: oldLate,
+                            newLateDeduction: proposed.lateAttendanceDeduction ?? 0,
+                            proposedGross: proposed.grossSalary,
+                            proposedTotalDeductions: proposed.totalDeductions,
+                            amountInWords: proposed.amountInWords,
+                        }),
+                    ]);
+                    adjustmentId = adjRes.rows?.[0]?.id;
+                    adjustmentStatus = adjRes.rows?.[0]?.status;
+                }
+                catch {
+                    // Table not yet created on older DB before migration 043
+                }
+            }
+            return {
+                lifecycle: 'PAID',
+                recalculated: false,
+                needsRevision: false,
+                requiresAdjustment: requiresAdj,
+                oldNetSalary: oldNet,
+                newNetSalary: proposed.netSalary,
+                oldLateDeduction: oldLate,
+                newLateDeduction: proposed.lateAttendanceDeduction ?? 0,
+                netDifference: netDiff,
+                payrollRunId: existingRun?.id,
+                adjustmentId,
+                adjustmentStatus,
+                idempotencyKey,
+            };
+        }
+        // PROCESSED or APPROVED (unpaid): preserve snapshot and flag needs_recalculation for authorized revision
+        if (existingRec?.id) {
+            await query(`UPDATE public.payroll_records
+            SET needs_recalculation = TRUE,
+                recalculation_reason = $2,
+                updated_at = NOW()
+          WHERE id = $1::uuid AND UPPER(status::text) <> 'PAID'`, [existingRec.id, params.reason]).catch(() => { });
+        }
+        if (existingRun?.id) {
+            await query(`UPDATE public.payroll_runs
+            SET needs_recalculation = TRUE,
+                recalculation_reason = $2,
+                updated_at = NOW()
+          WHERE id = $1 AND UPPER(status::text) <> 'PAID'`, [existingRun.id, params.reason]).catch(() => { });
+        }
+        return {
+            lifecycle: rawStatus === 'APPROVED' ? 'APPROVED' : 'PROCESSED',
+            recalculated: false,
+            needsRevision: true,
+            requiresAdjustment: false,
+            oldNetSalary: oldNet,
+            newNetSalary: proposed.netSalary,
+            oldLateDeduction: oldLate,
+            newLateDeduction: proposed.lateAttendanceDeduction ?? 0,
+            netDifference: netDiff,
+            payrollRunId: existingRun?.id,
+        };
+    }
+    /**
+     * Lists persistent PAID payroll adjustments (for Accounts disbursement, Finance/HR review, or own employee view).
+     */
+    async getPayrollAdjustments(filters) {
+        try {
+            const clauses = [];
+            const vals = [];
+            if (filters.companyId) {
+                vals.push(filters.companyId);
+                clauses.push(`company_id = $${vals.length}`);
+            }
+            if (filters.employeeId) {
+                vals.push(filters.employeeId.toLowerCase());
+                clauses.push(`(LOWER(employee_code) = $${vals.length} OR LOWER(employee_id::text) = $${vals.length})`);
+            }
+            if (filters.month) {
+                vals.push(filters.month);
+                clauses.push(`payroll_month = $${vals.length}`);
+            }
+            if (filters.year) {
+                vals.push(filters.year);
+                clauses.push(`payroll_year = $${vals.length}`);
+            }
+            if (filters.status) {
+                vals.push(filters.status.toUpperCase());
+                clauses.push(`UPPER(status) = $${vals.length}`);
+            }
+            const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+            const res = await query(`SELECT * FROM public.payroll_adjustments ${whereSql} ORDER BY created_at DESC`, vals);
+            return (res.rows || []).map((row) => ({
+                id: row.id,
+                companyId: row.company_id,
+                originalPayrollRecordId: row.original_payroll_record_id,
+                employeeId: row.employee_code,
+                employeeUuid: row.employee_id,
+                employeeName: row.employee_name,
+                payrollMonth: Number(row.payroll_month),
+                payrollYear: Number(row.payroll_year),
+                sourceEventType: row.source_event_type,
+                sourceEventId: row.source_event_id,
+                idempotencyKey: row.idempotency_key,
+                oldNetSalary: Number(row.old_net_salary || 0),
+                newNetSalary: Number(row.new_net_salary || 0),
+                adjustmentAmount: Number(row.adjustment_amount || 0),
+                oldLateDeduction: Number(row.old_late_deduction || 0),
+                newLateDeduction: Number(row.new_late_deduction || 0),
+                reason: row.reason,
+                status: row.status,
+                createdBy: row.created_by,
+                approvedBy: row.approved_by,
+                approvedAt: row.approved_at,
+                disbursedBy: row.disbursed_by,
+                disbursedAt: row.disbursed_at,
+                paymentReference: row.payment_reference,
+                paymentMode: row.payment_mode,
+                calculationDiff: row.calculation_diff,
+                createdAt: row.created_at,
+                updatedAt: row.updated_at,
+            }));
+        }
+        catch {
+            return [];
+        }
+    }
+    async approvePayrollAdjustment(id, actorName) {
+        const res = await query(`UPDATE public.payroll_adjustments
+          SET status = 'APPROVED',
+              approved_by = $2,
+              approved_at = NOW(),
+              updated_at = NOW()
+        WHERE id = $1::uuid AND status = 'PENDING_APPROVAL'
+        RETURNING *`, [id, actorName]);
+        if (!res.rows?.[0]) {
+            const existing = await query(`SELECT * FROM public.payroll_adjustments WHERE id = $1::uuid`, [id]);
+            if (!existing.rows?.[0])
+                throw new Error(`Payroll adjustment ${id} not found`);
+            if (existing.rows[0].status === 'APPROVED')
+                return existing.rows[0];
+            throw new Error(`Cannot approve payroll adjustment in status ${existing.rows[0].status}`);
+        }
+        return res.rows[0];
+    }
+    async disbursePayrollAdjustment(id, actorName, payment) {
+        const existingRes = await query(`SELECT * FROM public.payroll_adjustments WHERE id = $1::uuid`, [id]);
+        const existing = existingRes.rows?.[0];
+        if (!existing) {
+            throw new Error(`Payroll adjustment ${id} not found`);
+        }
+        if (existing.status === 'DISBURSED') {
+            const err = new Error('Payroll adjustment has already been disbursed (duplicate payout blocked).');
+            err.statusCode = 409;
+            err.code = 'ADJUSTMENT_ALREADY_DISBURSED';
+            throw err;
+        }
+        if (existing.status !== 'APPROVED') {
+            const err = new Error(`Payroll adjustment must be APPROVED before disbursement (current: ${existing.status}).`);
+            err.statusCode = 400;
+            err.code = 'ADJUSTMENT_NOT_APPROVED';
+            throw err;
+        }
+        const res = await query(`UPDATE public.payroll_adjustments
+          SET status = 'DISBURSED',
+              disbursed_by = $2,
+              disbursed_at = NOW(),
+              payment_reference = $3,
+              payment_mode = $4,
+              updated_at = NOW()
+        WHERE id = $1::uuid AND status = 'APPROVED'
+        RETURNING *`, [id, actorName, payment.paymentReference || `ADJ-${Date.now()}`, payment.paymentMode || 'Bank Transfer']);
+        return res.rows[0];
+    }
+    /**
+     * Authorized Diagnostic Detail Report for HR / CEO / Finance (Section 10).
+     */
+    async getCalculationDiagnostics(employeeId, month, year) {
+        const [liveCalculation, savedRecord] = await Promise.all([
+            this.previewPayroll({ employee_id: employeeId, payroll_month: month, payroll_year: year }),
+            payrollRepository.getRecordForEmployee(employeeId, month, year).catch(() => null),
+        ]);
+        const oldNet = savedRecord?.netSalary ?? null;
+        const newNet = liveCalculation.netSalary;
+        const oldGross = savedRecord?.grossSalary ?? null;
+        const newGross = liveCalculation.grossSalary;
+        const oldLate = savedRecord?.lateAttendanceDeduction ?? null;
+        const newLate = liveCalculation.lateAttendanceDeduction ?? 0;
+        const hasDrift = savedRecord
+            ? Math.abs((oldNet ?? 0) - newNet) > 0.01 || Math.abs((oldGross ?? 0) - newGross) > 0.01
+            : false;
+        return {
+            employeeId: liveCalculation.employeeId,
+            payrollMonth: month,
+            payrollYear: year,
+            savedSnapshotStatus: savedRecord?.status || 'NONE',
+            needsRevision: Boolean(savedRecord?.needsRecalculation || (hasDrift && savedRecord?.status !== 'PAID')),
+            requiresPaidAdjustment: Boolean(hasDrift && String(savedRecord?.status || '').toUpperCase() === 'PAID'),
+            classification: !savedRecord
+                ? 'PREVIEW_ONLY'
+                : hasDrift
+                    ? 'CONFIRMED_CALCULATION_DEFECT'
+                    : 'VERIFIED_CORRECT',
+            comparison: {
+                oldGross,
+                proposedGross: newGross,
+                oldTotalDeductions: savedRecord?.totalDeductions ?? null,
+                proposedTotalDeductions: liveCalculation.totalDeductions,
+                oldLateDeduction: oldLate,
+                proposedLateDeduction: newLate,
+                oldOvertimeAmount: savedRecord?.overtimeAmount ?? null,
+                proposedOvertimeAmount: liveCalculation.overtimeAmount,
+                oldPfAmount: savedRecord?.pfAmount ?? null,
+                proposedPfAmount: liveCalculation.pfAmount,
+                oldEsicAmount: savedRecord?.esicAmount ?? null,
+                proposedEsicAmount: liveCalculation.esicAmount,
+                oldNet,
+                proposedNet: newNet,
+                netDifference: oldNet !== null ? Number((newNet - oldNet).toFixed(2)) : 0,
+            },
+            amountInWords: liveCalculation.amountInWords || amountToIndianWords(newNet),
+            audit: liveCalculation.calculationAudit,
+            earningsBreakdown: liveCalculation.earningsBreakdown,
+            deductionsBreakdown: liveCalculation.deductionsBreakdown,
+        };
     }
     /**
      * Controlled recalculation for previously processed payroll (Requirement 15).
@@ -378,12 +1017,19 @@ export class PayrollService {
                     esicRate: preview.esicRate,
                     professionalTax: preview.professionalTax,
                     lopAmount: preview.lopAmount,
+                    lateAttendanceDeduction: preview.lateAttendanceDeduction ?? 0,
                     advanceRecovery: preview.advanceRecovery,
                     loanRecovery: preview.loanRecovery,
                     otherDeductions: preview.otherDeductions,
                     totalDeductions: preview.totalDeductions,
                 },
+                earningsBreakdown: preview.earningsBreakdown,
+                deductionsBreakdown: preview.deductionsBreakdown,
                 netSalary: preview.netSalary,
+                amountInWords: preview.amountInWords || amountToIndianWords(preview.netSalary),
+                overtimeHours: preview.overtimeHours,
+                overtimeRate: preview.overtimeRate,
+                settingsVersion: preview.settingsVersion,
             };
         }
         return payslip;

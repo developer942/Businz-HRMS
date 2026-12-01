@@ -239,10 +239,21 @@ export interface PayrollCalculationInput {
   deductions?: AdditionalDeductionsInput;
   withPf?: boolean;
   configuredComponents?: SalaryComponentConfig[];
+  settingsVersion?: number;
   employeeContext?: EmployeeSalaryEligibilityContext;
   salaryDivisorMode?: OtSalaryDivisorMode;
   customSalaryDivisor?: number;
   payslipOvertimeVisibility?: PayslipOvertimeVisibilityConfig;
+  // Late Policy & Shift Context
+  latePolicy?: any;
+  shifts?: any[];
+  assignedShift?: any;
+  attendanceMethod?: string;
+  // Overtime Policy & Raw Approved OT Records Context
+  overtimePolicy?: any;
+  departmentOtPolicies?: any[];
+  employeeOtPolicies?: any[];
+  approvedOvertimeRecords?: any[];
   // Calendar Day Payroll Context
   joiningDate?: string;
   exitDate?: string;
@@ -261,9 +272,11 @@ export interface PayrollCalculationInput {
 
 export interface CalculationBreakdownItem {
   name: string;
+  code?: string;
   category: 'EARNING' | 'DEDUCTION';
   amount: number;
   description?: string;
+  isConfidential?: boolean;
 }
 
 export interface FullPayrollCalculationResult {
@@ -329,13 +342,23 @@ export interface FullPayrollCalculationResult {
   dailySalary: number;
   lopAmount: number;
 
-  // Loan & Recovery
+  // Loan, Late & Recovery
+  lateAttendanceDeduction?: number;
+  lateCount?: number;
+  latePolicyDetails?: string;
   advanceRecovery: number;
   loanRecovery: number;
   otherDeductions: number;
 
   totalDeductions: number;
   netSalary: number;
+  amountInWords?: string;
+
+  needsRecalculation?: boolean;
+  recalculationReason?: string;
+  calculationVersion?: number;
+  settingsVersion?: number;
+  calculationAudit?: Record<string, any>;
 
   earningsBreakdown: CalculationBreakdownItem[];
   deductionsBreakdown: CalculationBreakdownItem[];
@@ -444,4 +467,11 @@ export interface PayslipResponseData {
   earningsBreakdown?: CalculationBreakdownItem[];
   deductionsBreakdown?: CalculationBreakdownItem[];
   netSalary: number;
+  amountInWords?: string;
+  overtimeHours?: number;
+  overtimeRate?: number;
+  calculationVersion?: number;
+  settingsVersion?: number;
+  needsRecalculation?: boolean;
+  recalculationReason?: string;
 }

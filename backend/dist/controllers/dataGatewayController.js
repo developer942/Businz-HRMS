@@ -176,7 +176,38 @@ function sanitizeCompanySettingsRow(row, isPrivileged, isFinanceAdmin, callerEmp
             });
         }
     }
+    else if ((copy.setting_key === 'loan_records_data' ||
+        copy.setting_key === 'leave_requests_data' ||
+        copy.setting_key === 'overtime_records_data') &&
+        Array.isArray(copy.setting_val)) {
+        const canSeeAll = copy.setting_key === 'loan_records_data' ? (isPrivileged || isFinanceAdmin) : isPrivileged;
+        if (!canSeeAll) {
+            copy.setting_val = copy.setting_val.filter((entry) => {
+                if (!entry || typeof entry !== 'object')
+                    return false;
+                const empId = String(entry.employeeId || entry.employee_id || '').trim().toLowerCase();
+                return Boolean((callerEmpCode && empId === callerEmpCode) ||
+                    (callerUuid && empId === callerUuid));
+            });
+        }
+    }
     return copy;
+}
+const SECRET_COMPANY_SETTING_PATTERNS = [
+    /^smtp_config/i,
+    /^sms_otp_config/i,
+    /^whatsapp_integration/i,
+    /^gemini_ai_config/i,
+    /^meta_ads_config/i,
+    /^accounting_config/i,
+    /^biometrics_config/i,
+    /^data_deletion_requests_data$/i,
+];
+function isSecretCompanySettingKey(key) {
+    const normalized = String(key || '').trim();
+    if (!normalized)
+        return false;
+    return SECRET_COMPANY_SETTING_PATTERNS.some((re) => re.test(normalized));
 }
 async function resolveCallerIdentifiers(req) {
     let callerEmpCode = String(req.user?.employeeId || '').trim().toLowerCase();
@@ -672,10 +703,24 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
                     return;
                 }
             }
-            else if (table === 'attendance_records' && method === 'DELETE' && !isHrAdmin) {
+            else if (table === 'leave_requests' && !isHrAdmin) {
                 res.status(403).json({
                     success: false,
-                    error: { code: 'FORBIDDEN', message: 'Only HR/CEO administrators can delete attendance records.' },
+                    error: { code: 'FORBIDDEN', message: 'Direct mutations on leave_requests through the data gateway require HR/CEO authority. Use /api/v1/leaves.' },
+                });
+                return;
+            }
+            else if (table === 'expenses' && !isHrAdmin && !isFinanceAdmin) {
+                res.status(403).json({
+                    success: false,
+                    error: { code: 'FORBIDDEN', message: 'Direct mutations on expenses through the data gateway require HR/Finance authority. Use /api/v1/expenses.' },
+                });
+                return;
+            }
+            else if (table === 'attendance_records' && !isHrAdmin) {
+                res.status(403).json({
+                    success: false,
+                    error: { code: 'FORBIDDEN', message: 'Direct mutations on attendance_records through the data gateway require HR/CEO authority. Use /api/v1/attendance/punch.' },
                 });
                 return;
             }
@@ -780,6 +825,33 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
                 }
             }
             else if (table === 'company_settings') {
+                const decodedQuery = (() => { try {
+                    return decodeURIComponent(queryString);
+                }
+                catch {
+                    return queryString;
+                } })();
+                const targetSettingKey = String((payload && typeof payload === 'object' && !Array.isArray(payload) && payload.setting_key) ||
+                    new URLSearchParams(decodedQuery).get('setting_key')?.replace(/^eq\./, '') ||
+                    '').trim();
+                if (isSecretCompanySettingKey(targetSettingKey) && !isHrAdmin) {
+                    res.status(403).json({
+                        success: false,
+                        error: { code: 'FORBIDDEN', message: 'Only HR/CEO administrators can modify integration or security settings.' },
+                    });
+                    return;
+                }
+                if (!isHrAdmin &&
+                    (targetSettingKey === 'geofence_config' ||
+                        targetSettingKey === 'rbac_permissions' ||
+                        targetSettingKey === 'overtime_records_data' ||
+                        (targetSettingKey === 'payroll_records_data' && !isFinanceAdmin))) {
+                    res.status(403).json({
+                        success: false,
+                        error: { code: 'FORBIDDEN', message: `Only authorized administrators can modify '${targetSettingKey}'.` },
+                    });
+                    return;
+                }
                 if (method === 'DELETE' && !isHrAdmin) {
                     res.status(403).json({
                         success: false,
@@ -940,10 +1012,14 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
         }
         else if (table === 'company_settings') {
             if (Array.isArray(data)) {
-                data = data.map((row) => sanitizeCompanySettingsRow(row, isPrivileged, isFinanceAdmin, callerEmpCode, callerUuid));
+                data = data
+                    .filter((row) => isHrAdmin || !isSecretCompanySettingKey(row?.setting_key))
+                    .map((row) => sanitizeCompanySettingsRow(row, isPrivileged, isFinanceAdmin, callerEmpCode, callerUuid));
             }
             else if (data && typeof data === 'object') {
-                data = sanitizeCompanySettingsRow(data, isPrivileged, isFinanceAdmin, callerEmpCode, callerUuid);
+                data = !isHrAdmin && isSecretCompanySettingKey(data.setting_key)
+                    ? null
+                    : sanitizeCompanySettingsRow(data, isPrivileged, isFinanceAdmin, callerEmpCode, callerUuid);
             }
         }
         else if (!isPrivileged &&

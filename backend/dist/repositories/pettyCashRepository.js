@@ -1497,6 +1497,9 @@ export class PettyCashRepository {
             const expense = await this.getExpenseById(params.expenseId);
             if (!expense)
                 throw new Error('Expense record not found');
+            if (!expense.is_reversed && expense.status !== 'REVERSED') {
+                throw new Error('Only reversed petty cash expenses can be resubmitted.');
+            }
             const account = await this.getAccountById(expense.account_id);
             if (!account)
                 throw new Error('Associated petty cash account not found');

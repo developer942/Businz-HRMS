@@ -508,6 +508,94 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
                                 ],
                               ),
                             ],
+                            Builder(
+                              builder: (context) {
+                                final attMethod = _text(
+                                  record,
+                                  ['attendanceMethod', 'attendance_method_used', 'method'],
+                                  '',
+                                );
+                                final travelKmRaw = record['travelKm'];
+                                final trackStatus = _text(
+                                  record,
+                                  ['trackingSessionStatus', 'trackingStatus'],
+                                  '',
+                                );
+                                final gpsQuality = _text(
+                                  record,
+                                  ['gpsQuality', 'gps_quality'],
+                                  '',
+                                );
+                                final isTrack = attMethod
+                                        .toLowerCase()
+                                        .contains('tracking') ||
+                                    travelKmRaw is num ||
+                                    trackStatus.isNotEmpty;
+                                if (attMethod.isEmpty && !isTrack) {
+                                  return const SizedBox.shrink();
+                                }
+                                return Padding(
+                                  padding: const EdgeInsets.only(top: 8),
+                                  child: Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    children: [
+                                      if (attMethod.isNotEmpty)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: isTrack
+                                                ? const Color(0xFFECFEFF)
+                                                : scheme.surfaceContainerHighest,
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            attMethod,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                              color: isTrack
+                                                  ? AppTokens.brandPrimary
+                                                  : scheme.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ),
+                                      if (isTrack && travelKmRaw is num)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFECFEFF),
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            '${travelKmRaw.toDouble().toStringAsFixed(2)} km${trackStatus.isNotEmpty ? ' · $trackStatus' : ''}',
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                              color: AppTokens.brandPrimary,
+                                            ),
+                                          ),
+                                        ),
+                                      if (isTrack && gpsQuality.isNotEmpty)
+                                        Text(
+                                          gpsQuality,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .labelSmall,
+                                        ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
                           ],
                         ),
                       ),
@@ -711,11 +799,12 @@ class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
                       const InputDecoration(labelText: 'Attendance Status'),
                   items: const [
                     'Present',
+                    'Late',
                     'Half Day',
                     'Paid Leave',
                     'Absent',
                     'Work From Home',
-                    'On Duty',
+                    'Field Visit',
                     'Missed Punch-Out',
                   ]
                       .map((s) => DropdownMenuItem(value: s, child: Text(s)))
@@ -790,12 +879,15 @@ class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
                               'employeeId': _text(
                                   record, ['employeeId', 'employee_id'], ''),
                               'date': isoDate,
-                              'status': status,
+                              'status': status == 'On Duty' ? 'Field Visit' : status,
                               if (checkIn != null) 'checkIn': fmtTime(checkIn),
                               if (checkOut != null)
                                 'checkOut': fmtTime(checkOut),
-                              'correctionReason': 'Manual Attendance Update',
+                              'reason': 'Manual Attendance Update',
                             });
+                            ref
+                                .read(hrmsRepositoryProvider)
+                                .invalidatePayrollCache();
                             if (!context.mounted) return;
                             Navigator.pop(context, true);
                           } catch (error) {
@@ -892,7 +984,57 @@ class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
                             'working_hours'
                           ], '0')} hrs'),
                   DetailKeyValueRow(
-                      label: 'Method', value: _text(record, ['method'], '')),
+                    label: 'Attendance Method',
+                    value: _text(
+                      record,
+                      ['attendanceMethod', 'attendance_method_used', 'method'],
+                      'Face Attendance',
+                    ),
+                  ),
+                  if (_text(record, ['checkInLocation', 'check_in_address'], '')
+                      .isNotEmpty)
+                    DetailKeyValueRow(
+                      label: 'Punch In Address',
+                      value: _text(
+                        record,
+                        ['checkInLocation', 'check_in_address'],
+                        '',
+                      ),
+                    ),
+                  if (_text(
+                          record, ['checkOutLocation', 'check_out_address'], '')
+                      .isNotEmpty)
+                    DetailKeyValueRow(
+                      label: 'Punch Out Address',
+                      value: _text(
+                        record,
+                        ['checkOutLocation', 'check_out_address'],
+                        '',
+                      ),
+                    ),
+                  if (record['travelKm'] is num)
+                    DetailKeyValueRow(
+                      label: 'Travel KM',
+                      value:
+                          '${(record['travelKm'] as num).toDouble().toStringAsFixed(2)} km',
+                    ),
+                  if (_text(record, ['trackingSessionStatus', 'trackingStatus'],
+                          '')
+                      .isNotEmpty)
+                    DetailKeyValueRow(
+                      label: 'Tracking Status',
+                      value: _text(
+                        record,
+                        ['trackingSessionStatus', 'trackingStatus'],
+                        '',
+                      ),
+                    ),
+                  if (_text(record, ['gpsQuality', 'gps_quality'], '')
+                      .isNotEmpty)
+                    DetailKeyValueRow(
+                      label: 'GPS Quality',
+                      value: _text(record, ['gpsQuality', 'gps_quality'], ''),
+                    ),
                   DetailKeyValueRow(
                       label: 'Late Status',
                       value: _text(record, ['lateStatus', 'late_status'], '')),

@@ -137,19 +137,28 @@ export const isComponentEligible = (
   }
 
   const codeUpper = (component.code || '').toUpperCase().trim();
-
-  // Special statutory ESIC evaluation
-  if (component.isStatutory && (codeUpper === 'ESIC' || codeUpper === 'ESI')) {
-    const limit = component.eligibilityLimit && component.eligibilityLimit > 0
-      ? component.eligibilityLimit
-      : 21000;
-    return isEsicStatutoryEligible(context, limit);
-  }
-
   const type: ComponentEligibilityType = component.eligibilityType || 'ALL';
+
+  // Only fall back to default statutory ESIC gross-ceiling logic when no explicit SALARY_CONDITION or SELECTED_EMPLOYEES is set
+  if (
+    component.isStatutory &&
+    (codeUpper === 'ESIC' || codeUpper === 'ESI') &&
+    type === 'ALL' &&
+    component.eligibilityLimit &&
+    component.eligibilityLimit > 0
+  ) {
+    return isEsicStatutoryEligible(context, component.eligibilityLimit);
+  }
 
   // 1. All Employees
   if (type === 'ALL') {
+    if (
+      component.isStatutory &&
+      (codeUpper === 'PF' || codeUpper === 'EPF' || codeUpper === 'ERF' || codeUpper === 'ESIC' || codeUpper === 'ESI') &&
+      context.withPf === false
+    ) {
+      return false;
+    }
     return true;
   }
 
@@ -171,6 +180,19 @@ export const isComponentEligible = (
 
   // 3. Based on Salary Condition
   if (type === 'SALARY_CONDITION') {
+    if (
+      component.isStatutory &&
+      (codeUpper === 'PF' || codeUpper === 'EPF' || codeUpper === 'ERF' || codeUpper === 'ESIC' || codeUpper === 'ESI') &&
+      context.withPf === false
+    ) {
+      return false;
+    }
+    if (
+      (codeUpper === 'ESIC' || codeUpper === 'ESI') &&
+      context.isContributionPeriodContinuation === true
+    ) {
+      return true;
+    }
     const base: ComponentEligibilityBase = component.eligibilityBase || 'CTC';
     const operator: ComponentEligibilityOperator = component.eligibilityOperator || '>=';
     const limit = Number(component.eligibilityLimit ?? 0);

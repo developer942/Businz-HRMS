@@ -183,7 +183,7 @@ export function normalizeLocationTimestampMs(rawTimestamp, referenceNowMs = Date
  * Checks coordinate validity, staleness, GPS accuracy threshold, distance, and boundary classification.
  */
 export function verifyPunchGeofence(opts) {
-    const { userLat, userLng, officeLat, officeLng, radiusMeters, accuracyMeters = 15, maxAccuracyMeters, locationTimestamp, officeName = 'Office', maxStaleSeconds = 120, fieldDutyAuthorized = false, } = opts;
+    const { userLat, userLng, officeLat, officeLng, radiusMeters, accuracyMeters = 15, maxAccuracyMeters, locationTimestamp, officeName = 'Office', maxStaleSeconds = 120, fieldDutyAuthorized = false, allowAnyValidGps = false, attendanceModeLabel, } = opts;
     // 1. Verify user coordinates
     if (!isValidCoordinate(userLat, userLng)) {
         return {
@@ -207,47 +207,52 @@ export function verifyPunchGeofence(opts) {
             }
         }
     }
-    // 3. If authorized Field Duty without fixed office boundary, still enforce GPS accuracy threshold
-    if (fieldDutyAuthorized) {
-        const allowedFieldAccuracy = maxAccuracyMeters ?? 150;
+    // 3. Flexible / Tracking Field / Authorized Field Duty without fixed office boundary:
+    //    Bypass the office 300m geofence radius, while strictly enforcing valid coordinates, freshness & reasonable GPS accuracy.
+    if (allowAnyValidGps || fieldDutyAuthorized) {
+        const allowedFieldAccuracy = maxAccuracyMeters ?? 250;
         const A = Math.max(0, Math.round((accuracyMeters ?? 15) * 10) / 10);
+        const modeLabel = attendanceModeLabel || 'Authorized Field Duty';
         if (A > allowedFieldAccuracy) {
             const evaluation = {
                 classification: 'UNCERTAIN',
-                distanceMeters: 0,
+                distanceMeters: isValidCoordinate(officeLat, officeLng)
+                    ? calculateHaversineMeters(userLat, userLng, officeLat, officeLng)
+                    : 0,
                 radiusMeters,
                 accuracyMeters: A,
                 maxAllowedAccuracyMeters: allowedFieldAccuracy,
                 isInside: false,
                 canPunch: false,
-                reason: `Field duty GPS accuracy ±${A}m exceeds allowed threshold (±${allowedFieldAccuracy}m).`,
-                userMessage: `Your location accuracy is currently ${Math.round(A)} metres. Please retry.`,
+                reason: `${modeLabel} GPS accuracy ±${A}m exceeds allowed threshold (±${allowedFieldAccuracy}m).`,
+                userMessage: `Your GPS accuracy is currently ±${Math.round(A)}m (required ≤${Math.round(allowedFieldAccuracy)}m). Move to an open area or enable Precise Location and retry.`,
                 errorCode: 'LOW_GPS_ACCURACY',
                 canRequestCorrection: true,
-                officeName: 'Authorized Field Duty',
+                officeName: modeLabel,
             };
             return {
                 valid: false,
                 evaluation,
-                error: evaluation.reason,
+                error: evaluation.userMessage,
                 statusCode: 422,
             };
         }
+        const distanceFromOffice = isValidCoordinate(officeLat, officeLng)
+            ? calculateHaversineMeters(userLat, userLng, officeLat, officeLng)
+            : 0;
         const evaluation = {
             classification: 'INSIDE',
-            distanceMeters: isValidCoordinate(officeLat, officeLng)
-                ? calculateHaversineMeters(userLat, userLng, officeLat, officeLng)
-                : 0,
+            distanceMeters: distanceFromOffice,
             radiusMeters,
             accuracyMeters: A,
             maxAllowedAccuracyMeters: allowedFieldAccuracy,
             isInside: true,
             canPunch: true,
-            reason: `Authorized Field Duty location verified (GPS accuracy: ±${Math.round(A)}m).`,
-            userMessage: `Authorized Field Duty location verified (GPS accuracy: ±${Math.round(A)}m).`,
+            reason: `${modeLabel} GPS location verified (accuracy: ±${Math.round(A)}m).`,
+            userMessage: `${modeLabel} GPS location verified (accuracy: ±${Math.round(A)}m).`,
             errorCode: 'NONE',
             canRequestCorrection: false,
-            officeName: 'Authorized Field Duty',
+            officeName: modeLabel,
         };
         return {
             valid: true,

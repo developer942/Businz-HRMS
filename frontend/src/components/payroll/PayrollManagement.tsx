@@ -675,9 +675,9 @@ export const PayrollManagement: React.FC = () => {
       if (toNum(p.advanceDeduction) > 0) deductions.push({ label: 'Advance Salary / Loan Recovery', amount: toNum(p.advanceDeduction) });
     }
 
-    // 3. Deduplicate Statutory Contributions (prevent EPF & ESIC showing twice)
+    // 3. Deduplicate Statutory Contributions (prevent EPF/ERF & ESIC showing twice)
     const hasPfDeduction = deductions.some(row =>
-      /provident|epf|\bpf\b/i.test(row.label)
+      /provident|epf|\berf\b|\bpf\b/i.test(row.label)
     );
     const hasEsiDeduction = deductions.some(row =>
       /insurance|esic|\besi\b/i.test(row.label)
@@ -692,10 +692,10 @@ export const PayrollManagement: React.FC = () => {
       }
     } else {
       if (!hasPfDeduction) {
-        deductions.push({ label: 'EPF Employee Contribution', amount: 0, description: 'Exempt (< 6 Months)' });
+        deductions.push({ label: 'EPF Employee Contribution', amount: 0, description: 'Exempt (Without PF/ESIC Scheme — Employee Profile)' });
       }
       if (!hasEsiDeduction) {
-        deductions.push({ label: 'ESIC Contribution', amount: 0, description: 'Exempt (< 6 Months)' });
+        deductions.push({ label: 'ESIC Contribution', amount: 0, description: 'Exempt (Without PF/ESIC Scheme — Employee Profile)' });
       }
     }
 
@@ -703,7 +703,7 @@ export const PayrollManagement: React.FC = () => {
     const seenDeductions = new Set<string>();
     const uniqueDeductions: AmountLine[] = [];
     for (const d of deductions) {
-      const normalizedKey = /provident|epf|\bpf\b/i.test(d.label) ? 'PF_STATUTORY'
+      const normalizedKey = /provident|epf|\berf\b|\bpf\b/i.test(d.label) ? 'PF_STATUTORY'
         : /insurance|esic|\besi\b/i.test(d.label) ? 'ESI_STATUTORY'
           : d.label.trim().toLowerCase();
       if (!seenDeductions.has(normalizedKey)) {
@@ -842,6 +842,14 @@ export const PayrollManagement: React.FC = () => {
             <>
               <button className="btn btn-primary" onClick={() => processPayrollBatch(activeMonthName, activeYear)}>
                 <CreditCard size={16} /> Process {activeMonthName} {activeYear} Payroll Batch
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => recalculatePayrollBatch(activeMonthName, activeYear)}
+                title="Recalculate unpaid Processed payroll using latest Payroll Settings, OT policies, and corrected attendance (preserves Paid records)"
+              >
+                <Clock size={15} /> Recalculate / Revise Payroll
               </button>
             </>
           )}
@@ -1786,7 +1794,7 @@ export const PayrollManagement: React.FC = () => {
                     deductions={rows.deductions}
                     grossEarnings={rows.grossEarnings}
                     totalDeductions={rows.totalDeductions}
-                    showDescription={Boolean((payrollSettingsConfig?.payslipOvertimeVisibility || overtimePolicy?.payslipVisibility)?.showOtCalculationDetailsOnPayslip)}
+                    showDescription={true}
                   />
 
                   <NetPaySection netPay={rows.netPay} />
@@ -1932,13 +1940,13 @@ export const PayrollManagement: React.FC = () => {
                           label: 'EPF Employee Contribution (12%)',
                           amount: epfDeduction,
                           isExempt: !isWithPf,
-                          sub: !isWithPf ? 'Exempt (< 6 Months)' : undefined
+                          sub: !isWithPf ? 'Exempt (Without PF/ESIC Scheme)' : undefined
                         });
                         deductionsList.push({
                           label: 'ESIC Contribution (0.75%)',
                           amount: esiDeduction,
                           isExempt: !isWithPf,
-                          sub: !isWithPf ? 'Exempt (< 6 Months)' : undefined
+                          sub: !isWithPf ? 'Exempt (Without PF/ESIC Scheme)' : undefined
                         });
                         if (ptDeduction > 0) {
                           deductionsList.push({ label: 'Professional Tax (PT)', amount: ptDeduction });

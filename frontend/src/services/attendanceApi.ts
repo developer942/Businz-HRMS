@@ -18,12 +18,37 @@ export interface AttendancePunchResult {
   status?: string;
   lateStatus?: string;
   method?: string;
+  attendanceMethod?: string;
+  canonicalAttendanceMethod?: string;
   inGeofence?: boolean;
   locationLat?: number;
   locationLng?: number;
   locationAddress?: string;
   checkInLocation?: string;
   checkOutLocation?: string;
+  checkInLat?: number;
+  checkInLng?: number;
+  checkOutLat?: number;
+  checkOutLng?: number;
+  trackingSessionId?: string;
+  travelKm?: number;
+  trackingSessionStatus?: string;
+  trackingStatus?: string;
+  gpsQuality?: string;
+  gpsStatus?: string;
+  trackingGapsCount?: number;
+  trackingSession?: {
+    id: string;
+    status: string;
+    trackingStatus: string;
+    gpsStatus: string;
+    gpsQuality: string;
+    totalKm: number;
+    tripStartTime?: string;
+    startAddress?: string;
+    endAddress?: string;
+    attendanceRecordId?: string;
+  } | null;
 }
 
 export const getStoredAuthToken = (): string | null => {
@@ -108,12 +133,7 @@ export const submitVerifiedFacePunch = async (params: {
 
 export const fetchCanonicalGeofenceSettings = async (): Promise<any | null> => {
   try {
-    const token = getStoredAuthToken();
-    const response = await fetch(`${API_BASE_URL}/settings/geofence`, {
-      headers: {
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-    });
+    const response = await authService.authFetch(`${API_BASE_URL}/settings/geofence`);
     if (!response.ok) return null;
     const payload = await response.json().catch(() => null);
     if (payload?.success && payload.data) {
@@ -137,20 +157,31 @@ export interface AuthoritativeShiftStatusResponse {
   checkInOpenDisplay?: string;
   activeAttendance?: AttendancePunchResult;
   todayRecord?: AttendancePunchResult;
+  attendanceMethod?: string;
+  canonicalAttendanceMethod?: string;
+  geofenceRequired?: boolean;
+  allowAnyValidGps?: boolean;
+  trackingRequired?: boolean;
+  activeTrackingSession?: {
+    id: string;
+    status: string;
+    trackingStatus: string;
+    gpsStatus: string;
+    gpsQuality: string;
+    totalKm: number;
+    tripStartTime?: string;
+    startAddress?: string;
+    attendanceRecordId?: string;
+  } | null;
 }
 
 export const fetchAuthoritativeShiftStatus = async (
   employeeId?: string
 ): Promise<AuthoritativeShiftStatusResponse | null> => {
   try {
-    const token = getStoredAuthToken();
-    if (!token) return null;
+    if (!authService.getToken()) return null;
     const query = employeeId ? `?employeeId=${encodeURIComponent(employeeId)}` : '';
-    const response = await fetch(`${API_BASE_URL}/attendance/shift-status${query}`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
+    const response = await authService.authFetch(`${API_BASE_URL}/attendance/shift-status${query}`);
     if (!response.ok) return null;
     const payload = await response.json().catch(() => null);
     if (payload?.success && payload.data) {

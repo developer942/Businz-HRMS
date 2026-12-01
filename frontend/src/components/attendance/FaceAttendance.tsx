@@ -38,8 +38,12 @@ import {
   Image,
   Search,
   SlidersHorizontal,
-  Loader2
+  Loader2,
+  Route,
+  AlertTriangle
 } from 'lucide-react';
+import { EmployeeFieldActivityModal } from '../tracking/EmployeeFieldActivityModal';
+import type { FieldAssignment, FieldTripSession } from '../../types/tracking';
 import { formatDateDDMMYYYY, normalizeToYYYYMMDD, formatTimeDisplay } from '../../utils/dateUtils';
 import {
   parseTimeToMinutes,
@@ -284,8 +288,15 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     weeklySchedules,
     startTrip,
     endTrip,
-    tripSessions
+    tripSessions,
+    liveTrackingRuntimeState,
+    adoptServerTrackingSession,
+    finalizeServerTrackingSession
   } = useHRMS();
+  const [inspectingRouteModal, setInspectingRouteModal] = useState<{
+    assignment: FieldAssignment;
+    trip?: FieldTripSession;
+  } | null>(null);
   const [selectedEmpId, setSelectedEmpId] = useState<string>(() => currentUser.employeeId || employees[0]?.employeeId || 'EMP-001');
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
   const [isMirrored, setIsMirrored] = useState<boolean>(() => {
@@ -406,6 +417,67 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     );
     return !cached;
   });
+
+  // Authoritative Attendance Verification Method resolution:
+  // Server shift-status (PostgreSQL) > Employee Directory list > Current User session > Face Attendance
+  const effectiveAttendanceMethodInfo = useMemo(() => {
+    const isSelfTarget =
+      !selectedEmpId ||
+      selectedEmpId.toLowerCase() === String(currentUser.employeeId || '').toLowerCase() ||
+      selectedEmpId.toLowerCase() === String(currentUser.id || '').toLowerCase();
+    const rawMethod =
+      serverShiftStatus?.attendanceMethod ||
+      selectedEmp?.attendanceMethod ||
+      (selectedEmp as any)?.attendance_method ||
+      (isSelfTarget ? (currentUser.attendanceMethod || (currentUser as any).attendance_method) : undefined) ||
+      'Face Attendance';
+    const canonicalFromServer = String(serverShiftStatus?.canonicalAttendanceMethod || '').toUpperCase();
+    const low = String(rawMethod).trim().toLowerCase();
+    const isTrackingField =
+      canonicalFromServer === 'TRACKING_FIELD' ||
+      low === 'tracking field' ||
+      low === 'tracking_field' ||
+      low === 'tracking field (new)' ||
+      low === 'permanent field';
+    const isFlexible =
+      !isTrackingField &&
+      (canonicalFromServer === 'FLEXIBLE' || low === 'flexible' || low === 'gps location');
+    const isBiometric =
+      canonicalFromServer === 'BIOMETRIC_FINGERPRINT' ||
+      low === 'biometric' ||
+      low === 'biometric fingerprint' ||
+      low === 'biometric device';
+    const label = isTrackingField
+      ? 'Tracking Field'
+      : isFlexible
+        ? 'Flexible'
+        : isBiometric
+          ? 'Biometric Fingerprint'
+          : low === 'exempt'
+            ? 'Exempt'
+            : 'Face Attendance';
+    const allowAnyValidGps =
+      typeof serverShiftStatus?.allowAnyValidGps === 'boolean'
+        ? serverShiftStatus.allowAnyValidGps
+        : (isFlexible || isTrackingField);
+    const geofenceRequired =
+      typeof serverShiftStatus?.geofenceRequired === 'boolean'
+        ? serverShiftStatus.geofenceRequired
+        : (!isFlexible && !isTrackingField && !isBiometric && low !== 'exempt');
+    const trackingRequired =
+      typeof serverShiftStatus?.trackingRequired === 'boolean'
+        ? serverShiftStatus.trackingRequired
+        : isTrackingField;
+    return {
+      label,
+      isFlexible,
+      isTrackingField,
+      isBiometric,
+      allowAnyValidGps,
+      geofenceRequired,
+      trackingRequired,
+    };
+  }, [serverShiftStatus, selectedEmp, selectedEmpId, currentUser]);
 
   // Lightweight ticker for shift window & 1-hour delay evaluation (15s interval to avoid UI lag)
   const [ticker, setTicker] = useState<number>(0);
@@ -547,6 +619,24 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         if (!active) return;
         if (statusRes) {
           setServerShiftStatus(statusRes);
+          if (statusRes.trackingRequired && statusRes.activeTrackingSession?.id) {
+            adoptServerTrackingSession({
+              id: statusRes.activeTrackingSession.id,
+              employeeId: statusRes.employeeId || targetId,
+              employeeName: selectedEmp
+                ? `${selectedEmp.firstName} ${selectedEmp.lastName}`.trim()
+                : (currentUser.name || 'Employee'),
+              department: selectedEmp?.department || currentUser.department || 'Operations',
+              startAddress: statusRes.activeTrackingSession.startAddress,
+              tripStartTime: statusRes.activeTrackingSession.tripStartTime,
+              attendanceRecordId: statusRes.activeTrackingSession.attendanceRecordId,
+              totalKm: statusRes.activeTrackingSession.totalKm,
+              status: statusRes.activeTrackingSession.status,
+              trackingStatus: statusRes.activeTrackingSession.trackingStatus,
+              gpsStatus: statusRes.activeTrackingSession.gpsStatus,
+              gpsQuality: statusRes.activeTrackingSession.gpsQuality,
+            });
+          }
           const srvRec = statusRes.todayRecord || statusRes.activeAttendance;
           if (srvRec && (srvRec.checkIn || srvRec.checkOut)) {
             const formattedIn =
@@ -574,15 +664,20 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
               status: (srvRec.status || 'Present') as any,
               lateStatus: (srvRec.lateStatus || 'On Time') as any,
               method: 'Face Recognition' as const,
+              attendanceMethod: (srvRec.attendanceMethod || statusRes.attendanceMethod || effectiveAttendanceMethodInfo.label) as any,
               faceVerified: true,
               location: {
-                lat: srvRec.locationLat ?? 13.15166,
-                lng: srvRec.locationLng ?? 80.208618,
-                address: srvRec.locationAddress || geofenceConfig.officeName || 'HQ Office',
+                lat: typeof srvRec.locationLat === 'number' ? srvRec.locationLat : 0,
+                lng: typeof srvRec.locationLng === 'number' ? srvRec.locationLng : 0,
+                address: srvRec.locationAddress || '',
                 inGeofence: srvRec.inGeofence ?? true,
               },
-              checkInLocation: srvRec.checkInLocation || (formattedIn ? (srvRec.locationAddress || geofenceConfig.officeName) : undefined),
-              checkOutLocation: srvRec.checkOutLocation || (formattedOut ? (srvRec.locationAddress || geofenceConfig.officeName) : undefined),
+              checkInLocation: srvRec.checkInLocation || (formattedIn ? srvRec.locationAddress : undefined),
+              checkOutLocation: srvRec.checkOutLocation || (formattedOut ? srvRec.locationAddress : undefined),
+              trackingSessionId: srvRec.trackingSessionId || statusRes.activeTrackingSession?.id,
+              travelKm: srvRec.travelKm ?? statusRes.activeTrackingSession?.totalKm,
+              trackingSessionStatus: srvRec.trackingSessionStatus || statusRes.activeTrackingSession?.status,
+              gpsQuality: srvRec.gpsQuality || statusRes.activeTrackingSession?.gpsQuality,
             };
             setCommittedTodayRecord(syncedRecord);
             applyServerAttendanceRecord(syncedRecord as any);
@@ -615,13 +710,18 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         void verifyFromServer();
       }
     };
+    const handleMethodChanged = () => {
+      void verifyFromServer();
+    };
     window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('hrms:attendance-method-changed', handleMethodChanged);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
     return () => {
       active = false;
       clearTimeout(safetyTimer);
       window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('hrms:attendance-method-changed', handleMethodChanged);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, [mode, selectedEmpId, todayStr]);
@@ -844,6 +944,9 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     cameraOpenMs?: number;
     photoCaptureMs?: number;
     confirmToSuccessMs?: number;
+    attendanceMethod?: string;
+    travelKm?: number;
+    trackingActive?: boolean;
   } | null>(null);
   const [isFullScreenCameraOpen, setIsFullScreenCameraOpen] = useState<boolean>(false);
   const [fullScreenStep, setFullScreenStep] = useState<'CAMERA' | 'CONFIRM'>('CAMERA');
@@ -906,9 +1009,10 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       ? Number((geofenceConfig as any).maxAccuracyMeters)
       : undefined;
     const fieldAssignment = getTodayFieldAssignment(selectedEmpId);
-    const isTrackingFieldEmp = selectedEmp?.attendanceMethod === 'Tracking Field' || (selectedEmp as any)?.attendance_method === 'Tracking Field';
-    const isFlexibleEmp = selectedEmp?.attendanceMethod === 'Flexible' || (selectedEmp as any)?.attendance_method === 'Flexible' || isTrackingFieldEmp;
+    const isTrackingFieldEmp = effectiveAttendanceMethodInfo.isTrackingField;
+    const isFlexibleEmp = effectiveAttendanceMethodInfo.allowAnyValidGps;
     const isFieldDutyAuthorized = Boolean(fieldAssignment) || isFlexibleEmp;
+    const flexibleMaxAccuracy = maxAccuracyThreshold ?? 250;
     let verifiedOnRetry = false;
 
     try {
@@ -948,7 +1052,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         maxAccuracyThreshold
       );
 
-      if (isFieldDutyAuthorized && reading.accuracy <= (maxAccuracyThreshold ?? 150)) {
+      if (isFieldDutyAuthorized && reading.accuracy <= flexibleMaxAccuracy) {
         verifiedOnRetry = true;
         const cachedReadable = reverseGeocodeMemoryCache.get(`${reading.latitude.toFixed(4)},${reading.longitude.toFixed(4)}`);
         setActivePunchGps({
@@ -976,13 +1080,29 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
           radius,
           classification: 'FIELD_DUTY',
           errorCode: 'NONE',
-          message: 'GPS Verified'
+          message: `${effectiveAttendanceMethodInfo.label} • GPS Verified`
         });
         if (!opts?.silentOnStart) {
           setScanResult({
             status: 'success',
-            message: 'GPS Verified'
+            message: `${effectiveAttendanceMethodInfo.label} • GPS Verified`
           });
+        }
+      } else if (isFieldDutyAuthorized) {
+        setActivePunchGps(null);
+        setLastGpsErrorCode('LOW_GPS_ACCURACY');
+        const accMsg = `GPS accuracy is too weak (±${Math.round(reading.accuracy)}m, required ≤${flexibleMaxAccuracy}m). Please move to open sky and tap Retry Location.`;
+        setGpsStatusDetails({
+          verified: false,
+          accuracy: reading.accuracy,
+          distance,
+          radius,
+          classification: 'UNCERTAIN',
+          errorCode: 'LOW_GPS_ACCURACY',
+          message: accMsg
+        });
+        if (!opts?.silentOnStart) {
+          setFullScreenError(accMsg);
         }
       } else if (!geofenceConfig.enabled || evaluation.canPunch) {
         verifiedOnRetry = true;
@@ -1529,9 +1649,10 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       ? Number((geofenceConfig as any).maxAccuracyMeters)
       : undefined;
     const fieldAssignment = getTodayFieldAssignment(selectedEmpId);
-    const isTrackingFieldEmp = selectedEmp?.attendanceMethod === 'Tracking Field' || (selectedEmp as any)?.attendance_method === 'Tracking Field';
-    const isFlexibleEmp = selectedEmp?.attendanceMethod === 'Flexible' || (selectedEmp as any)?.attendance_method === 'Flexible' || isTrackingFieldEmp;
+    const isTrackingFieldEmp = effectiveAttendanceMethodInfo.isTrackingField;
+    const isFlexibleEmp = effectiveAttendanceMethodInfo.allowAnyValidGps;
     const isFieldDutyAuthorized = Boolean(fieldAssignment) || isFlexibleEmp;
+    const flexibleMaxAccuracy = maxAccuracyThreshold ?? 250;
 
     // If a verified GPS reading was acquired within the last 45s, reuse it immediately (0ms wait)
     if (
@@ -1598,7 +1719,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
           maxAccuracyThreshold
         );
 
-        if (isFieldDutyAuthorized && reading.accuracy <= (maxAccuracyThreshold ?? 150)) {
+        if (isFieldDutyAuthorized && reading.accuracy <= flexibleMaxAccuracy) {
           const cachedReadable = reverseGeocodeMemoryCache.get(`${reading.latitude.toFixed(4)},${reading.longitude.toFixed(4)}`);
           setActivePunchGps({
             latitude: reading.latitude,
@@ -1625,7 +1746,19 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
             radius,
             classification: 'FIELD_DUTY',
             errorCode: 'NONE',
-            message: 'GPS Verified'
+            message: `${effectiveAttendanceMethodInfo.label} • GPS Verified`
+          });
+        } else if (isFieldDutyAuthorized) {
+          setActivePunchGps(null);
+          setLastGpsErrorCode('LOW_GPS_ACCURACY');
+          setGpsStatusDetails({
+            verified: false,
+            accuracy: reading.accuracy,
+            distance,
+            radius,
+            classification: 'UNCERTAIN',
+            errorCode: 'LOW_GPS_ACCURACY',
+            message: `GPS accuracy ±${Math.round(reading.accuracy)}m is too weak (required ≤${flexibleMaxAccuracy}m). Tap Retry GPS.`
           });
         } else if (!geofenceConfig.enabled || evaluation.canPunch) {
           const cachedReadable = reverseGeocodeMemoryCache.get(`${reading.latitude.toFixed(4)},${reading.longitude.toFixed(4)}`);
@@ -1781,9 +1914,10 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       ? Number((geofenceConfig as any).maxAccuracyMeters)
       : undefined;
     const fieldAssignment = getTodayFieldAssignment(selectedEmpId);
-    const isTrackingFieldEmp = selectedEmp?.attendanceMethod === 'Tracking Field' || (selectedEmp as any)?.attendance_method === 'Tracking Field';
-    const isFlexibleEmp = selectedEmp?.attendanceMethod === 'Flexible' || (selectedEmp as any)?.attendance_method === 'Flexible' || isTrackingFieldEmp;
+    const isTrackingFieldEmp = effectiveAttendanceMethodInfo.isTrackingField;
+    const isFlexibleEmp = effectiveAttendanceMethodInfo.allowAnyValidGps;
     const isFieldDutyAuthorized = Boolean(fieldAssignment) || isFlexibleEmp;
+    const flexibleMaxAccuracy = maxAccuracyThreshold ?? 250;
 
     try {
       // Wait for concurrent GPS acquisition (or reuse already-verified fresh reading in 0ms)
@@ -1801,6 +1935,22 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         geofenceConfig.officeName || 'HQ Office',
         maxAccuracyThreshold
       );
+
+      if (isFieldDutyAuthorized && reading.accuracy > flexibleMaxAccuracy) {
+        const accMsg = `GPS Accuracy Insufficient (±${Math.round(reading.accuracy)}m, required ≤${flexibleMaxAccuracy}m) — Move to open sky and tap Retry Location.`;
+        setActivePunchGps(null);
+        setLastGpsErrorCode('LOW_GPS_ACCURACY');
+        setGpsStatusDetails({
+          verified: false,
+          accuracy: reading.accuracy,
+          distance,
+          radius,
+          classification: 'UNCERTAIN',
+          errorCode: 'LOW_GPS_ACCURACY',
+          message: accMsg
+        });
+        throw new Error(accMsg);
+      }
 
       if (geofenceConfig.enabled && !evaluation.canPunch && !isCEO && !isFieldDutyAuthorized) {
         reportClientGpsDiagnostic({
@@ -1949,6 +2099,17 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                   : (configuredFallbackAddress || 'Location pending')))
           : undefined;
 
+      const resolvedMethodLabel =
+        serverRecord.attendanceMethod || effectiveAttendanceMethodInfo.label || 'Face Attendance';
+      const serverTrackingSession = serverRecord.trackingSession || null;
+      const serverTrackingId = serverTrackingSession?.id || serverRecord.trackingSessionId;
+      const resolvedTravelKm =
+        typeof serverTrackingSession?.totalKm === 'number'
+          ? serverTrackingSession.totalKm
+          : typeof serverRecord.travelKm === 'number'
+            ? serverRecord.travelKm
+            : undefined;
+
       // Clear preserved face capture once attendance is committed to PostgreSQL
       preservedFaceCaptureRef.current = null;
       setHasPreservedFaceCapture(false);
@@ -1972,33 +2133,52 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         gpsDurationMs: reading.durationMs ?? 0,
         cameraOpenMs: perfMetrics.cameraOpenMs,
         photoCaptureMs: perfMetrics.photoCaptureMs,
-        confirmToSuccessMs: confirmElapsedMs
+        confirmToSuccessMs: confirmElapsedMs,
+        attendanceMethod: resolvedMethodLabel,
+        travelKm: resolvedTravelKm,
+        trackingActive: isTrackingFieldEmp && type === 'Check-In' && Boolean(serverTrackingId),
       });
 
-      // Automatic GPS Tracking Lifecycle for Permanent Field Employees (Tracking Field)
-      if (isTrackingFieldEmp && (selectedEmpId === currentUser.employeeId || selectedEmpId === currentUser.id)) {
+      // Authoritative GPS Tracking Lifecycle STRICTLY for Tracking Field Employees (NEVER for Flexible!)
+      const isSelfPunchSession =
+        selectedEmpId === currentUser.employeeId ||
+        selectedEmpId === currentUser.id ||
+        String(serverRecord.employeeId || '').toLowerCase() === String(currentUser.employeeId || '').toLowerCase();
+      if (isTrackingFieldEmp && isSelfPunchSession) {
         if (type === 'Check-In') {
-          try {
-            const hasActiveTrip = tripSessions.some(
-              t => (t.employeeId === selectedEmpId || t.employeeId === currentUser.employeeId) && t.status === 'Active'
-            );
-            if (!hasActiveTrip) {
-              const permAssignId = `perm-assign-${selectedEmpId}-${todayStr}`;
-              startTrip(permAssignId, reading.latitude, reading.longitude, resolvedHumanAddress || 'Starting Point');
-            }
-          } catch (tripErr) {
-            console.warn('[FaceAttendance] Auto startTrip warning:', tripErr);
+          if (serverTrackingId) {
+            adoptServerTrackingSession({
+              id: serverTrackingId,
+              employeeId: serverRecord.employeeId || selectedEmpId,
+              employeeName: empName,
+              department: emp?.department || currentUser.department || 'Operations',
+              startLat: reading.latitude,
+              startLng: reading.longitude,
+              startAddress: savedInLocation,
+              tripStartTime: serverTrackingSession?.tripStartTime || new Date().toISOString(),
+              attendanceRecordId: serverRecord.id,
+              totalKm: resolvedTravelKm ?? 0,
+              status: serverTrackingSession?.status || 'Active',
+              trackingStatus: serverTrackingSession?.trackingStatus || 'Travelling',
+              gpsStatus: serverTrackingSession?.gpsStatus || 'GPS Active',
+              gpsQuality: serverTrackingSession?.gpsQuality || 'Partial GPS Data',
+            });
           }
         } else if (type === 'Check-Out') {
-          try {
-            const activeTrip = tripSessions.find(
-              t => (t.employeeId === selectedEmpId || t.employeeId === currentUser.employeeId) && t.status === 'Active'
-            );
-            if (activeTrip) {
-              endTrip(activeTrip.id, reading.latitude, reading.longitude, resolvedHumanAddress || 'Destination (Field Duty Completed)');
-            }
-          } catch (endTripErr) {
-            console.warn('[FaceAttendance] Auto endTrip warning:', endTripErr);
+          const activeTrip = tripSessions.find(
+            t =>
+              (serverTrackingId && t.id === serverTrackingId) ||
+              ((t.employeeId === selectedEmpId || t.employeeId === currentUser.employeeId) && t.status === 'Active')
+          );
+          const tripIdToClose = serverTrackingId || activeTrip?.id;
+          if (tripIdToClose) {
+            finalizeServerTrackingSession(tripIdToClose, {
+              endLat: reading.latitude,
+              endLng: reading.longitude,
+              endAddress: savedOutLocation || resolvedHumanAddress,
+              totalKm: resolvedTravelKm,
+              gpsQuality: serverTrackingSession?.gpsQuality || serverRecord.gpsQuality,
+            });
           }
         }
       }
@@ -2058,6 +2238,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         status: (serverRecord.status || 'Present') as any,
         lateStatus: (serverRecord.lateStatus || 'On Time') as any,
         method: 'Face Recognition' as const,
+        attendanceMethod: resolvedMethodLabel as any,
         faceVerified: true,
         location: {
           lat: serverRecord.locationLat ?? gpsInfo.latitude,
@@ -2067,6 +2248,11 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         },
         checkInLocation: savedInLocation,
         checkOutLocation: savedOutLocation || (todayAttendance as any)?.checkOutLocation,
+        trackingSessionId: serverTrackingId || (todayAttendance as any)?.trackingSessionId,
+        travelKm: resolvedTravelKm ?? (todayAttendance as any)?.travelKm,
+        trackingSessionStatus: serverTrackingSession?.status || serverRecord.trackingSessionStatus,
+        gpsQuality: serverTrackingSession?.gpsQuality || serverRecord.gpsQuality,
+        gpsStatus: serverTrackingSession?.gpsStatus || serverRecord.gpsStatus,
       };
       setCommittedTodayRecord(committedRecord);
       applyServerAttendanceRecord(committedRecord);
@@ -2210,15 +2396,25 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         geofenceConfig.officeName || 'VRM Structures India Pvt Ltd'
       );
 
+      const allowAnyGps = effectiveAttendanceMethodInfo.allowAnyValidGps || Boolean(getTodayFieldAssignment(selectedEmpId));
+      const maxAcc = Number((geofenceConfig as any).maxAccuracyMeters) > 0 ? Number((geofenceConfig as any).maxAccuracyMeters) : 250;
+      const canPunchHere = allowAnyGps
+        ? reading.accuracy <= maxAcc
+        : (!geofenceConfig.enabled || evaluation.canPunch);
+
       setGpsData({
         lat: reading.latitude,
         lng: reading.longitude,
         distance: dist,
         accuracy: reading.accuracy,
-        classification: evaluation.classification,
-        isInside: evaluation.isInside,
-        canPunch: !geofenceConfig.enabled || evaluation.canPunch,
-        reason: evaluation.userMessage,
+        classification: allowAnyGps ? (canPunchHere ? 'INSIDE' : 'UNCERTAIN') : evaluation.classification,
+        isInside: allowAnyGps ? canPunchHere : evaluation.isInside,
+        canPunch: canPunchHere,
+        reason: allowAnyGps
+          ? (canPunchHere
+              ? `${effectiveAttendanceMethodInfo.label} • GPS verified from your current location (±${Math.round(reading.accuracy)}m)`
+              : `GPS accuracy ±${Math.round(reading.accuracy)}m is too weak (required ≤${maxAcc}m). Please retry in open sky.`)
+          : evaluation.userMessage,
         address: `Live GPS (${reading.latitude.toFixed(4)}, ${reading.longitude.toFixed(4)})`,
         timestamp: reading.timestamp,
       });
@@ -2270,7 +2466,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     const canPunch = gpsData.canPunch;
     const addr = gpsData?.address || `${geofenceConfig.officeName} (GPS Clock-In)`;
 
-    if (geofenceConfig.enabled && !canPunch) {
+    if (geofenceConfig.enabled && !canPunch && !effectiveAttendanceMethodInfo.allowAnyValidGps) {
       setScanResult({
         status: 'error',
         message: gpsData.reason || `Outside Office Geofence! You are ${dist}m away (Allowed radius: ${geofenceConfig.radiusMeters}m). Attendance cannot be punched outside ${geofenceConfig.officeName || 'the office'}.`
@@ -3736,9 +3932,109 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                         <span style={{ fontWeight: 600, color: '#0f172a' }}>{formatCurrency(dailyOt.otAmount)}</span>
                       </div>
                       <div>
-                        <span style={{ color: '#64748b' }}>Verification: </span>
-                        <span style={{ fontWeight: 600, color: '#0f172a' }}>{rec.method || 'Face Verified'}</span>
+                        <span style={{ color: '#64748b' }}>Method: </span>
+                        <span data-testid="record-attendance-method" style={{ fontWeight: 700, color: '#0E7490' }}>
+                          {(() => {
+                            const empMatch = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
+                            const rawM = (rec as any).attendanceMethod || empMatch?.attendanceMethod || rec.method || 'Face Attendance';
+                            if (rawM === 'Face Scan' || rawM === 'Face Recognition') return 'Face Attendance';
+                            if (rawM === 'Biometric' || rawM === 'Biometric Device') return 'Biometric Fingerprint';
+                            return rawM;
+                          })()}
+                        </span>
                       </div>
+                      {(() => {
+                        const recDateNorm = normalizeToYYYYMMDD(recDate) || recDate;
+                        const matchedTrip = tripSessions.find(
+                          t =>
+                            ((rec as any).trackingSessionId && t.id === (rec as any).trackingSessionId) ||
+                            (t.attendanceRecordId && t.attendanceRecordId === rec.id) ||
+                            (String(t.employeeId || '').toLowerCase() === String(rec.employeeId || '').toLowerCase() &&
+                              String(t.tripStartTime || '').slice(0, 10) === recDateNorm)
+                        );
+                        const empMatch = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
+                        const isTrackRow =
+                          String((rec as any).attendanceMethod || empMatch?.attendanceMethod || '').toLowerCase() === 'tracking field' ||
+                          Boolean(matchedTrip);
+                        if (!isTrackRow) return null;
+                        const kmVal = typeof (rec as any).travelKm === 'number'
+                          ? (rec as any).travelKm
+                          : (typeof matchedTrip?.totalKm === 'number' ? matchedTrip.totalKm : 0);
+                        const trackStatus = (rec as any).trackingSessionStatus || matchedTrip?.status || (hasIn && !hasOut ? 'Active' : 'Completed');
+                        const qualityVal = (rec as any).gpsQuality || matchedTrip?.gpsQuality || 'Partial GPS Data';
+                        return (
+                          <div
+                            data-testid="mobile-tracking-field-summary"
+                            style={{
+                              gridColumn: '1 / -1',
+                              marginTop: '4px',
+                              padding: '8px 10px',
+                              borderRadius: '10px',
+                              backgroundColor: '#ECFEFF',
+                              border: '1px solid #A5F3FC',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '6px'
+                            }}
+                          >
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', justifyContent: 'space-between' }}>
+                              <span style={{ fontWeight: 700, color: '#0E7490', fontSize: '0.74rem' }}>
+                                Travel: {kmVal.toFixed(2)} km • {trackStatus}
+                              </span>
+                              <span style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 600 }}>
+                                {qualityVal}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              data-testid="attendance-log-view-route-btn"
+                              onClick={() => {
+                                const synthAssign: FieldAssignment = {
+                                  id: matchedTrip?.id || rec.id,
+                                  employeeId: rec.employeeId,
+                                  employeeName: personName,
+                                  department: rec.department || empMatch?.department || 'Operations',
+                                  dutyType: 'Permanent Field',
+                                  scheduleType: 'One Day',
+                                  startDate: recDateNorm,
+                                  endDate: recDateNorm,
+                                  startTime: '09:00',
+                                  endTime: '18:00',
+                                  customerSiteName: matchedTrip?.customerSiteName || 'Tracking Field Duty',
+                                  siteAddress: inLocation || matchedTrip?.startAddress || 'Punch In Location',
+                                  purpose: 'Tracking Field Attendance Session',
+                                  trackingRequired: true,
+                                  travelKmRequired: true,
+                                  attendanceType: 'Flexible Field Check-in',
+                                  allowedRadiusMeters: 200,
+                                  isPermanentField: true,
+                                  status: trackStatus === 'Completed' ? 'Completed' : 'Active',
+                                  createdAt: matchedTrip?.createdAt || new Date().toISOString(),
+                                  updatedAt: matchedTrip?.updatedAt || new Date().toISOString(),
+                                };
+                                setInspectingRouteModal({ assignment: synthAssign, trip: matchedTrip });
+                              }}
+                              style={{
+                                alignSelf: 'flex-start',
+                                padding: '6px 12px',
+                                borderRadius: '8px',
+                                border: '1px solid #0E7490',
+                                backgroundColor: '#FFFFFF',
+                                color: '#0E7490',
+                                fontSize: '0.74rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px'
+                              }}
+                            >
+                              <Route size={13} />
+                              <span>View Route</span>
+                            </button>
+                          </div>
+                        );
+                      })()}
                       {inLocation ? (
                         <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'flex-start', gap: '4px' }}>
                           <MapPin size={12} color="#64748b" style={{ flexShrink: 0, marginTop: '2px' }} />
@@ -3789,11 +4085,13 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                     <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>Department</th>
                   </>
                 )}
+                <th style={{ padding: '12px 14px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>Method</th>
                 <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>Check-In</th>
                 <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>Check-Out</th>
                 <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>Working Hrs</th>
                 <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>OT Hrs</th>
                 <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>OT Amount</th>
+                <th style={{ padding: '12px 14px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>Field Tracking</th>
                 <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem', textAlign: 'left' }}>Status</th>
               </tr>
             </thead>
@@ -3867,6 +4165,40 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                       </>
                     )}
 
+                    {/* Attendance Method */}
+                    <td style={{ padding: '11px 14px', whiteSpace: 'nowrap' }}>
+                      {(() => {
+                        const empMatch = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
+                        const rawMethod = (rec as any).attendanceMethod || empMatch?.attendanceMethod || rec.method || 'Face Attendance';
+                        const normalizedLabel =
+                          rawMethod === 'Face Scan' || rawMethod === 'Face Recognition'
+                            ? 'Face Attendance'
+                            : rawMethod === 'Biometric' || rawMethod === 'Biometric Device'
+                              ? 'Biometric Fingerprint'
+                              : rawMethod;
+                        const isTrack = normalizedLabel === 'Tracking Field';
+                        const isFlex = normalizedLabel === 'Flexible';
+                        return (
+                          <span
+                            data-testid="record-attendance-method"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              padding: '3px 9px',
+                              borderRadius: '9999px',
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              backgroundColor: isTrack ? '#ECFEFF' : isFlex ? '#EEF2FF' : '#F8FAFC',
+                              color: isTrack ? '#0E7490' : isFlex ? '#4338CA' : '#475569',
+                              border: `1px solid ${isTrack ? '#A5F3FC' : isFlex ? '#C7D2FE' : '#E2E8F0'}`,
+                            }}
+                          >
+                            {normalizedLabel}
+                          </span>
+                        );
+                      })()}
+                    </td>
+
                     {/* Check-In */}
                     <td style={{ padding: '11px 16px', whiteSpace: 'nowrap' }}>
                       {renderDesktopPunchInline('Check-In', rec.checkIn, inPhoto, personName, recDate, hasIn, inLocation)}
@@ -3899,6 +4231,90 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                       {formatCurrency(dailyOt.otAmount)}
                     </td>
 
+                    {/* Field Tracking (Tracking Field rows only) */}
+                    <td style={{ padding: '11px 14px', whiteSpace: 'nowrap' }}>
+                      {(() => {
+                        const recDateNorm = normalizeToYYYYMMDD(recDate) || recDate;
+                        const matchedTrip = tripSessions.find(
+                          t =>
+                            ((rec as any).trackingSessionId && t.id === (rec as any).trackingSessionId) ||
+                            (t.attendanceRecordId && t.attendanceRecordId === rec.id) ||
+                            (String(t.employeeId || '').toLowerCase() === String(rec.employeeId || '').toLowerCase() &&
+                              String(t.tripStartTime || '').slice(0, 10) === recDateNorm)
+                        );
+                        const empMatch = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
+                        const isTrackRow =
+                          String((rec as any).attendanceMethod || empMatch?.attendanceMethod || '').toLowerCase() === 'tracking field' ||
+                          Boolean(matchedTrip);
+                        if (!isTrackRow) {
+                          return <span style={{ color: '#94a3b8', fontSize: '0.75rem' }}>—</span>;
+                        }
+                        const kmVal = typeof (rec as any).travelKm === 'number'
+                          ? (rec as any).travelKm
+                          : (typeof matchedTrip?.totalKm === 'number' ? matchedTrip.totalKm : 0);
+                        const trackStatus = (rec as any).trackingSessionStatus || matchedTrip?.status || (hasIn && !rec.checkOut ? 'Active' : 'Completed');
+                        const qualityVal = (rec as any).gpsQuality || matchedTrip?.gpsQuality || 'Partial GPS Data';
+                        return (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <div>
+                              <div data-testid="record-travel-km" style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.78rem' }}>
+                                {kmVal.toFixed(2)} km
+                              </div>
+                              <div style={{ fontSize: '0.68rem', color: '#64748b' }}>
+                                {trackStatus} • {qualityVal}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              data-testid="attendance-log-view-route-btn"
+                              onClick={() => {
+                                const synthAssign: FieldAssignment = {
+                                  id: matchedTrip?.id || rec.id,
+                                  employeeId: rec.employeeId,
+                                  employeeName: personName,
+                                  department: rec.department || empMatch?.department || 'Operations',
+                                  dutyType: 'Permanent Field',
+                                  scheduleType: 'One Day',
+                                  startDate: recDateNorm,
+                                  endDate: recDateNorm,
+                                  startTime: '09:00',
+                                  endTime: '18:00',
+                                  customerSiteName: matchedTrip?.customerSiteName || 'Tracking Field Duty',
+                                  siteAddress: inLocation || matchedTrip?.startAddress || 'Punch In Location',
+                                  purpose: 'Tracking Field Attendance Session',
+                                  trackingRequired: true,
+                                  travelKmRequired: true,
+                                  attendanceType: 'Flexible Field Check-in',
+                                  allowedRadiusMeters: 200,
+                                  isPermanentField: true,
+                                  status: trackStatus === 'Completed' ? 'Completed' : 'Active',
+                                  createdAt: matchedTrip?.createdAt || new Date().toISOString(),
+                                  updatedAt: matchedTrip?.updatedAt || new Date().toISOString(),
+                                };
+                                setInspectingRouteModal({ assignment: synthAssign, trip: matchedTrip });
+                              }}
+                              style={{
+                                padding: '5px 9px',
+                                borderRadius: '8px',
+                                border: '1px solid #A5F3FC',
+                                backgroundColor: '#ECFEFF',
+                                color: '#0E7490',
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px'
+                              }}
+                            >
+                              <Route size={12} />
+                              <span>View Route</span>
+                            </button>
+                          </div>
+                        );
+                      })()}
+                    </td>
+
                     {/* Status (Plain text + tiny indicator dot) */}
                     <td style={{ padding: '11px 16px', whiteSpace: 'nowrap' }}>
                       {renderPlainStatus(effStatus)}
@@ -3909,10 +4325,10 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
             </tbody>
             <tfoot>
               <tr style={{ backgroundColor: '#f8fafc', borderTop: '1px solid #e2e8f0' }}>
-                <td colSpan={showEmployeeCol ? 6 : 4} style={{ padding: '10px 16px', fontWeight: 600, color: '#334155', fontSize: '0.78rem' }}>
+                <td colSpan={showEmployeeCol ? 7 : 5} style={{ padding: '10px 16px', fontWeight: 600, color: '#334155', fontSize: '0.78rem' }}>
                   Total OT Hours: {formatHoursAndMinutes(totalViewOtHours)}
                 </td>
-                <td colSpan={3} style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: '#0f172a', fontSize: '0.8rem' }}>
+                <td colSpan={4} style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: '#0f172a', fontSize: '0.8rem' }}>
                   Total OT Amount: {formatCurrency(totalViewOtAmount)}
                 </td>
               </tr>
@@ -4946,6 +5362,50 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                       </>
                     )}
 
+                    {committedPunchSummary.attendanceMethod && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '12px',
+                          padding: '11px 0',
+                          borderBottom: '1px solid #F1F5F9',
+                          fontSize: '0.84rem'
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', color: '#667085', fontWeight: 500 }}>
+                          <Navigation size={15} style={{ color: '#667085', flexShrink: 0 }} />
+                          <span>Method</span>
+                        </span>
+                        <span data-testid="success-attendance-method" style={{ fontWeight: 700, color: '#0E7490' }}>
+                          {committedPunchSummary.attendanceMethod}
+                        </span>
+                      </div>
+                    )}
+
+                    {typeof committedPunchSummary.travelKm === 'number' && committedPunchSummary.attendanceMethod === 'Tracking Field' && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '12px',
+                          padding: '11px 0',
+                          borderBottom: '1px solid #F1F5F9',
+                          fontSize: '0.84rem'
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', color: '#667085', fontWeight: 500 }}>
+                          <Route size={15} style={{ color: '#667085', flexShrink: 0 }} />
+                          <span>Travel Distance</span>
+                        </span>
+                        <span data-testid="success-travel-km" style={{ fontWeight: 700, color: '#17212C' }}>
+                          {committedPunchSummary.travelKm.toFixed(2)} km
+                        </span>
+                      </div>
+                    )}
+
                     <div
                       style={{
                         display: 'flex',
@@ -5163,17 +5623,121 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
 
                   <p
                     style={{
-                      margin: '6px 0 18px',
+                      margin: '6px 0 12px',
                       fontSize: '0.84rem',
                       color: '#667085',
                       lineHeight: 1.45,
-                      maxWidth: '290px'
+                      maxWidth: '300px'
                     }}
                   >
                     {isCompletedToday
                       ? 'Your Punch In and Punch Out have both been recorded for today.'
-                      : 'Open camera to mark your attendance (Punch In / Punch Out).'}
+                      : effectiveAttendanceMethodInfo.isTrackingField
+                        ? 'Punch in from any valid GPS location. Duty GPS tracking runs while on duty and stops automatically at Punch Out.'
+                        : effectiveAttendanceMethodInfo.isFlexible
+                          ? 'Flexible Attendance enabled — punch in and punch out from any valid GPS location without continuous tracking.'
+                          : 'Open camera to mark your attendance (Punch In / Punch Out).'}
                   </p>
+
+                  {/* Active Attendance Method Pill */}
+                  <div
+                    data-testid="attendance-method-pill"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '5px 12px',
+                      borderRadius: '9999px',
+                      fontSize: '0.74rem',
+                      fontWeight: 700,
+                      marginBottom: '14px',
+                      maxWidth: '100%',
+                      backgroundColor: effectiveAttendanceMethodInfo.isTrackingField
+                        ? '#ECFEFF'
+                        : effectiveAttendanceMethodInfo.isFlexible
+                          ? '#EEF2FF'
+                          : '#F8FAFC',
+                      color: effectiveAttendanceMethodInfo.isTrackingField
+                        ? '#0E7490'
+                        : effectiveAttendanceMethodInfo.isFlexible
+                          ? '#4338CA'
+                          : '#475569',
+                      border: `1px solid ${
+                        effectiveAttendanceMethodInfo.isTrackingField
+                          ? '#A5F3FC'
+                          : effectiveAttendanceMethodInfo.isFlexible
+                            ? '#C7D2FE'
+                            : '#E2E8F0'
+                      }`
+                    }}
+                  >
+                    <Navigation size={13} style={{ flexShrink: 0 }} />
+                    <span>
+                      {effectiveAttendanceMethodInfo.label}
+                      {effectiveAttendanceMethodInfo.isTrackingField
+                        ? ' • Any Valid GPS + Duty Tracking'
+                        : effectiveAttendanceMethodInfo.isFlexible
+                          ? ' • Any Valid GPS'
+                          : ' • Office Geofence'}
+                    </span>
+                  </div>
+
+                  {/* Truthful Duty Tracking Status Banner (STRICTLY for Tracking Field while Checked In) */}
+                  {effectiveAttendanceMethodInfo.isTrackingField && hasActiveCheckIn && !isCompletedToday && (
+                    <div
+                      data-testid="duty-tracking-status-banner"
+                      style={{
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        padding: '10px 12px',
+                        borderRadius: '12px',
+                        marginBottom: '14px',
+                        textAlign: 'left',
+                        backgroundColor:
+                          liveTrackingRuntimeState.status === 'active'
+                            ? '#ECFEFF'
+                            : liveTrackingRuntimeState.status === 'paused_background'
+                              ? '#FFFBEB'
+                              : '#FEF2F2',
+                        border: `1px solid ${
+                          liveTrackingRuntimeState.status === 'active'
+                            ? '#A5F3FC'
+                            : liveTrackingRuntimeState.status === 'paused_background'
+                              ? '#FDE68A'
+                              : '#FECACA'
+                        }`,
+                        color:
+                          liveTrackingRuntimeState.status === 'active'
+                            ? '#0E7490'
+                            : liveTrackingRuntimeState.status === 'paused_background'
+                              ? '#B45309'
+                              : '#B91C1C',
+                        fontSize: '0.76rem',
+                        lineHeight: 1.4
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700 }}>
+                        {liveTrackingRuntimeState.status === 'active' ? (
+                          <Navigation size={14} style={{ flexShrink: 0 }} />
+                        ) : (
+                          <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+                        )}
+                        <span>
+                          {liveTrackingRuntimeState.status === 'active'
+                            ? 'Duty Tracking Active (Foreground)'
+                            : liveTrackingRuntimeState.status === 'paused_background'
+                              ? 'Tracking Paused (Tab Backgrounded)'
+                              : liveTrackingRuntimeState.status === 'gps_interrupted'
+                                ? 'GPS Interrupted — Tracking Gap Recorded'
+                                : 'Tracking Inactive — Waiting for GPS Fix'}
+                        </span>
+                      </div>
+                      <div style={{ marginTop: '4px', opacity: 0.9, fontSize: '0.72rem' }}>
+                        {liveTrackingRuntimeState.reason ||
+                          'Location updates are recorded while this browser tab stays open during your duty session and stop automatically at Punch Out.'}
+                      </div>
+                    </div>
+                  )}
 
                   {/* ONE PRIMARY BUTTON: Open Camera */}
                   {(() => {
@@ -5367,14 +5931,19 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                     style={{
                       padding: '6px 12px',
                       borderRadius: '9999px',
-                      fontSize: '0.75rem',
+                      fontSize: '0.74rem',
                       fontWeight: 600,
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '6px',
-                      backgroundColor: 'rgba(23, 33, 44, 0.68)',
+                      minWidth: 0,
+                      maxWidth: 'calc(100% - 104px)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      backgroundColor: 'rgba(23, 33, 44, 0.72)',
                       backdropFilter: 'blur(8px)',
-                      border: '1px solid rgba(255, 255, 255, 0.16)',
+                      border: '1px solid rgba(255, 255, 255, 0.18)',
                       color: '#FFFFFF'
                     }}
                   >
@@ -5383,6 +5952,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                         width: '7px',
                         height: '7px',
                         borderRadius: '50%',
+                        flexShrink: 0,
                         backgroundColor: gpsStatusDetails.verified
                           ? '#22C55E'
                           : lastGpsErrorCode && lastGpsErrorCode !== 'NONE'
@@ -5390,8 +5960,12 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                             : '#38BDF8'
                       }}
                     />
-                    <span>
-                      {punchType === 'Check-In' ? 'Punch In' : 'Punch Out'}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {effectiveAttendanceMethodInfo.isTrackingField
+                        ? 'Tracking Field'
+                        : effectiveAttendanceMethodInfo.isFlexible
+                          ? 'Flexible'
+                          : (punchType === 'Check-In' ? 'Punch In' : 'Punch Out')}
                       {' • '}
                       {gpsStatusDetails.verified
                         ? 'GPS Verified'
@@ -5507,12 +6081,13 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                     gap: '12px'
                   }}
                 >
-                  {fullScreenError && (
+                  {(fullScreenError || (!gpsStatusDetails.verified && lastGpsErrorCode && lastGpsErrorCode !== 'NONE')) && (
                     <div
                       data-testid="fullscreen-error-banner"
                       style={{
                         width: '100%',
                         maxWidth: '400px',
+                        boxSizing: 'border-box',
                         padding: '10px 14px',
                         borderRadius: '12px',
                         backgroundColor: 'rgba(254, 242, 242, 0.96)',
@@ -5527,35 +6102,35 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                         flexWrap: 'wrap'
                       }}
                     >
-                      <span style={{ flex: 1 }}>{fullScreenError}</span>
-                      {fullScreenStep === 'CONFIRM' && (
-                        <button
-                          type="button"
-                          data-testid="fullscreen-retry-location-btn"
-                          disabled={isRetryingLocation || isScanning}
-                          onClick={() => {
-                            setFullScreenError(null);
-                            void handleRetryLocation({ silentOnStart: true });
-                          }}
-                          style={{
-                            padding: '6px 12px',
-                            borderRadius: '8px',
-                            border: '1px solid #087F92',
-                            backgroundColor: '#FFFFFF',
-                            color: '#087F92',
-                            fontSize: '0.75rem',
-                            fontWeight: 700,
-                            cursor: isRetryingLocation || isScanning ? 'not-allowed' : 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            flexShrink: 0
-                          }}
-                        >
-                          <RefreshCw size={13} />
-                          <span>{isRetryingLocation ? 'Checking GPS...' : 'Retry Location'}</span>
-                        </button>
-                      )}
+                      <span style={{ flex: 1, minWidth: '150px' }}>
+                        {fullScreenError || gpsStatusDetails.message || 'Location could not be verified. Please enable GPS and tap Retry GPS.'}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="fullscreen-retry-location-btn"
+                        disabled={isRetryingLocation || isScanning}
+                        onClick={() => {
+                          setFullScreenError(null);
+                          void handleRetryLocation({ silentOnStart: true });
+                        }}
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: '8px',
+                          border: '1px solid #0E7490',
+                          backgroundColor: '#FFFFFF',
+                          color: '#0E7490',
+                          fontSize: '0.75rem',
+                          fontWeight: 700,
+                          cursor: isRetryingLocation || isScanning ? 'not-allowed' : 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          flexShrink: 0
+                        }}
+                      >
+                        <RefreshCw size={13} />
+                        <span>{isRetryingLocation ? 'Checking GPS...' : 'Retry GPS'}</span>
+                      </button>
                     </div>
                   )}
 
@@ -6083,6 +6658,14 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
             </div>
           </div>
         </div>
+      )}
+
+      {inspectingRouteModal && (
+        <EmployeeFieldActivityModal
+          assignment={inspectingRouteModal.assignment}
+          trip={inspectingRouteModal.trip}
+          onClose={() => setInspectingRouteModal(null)}
+        />
       )}
     </div>
   );

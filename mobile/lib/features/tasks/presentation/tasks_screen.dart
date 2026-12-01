@@ -2649,17 +2649,40 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
       final selected = _selectedEmployees.isEmpty
           ? <Map<String, dynamic>>[_assignee!]
           : _selectedEmployees;
+      final existingAssigneesById = <String, Map<String, dynamic>>{};
+      if (_isEdit) {
+        final rawExisting = widget.existingTask?['task_data'] is Map
+            ? (widget.existingTask!['task_data'] as Map)['assignees']
+            : widget.existingTask?['assignees'];
+        if (rawExisting is List) {
+          for (final item in rawExisting) {
+            if (item is Map) {
+              final map = Map<String, dynamic>.from(item);
+              final code =
+                  (map['employeeId'] ?? map['employee_id'] ?? map['id'] ?? '')
+                      .toString()
+                      .trim()
+                      .toLowerCase();
+              if (code.isNotEmpty) existingAssigneesById[code] = map;
+            }
+          }
+        }
+      }
       final assignees = selected.map((employee) {
         final selectedId = _employeeCode(employee);
+        final prev = existingAssigneesById[selectedId.trim().toLowerCase()];
         return <String, dynamic>{
+          if (prev != null) ...prev,
           'employeeId': selectedId,
           'employeeName': _employeeDisplayName(employee, fallback: selectedId),
           'employeeDepartment':
               (employee['department'] ?? department).toString(),
           'designation': (employee['designation'] ?? '').toString(),
           'role': selectedId == employeeId ? 'RESPONSIBLE' : 'ASSIGNEE',
-          'individualStatus': 'ASSIGNED',
-          'progressPercentage': 0,
+          'individualStatus':
+              prev?['individualStatus'] ?? prev?['status'] ?? 'ASSIGNED',
+          'progressPercentage':
+              prev?['progressPercentage'] ?? prev?['progress'] ?? 0,
         };
       }).toList(growable: false);
       final due = DateFormat('yyyy-MM-dd').format(_due);

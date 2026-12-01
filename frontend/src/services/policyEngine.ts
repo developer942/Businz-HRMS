@@ -1,8 +1,8 @@
 // VRM Enterprise HRM - Central Dynamic Policy & Rule Engine
-import { 
-  AttendancePolicy, 
-  MasterLeavePolicy, 
-  PayrollSettingsConfig, 
+import {
+  AttendancePolicy,
+  MasterLeavePolicy,
+  PayrollSettingsConfig,
   EmployeeRewardRecord,
   AttendanceRecord,
   LeaveRequest,
@@ -23,10 +23,10 @@ import {
   OvertimePolicy,
   PayslipOvertimeVisibilityConfig
 } from '../types/attendanceEnterprise';
-import { 
-  isComponentEligible, 
-  filterEligibleComponents, 
-  isEsicStatutoryEligible, 
+import {
+  isComponentEligible,
+  filterEligibleComponents,
+  isEsicStatutoryEligible,
   validateComponentEligibility,
   getEligibilityBadgeLabel
 } from './componentEligibilityEngine';
@@ -456,7 +456,7 @@ export const isPolicyApplicableToLateEmployee = (
   // 4. Shift restriction (Multi-Shift Support)
   if (isScopeListRestricted(policy.applicableShifts)) {
     const shiftMatches = (empShiftId && policy.applicableShifts.includes(empShiftId)) ||
-                         (empShiftName && policy.applicableShifts.includes(empShiftName));
+      (empShiftName && policy.applicableShifts.includes(empShiftName));
     if (!shiftMatches) return false;
   }
 
@@ -513,8 +513,8 @@ export const resolveEffectiveLatePolicy = (
  * Checks if a check-in time exceeds shift start time + grace period.
  */
 export const isCheckInLate = (
-  checkInStr: string | null, 
-  shiftStartStr: string = '09:30', 
+  checkInStr: string | null,
+  shiftStartStr: string = '09:30',
   graceMins: number = 10
 ): boolean => {
   if (!checkInStr) return false;
@@ -561,7 +561,7 @@ export const evaluateAttendanceLateDeduction = (
   }
 
   // Find employee's assigned default shift if any
-  const empShift = allShifts.find(s => 
+  const empShift = allShifts.find(s =>
     (Array.isArray(s.assignments) && s.assignments.some(a => a.employeeId === employee.employeeId && a.status === 'ACTIVE')) ||
     s.id === employee.workShift ||
     s.shiftName === employee.workShift
@@ -572,8 +572,8 @@ export const evaluateAttendanceLateDeduction = (
     return defaultResult;
   }
 
-  // Filter attendance records for the target calendar month to ensure monthly counter isolation & history preservation
-  const empRecords = attendanceRecords.filter(r => {
+  // Filter attendance records for the target calendar month and deduplicate by calendar date
+  const rawMonthRecords = attendanceRecords.filter(r => {
     if (r.employeeId !== employee.employeeId) return false;
     if (monthYear && r.date) {
       const d = new Date(r.date);
@@ -586,35 +586,110 @@ export const evaluateAttendanceLateDeduction = (
     return true;
   });
 
+  const recScore = (r: AttendanceRecord): number => {
+    let score = 0;
+    const notesLower = String((r as any).notes || '').toLowerCase();
+    if (Boolean((r as any).isCorrected) || notesLower.includes('correction')) score += 1000;
+    if (r.shiftId) score += 200;
+    if (r.checkIn && r.checkIn !== '--:--') score += 50;
+    if (r.checkOut && r.checkOut !== '--:--') score += 50;
+    if (Number((r as any).lateDurationMinutes ?? 0) === 0) score += 10;
+    return score;
+  };
+  const dedupedByDate = new Map<string, AttendanceRecord>();
+  rawMonthRecords.forEach(r => {
+    const key = String(r.date || '').slice(0, 10);
+    if (!key) return;
+    const existing = dedupedByDate.get(key);
+    if (!existing) {
+      dedupedByDate.set(key, r);
+      return;
+    }
+    const sNew = recScore(r);
+    const sOld = recScore(existing);
+    if (sNew > sOld) {
+      dedupedByDate.set(key, r);
+    } else if (sNew === sOld) {
+      const uNew = String((r as any).updatedAt || (r as any).updated_at || '');
+      const uOld = String((existing as any).updatedAt || (existing as any).updated_at || '');
+      if (uNew >= uOld) dedupedByDate.set(key, r);
+    }
+  });
+  const empRecords = Array.from(dedupedByDate.values());
+
   // Sort chronological for sequential late counting
   empRecords.sort((a, b) => (a.date || '').localeCompare(b.date || ''));
 
-  const graceMins = policy.graceTimeMinutes ?? 10;
+  const graceMins = Number.isFinite(Number(policy.graceTimeMinutes)) ? Number(policy.graceTimeMinutes) : (empShift?.gracePeriodMins ?? 40);
+  const attMethodNorm = String((employee as any).attendanceMethod || '').trim().toLowerCase();
+  if (['flexible', 'tracking field', 'tracking_field', 'tracking field (new)', 'permanent field', 'exempt'].includes(attMethodNorm)) {
+    return defaultResult;
+  }
   let lateCount = 0;
   let severelyLateCount = 0;
 
   empRecords.forEach(rec => {
-    // Dynamically resolve the shift start time for THIS specific record
-    let shiftStartTime = '09:30';
+    // Dynamically resolve the shift start time and shift hours for THIS specific record
+    let shiftStartTime = '09:00';
+    let shiftHours = 9;
     if (rec.shiftId) {
       const matched = allShifts.find(s => s.id === rec.shiftId);
       if (matched?.startTime) shiftStartTime = matched.startTime;
+      if (Number(matched?.workingHours) > 0) shiftHours = Number(matched?.workingHours);
     } else if (rec.shiftName) {
       const matched = allShifts.find(s => s.shiftName.toLowerCase() === rec.shiftName?.toLowerCase());
       if (matched?.startTime) shiftStartTime = matched.startTime;
+      if (Number(matched?.workingHours) > 0) shiftHours = Number(matched?.workingHours);
     } else if (empShift?.startTime) {
       shiftStartTime = empShift.startTime;
+      if (Number(empShift?.workingHours) > 0) shiftHours = Number(empShift?.workingHours);
     } else if (policy.startTime) {
       shiftStartTime = policy.startTime;
     }
 
     let isLate = false;
-    if (rec.status === 'Absent' || rec.status === 'Holiday' || rec.status === 'Week Off' || rec.status === 'On Leave') {
+    const lateStatusStr = String(rec.lateStatus || '');
+    const statusStr = String(rec.status || '');
+    const statusLower = statusStr.trim().toLowerCase();
+
+    // Prevent Half-Day + Late double-charging: a day already penalized as Half Day (explicit status OR <70% shift hours)
+    // must NEVER also be counted as a late arrival for additional late penalty.
+    let workedHrs = Number((rec as any).workingHours ?? (rec as any).working_hours ?? 0);
+    if (workedHrs <= 0 && rec.checkIn && rec.checkIn !== '--:--' && rec.checkOut && rec.checkOut !== '--:--') {
+      const ciM = parseTimeToMinutes(rec.checkIn);
+      const coM = parseTimeToMinutes(rec.checkOut);
+      if (ciM !== null && coM !== null) {
+        let diff = coM - ciM;
+        if (diff < 0) diff += 24 * 60;
+        if (diff > 0 && diff <= 24 * 60) workedHrs = diff / 60;
+      }
+    }
+    const isHalfDayByHours =
+      Boolean(rec.checkOut && rec.checkOut !== '--:--') &&
+      (statusLower === 'present' || statusLower === 'late') &&
+      workedHrs > 0 &&
+      workedHrs < shiftHours * 0.7;
+
+    if (
+      statusStr === 'Absent' ||
+      statusStr === 'Holiday' ||
+      statusStr === 'Week Off' ||
+      statusStr === 'On Leave' ||
+      statusStr === 'Paid Leave' ||
+      statusStr === 'Unpaid Leave' ||
+      statusLower === 'half day' ||
+      statusLower === 'half-day' ||
+      statusLower === 'hd' ||
+      isHalfDayByHours
+    ) {
       isLate = false;
     } else if (rec.checkIn && rec.checkIn !== '--:--') {
+      // Always evaluate effective check-in time against shift start + grace period:
+      // - Manual correction to an On-Time check-in removes late status.
+      // - Manual correction to a time STILL after grace keeps late status (no auto-waiver).
       isLate = isCheckInLate(rec.checkIn, shiftStartTime, graceMins);
     } else {
-      isLate = rec.status === 'Late' || (rec.lateStatus ? rec.lateStatus !== 'On Time' && rec.lateStatus !== 'N/A' : false);
+      isLate = statusStr === 'Late' || (lateStatusStr ? lateStatusStr !== 'On Time' && lateStatusStr !== 'Within Grace' && lateStatusStr !== 'N/A' : false);
     }
     if (isLate) {
       lateCount++;
@@ -823,9 +898,9 @@ export const evaluateLeaveDeductions = (
     return startIso <= monthEnd && (endIso || startIso) >= monthStart;
   });
 
-  const isProv = policy?.applicableEmploymentType === 'Provisional' || 
-    policy?.id === 'LP-MASTER-PROVISIONAL' || 
-    (policy?.policyName || '').toLowerCase().includes('provisional') || 
+  const isProv = policy?.applicableEmploymentType === 'Provisional' ||
+    policy?.id === 'LP-MASTER-PROVISIONAL' ||
+    (policy?.policyName || '').toLowerCase().includes('provisional') ||
     (policy?.policyName || '').toLowerCase().includes('probation');
 
   let paidLeavesTaken = 0;
@@ -834,10 +909,10 @@ export const evaluateLeaveDeductions = (
 
   approvedLeaves.forEach(l => {
     const leaveName = (l.leaveType || '').toLowerCase();
-    const isExplicitUnpaid = leaveName.includes('unpaid') || 
-      leaveName.includes('lop') || 
-      leaveName.includes('loss of pay') || 
-      leaveName.includes('lwp') || 
+    const isExplicitUnpaid = leaveName.includes('unpaid') ||
+      leaveName.includes('lop') ||
+      leaveName.includes('loss of pay') ||
+      leaveName.includes('lwp') ||
       leaveName.includes('without pay');
     const explicitUnpaidCount = toNum((l as any).unpaidDaysCount);
     if (isExplicitUnpaid) {
@@ -1178,7 +1253,7 @@ export const evaluateStatutoryContributions = (
   const pfActive = payrollConfig?.pfPolicy?.active !== false;
   const esicActive = payrollConfig?.esicPolicy?.active !== false;
 
-  // Scheme 1: Without PF & ESIC (New Employee / Under 6 Months probation)
+  // Scheme 1: Without PF & ESIC (configured on employee profile)
   // PF and ESIC are strictly 0!
   if (!withPf) {
     return {
@@ -1186,8 +1261,8 @@ export const evaluateStatutoryContributions = (
       esiDeduction: 0,
       professionalTax,
       totalStatutory: professionalTax,
-      epfRule: 'Exempt (New Employee / < 6 Months)',
-      esiRule: 'Exempt (New Employee / < 6 Months)',
+      epfRule: 'Exempt (Without PF/ESIC Scheme — Employee Profile)',
+      esiRule: 'Exempt (Without PF/ESIC Scheme — Employee Profile)',
       pfBaseAmount: 0,
       pfBaseLabel: 'Exempt Scheme',
       pfFormulaLabel: 'Exempt (0%)',
@@ -1680,9 +1755,14 @@ export const calculateEmployeePayroll = (
     configuredEarnings.forEach(comp => {
       const configuredAmount = configuredBreakdown.customComponents[comp.code] || 0;
       const savedAmount = getSavedComponentAmount(comp.code);
-      const actualVal = (savedAmount !== undefined && savedAmount > 0)
-        ? savedAmount
-        : (configuredAmount > 0 ? configuredAmount : (savedAmount ?? 0));
+      // Payroll Settings PERCENTAGE-of-CTC components MUST derive from effective Monthly CTC rather than
+      // stale cached allowance snapshots (prevents CTC 35,000 drifting to 35,300 from old allowances_transport).
+      const isPercentageOfCtc = comp.calculationMethod === 'PERCENTAGE' && (comp.percentageBase || 'CTC') === 'CTC';
+      const actualVal = isPercentageOfCtc && configuredAmount > 0
+        ? configuredAmount
+        : ((savedAmount !== undefined && savedAmount > 0)
+          ? savedAmount
+          : (configuredAmount > 0 ? configuredAmount : (savedAmount ?? 0)));
 
       if (actualVal > 0) {
         earningsBreakdown.push({
@@ -1784,8 +1864,8 @@ export const calculateEmployeePayroll = (
   const empAtt = isCeoEmployee
     ? []
     : attendanceRecords.filter(
-        a => a.employeeId === employee.employeeId && isDateMatchingPayrollPeriod(a.date, targetMonthNum, targetYearNum)
-      );
+      a => a.employeeId === employee.employeeId && isDateMatchingPayrollPeriod(a.date, targetMonthNum, targetYearNum)
+    );
 
   // 2. Late Attendance Policy Evaluation (with multi-shift support and month/year filtering)
   const lateDetails = evaluateAttendanceLateDeduction(
@@ -2084,22 +2164,26 @@ export const calculateEmployeePayroll = (
 
   const withPf = resolveEmployeeWithPf(employee);
   const esicSalaryLimit = payrollConfig?.esicPolicy?.grossSalaryLimit || 21000;
-  // Under ESIC Act, if employee's regular monthly gross (excluding overtime) is within the ceiling,
+  // Under ESIC Act, if employee's regular nominal monthly CTC/gross (excluding overtime) is within the ceiling,
   // ESIC coverage continues and overtime wages are included in the ESIC contribution base.
+  // A higher-CTC employee (e.g. ₹28,000) whose partial-month LOP gross dips below ₹21,000 remains INELIGIBLE.
   const esicEmployeeContext: EmployeeSalaryEligibilityContext = {
     ...employeeEligibilityContext,
     grossSalary,
     isContributionPeriodContinuation:
-      employeeEligibilityContext.isContributionPeriodContinuation ?? (grossSalaryBeforeOt > 0 && grossSalaryBeforeOt <= esicSalaryLimit),
+      employeeEligibilityContext.isContributionPeriodContinuation ?? (totalCtc > 0 && totalCtc <= esicSalaryLimit),
   };
 
   const payableComponentContext: Record<string, number> = {};
   configuredEarnings.forEach(comp => {
     const configuredAmount = configuredBreakdown.customComponents[comp.code] || 0;
     const savedAmount = getSavedComponentAmount(comp.code);
-    const actualVal = (savedAmount !== undefined && savedAmount > 0)
-      ? savedAmount
-      : (configuredAmount > 0 ? configuredAmount : (savedAmount ?? 0));
+    const isPercentageOfCtc = comp.calculationMethod === 'PERCENTAGE' && (comp.percentageBase || 'CTC') === 'CTC';
+    const actualVal = isPercentageOfCtc && configuredAmount > 0
+      ? configuredAmount
+      : ((savedAmount !== undefined && savedAmount > 0)
+        ? savedAmount
+        : (configuredAmount > 0 ? configuredAmount : (savedAmount ?? 0)));
     payableComponentContext[comp.code] = prorateSalary(actualVal);
   });
 
@@ -2120,21 +2204,25 @@ export const calculateEmployeePayroll = (
     employeeContext: esicEmployeeContext
   });
 
-  // Fallback to policy-level statutory evaluation when no explicit deduction components are configured
-  const hasConfiguredStatutory = configuredDeductionLines.some(d => d.statutoryKind !== null);
+  // Fallback to policy-level statutory evaluation ONLY when no explicit statutory deduction components
+  // exist in Payroll Settings at all (do NOT fall back to legacy ₹200 PT when PF/ESIC are configured
+  // in Payroll Settings and simply filtered out for WITHOUT_PF employees!).
+  const hasConfiguredStatutory =
+    configuredDeductionLines.some(d => d.statutoryKind !== null) ||
+    rawDeductions.some(c => getStatutoryDeductionKind(c) !== null);
   const fallbackStatutory = !hasConfiguredStatutory
     ? evaluateStatutoryContributions(
-        payableBasic,
-        grossSalary,
-        payrollConfig,
-        withPf,
-        payableDa,
-        payableConveyance,
-        payableHra,
-        attendanceBonus,
-        overtimeAmount,
-        payableComponentContext
-      )
+      payableBasic,
+      grossSalary,
+      payrollConfig,
+      withPf,
+      payableDa,
+      payableConveyance,
+      payableHra,
+      attendanceBonus,
+      overtimeAmount,
+      payableComponentContext
+    )
     : null;
 
   const epfDeduction = hasConfiguredStatutory
@@ -2172,15 +2260,15 @@ export const calculateEmployeePayroll = (
   if (Array.isArray(advanceSalaryRecords)) {
     advanceSalaryRecords.forEach(adv => {
       if (
-        adv.employeeId === employee.employeeId && 
+        adv.employeeId === employee.employeeId &&
         (adv.status === 'Active' || adv.status === 'Disbursed') &&
         toNum(adv.outstandingBalance) > 0
       ) {
         const nextInst = adv.repaymentSchedule?.find((s: LoanRepaymentInstallment) => s.status === 'Pending');
-        let emi = nextInst 
-          ? toNum(nextInst.scheduledAmount || nextInst.actualDeducted) 
+        let emi = nextInst
+          ? toNum(nextInst.scheduledAmount || nextInst.actualDeducted)
           : toNum(adv.monthlyDeduction);
-        
+
         // Automatically handle final month: deduct only up to remaining outstanding balance
         const balance = toNum(adv.outstandingBalance);
         emi = Math.min(emi, balance);
@@ -2328,17 +2416,17 @@ export const formatPayslipOvertimeForViewer = (
   hoursOrParams:
     | number
     | {
-        overtimeHours: number;
-        overtimeAmount: number;
-        overtimeRate?: number;
-        divisorUsed?: number;
-        shiftHours?: number;
-        dailyPaidHours?: number;
-        multiplierLabel?: string;
-        multiplierApplied?: number;
-        wageBaseMode?: string;
-        visibility?: PayslipOvertimeVisibilityConfig;
-      },
+      overtimeHours: number;
+      overtimeAmount: number;
+      overtimeRate?: number;
+      divisorUsed?: number;
+      shiftHours?: number;
+      dailyPaidHours?: number;
+      multiplierLabel?: string;
+      multiplierApplied?: number;
+      wageBaseMode?: string;
+      visibility?: PayslipOvertimeVisibilityConfig;
+    },
   overtimeAmountArg?: number,
   overtimeRateArg?: number,
   visibilityConfigArg?: PayslipOvertimeVisibilityConfig,
@@ -2358,11 +2446,11 @@ export const formatPayslipOvertimeForViewer = (
   const visibilityConfig = isObj ? hoursOrParams.visibility : visibilityConfigArg;
   const extraDetails = isObj
     ? {
-        divisorUsed: hoursOrParams.divisorUsed,
-        dailyPaidHours: hoursOrParams.dailyPaidHours ?? hoursOrParams.shiftHours,
-        multiplierApplied: hoursOrParams.multiplierApplied,
-        wageBaseMode: hoursOrParams.wageBaseMode,
-      }
+      divisorUsed: hoursOrParams.divisorUsed,
+      dailyPaidHours: hoursOrParams.dailyPaidHours ?? hoursOrParams.shiftHours,
+      multiplierApplied: hoursOrParams.multiplierApplied,
+      wageBaseMode: hoursOrParams.wageBaseMode,
+    }
     : extraDetailsArg;
   const hrs = toNum(overtimeHours);
   const amt = toNum(overtimeAmount);
@@ -2390,13 +2478,13 @@ export const formatPayslipOvertimeForViewer = (
   const hoursText = showHours && hrs > 0 ? `${hrs} hrs` : undefined;
   const calculationDetailsText = showDetails && hrs > 0
     ? [
-        `${hrs} hrs × ₹${effectiveRate}/hr`,
-        extraDetails?.divisorUsed ? `Divisor: ${extraDetails.divisorUsed}d` : '',
-        extraDetails?.dailyPaidHours ? `Shift: ${extraDetails.dailyPaidHours}h` : '',
-        extraDetails?.multiplierApplied && extraDetails.multiplierApplied !== 1 ? `${extraDetails.multiplierApplied}x` : '',
-      ]
-        .filter(Boolean)
-        .join(' · ')
+      `${hrs} hrs × ₹${effectiveRate}/hr`,
+      extraDetails?.divisorUsed ? `Divisor: ${extraDetails.divisorUsed}d` : '',
+      extraDetails?.dailyPaidHours ? `Shift: ${extraDetails.dailyPaidHours}h` : '',
+      extraDetails?.multiplierApplied && extraDetails.multiplierApplied !== 1 ? `${extraDetails.multiplierApplied}x` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ')
     : undefined;
 
   if (!showAmount) {

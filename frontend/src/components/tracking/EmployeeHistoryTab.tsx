@@ -10,23 +10,32 @@ import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 export const EmployeeHistoryTab: React.FC = () => {
   const { currentUser, fieldAssignments, tripSessions } = useHRMS();
 
-  const [inspectingAssignment, setInspectingAssignment] = useState<FieldAssignment | null>(null);
+  const [inspectingItem, setInspectingItem] = useState<{ assignment: FieldAssignment; trip?: FieldTripSession } | null>(null);
   const [pageSize, setPageSize] = useState<number>(10);
   const [currentPage, setCurrentPage] = useState<number>(1);
 
-  // STRICTLY SCOPED to logged in employee only!
+  // STRICTLY SCOPED to logged in employee only (includes both assigned field visits AND Tracking Field duty sessions)!
   const myRecords = useMemo(() => {
-    return fieldAssignments
-      .filter((a) => {
-        return (
-          a.employeeId === currentUser.employeeId ||
-          a.employeeId === currentUser.id ||
-          a.employeeName.toLowerCase().includes(currentUser.name.toLowerCase())
-        );
-      })
+    const matchesCurrentUser = (empId?: string, empName?: string) => {
+      const idLow = String(empId || '').trim().toLowerCase();
+      const nameLow = String(empName || '').trim().toLowerCase();
+      const curEmpLow = String(currentUser.employeeId || '').trim().toLowerCase();
+      const curIdLow = String(currentUser.id || '').trim().toLowerCase();
+      const curNameLow = String(currentUser.name || '').trim().toLowerCase();
+      return (
+        (curEmpLow !== '' && idLow === curEmpLow) ||
+        (curIdLow !== '' && idLow === curIdLow) ||
+        (curNameLow !== '' && nameLow !== '' && nameLow.includes(curNameLow))
+      );
+    };
+
+    const usedTripIds = new Set<string>();
+    const assignmentRows = fieldAssignments
+      .filter((a) => matchesCurrentUser(a.employeeId, a.employeeName))
       .map((assignment) => {
         const trip = tripSessions.find((t) => t.assignmentId === assignment.id) ||
-                     tripSessions.find((t) => t.employeeId === assignment.employeeId);
+                     tripSessions.find((t) => t.employeeId === assignment.employeeId && t.tripStartTime?.startsWith(assignment.startDate));
+        if (trip?.id) usedTripIds.add(trip.id);
 
         const startTime = trip?.tripStartTime
           ? new Date(trip.tripStartTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
@@ -59,6 +68,62 @@ export const EmployeeHistoryTab: React.FC = () => {
           status: trip?.status || assignment.status
         };
       });
+
+    const standaloneTrips = tripSessions
+      .filter((t) => !usedTripIds.has(t.id) && matchesCurrentUser(t.employeeId, t.employeeName))
+      .map((trip) => {
+        const tripDate = (trip.tripStartTime || trip.createdAt || new Date().toISOString()).slice(0, 10);
+        const startTime = trip.tripStartTime
+          ? new Date(trip.tripStartTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+          : '—';
+        const endTime = trip.checkOutTime || trip.tripEndTime
+          ? new Date(trip.checkOutTime || trip.tripEndTime || '').toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+          : '—';
+        const metrics = calculateSequentialRouteMetrics(
+          trip.locationPoints || [],
+          trip.segments,
+          trip.tripEndTime || trip.checkOutTime
+        );
+        const syntheticAssignment: FieldAssignment = {
+          id: trip.id,
+          employeeId: trip.employeeId,
+          employeeName: trip.employeeName || currentUser.name || 'Employee',
+          department: trip.department || currentUser.department || 'Operations',
+          dutyType: 'Permanent Field',
+          scheduleType: 'One Day',
+          startDate: tripDate,
+          endDate: tripDate,
+          startTime: '09:00',
+          endTime: '18:00',
+          customerSiteName: trip.customerSiteName || 'Tracking Field Duty',
+          siteAddress: trip.startAddress || 'Punch In Location',
+          purpose: 'Tracking Field Attendance Session',
+          trackingRequired: true,
+          travelKmRequired: true,
+          attendanceType: 'Flexible Field Check-in',
+          allowedRadiusMeters: 200,
+          isPermanentField: true,
+          status: trip.status === 'Completed' ? 'Completed' : 'Active',
+          createdAt: trip.createdAt || trip.tripStartTime,
+          updatedAt: trip.updatedAt || trip.tripStartTime,
+        };
+        return {
+          id: trip.id,
+          assignment: syntheticAssignment,
+          trip,
+          date: tripDate,
+          dutyType: trip.dutyType || 'Permanent Field',
+          customerSiteName: trip.customerSiteName || 'Tracking Field Duty',
+          siteAddress: trip.startAddress || 'Field Route',
+          startTime,
+          endTime,
+          kmTravelled: metrics.verifiedKm || trip.totalKm || 0,
+          unverifiedGapKm: metrics.unverifiedGapKm || 0,
+          status: trip.status || 'Active'
+        };
+      });
+
+    return [...assignmentRows, ...standaloneTrips].sort((a, b) => String(b.date).localeCompare(String(a.date)));
   }, [fieldAssignments, tripSessions, currentUser]);
 
   const paginatedData = useMemo(() => {
@@ -181,7 +246,7 @@ export const EmployeeHistoryTab: React.FC = () => {
                     <td style={{ padding: '14px 20px', textAlign: 'right' }}>
                       <button
                         type="button"
-                        onClick={() => setInspectingAssignment(rec.assignment)}
+                        onClick={() => setInspectingItem({ assignment: rec.assignment, trip: rec.trip })}
                         title="View Route"
                         aria-label="View Route"
                         style={{
@@ -218,11 +283,11 @@ export const EmployeeHistoryTab: React.FC = () => {
         />
       </div>
 
-      {inspectingAssignment && (
+      {inspectingItem && (
         <EmployeeFieldActivityModal
-          assignment={inspectingAssignment}
-          trip={tripSessions.find((t) => t.assignmentId === inspectingAssignment.id)}
-          onClose={() => setInspectingAssignment(null)}
+          assignment={inspectingItem.assignment}
+          trip={inspectingItem.trip || tripSessions.find((t) => t.assignmentId === inspectingItem.assignment.id || t.id === inspectingItem.assignment.id)}
+          onClose={() => setInspectingItem(null)}
         />
       )}
     </div>

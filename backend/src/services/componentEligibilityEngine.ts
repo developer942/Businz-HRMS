@@ -151,19 +151,30 @@ export const isComponentEligible = (
   }
 
   const codeUpper = (component.code || '').toUpperCase().trim();
-
-  // Special statutory ESIC evaluation
-  if (component.isStatutory && (codeUpper === 'ESIC' || codeUpper === 'ESI')) {
-    const limit = component.eligibilityLimit && component.eligibilityLimit > 0
-      ? component.eligibilityLimit
-      : 21000;
-    return isEsicStatutoryEligible(context, limit);
-  }
-
   const type: ComponentEligibilityType = component.eligibilityType || 'ALL';
+
+  // Explicit SALARY_CONDITION or SELECTED_EMPLOYEES rules configured in Payroll Settings MUST be honored
+  // using the exact selected field (e.g. Monthly CTC <= 21000 uses nominal monthlyCtc, NOT LOP-reduced gross).
+  // Only fall back to default statutory ESIC gross-ceiling logic when no explicit condition/selection is set.
+  if (
+    component.isStatutory &&
+    (codeUpper === 'ESIC' || codeUpper === 'ESI') &&
+    type === 'ALL' &&
+    component.eligibilityLimit &&
+    component.eligibilityLimit > 0
+  ) {
+    return isEsicStatutoryEligible(context, component.eligibilityLimit);
+  }
 
   // 1. All Employees
   if (type === 'ALL') {
+    if (
+      component.isStatutory &&
+      (codeUpper === 'PF' || codeUpper === 'EPF' || codeUpper === 'ERF' || codeUpper === 'ESIC' || codeUpper === 'ESI') &&
+      context.withPf === false
+    ) {
+      return false;
+    }
     return true;
   }
 
@@ -185,11 +196,30 @@ export const isComponentEligible = (
 
   // 3. Based on Salary Condition
   if (type === 'SALARY_CONDITION') {
+    if (
+      component.isStatutory &&
+      (codeUpper === 'PF' || codeUpper === 'EPF' || codeUpper === 'ERF' || codeUpper === 'ESIC' || codeUpper === 'ESI') &&
+      context.withPf === false
+    ) {
+      return false;
+    }
+
+    // Established statutory ESIC coverage-continuation rule (only when explicitly flagged on employee/coverage record)
+    if (
+      (codeUpper === 'ESIC' || codeUpper === 'ESI') &&
+      context.isContributionPeriodContinuation === true
+    ) {
+      return true;
+    }
+
     const base: ComponentEligibilityBase = component.eligibilityBase || 'CTC';
     const operator: ComponentEligibilityOperator = component.eligibilityOperator || '>=';
     const limit = new Decimal(component.eligibilityLimit ?? 0);
 
-    // Resolve correct employee salary value
+    // Resolve exact selected salary field:
+    // CTC = nominal Monthly CTC (NEVER LOP-reduced earned gross!)
+    // BASIC = nominal/configured Basic
+    // GROSS = Gross salary
     let salaryNum = 0;
     if (base === 'CTC') {
       salaryNum = context.monthlyCtc !== undefined

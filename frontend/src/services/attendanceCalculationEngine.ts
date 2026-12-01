@@ -690,11 +690,21 @@ export function calculateCalendarDayPayrollAttendance(params: CalendarDayPayroll
       if (!existing) {
         monthAttMap.set(dIso, rec);
       } else {
-        const isManual = String(rec.method || '').toLowerCase().includes('manual');
-        const existingManual = String(existing.method || '').toLowerCase().includes('manual');
-        const hasOut = Boolean(rec.checkOut ?? rec.check_out);
-        const existingOut = Boolean(existing.checkOut ?? existing.check_out);
-        if ((isManual && !existingManual) || (hasOut && !existingOut)) {
+        const scoreRec = (r: any): number => {
+          let score = 0;
+          if (Boolean(r.isCorrected ?? r.is_corrected)) score += 1000;
+          score += (Number(r.correctionVersion ?? r.correction_version ?? 0) || 0) * 100;
+          const m = String(r.method || r.notes || '').toLowerCase();
+          if (m.includes('manual') || m.includes('correction')) score += 50;
+          if (Boolean(r.checkOut ?? r.check_out)) score += 10;
+          if (Number(r.lateDurationMinutes ?? r.late_duration_minutes ?? 1) === 0) score += 5;
+          return score;
+        };
+        const sNew = scoreRec(rec);
+        const sOld = scoreRec(existing);
+        const updNew = String(rec.updatedAt ?? rec.updated_at ?? '');
+        const updOld = String(existing.updatedAt ?? existing.updated_at ?? '');
+        if (sNew > sOld || (sNew === sOld && updNew > updOld)) {
           monthAttMap.set(dIso, rec);
         }
       }
@@ -2451,12 +2461,15 @@ export function resolveEmployeeOtEligibility(
     resolvedOtPolicy?.defaultMultiplier ||
     (resolvedOtPolicy?.regularMultiplier === 2 ? '2x Salary' : resolvedOtPolicy?.regularMultiplier === 1.5 ? '1.5x Salary' : '1x Salary');
 
-  const baseShiftHours = resolvedOtPolicy?.defaultDailyPaidHours || deptPolicy?.standardShiftHours || 9;
+  const baseShiftHours = (empPolicy as any)?.customShiftHours || deptPolicy?.standardShiftHours || resolvedOtPolicy?.defaultDailyPaidHours || 9;
   const baseHourlyRate = empPolicy?.customHourlyRate ?? deptPolicy?.otHourlyRate ?? resolvedOtPolicy?.fixedRatePerHour ?? 100;
-  const baseWageBase: OtWageBaseMode = empPolicy?.customWageBase || resolvedOtPolicy?.wageBase || deptPolicy?.wageBase || 'FIXED_HOURLY';
-  const baseDivisorMode: OtSalaryDivisorMode = resolvedOtPolicy?.divisorMode || deptPolicy?.divisorMode || 'COMPANY_DIVISOR';
-  const baseMultiplier: OvertimeMultiplierType = empPolicy?.customMultiplier || resolvedOtPolicy?.defaultMultiplier || deptPolicy?.defaultMultiplier || policyMultiplierFallback;
-  const baseMinMins = empPolicy?.minOtDurationMinutes ?? resolvedOtPolicy?.minimumOtDurationMinutes ?? deptPolicy?.minOtDurationMinutes ?? 30;
+  const baseWageBase: OtWageBaseMode = empPolicy?.customWageBase || deptPolicy?.wageBase || resolvedOtPolicy?.wageBase || 'FIXED_HOURLY';
+  const baseDivisorMode: OtSalaryDivisorMode =
+    (deptPolicy?.divisorMode && deptPolicy.divisorMode !== 'COMPANY_DIVISOR' ? deptPolicy.divisorMode : undefined) ||
+    resolvedOtPolicy?.divisorMode ||
+    'COMPANY_DIVISOR';
+  const baseMultiplier: OvertimeMultiplierType = empPolicy?.customMultiplier || deptPolicy?.defaultMultiplier || resolvedOtPolicy?.defaultMultiplier || policyMultiplierFallback;
+  const baseMinMins = empPolicy?.minOtDurationMinutes ?? deptPolicy?.minOtDurationMinutes ?? resolvedOtPolicy?.minimumOtDurationMinutes ?? 30;
 
   const makeOut = (
     isElig: boolean,
@@ -2765,34 +2778,26 @@ export function calculateOtSalaryAmount(params: {
   }
 
   const reqHours = standardWorkingHours > 0 ? standardWorkingHours : 9.0;
-  let baseHourlyRate = 0;
+  let rawBaseHourlyRate = 0;
 
   switch (otPolicy.rateMethod) {
     case 'Fixed Amount Per Hour':
-      baseHourlyRate = otPolicy.fixedRatePerHour || 100;
+      rawBaseHourlyRate = otPolicy.fixedRatePerHour || 100;
       break;
 
     case 'Daily Salary Based':
-      // Daily Salary ÷ Standard Working Hours = Hourly Rate
-      baseHourlyRate = Math.round((dailySalary / reqHours) * 100) / 100;
-      break;
-
     case 'Hourly Salary Based':
-      baseHourlyRate = Math.round((dailySalary / reqHours) * 100) / 100;
-      break;
-
     case 'Basic Salary Based':
-      // Basic / 26 / Standard Working Hours
-      baseHourlyRate = Math.round(((dailySalary * 26) / 26 / reqHours) * 100) / 100;
+      // Retain full precision before multiplying by otHours * multiplier (prevents 55.56 * 10 = 555.60 early-rounding drift)
+      rawBaseHourlyRate = dailySalary / reqHours;
       break;
 
     case 'Percentage Based':
-      const standardRate = dailySalary / reqHours;
-      baseHourlyRate = Math.round((standardRate * ((otPolicy.fixedRatePerHour || 100) / 100)) * 100) / 100;
+      rawBaseHourlyRate = (dailySalary / reqHours) * ((otPolicy.fixedRatePerHour || 100) / 100);
       break;
 
     default:
-      baseHourlyRate = Math.round((dailySalary / reqHours) * 100) / 100;
+      rawBaseHourlyRate = dailySalary / reqHours;
   }
 
   // Multipliers from Policy
@@ -2800,7 +2805,8 @@ export function calculateOtSalaryAmount(params: {
   if (dayType === 'Weekend') multiplier = otPolicy.weekendMultiplier || 1.5;
   if (dayType === 'Holiday') multiplier = otPolicy.holidayMultiplier || 2.0;
 
-  const otAmount = Math.round(baseHourlyRate * otHours * multiplier * 100) / 100;
+  const baseHourlyRate = Math.round((rawBaseHourlyRate + Number.EPSILON) * 100) / 100;
+  const otAmount = Math.round((rawBaseHourlyRate * otHours * multiplier + Number.EPSILON) * 100) / 100;
 
   return {
     hourlyRate: baseHourlyRate,

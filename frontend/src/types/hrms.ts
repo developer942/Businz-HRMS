@@ -72,6 +72,8 @@ export interface User {
   employeeId: string;
   company_id?: string;
   companyId?: string;
+  attendanceMethod?: Employee['attendanceMethod'];
+  canonicalAttendanceMethod?: string;
 }
 
 export interface BankDetails {
@@ -297,8 +299,21 @@ export interface AttendanceRecord {
   };
   checkInLocation?: string;
   checkOutLocation?: string;
+  checkInLat?: number;
+  checkInLng?: number;
+  checkOutLat?: number;
+  checkOutLng?: number;
   faceVerified?: boolean;
   method?: 'Face Recognition' | 'GPS Check-In' | 'Manual Punch' | 'System Auto';
+  attendanceMethod?: Employee['attendanceMethod'];
+  canonicalAttendanceMethod?: string;
+  trackingSessionId?: string;
+  travelKm?: number;
+  trackingSessionStatus?: string;
+  trackingStatus?: string;
+  gpsQuality?: string;
+  gpsStatus?: string;
+  trackingGapsCount?: number;
   checkInPhoto?: string;
   checkOutPhoto?: string;
   

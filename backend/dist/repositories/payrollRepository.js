@@ -1,5 +1,6 @@
 import { getSupabaseAdmin, isRealSupabaseConfigured } from '../config/supabase.js';
 import { getCalendarDaysInMonth, countWeeklyOffDaysInMonth, isCeoOrOwnerEmployee } from '../services/calculationEngine.js';
+import { amountToIndianWords } from '../utils/amountInWords.js';
 import { employeeRepository } from './employeeRepository.js';
 import { settingsRepository } from './settingsRepository.js';
 import { randomUUID } from 'crypto';
@@ -58,6 +59,8 @@ const mapPayrollRecord = (row) => {
     const totalDeductions = row.total_deductions !== undefined && row.total_deductions !== null
         ? Number(row.total_deductions)
         : pfAmount + esicAmount + professionalTax + lopAmount + (Number(row.advance_recovery) || 0) + (Number(row.loan_recovery) || 0) + (Number(row.other_deductions) || 0);
+    const snapshot = row.calculation_snapshot && typeof row.calculation_snapshot === 'object' ? row.calculation_snapshot : null;
+    const lateAttendanceDeduction = Number(row.late_attendance_deduction ?? snapshot?.lateAttendanceDeduction ?? 0) || 0;
     const netSalary = Number(row.net_salary) || 0;
     return {
         employeeId: row.employee_code || row.employee_id,
@@ -67,15 +70,15 @@ const mapPayrollRecord = (row) => {
         status: row.status,
         payrollMonth,
         payrollYear,
-        monthlySalary: Number(row.monthly_salary ?? grossSalary),
+        monthlySalary: Number(row.monthly_salary ?? snapshot?.monthlySalary ?? grossSalary),
         basicSalary,
         da,
         conveyance,
         hra,
         fixedGross,
         attendanceBonus: Number(row.attendance_bonus) || 0,
-        overtimeHours: Number(row.overtime_hours) || 0,
-        overtimeRate: Number(row.overtime_rate) || 0,
+        overtimeHours: Number(row.overtime_hours ?? snapshot?.overtimeHours ?? 0) || 0,
+        overtimeRate: Number(row.overtime_rate ?? snapshot?.overtimeRate ?? 0) || 0,
         overtimeAmount,
         bonus,
         incentive: Number(row.incentive) || 0,
@@ -88,6 +91,7 @@ const mapPayrollRecord = (row) => {
         esicBase: Number(row.esic_base) || 0,
         esicRate: Number(row.esic_rate ?? row.employer_esic_rate) || 0,
         esicAmount,
+        otVariableAmount: Number(row.ot_variable_amount ?? overtimeAmount) || 0,
         professionalTax,
         calendarDays,
         calendarDaysInMonth: calendarDays,
@@ -103,13 +107,26 @@ const mapPayrollRecord = (row) => {
         totalPaidDays: paidDays,
         dailySalary: calendarDays > 0 ? Number((Number(row.monthly_salary ?? grossSalary) / calendarDays).toFixed(2)) : 0,
         lopAmount,
+        lateAttendanceDeduction,
+        lateCount: Number(row.late_count ?? snapshot?.lateCount ?? 0) || 0,
+        latePolicyDetails: row.late_policy_details ?? snapshot?.latePolicyDetails ?? undefined,
         advanceRecovery: Number(row.advance_recovery) || 0,
         loanRecovery: Number(row.loan_recovery) || 0,
         otherDeductions: Number(row.other_deductions) || 0,
         totalDeductions,
         netSalary,
-        earningsBreakdown: [],
-        deductionsBreakdown: [],
+        amountInWords: snapshot?.amountInWords || amountToIndianWords(netSalary),
+        needsRecalculation: Boolean(row.needs_recalculation),
+        recalculationReason: row.recalculation_reason || undefined,
+        calculationVersion: Number(row.calculation_version ?? snapshot?.calculationVersion ?? 1),
+        settingsVersion: Number(row.settings_version ?? snapshot?.settingsVersion ?? 1),
+        calculationAudit: snapshot?.calculationAudit || undefined,
+        earningsBreakdown: Array.isArray(snapshot?.earningsBreakdown) && snapshot.earningsBreakdown.length > 0
+            ? snapshot.earningsBreakdown
+            : [],
+        deductionsBreakdown: Array.isArray(snapshot?.deductionsBreakdown) && snapshot.deductionsBreakdown.length > 0
+            ? snapshot.deductionsBreakdown
+            : [],
     };
 };
 const MONTH_NAME_MAP = {
@@ -361,7 +378,28 @@ export class PayrollRepository {
             updatedAt: new Date().toISOString(),
         };
         inMemoryRuns.unshift(newRun);
-        if (isRealSupabaseConfigured()) {
+        let savedDirectPg = false;
+        try {
+            await query(`INSERT INTO public.payroll_runs (
+           id, payroll_month, payroll_year, status, total_employees, total_gross, total_deductions, total_net
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [
+                newRun.id,
+                newRun.payrollMonth,
+                newRun.payrollYear,
+                newRun.status,
+                newRun.totalEmployees,
+                newRun.totalGross,
+                newRun.totalDeductions,
+                newRun.totalNet,
+            ]);
+            savedDirectPg = true;
+        }
+        catch (pgErr) {
+            if (isRealSupabaseConfigured()) {
+                console.warn('[PayrollRepository] Direct PG createRun fallback notice:', pgErr?.message || pgErr);
+            }
+        }
+        if (!savedDirectPg && isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
                 const { error } = await supabase.from('payroll_runs').insert({
@@ -411,7 +449,8 @@ export class PayrollRepository {
         run.processedAt = new Date().toISOString();
         run.updatedAt = new Date().toISOString();
         inMemoryRecords.set(runId, records);
-        if (isRealSupabaseConfigured()) {
+        const hasPgRun = await query(`SELECT id FROM public.payroll_runs WHERE id = $1 LIMIT 1`, [runId]).then(r => Boolean(r.rows?.[0]?.id)).catch(() => false);
+        if (hasPgRun || isRealSupabaseConfigured()) {
             try {
                 await withTransaction(async (client) => {
                     const locked = await client.query(`SELECT status FROM public.payroll_runs WHERE id=$1 FOR UPDATE`, [runId]);
@@ -430,61 +469,107 @@ export class PayrollRepository {
                         const employee = await client.query(`SELECT id FROM public.employees WHERE employee_id=$1 LIMIT 1`, [record.employeeId]);
                         if (!employee.rows[0])
                             throw new Error(`Employee ${record.employeeId} not found while saving payroll`);
+                        const calDaysRec = getCalendarDaysInMonth(record.payrollMonth, record.payrollYear);
+                        const periodEndIso = `${record.payrollYear}-${String(record.payrollMonth).padStart(2, '0')}-${String(calDaysRec).padStart(2, '0')}`;
+                        const periodStartIso = `${record.payrollYear}-${String(record.payrollMonth).padStart(2, '0')}-01`;
                         const structure = await client.query(`SELECT id FROM public.salary_structures WHERE employee_id=$1 AND is_active=TRUE
-                AND effective_from<=make_date($2,$3,1) AND (effective_to IS NULL OR effective_to>=make_date($2,$3,1))
-                ORDER BY effective_from DESC LIMIT 1`, [employee.rows[0].id, record.payrollYear, record.payrollMonth]);
-                        await client.query(`INSERT INTO public.payroll_records(payroll_run_id,employee_id,salary_structure_id,payroll_month,payroll_year,
-                 basic_salary,da,conveyance,hra,attendance_bonus,overtime_amount,bonus,incentive,commission,other_earnings,
-                 gross_salary,pf_base,pf_rate,pf_amount,esic_base,esic_rate,esic_amount,professional_tax,lop_days,lop_amount,
-                 advance_recovery,loan_recovery,other_deductions,total_deductions,net_salary,status,needs_recalculation)
-               VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,'PROCESSED',FALSE)
-               ON CONFLICT(employee_id,payroll_month,payroll_year) DO UPDATE SET
-                 payroll_run_id=EXCLUDED.payroll_run_id,salary_structure_id=EXCLUDED.salary_structure_id,
-                 basic_salary=EXCLUDED.basic_salary,da=EXCLUDED.da,conveyance=EXCLUDED.conveyance,hra=EXCLUDED.hra,
-                 attendance_bonus=EXCLUDED.attendance_bonus,overtime_amount=EXCLUDED.overtime_amount,bonus=EXCLUDED.bonus,
-                 incentive=EXCLUDED.incentive,commission=EXCLUDED.commission,other_earnings=EXCLUDED.other_earnings,
-                 gross_salary=EXCLUDED.gross_salary,pf_base=EXCLUDED.pf_base,pf_rate=EXCLUDED.pf_rate,pf_amount=EXCLUDED.pf_amount,
-                 esic_base=EXCLUDED.esic_base,esic_rate=EXCLUDED.esic_rate,esic_amount=EXCLUDED.esic_amount,
-                 professional_tax=EXCLUDED.professional_tax,lop_days=EXCLUDED.lop_days,lop_amount=EXCLUDED.lop_amount,
-                 advance_recovery=EXCLUDED.advance_recovery,loan_recovery=EXCLUDED.loan_recovery,
-                 other_deductions=EXCLUDED.other_deductions,total_deductions=EXCLUDED.total_deductions,
-                 net_salary=EXCLUDED.net_salary,status='PROCESSED',needs_recalculation=FALSE,updated_at=NOW()
-               WHERE public.payroll_records.status IN ${allowedUpdateStatuses}`, [runId, employee.rows[0].id, structure.rows[0]?.id || null, record.payrollMonth, record.payrollYear,
-                            record.basicSalary, record.da, record.conveyance, record.hra, record.attendanceBonus, record.overtimeAmount,
-                            record.bonus, record.incentive, record.commission, record.otherEarnings, record.grossSalary,
-                            record.pfBase, record.pfRate, record.pfAmount, record.esicBase, record.esicRate, record.esicAmount,
-                            record.professionalTax, record.lopDays, record.lopAmount, record.advanceRecovery, record.loanRecovery,
-                            record.otherDeductions, record.totalDeductions, record.netSalary]);
+                AND effective_from <= $2::date AND (effective_to IS NULL OR effective_to >= $3::date)
+                ORDER BY effective_from DESC LIMIT 1`, [employee.rows[0].id, periodEndIso, periodStartIso]);
+                        const hasExtendedCols = await hasDatabaseColumn('payroll_records', 'calculation_snapshot').catch(() => false);
+                        if (hasExtendedCols) {
+                            await client.query(`INSERT INTO public.payroll_records(payroll_run_id,employee_id,salary_structure_id,payroll_month,payroll_year,
+                   basic_salary,da,conveyance,hra,attendance_bonus,overtime_amount,overtime_hours,overtime_rate,ot_variable_amount,
+                   bonus,incentive,commission,other_earnings,gross_salary,pf_base,pf_rate,pf_amount,esic_base,esic_rate,esic_amount,
+                   professional_tax,lop_days,lop_amount,late_attendance_deduction,late_count,late_policy_details,
+                   advance_recovery,loan_recovery,other_deductions,total_deductions,net_salary,status,needs_recalculation,
+                   calculation_version,settings_version,calculation_snapshot)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,'PROCESSED',FALSE,1,$37,$38::jsonb)
+                 ON CONFLICT(employee_id,payroll_month,payroll_year) DO UPDATE SET
+                   payroll_run_id=EXCLUDED.payroll_run_id,salary_structure_id=EXCLUDED.salary_structure_id,
+                   basic_salary=EXCLUDED.basic_salary,da=EXCLUDED.da,conveyance=EXCLUDED.conveyance,hra=EXCLUDED.hra,
+                   attendance_bonus=EXCLUDED.attendance_bonus,overtime_amount=EXCLUDED.overtime_amount,
+                   overtime_hours=EXCLUDED.overtime_hours,overtime_rate=EXCLUDED.overtime_rate,ot_variable_amount=EXCLUDED.ot_variable_amount,
+                   bonus=EXCLUDED.bonus,incentive=EXCLUDED.incentive,commission=EXCLUDED.commission,other_earnings=EXCLUDED.other_earnings,
+                   gross_salary=EXCLUDED.gross_salary,pf_base=EXCLUDED.pf_base,pf_rate=EXCLUDED.pf_rate,pf_amount=EXCLUDED.pf_amount,
+                   esic_base=EXCLUDED.esic_base,esic_rate=EXCLUDED.esic_rate,esic_amount=EXCLUDED.esic_amount,
+                   professional_tax=EXCLUDED.professional_tax,lop_days=EXCLUDED.lop_days,lop_amount=EXCLUDED.lop_amount,
+                   late_attendance_deduction=EXCLUDED.late_attendance_deduction,late_count=EXCLUDED.late_count,late_policy_details=EXCLUDED.late_policy_details,
+                   advance_recovery=EXCLUDED.advance_recovery,loan_recovery=EXCLUDED.loan_recovery,
+                   other_deductions=EXCLUDED.other_deductions,total_deductions=EXCLUDED.total_deductions,
+                   net_salary=EXCLUDED.net_salary,status='PROCESSED',needs_recalculation=FALSE,
+                   calculation_version=COALESCE(public.payroll_records.calculation_version, 1) + 1,
+                   settings_version=EXCLUDED.settings_version,calculation_snapshot=EXCLUDED.calculation_snapshot,updated_at=NOW()
+                 WHERE public.payroll_records.status IN ${allowedUpdateStatuses}`, [
+                                runId, employee.rows[0].id, structure.rows[0]?.id || null, record.payrollMonth, record.payrollYear,
+                                record.basicSalary, record.da, record.conveyance, record.hra, record.attendanceBonus,
+                                record.overtimeAmount, record.overtimeHours, record.overtimeRate, record.otVariableAmount ?? record.overtimeAmount,
+                                record.bonus, record.incentive, record.commission, record.otherEarnings, record.grossSalary,
+                                record.pfBase, record.pfRate, record.pfAmount, record.esicBase, record.esicRate, record.esicAmount,
+                                record.professionalTax, record.lopDays, record.lopAmount,
+                                record.lateAttendanceDeduction ?? 0, record.lateCount ?? 0, record.latePolicyDetails ?? null,
+                                record.advanceRecovery, record.loanRecovery, record.otherDeductions, record.totalDeductions, record.netSalary,
+                                record.settingsVersion ?? 1, JSON.stringify(record),
+                            ]);
+                        }
+                        else {
+                            await client.query(`INSERT INTO public.payroll_records(payroll_run_id,employee_id,salary_structure_id,payroll_month,payroll_year,
+                   basic_salary,da,conveyance,hra,attendance_bonus,overtime_amount,bonus,incentive,commission,other_earnings,
+                   gross_salary,pf_base,pf_rate,pf_amount,esic_base,esic_rate,esic_amount,professional_tax,lop_days,lop_amount,
+                   advance_recovery,loan_recovery,other_deductions,total_deductions,net_salary,status,needs_recalculation)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,'PROCESSED',FALSE)
+                 ON CONFLICT(employee_id,payroll_month,payroll_year) DO UPDATE SET
+                   payroll_run_id=EXCLUDED.payroll_run_id,salary_structure_id=EXCLUDED.salary_structure_id,
+                   basic_salary=EXCLUDED.basic_salary,da=EXCLUDED.da,conveyance=EXCLUDED.conveyance,hra=EXCLUDED.hra,
+                   attendance_bonus=EXCLUDED.attendance_bonus,overtime_amount=EXCLUDED.overtime_amount,bonus=EXCLUDED.bonus,
+                   incentive=EXCLUDED.incentive,commission=EXCLUDED.commission,other_earnings=EXCLUDED.other_earnings,
+                   gross_salary=EXCLUDED.gross_salary,pf_base=EXCLUDED.pf_base,pf_rate=EXCLUDED.pf_rate,pf_amount=EXCLUDED.pf_amount,
+                   esic_base=EXCLUDED.esic_base,esic_rate=EXCLUDED.esic_rate,esic_amount=EXCLUDED.esic_amount,
+                   professional_tax=EXCLUDED.professional_tax,lop_days=EXCLUDED.lop_days,lop_amount=EXCLUDED.lop_amount,
+                   advance_recovery=EXCLUDED.advance_recovery,loan_recovery=EXCLUDED.loan_recovery,
+                   other_deductions=EXCLUDED.other_deductions,total_deductions=EXCLUDED.total_deductions,
+                   net_salary=EXCLUDED.net_salary,status='PROCESSED',needs_recalculation=FALSE,updated_at=NOW()
+                 WHERE public.payroll_records.status IN ${allowedUpdateStatuses}`, [runId, employee.rows[0].id, structure.rows[0]?.id || null, record.payrollMonth, record.payrollYear,
+                                record.basicSalary, record.da, record.conveyance, record.hra, record.attendanceBonus, record.overtimeAmount,
+                                record.bonus, record.incentive, record.commission, record.otherEarnings, record.grossSalary,
+                                record.pfBase, record.pfRate, record.pfAmount, record.esicBase, record.esicRate, record.esicAmount,
+                                record.professionalTax, record.lopDays, record.lopAmount, record.advanceRecovery, record.loanRecovery,
+                                record.otherDeductions, record.totalDeductions, record.netSalary]);
+                        }
                     }
                     await client.query(`UPDATE public.payroll_runs SET status='PROCESSED',total_employees=$2,total_gross=$3,
                total_deductions=$4,total_net=$5,processed_by_name=$6,processed_at=$7,updated_at=NOW() WHERE id=$1`, [runId, run.totalEmployees, run.totalGross, run.totalDeductions, run.totalNet, processorName, run.processedAt]);
                 });
-                const supabase = getSupabaseAdmin();
-                // Also save to company_settings payroll_records_data for frontend synchronization (preserving Paid/Locked records)
-                const { data: csData } = await supabase
-                    .from('company_settings')
-                    .select('id, setting_val')
-                    .eq('setting_key', 'payroll_records_data')
-                    .maybeSingle();
+                // Also save to company_settings.payroll_records_data via direct PG for Web/Mobile synchronization (preserving Paid/Locked records)
+                const csRes = await query(`SELECT id, setting_val FROM public.company_settings WHERE setting_key = 'payroll_records_data' LIMIT 1`).catch(() => ({ rows: [] }));
+                const csData = csRes.rows?.[0] || null;
                 const currentRecords = Array.isArray(csData?.setting_val) ? csData.setting_val : [];
                 const lockedCurrent = currentRecords.filter(cr => cr && (cr.status === 'Paid' || cr.status === 'PAID' || cr.status === 'APPROVED' || cr.isLocked) && !options?.forceApproved);
-                const nonLockedUpdated = records.filter(r => !lockedCurrent.some(lc => lc.employeeId === r.employeeId && (lc.payrollMonth === r.payrollMonth || lc.month) && Number(lc.payrollYear ?? lc.year) === r.payrollYear));
+                const parseMonthNumSafe = (v) => {
+                    const n = Number(v);
+                    if (Number.isFinite(n) && n >= 1 && n <= 12)
+                        return n;
+                    const names = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+                    const low = String(v || '').trim().toLowerCase();
+                    const idx = names.findIndex(m => low.startsWith(m.slice(0, 3)));
+                    return idx >= 0 ? idx + 1 : 0;
+                };
+                const nonLockedUpdated = records.filter(r => !lockedCurrent.some(lc => lc.employeeId === r.employeeId &&
+                    parseMonthNumSafe(lc.payrollMonth ?? lc.month) === r.payrollMonth &&
+                    Number(lc.payrollYear ?? lc.year) === r.payrollYear));
                 const mergedRecords = [
                     ...lockedCurrent,
                     ...nonLockedUpdated,
                     ...currentRecords.filter(cr => !lockedCurrent.includes(cr) &&
-                        !nonLockedUpdated.some(r => r.employeeId === cr.employeeId && r.payrollMonth === Number(cr.payrollMonth) && r.payrollYear === Number(cr.payrollYear ?? cr.year))),
+                        !nonLockedUpdated.some(r => r.employeeId === cr.employeeId &&
+                            r.payrollMonth === parseMonthNumSafe(cr.payrollMonth ?? cr.month) &&
+                            r.payrollYear === Number(cr.payrollYear ?? cr.year))),
                 ];
                 if (csData?.id) {
-                    await supabase
-                        .from('company_settings')
-                        .update({ setting_val: mergedRecords, updated_at: new Date().toISOString() })
-                        .eq('id', csData.id);
+                    await query(`UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE id = $2`, [JSON.stringify(mergedRecords), csData.id]).catch(() => { });
                 }
                 else {
-                    await supabase
-                        .from('company_settings')
-                        .insert({ setting_key: 'payroll_records_data', setting_val: mergedRecords });
+                    await query(`INSERT INTO public.company_settings (setting_key, setting_val) VALUES ('payroll_records_data', $1::jsonb)
+             ON CONFLICT (setting_key) DO UPDATE SET setting_val = EXCLUDED.setting_val, updated_at = NOW()`, [JSON.stringify(mergedRecords)]).catch(() => { });
                 }
             }
             catch (err) {
@@ -542,6 +627,39 @@ export class PayrollRepository {
                     const { error: recordError } = await supabase.from('payroll_records').update({ status, updated_at: run.updatedAt }).eq('payroll_run_id', runId);
                     if (recordError)
                         throw new Error(`Payroll record finalization failed: ${recordError.message}`);
+                    // Keep company_settings.payroll_records_data synchronized with authoritative run status
+                    try {
+                        const { data: csData } = await supabase
+                            .from('company_settings')
+                            .select('id, setting_val')
+                            .eq('setting_key', 'payroll_records_data')
+                            .maybeSingle();
+                        if (csData?.id && Array.isArray(csData.setting_val)) {
+                            const displayStatus = status === 'PAID' ? 'Paid' : 'APPROVED';
+                            const updatedList = csData.setting_val.map((entry) => {
+                                if (!entry || typeof entry !== 'object')
+                                    return entry;
+                                const entryMonth = Number(entry.payrollMonth ?? 0);
+                                const entryYear = Number(entry.payrollYear ?? entry.year ?? 0);
+                                if (entryMonth === run.payrollMonth && entryYear === run.payrollYear) {
+                                    return {
+                                        ...entry,
+                                        status: displayStatus,
+                                        isLocked: status === 'PAID' ? true : entry.isLocked,
+                                        updatedAt: run.updatedAt,
+                                    };
+                                }
+                                return entry;
+                            });
+                            await supabase
+                                .from('company_settings')
+                                .update({ setting_val: updatedList, updated_at: run.updatedAt })
+                                .eq('id', csData.id);
+                        }
+                    }
+                    catch {
+                        // Non-fatal compatibility sync
+                    }
                 }
             }
             catch (err) {
@@ -669,7 +787,38 @@ export class PayrollRepository {
                     const key = `${code}_${periodKey}`;
                     const savedOverlay = settingsByKey.get(key);
                     if (!merged.has(key)) {
-                        merged.set(key, savedOverlay ? { ...mapped, ...savedOverlay } : mapped);
+                        if (savedOverlay) {
+                            const statusRank = (s) => {
+                                const up = String(s || '').trim().toUpperCase();
+                                if (up === 'PAID')
+                                    return 4;
+                                if (up === 'SENT TO ACCOUNTS')
+                                    return 3;
+                                if (up === 'APPROVED' || up === 'VERIFIED')
+                                    return 2;
+                                if (up === 'PROCESSED')
+                                    return 1;
+                                return 0;
+                            };
+                            const authoritativeStatus = statusRank(mapped.status) > statusRank(savedOverlay.status)
+                                ? mapped.status
+                                : savedOverlay.status;
+                            // Authoritative SQL values MUST win over stale JSONB overlay fields; preserve breakdown fallback only when SQL snapshot is empty
+                            merged.set(key, {
+                                ...savedOverlay,
+                                ...mapped,
+                                earningsBreakdown: (mapped.earningsBreakdown && mapped.earningsBreakdown.length > 0)
+                                    ? mapped.earningsBreakdown
+                                    : (savedOverlay.earningsBreakdown || []),
+                                deductionsBreakdown: (mapped.deductionsBreakdown && mapped.deductionsBreakdown.length > 0)
+                                    ? mapped.deductionsBreakdown
+                                    : (savedOverlay.deductionsBreakdown || []),
+                                status: authoritativeStatus,
+                            });
+                        }
+                        else {
+                            merged.set(key, mapped);
+                        }
                     }
                 }
             }
@@ -799,6 +948,13 @@ export class PayrollRepository {
             earningsBreakdown: record.earningsBreakdown || [],
             deductionsBreakdown: record.deductionsBreakdown || [],
             netSalary: record.netSalary,
+            amountInWords: record.amountInWords || amountToIndianWords(record.netSalary),
+            overtimeHours: record.overtimeHours,
+            overtimeRate: record.overtimeRate,
+            calculationVersion: record.calculationVersion,
+            settingsVersion: record.settingsVersion,
+            needsRecalculation: record.needsRecalculation,
+            recalculationReason: record.recalculationReason,
         };
     }
 }

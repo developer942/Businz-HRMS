@@ -1377,13 +1377,19 @@ export const supabaseDirect = {
   // --------------------------------------------------------------------------
   async getAttendanceRecords(options?: { sinceDate?: string }): Promise<any[]> {
     try {
-      const cols = 'id,employee_id,date,shift_id,shift_date,check_in,check_out,working_hours,status,late_status,method,in_geofence,face_verified,location_lat,location_lng,location_address,notes,created_at,updated_at';
+      const baseCols = 'id,employee_id,date,shift_id,shift_date,check_in,check_out,working_hours,status,late_status,method,in_geofence,face_verified,location_lat,location_lng,location_address,notes,created_at,updated_at';
+      const v2Cols = `${baseCols},attendance_method_used,check_in_lat,check_in_lng,check_in_address,check_out_lat,check_out_lng,check_out_address,tracking_session_id`;
       const dateFilter = options?.sinceDate ? `&date=gte.${encodeURIComponent(options.sinceDate)}` : '';
-      let res = await fetch(`${DATABASE_REST_URL}/rest/v1/attendance_records?select=${cols},employees(employee_id,first_name,last_name)${dateFilter}&order=date.desc,check_in.desc.nullslast,updated_at.desc.nullslast`, {
+      let res = await fetch(`${DATABASE_REST_URL}/rest/v1/attendance_records?select=${v2Cols},employees(employee_id,first_name,last_name)${dateFilter}&order=date.desc,check_in.desc.nullslast,updated_at.desc.nullslast`, {
         headers: getHeaders(),
       });
       if (!res.ok) {
-        res = await fetch(`${DATABASE_REST_URL}/rest/v1/attendance_records?select=${cols}${dateFilter}&order=date.desc,check_in.desc.nullslast,updated_at.desc.nullslast`, {
+        res = await fetch(`${DATABASE_REST_URL}/rest/v1/attendance_records?select=${baseCols},employees(employee_id,first_name,last_name)${dateFilter}&order=date.desc,check_in.desc.nullslast,updated_at.desc.nullslast`, {
+          headers: getHeaders(),
+        });
+      }
+      if (!res.ok) {
+        res = await fetch(`${DATABASE_REST_URL}/rest/v1/attendance_records?select=${baseCols}${dateFilter}&order=date.desc,check_in.desc.nullslast,updated_at.desc.nullslast`, {
           headers: getHeaders(),
         });
       }

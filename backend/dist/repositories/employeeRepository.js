@@ -6,6 +6,7 @@ import { authRepository, BCRYPT_ROUNDS, isBcryptPasswordHash, scrubProfilePasswo
 import { refreshSessionRepository } from './refreshSessionRepository.js';
 import { generateTemporaryPassword } from '../services/passwordService.js';
 import { mapToCanonicalEmploymentType } from '../validators/employeeValidators.js';
+import { normalizeStoredAttendanceMethod, resolveAuthoritativeEmployeeAttendanceMethod } from '../services/attendanceMethodService.js';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (v) => typeof v === 'string' && UUID_REGEX.test(v.trim());
 const formatDbDateIso = (val) => {
@@ -169,7 +170,8 @@ export function mapDbRowToEmployee(data) {
         branch: data.branch || profile.workLocation || undefined,
         workLocation: data.branch || profile.workLocation || undefined,
         joiningDate: formatDbDateIso(data.joining_date) || formatDbDateIso(profile.joiningDate) || undefined,
-        attendanceMethod: data.attendance_method || profile.attendanceMethod || 'Face Scan',
+        attendanceMethod: resolveAuthoritativeEmployeeAttendanceMethod(data).label,
+        canonicalAttendanceMethod: resolveAuthoritativeEmployeeAttendanceMethod(data).canonical,
         gpsAllowed: data.gps_allowed ?? profile.gpsAllowed ?? true,
         workShift: resolvedWorkShift,
         upcomingShift: resolvedUpcomingShift,
@@ -348,32 +350,97 @@ export class EmployeeRepository {
         const emp = await this.getEmployeeById(cleanId);
         if (!emp || isUnmockedTestEnv())
             return null;
-        const res = await query(`SELECT *
-         FROM public.salary_structures
-        WHERE employee_id = $1::uuid
-          AND is_active = TRUE
-          AND effective_from <= $2::date
-          AND (effective_to IS NULL OR effective_to >= $2::date)
-        ORDER BY effective_from DESC, updated_at DESC NULLS LAST
-        LIMIT 1`, [emp.id, asOfDate]);
-        const data = res.rows[0];
-        if (!data)
-            return null;
-        const struct = {
-            id: data.id,
-            employeeId: emp.employeeId,
-            monthlySalary: Number(data.monthly_salary) || 0,
-            basicPercentage: Number(data.basic_percentage) || 0,
-            daPercentage: Number(data.da_percentage) || 0,
-            conveyancePercentage: Number(data.conveyance_percentage) || 0,
-            hraPercentage: Number(data.hra_percentage) || 0,
-            effectiveFrom: data.effective_from ? String(data.effective_from).slice(0, 10) : asOfDate,
-            effectiveTo: data.effective_to ? String(data.effective_to).slice(0, 10) : null,
-            isActive: Boolean(data.is_active),
-            withPf: data.with_pf !== undefined ? Boolean(data.with_pf) : undefined,
+        let data = null;
+        try {
+            const res = await query(`SELECT *
+           FROM public.salary_structures
+          WHERE employee_id = $1::uuid
+            AND is_active = TRUE
+            AND effective_from <= $2::date
+            AND (effective_to IS NULL OR effective_to >= $2::date)
+          ORDER BY effective_from DESC, updated_at DESC NULLS LAST
+          LIMIT 1`, [emp.id, asOfDate]);
+            data = res.rows[0] || null;
+            if (!data) {
+                // Fallback to active salary_structures row (e.g. effective_from recorded on revision date like 2026-12-01)
+                const fallbackRes = await query(`SELECT *
+             FROM public.salary_structures
+            WHERE employee_id = $1::uuid
+              AND is_active = TRUE
+            ORDER BY effective_from ASC, updated_at DESC NULLS LAST
+            LIMIT 1`, [emp.id]);
+                data = fallbackRes.rows[0] || null;
+            }
+        }
+        catch {
+            data = null;
+        }
+        const profileData = emp.profile_data || {};
+        const sd = emp.salaryDetails || profileData.salaryDetails || {};
+        const resolveProfileWithPf = () => {
+            const scheme = String(sd.salaryScheme || profileData.salaryScheme || '').trim().toUpperCase();
+            if (scheme === 'WITHOUT_PF')
+                return false;
+            if (scheme === 'WITH_PF')
+                return true;
+            if (sd.withPf !== undefined)
+                return Boolean(sd.withPf);
+            if (emp.withPf !== undefined)
+                return Boolean(emp.withPf);
+            if (profileData.withPf !== undefined)
+                return Boolean(profileData.withPf);
+            return undefined;
         };
-        memoryCache.set(cacheKey, struct, 30000);
-        return struct;
+        if (data) {
+            const cv = data.component_values && typeof data.component_values === 'object' ? data.component_values : {};
+            const cvCtc = Number(cv.monthlyCtc || 0);
+            const rawMs = Number(data.monthly_salary) || 0;
+            // Prevent 1-rupee rounding-sum drift (e.g., Vivek VRM-033: 7196+3598+900+6297=17991 vs approved monthlyCtc=17990)
+            const authoritativeSalary = cvCtc > 0 && Math.abs(rawMs - cvCtc) <= 5 ? cvCtc : (rawMs || cvCtc);
+            // Respect explicit salary_scheme over SQL column DEFAULT TRUE when salary_scheme is NULL (e.g., Sherlin VRM-047)
+            const ssScheme = String(data.salary_scheme || '').trim().toUpperCase();
+            const resolvedWithPf = ssScheme === 'WITHOUT_PF'
+                ? false
+                : ssScheme === 'WITH_PF'
+                    ? true
+                    : (resolveProfileWithPf() ?? (data.with_pf !== undefined && data.with_pf !== null ? Boolean(data.with_pf) : undefined));
+            const struct = {
+                id: data.id,
+                employeeId: emp.employeeId,
+                monthlySalary: authoritativeSalary,
+                basicPercentage: Number(data.basic_percentage) || 40,
+                daPercentage: Number(data.da_percentage) || 20,
+                conveyancePercentage: Number(data.conveyance_percentage) || 5,
+                hraPercentage: Number(data.hra_percentage) || 35,
+                effectiveFrom: data.effective_from ? String(data.effective_from).slice(0, 10) : asOfDate,
+                effectiveTo: data.effective_to ? String(data.effective_to).slice(0, 10) : null,
+                isActive: Boolean(data.is_active),
+                withPf: resolvedWithPf,
+            };
+            memoryCache.set(cacheKey, struct, 30000);
+            return struct;
+        }
+        // Fallback for active salaried employees who do not yet have a salary_structures row (23 live employees)
+        const pdCtc = Number(sd.monthlyCtc || 0);
+        const flatBasic = Number(emp.basicSalary ?? emp.basic_salary ?? 0);
+        const fallbackCtc = pdCtc > 0 ? pdCtc : (flatBasic > 0 ? Math.round(flatBasic / 0.4) : 0);
+        if (fallbackCtc <= 0)
+            return null;
+        const synthesized = {
+            id: `profile-ctc-${emp.id}`,
+            employeeId: emp.employeeId,
+            monthlySalary: fallbackCtc,
+            basicPercentage: 40,
+            daPercentage: 20,
+            conveyancePercentage: 5,
+            hraPercentage: 35,
+            effectiveFrom: emp.joiningDate ? String(emp.joiningDate).slice(0, 10) : asOfDate,
+            effectiveTo: null,
+            isActive: true,
+            withPf: resolveProfileWithPf() ?? true,
+        };
+        memoryCache.set(cacheKey, synthesized, 30000);
+        return synthesized;
     }
     async saveSalaryStructure(employeeId, structure) {
         const emp = await this.getEmployeeById(employeeId);
@@ -631,8 +698,10 @@ export class EmployeeRepository {
             const genderVal = data.gender || pd.gender || 'Male';
             const joiningDateVal = data.joiningDate || data.joining_date || pd.joiningDate || todayIso;
             const statusVal = data.status || 'Active';
-            const attendanceMethodVal = data.attendanceMethod || 'Face Scan';
-            const gpsAllowedVal = data.gpsAllowed ?? data.gps_allowed ?? true;
+            const attendanceMethodVal = normalizeStoredAttendanceMethod(data.attendanceMethod ?? data.attendance_method ?? 'Face Attendance');
+            const gpsAllowedVal = data.gpsAllowed ??
+                data.gps_allowed ??
+                true;
             const avatarVal = String(data.avatar || data.avatar_url || pd.avatar || '').trim() || null;
             const resolvedRoleLabel = String(data.role || data.systemAccess?.role || pd.systemAccess?.role || 'Employee').trim();
             // Build strictly password-free structured profile_data JSONB
@@ -977,8 +1046,17 @@ export class EmployeeRepository {
             }
             if (safeUpdates.workShift !== undefined)
                 pushCol('work_shift', safeUpdates.workShift, 'workShift');
-            if (safeUpdates.attendanceMethod !== undefined)
-                pushCol('attendance_method', safeUpdates.attendanceMethod, 'attendanceMethod');
+            const incomingAttendanceMethod = safeUpdates.attendanceMethod ?? safeUpdates.attendance_method;
+            const normalizedAttendanceMethod = incomingAttendanceMethod !== undefined
+                ? normalizeStoredAttendanceMethod(incomingAttendanceMethod)
+                : undefined;
+            if (normalizedAttendanceMethod !== undefined) {
+                pushCol('attendance_method', normalizedAttendanceMethod, 'attendanceMethod');
+                if ((normalizedAttendanceMethod === 'Flexible' || normalizedAttendanceMethod === 'Tracking Field') &&
+                    safeUpdates.gpsAllowed === undefined) {
+                    pushCol('gps_allowed', true, 'gpsAllowed');
+                }
+            }
             if (safeUpdates.gpsAllowed !== undefined)
                 pushCol('gps_allowed', Boolean(safeUpdates.gpsAllowed), 'gpsAllowed');
             if (safeUpdates.accountStatus !== undefined)
@@ -1036,6 +1114,12 @@ export class EmployeeRepository {
                 ...(safeUpdates.salaryDetails ? { salaryDetails: { ...(existingProfile.salaryDetails || {}), ...safeUpdates.salaryDetails } } : {}),
                 ...(safeUpdates.educationalDetails ? { educationalDetails: { ...(existingProfile.educationalDetails || {}), ...safeUpdates.educationalDetails } } : {}),
                 ...(safeUpdates.experienceDetails ? { experienceDetails: { ...(existingProfile.experienceDetails || {}), ...safeUpdates.experienceDetails } } : {}),
+                ...(normalizedAttendanceMethod !== undefined ? { attendanceMethod: normalizedAttendanceMethod } : {}),
+                ...(safeUpdates.gpsAllowed !== undefined
+                    ? { gpsAllowed: Boolean(safeUpdates.gpsAllowed) }
+                    : (normalizedAttendanceMethod === 'Flexible' || normalizedAttendanceMethod === 'Tracking Field')
+                        ? { gpsAllowed: true }
+                        : {}),
                 rowVersion: Number(oldRow.row_version || 1) + 1,
             });
             values.push(JSON.stringify(nextProfileData));

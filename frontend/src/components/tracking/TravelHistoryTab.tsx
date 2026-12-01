@@ -78,8 +78,7 @@ export const TravelHistoryTab: React.FC = () => {
       const isPermanent = Boolean(
         trip.isPermanentField ||
         emp?.attendanceMethod === 'Tracking Field' ||
-        (emp as any)?.attendance_method === 'Tracking Field' ||
-        empCode === 'VRM-042'
+        (emp as any)?.attendance_method === 'Tracking Field'
       );
 
       const tripDate = trip.tripStartTime
@@ -266,8 +265,7 @@ export const TravelHistoryTab: React.FC = () => {
       const isPermanent = Boolean(
         assignment.isPermanentField ||
         emp?.attendanceMethod === 'Tracking Field' ||
-        (emp as any)?.attendance_method === 'Tracking Field' ||
-        empCode === 'VRM-042'
+        (emp as any)?.attendance_method === 'Tracking Field'
       );
 
       const assignDate = assignment.startDate || todayStr;
@@ -503,6 +501,8 @@ export const TravelHistoryTab: React.FC = () => {
               <option value="All">All Statuses</option>
               <option value="Completed">Completed</option>
               <option value="Active">Active</option>
+              <option value="Miss Punch Out">Miss Punch Out</option>
+              <option value="Auto Closed">Auto Closed</option>
             </select>
 
             {/* Date Range with proper labels */}
@@ -753,14 +753,17 @@ export const TravelHistoryTab: React.FC = () => {
                           backgroundColor:
                             rec.status === 'Completed' ? '#DCFCE7' :
                             rec.status === 'Active' ? '#ECFEFF' :
+                            rec.status === 'Miss Punch Out' ? '#FEF3C7' :
                             rec.status === 'Auto Closed' ? '#F1F5F9' :
                             rec.status === 'Attendance Review Required' ? '#FEF3C7' : '#F8FAFC',
                           color:
                             rec.status === 'Completed' ? '#16A34A' :
                             rec.status === 'Active' ? '#0E7490' :
+                            rec.status === 'Miss Punch Out' ? '#B45309' :
                             rec.status === 'Auto Closed' ? '#475569' :
                             rec.status === 'Attendance Review Required' ? '#B45309' : '#64748B',
                           border:
+                            rec.status === 'Miss Punch Out' ? '1px solid #FDE68A' :
                             rec.status === 'Auto Closed' ? '1px solid #E2E8F0' :
                             rec.status === 'Active' ? '1px solid #A5F3FC' : '1px solid transparent'
                         }}

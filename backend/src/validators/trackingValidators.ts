@@ -20,8 +20,8 @@ export const baseAssignmentSchema = z.object({
   trackingRequired: z.boolean().optional(),
   travelKmRequired: z.boolean().optional(),
   attendanceType: z.enum(['Site Geofence', 'Flexible Field Check-in']).optional(),
-  siteLat: z.number().min(-90).max(90).optional().default(13.0827),
-  siteLng: z.number().min(-180).max(180).optional().default(80.2707),
+  siteLat: z.number().min(-90).max(90).optional(),
+  siteLng: z.number().min(-180).max(180).optional(),
   allowedRadiusMeters: z.number().positive().optional().default(200),
   geofenceRadiusMeters: z.number().positive().optional(),
   scheduledDate: z.string().optional(),
@@ -97,3 +97,8 @@ export const locationPointsSchema = z.union([
   locationPointSchema,
   z.array(locationPointSchema).min(1, 'At least one point is required'),
 ]);
+
+export const reportTrackingGapSchema = z.object({
+  reason: z.string().trim().min(1).max(300).optional().default('GPS signal interrupted'),
+  occurredAt: z.string().optional(),
+});

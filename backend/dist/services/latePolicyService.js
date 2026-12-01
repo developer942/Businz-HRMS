@@ -1,4 +1,6 @@
+import { Decimal } from 'decimal.js';
 import { query } from '../config/database.js';
+import { parseTimeOrIsoInTimezone } from './shiftAttendanceEngine.js';
 export const DEFAULT_CORPORATE_LATE_POLICY = {
     id: 'AP-DEFAULT-001',
     policyName: 'Standard Corporate Attendance Policy',
@@ -71,20 +73,40 @@ export function normalizeLatePolicyRecord(raw) {
         halfDayThresholdCount: Number.isFinite(halfDayThresholdRaw) && halfDayThresholdRaw >= 1 ? halfDayThresholdRaw : 4,
         lopRuleEnabled: lopEnabled,
         lopThresholdCount: Number.isFinite(lopThresholdRaw) && lopThresholdRaw >= 1 ? lopThresholdRaw : 6,
+        deductionVisibility: raw.deductionVisibility === 'GENERIC' ? 'GENERIC' : 'EXPLICIT',
+        genericCategoryLabel: String(raw.genericCategoryLabel || 'OTHERS'),
+        startTime: typeof raw.startTime === 'string' ? raw.startTime : undefined,
+        version: Number(raw.version) > 0 ? Number(raw.version) : 1,
         status,
     };
 }
-export async function loadActiveLatePoliciesFromDb(client) {
+export async function loadActiveLatePoliciesFromDb(client, companyId) {
     try {
+        const cleanCompany = String(companyId || '').trim();
+        const keys = cleanCompany && cleanCompany !== 'company-a'
+            ? [
+                `master_attendance_policies_data:${cleanCompany}`,
+                `master_attendance_policies:${cleanCompany}`,
+                'master_attendance_policies_data',
+                'master_attendance_policies',
+            ]
+            : [
+                ...(cleanCompany ? [`master_attendance_policies_data:${cleanCompany}`] : []),
+                'master_attendance_policies_data',
+                'master_attendance_policies',
+            ];
         const sql = `
       SELECT setting_key, setting_val
       FROM public.company_settings
-      WHERE setting_key IN ('master_attendance_policies_data', 'master_attendance_policies')
-      ORDER BY CASE WHEN setting_key = 'master_attendance_policies_data' THEN 0 ELSE 1 END
+      WHERE setting_key = ANY($1::text[])
     `;
-        const res = client ? await client.query(sql) : await query(sql);
-        for (const row of res.rows) {
-            const val = row?.setting_val;
+        const res = client ? await client.query(sql, [keys]) : await query(sql, [keys]);
+        const rowsByKey = new Map();
+        for (const row of res.rows || []) {
+            rowsByKey.set(row.setting_key, row.setting_val);
+        }
+        for (const key of keys) {
+            const val = rowsByKey.get(key);
             if (Array.isArray(val) && val.length > 0) {
                 const normalized = val
                     .map((item) => normalizeLatePolicyRecord(item))
@@ -319,6 +341,405 @@ export function evaluateCheckInPunctualityAndPenalty(params) {
         policyId: policy.id,
         policyName: policy.policyName,
         notes,
+    };
+}
+const NON_LATE_STATUSES = new Set([
+    'absent',
+    'holiday',
+    'week off',
+    'weekly off',
+    'on leave',
+    'paid leave',
+    'unpaid leave',
+    'half day',
+    'half-day',
+    'hd',
+    'missing punch',
+    'missed punch',
+    'missed punch-in',
+    'missed punch-out',
+    'mu',
+]);
+const normalizeWorkDateIso = (raw) => {
+    if (!raw)
+        return '';
+    if (raw instanceof Date) {
+        const y = raw.getUTCFullYear();
+        const m = String(raw.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(raw.getUTCDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+    }
+    const str = String(raw).trim();
+    const match = str.match(/^(\d{4}-\d{2}-\d{2})/);
+    return match ? match[1] : '';
+};
+const isFlexibleOrTrackingMethod = (method) => {
+    const norm = String(method || '').trim().toLowerCase();
+    return (norm === 'flexible' ||
+        norm === 'tracking field' ||
+        norm === 'tracking_field' ||
+        norm === 'tracking field (new)' ||
+        norm === 'permanent field' ||
+        norm === 'exempt');
+};
+/**
+ * Authoritative period-wide Late Attendance Policy engine for Payroll.
+ *
+ * Re-evaluates every effective attendance record for the employee in (payrollMonth, payrollYear)
+ * against the historical/assigned shift start time and active Late Policy grace & thresholds.
+ * - Uses effective corrected punch-in over original raw punch-in.
+ * - Re-ranks remaining qualifying late occurrences across the entire month deterministically.
+ * - Never charges a corrected On-Time date, never double-charges LOP, and produces a full audit trail.
+ */
+export function evaluateMonthlyLatePolicyForPayroll(params) {
+    const policy = params.policy;
+    const calendarDays = params.calendarDays > 0 ? params.calendarDays : 30;
+    const dailySalaryDec = new Decimal(Math.max(0, Number(params.fullMonthlyBasic) || 0)).div(calendarDays);
+    const emptyResult = (reason = 'No deduction') => ({
+        policyId: policy?.id || 'NONE',
+        policyName: policy?.policyName || 'None',
+        policyVersion: policy?.version || 1,
+        graceTimeMinutes: policy?.graceTimeMinutes ?? 0,
+        allowedLateCount: policy?.allowedLateCount ?? 3,
+        halfDayThresholdCount: policy?.halfDayThresholdCount ?? 4,
+        lopThresholdCount: policy?.lopThresholdCount ?? 6,
+        lateCount: 0,
+        exceededLateCount: 0,
+        halfDaysLateCount: 0,
+        lopDaysLateCount: 0,
+        dailySalaryBasis: dailySalaryDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toNumber(),
+        deductionAmount: 0,
+        ruleApplied: reason,
+        isConfidential: policy?.deductionVisibility === 'GENERIC',
+        genericCategoryLabel: policy?.genericCategoryLabel || 'OTHERS',
+        qualifyingLateDates: [],
+        dateAudits: [],
+    });
+    if (params.isCeo || !policy || policy.status !== 'Active') {
+        return emptyResult('Policy inactive or exempt');
+    }
+    if (isFlexibleOrTrackingMethod(params.employee.attendanceMethod)) {
+        return emptyResult('Exempt (Flexible / Tracking Field)');
+    }
+    if (!isLatePolicyApplicable(policy, params.employee, params.assignedShift)) {
+        return emptyResult('Policy not applicable');
+    }
+    const monthPrefix = `${params.payrollYear}-${String(params.payrollMonth).padStart(2, '0')}`;
+    const targetCode = String(params.employee.employeeId || '').trim().toLowerCase();
+    const targetUuid = String(params.employee.id || '').trim().toLowerCase();
+    // Deduplicate records per logical shift date (prefer highest correction_version / is_corrected / latest updated_at)
+    const byDate = new Map();
+    for (const raw of params.attendanceRecords || []) {
+        const recEmp = String(raw.employeeId || raw.employee_code || raw.employee_id || '').trim().toLowerCase();
+        const recUuid = String(raw.employeeUuid || raw.employee_uuid || raw.employee_id || '').trim().toLowerCase();
+        if (!((targetCode && (recEmp === targetCode || recUuid === targetCode)) ||
+            (targetUuid && (recEmp === targetUuid || recUuid === targetUuid)))) {
+            continue;
+        }
+        const workDate = normalizeWorkDateIso(raw.shiftDate || raw.shift_date || raw.date);
+        if (!workDate || !workDate.startsWith(monthPrefix))
+            continue;
+        const existing = byDate.get(workDate);
+        if (!existing) {
+            byDate.set(workDate, raw);
+            continue;
+        }
+        const currCorr = Boolean(raw.isCorrected ?? raw.is_corrected);
+        const prevCorr = Boolean(existing.isCorrected ?? existing.is_corrected);
+        const currVer = Number(raw.correctionVersion ?? raw.correction_version ?? 0);
+        const prevVer = Number(existing.correctionVersion ?? existing.correction_version ?? 0);
+        const currManual = String(raw.method || '').toLowerCase().includes('manual') || String(raw.notes || '').toLowerCase().includes('correction');
+        const prevManual = String(existing.method || '').toLowerCase().includes('manual') || String(existing.notes || '').toLowerCase().includes('correction');
+        const currUpd = String(raw.updatedAt ?? raw.updated_at ?? '');
+        const prevUpd = String(existing.updatedAt ?? existing.updated_at ?? '');
+        const currZeroLate = Number(raw.lateDurationMinutes ?? raw.late_duration_minutes ?? 0) === 0;
+        const prevZeroLate = Number(existing.lateDurationMinutes ?? existing.late_duration_minutes ?? 0) === 0;
+        if ((currCorr && !prevCorr) ||
+            (currCorr === prevCorr && currVer > prevVer) ||
+            (currCorr === prevCorr && currVer === prevVer && currManual && !prevManual) ||
+            (currCorr === prevCorr && currVer === prevVer && currManual === prevManual && currUpd > prevUpd) ||
+            (currCorr === prevCorr && currVer === prevVer && currManual === prevManual && currUpd === prevUpd && currZeroLate && !prevZeroLate)) {
+            byDate.set(workDate, raw);
+        }
+    }
+    const sortedDates = Array.from(byDate.keys()).sort();
+    const graceMins = Number.isFinite(policy.graceTimeMinutes) && policy.graceTimeMinutes >= 0
+        ? policy.graceTimeMinutes
+        : (params.assignedShift?.gracePeriodMins ?? 40);
+    const dateAudits = [];
+    const qualifyingDates = [];
+    for (const workDate of sortedDates) {
+        const rec = byDate.get(workDate);
+        const statusText = String(rec.status || 'Present').trim();
+        const statusNorm = statusText.toLowerCase();
+        const rawLateStatus = String(rec.lateStatus ?? rec.late_status ?? '').trim();
+        const isCorrected = Boolean(rec.isCorrected ?? rec.is_corrected);
+        const correctionVersion = Number(rec.correctionVersion ?? rec.correction_version ?? 0);
+        const effectiveCheckInRaw = rec.checkIn ?? rec.check_in ?? null;
+        const effectiveCheckOutRaw = rec.checkOut ?? rec.check_out ?? null;
+        const originalCheckInRaw = rec.originalCheckIn ?? rec.original_check_in ?? null;
+        const effectiveCheckIn = effectiveCheckInRaw instanceof Date ? effectiveCheckInRaw.toISOString() : effectiveCheckInRaw;
+        const effectiveCheckOut = effectiveCheckOutRaw instanceof Date ? effectiveCheckOutRaw.toISOString() : effectiveCheckOutRaw;
+        const originalCheckIn = originalCheckInRaw instanceof Date ? originalCheckInRaw.toISOString() : originalCheckInRaw;
+        // Resolve shift start for this specific date (record snapshot -> record shiftId -> assignedShift -> policy.startTime -> 09:00)
+        const snapshot = rec.shiftPolicySnapshot || rec.shift_policy_snapshot;
+        let shiftStart = '09:00';
+        let shiftName = params.assignedShift?.shiftName || 'Default Shift';
+        if (snapshot && typeof snapshot === 'object' && snapshot.startTime) {
+            shiftStart = String(snapshot.startTime).slice(0, 5);
+            shiftName = String(snapshot.shiftName || shiftName);
+        }
+        else if (rec.shiftId || rec.shift_id) {
+            const matched = (params.shifts || []).find((s) => s.id === (rec.shiftId || rec.shift_id));
+            if (matched?.startTime) {
+                shiftStart = String(matched.startTime).slice(0, 5);
+                shiftName = matched.shiftName || shiftName;
+            }
+            else if (params.assignedShift?.startTime) {
+                shiftStart = String(params.assignedShift.startTime).slice(0, 5);
+            }
+        }
+        else if (params.assignedShift?.startTime) {
+            shiftStart = String(params.assignedShift.startTime).slice(0, 5);
+        }
+        else if (policy.startTime) {
+            shiftStart = String(policy.startTime).slice(0, 5);
+        }
+        let qualifiesAsLate = false;
+        let lateMinutes = 0;
+        let evalReason = 'On time';
+        // Check if an authorized waiver was recorded inside JSON notes
+        let parsedNotes = null;
+        if (typeof rec.notes === 'string' && rec.notes.trim().startsWith('{')) {
+            try {
+                parsedNotes = JSON.parse(rec.notes);
+            }
+            catch {
+                parsedNotes = null;
+            }
+        }
+        const explicitlyWaived = Boolean(parsedNotes?.waiveLate || parsedNotes?.lateWaived);
+        // Never double-charge an attendance event that is ALREADY penalized as 0.5-day LOP via Half Day
+        // or the < 70% working-hours Half-Day downgrade in calculateCalendarDayPayrollBreakdown!
+        const hasCompletedOut = Boolean(effectiveCheckOut) &&
+            String(effectiveCheckOut).trim() !== '' &&
+            String(effectiveCheckOut).trim() !== '--:--' &&
+            !String(effectiveCheckOut).toLowerCase().includes('progress');
+        const workedHrsForDay = Number(rec.workingHours ?? rec.working_hours ?? 0);
+        const shiftHrsForDay = Number((snapshot && typeof snapshot === 'object' ? snapshot.workingHours : undefined) ??
+            (rec.shiftId || rec.shift_id ? (params.shifts || []).find((s) => s.id === (rec.shiftId || rec.shift_id))?.workingHours : undefined) ??
+            params.assignedShift?.workingHours ??
+            9) || 9;
+        const isHalfDayByHours = hasCompletedOut &&
+            (statusNorm === 'present' || statusNorm === 'late') &&
+            Number.isFinite(workedHrsForDay) &&
+            workedHrsForDay > 0 &&
+            workedHrsForDay < shiftHrsForDay * 0.7;
+        if (NON_LATE_STATUSES.has(statusNorm)) {
+            qualifiesAsLate = false;
+            evalReason = `Non-working / Half-Day excluded status (${statusText})`;
+        }
+        else if (isHalfDayByHours) {
+            qualifiesAsLate = false;
+            evalReason = `Already charged 0.5-day LOP via Half-Day hours rule (${workedHrsForDay.toFixed(2)}h < ${(shiftHrsForDay * 0.7).toFixed(1)}h); no duplicate late deduction`;
+        }
+        else if (explicitlyWaived) {
+            qualifiesAsLate = false;
+            evalReason = 'Authorized late waiver';
+        }
+        else if (effectiveCheckIn && String(effectiveCheckIn).trim() !== '' && String(effectiveCheckIn).trim() !== '--:--') {
+            const parsedIn = parseTimeOrIsoInTimezone(String(effectiveCheckIn), workDate);
+            const parsedShift = parseTimeOrIsoInTimezone(shiftStart, workDate);
+            if (parsedIn && parsedShift) {
+                let checkInMs = parsedIn.instant.getTime();
+                const shiftStartMs = parsedShift.instant.getTime();
+                // Overnight shift check-in after midnight (e.g. shift starts 22:00, check-in 00:15 next calendar day)
+                const shiftMinsFromMidnight = parsedShift.hours * 60 + parsedShift.minutes;
+                const inMinsFromMidnight = parsedIn.hours * 60 + parsedIn.minutes;
+                if (shiftMinsFromMidnight >= 18 * 60 && inMinsFromMidnight < 6 * 60) {
+                    checkInMs += 24 * 60 * 60_000;
+                }
+                const diffMs = checkInMs - shiftStartMs;
+                const graceCutoffMs = shiftStartMs + graceMins * 60_000;
+                if (checkInMs > graceCutoffMs) {
+                    qualifiesAsLate = true;
+                    lateMinutes = Math.max(1, Math.ceil(diffMs / 60_000));
+                    evalReason = `Effective check-in ${lateMinutes}m after ${shiftStart} (grace ${graceMins}m)`;
+                }
+                else {
+                    qualifiesAsLate = false;
+                    lateMinutes = 0;
+                    evalReason = diffMs > 0
+                        ? `Within ${graceMins}m grace period`
+                        : (isCorrected ? 'Corrected to on-time punch' : 'On time');
+                }
+            }
+            else {
+                qualifiesAsLate = statusNorm === 'late';
+                lateMinutes = qualifiesAsLate ? Number(rec.lateDurationMinutes ?? rec.late_duration_minutes ?? 0) : 0;
+                evalReason = qualifiesAsLate ? 'Fallback status Late (unparseable timestamp)' : 'On time';
+            }
+        }
+        else {
+            // No check-in time recorded: rely on status / non-on-time late_status
+            const lateStatusLower = rawLateStatus.toLowerCase();
+            qualifiesAsLate =
+                statusNorm === 'late' ||
+                    (lateStatusLower.includes('late') &&
+                        !lateStatusLower.includes('on time') &&
+                        !lateStatusLower.includes('within grace'));
+            lateMinutes = qualifiesAsLate ? Number(rec.lateDurationMinutes ?? rec.late_duration_minutes ?? 0) : 0;
+            evalReason = qualifiesAsLate ? 'Marked Late without check-in time' : 'No late check-in';
+        }
+        const auditRow = {
+            attendanceId: rec.id,
+            date: workDate,
+            status: statusText,
+            originalCheckIn: originalCheckIn ? String(originalCheckIn) : null,
+            effectiveCheckIn: effectiveCheckIn ? String(effectiveCheckIn) : null,
+            effectiveCheckOut: effectiveCheckOut ? String(effectiveCheckOut) : null,
+            shiftName,
+            shiftStartTime: shiftStart,
+            graceMinutes: graceMins,
+            lateMinutes,
+            qualifiesAsLate,
+            lateRank: null,
+            penaltyApplied: 'NONE',
+            isCorrected,
+            correctionVersion,
+            correctedBy: rec.correctedBy ?? rec.corrected_by ?? parsedNotes?.correctedBy ?? null,
+            correctionReason: rec.correctionReason ?? rec.correction_reason ?? parsedNotes?.correctionReason ?? null,
+            reason: evalReason,
+        };
+        dateAudits.push(auditRow);
+        if (qualifiesAsLate) {
+            qualifyingDates.push(auditRow);
+        }
+    }
+    const allowedCount = Number.isFinite(policy.allowedLateCount) && policy.allowedLateCount >= 0 ? policy.allowedLateCount : 3;
+    const halfDayEnabled = Boolean(policy.halfDayRuleEnabled);
+    const lopEnabled = Boolean(policy.lopRuleEnabled);
+    const halfDayThreshold = policy.halfDayThresholdCount || 4;
+    const lopThreshold = policy.lopThresholdCount || 6;
+    let halfDaysLateCount = 0;
+    let lopDaysLateCount = 0;
+    qualifyingDates.forEach((audit, idx) => {
+        const rank = idx + 1;
+        audit.lateRank = rank;
+        if (rank <= allowedCount) {
+            audit.penaltyApplied = 'FREE';
+            return;
+        }
+        const triggersLop = lopEnabled && rank >= lopThreshold;
+        const triggersHalfDay = !triggersLop && halfDayEnabled && rank >= halfDayThreshold;
+        if (triggersLop) {
+            lopDaysLateCount++;
+            audit.penaltyApplied = 'LOP';
+        }
+        else if (triggersHalfDay) {
+            halfDaysLateCount++;
+            audit.penaltyApplied = 'HALF_DAY';
+        }
+        else {
+            audit.penaltyApplied = 'NONE';
+        }
+    });
+    const lateCount = qualifyingDates.length;
+    const exceededLateCount = Math.max(0, lateCount - allowedCount);
+    const rawDeduction = dailySalaryDec
+        .times(lopDaysLateCount)
+        .plus(dailySalaryDec.times(0.5).times(halfDaysLateCount));
+    // Preserve established whole-rupee late deduction rounding (e.g., 14120/30 * 1 = 470.6667 -> 471)
+    const deductionAmount = rawDeduction.greaterThan(0)
+        ? rawDeduction.toDecimalPlaces(0, Decimal.ROUND_HALF_UP).toNumber()
+        : 0;
+    let ruleApplied = 'No deduction';
+    if (lateCount > 0) {
+        const parts = [`${allowedCount} Free`];
+        if (halfDaysLateCount > 0)
+            parts.push(`${halfDaysLateCount} Half-Day penalty`);
+        if (lopDaysLateCount > 0)
+            parts.push(`${lopDaysLateCount} Loss of Pay (LOP) penalty`);
+        if (halfDaysLateCount === 0 && lopDaysLateCount === 0 && exceededLateCount > 0) {
+            parts.push(`${exceededLateCount} exceeded (monitoring only)`);
+        }
+        ruleApplied = `${parts.join(', ')} (${lateCount} late entries)`;
+    }
+    return {
+        policyId: policy.id,
+        policyName: policy.policyName,
+        policyVersion: policy.version || 1,
+        graceTimeMinutes: graceMins,
+        allowedLateCount: allowedCount,
+        halfDayThresholdCount: halfDayThreshold,
+        lopThresholdCount: lopThreshold,
+        lateCount,
+        exceededLateCount,
+        halfDaysLateCount,
+        lopDaysLateCount,
+        dailySalaryBasis: dailySalaryDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toNumber(),
+        deductionAmount,
+        ruleApplied,
+        isConfidential: policy.deductionVisibility === 'GENERIC',
+        genericCategoryLabel: policy.genericCategoryLabel || 'OTHERS',
+        qualifyingLateDates: qualifyingDates.map((d) => d.date),
+        dateAudits,
+    };
+}
+/**
+ * Re-ranks all remaining late attendance records for an employee in YYYY-MM after a correction commits,
+ * keeping `late_status` & `late_duration_minutes` consistent across the entire month.
+ */
+export async function rerankEmployeeMonthlyLateRecords(params) {
+    const monthStart = `${params.yearMonth}-01`;
+    const [yrStr, moStr] = params.yearMonth.split('-');
+    const year = Number(yrStr);
+    const month = Number(moStr);
+    const runQ = params.client
+        ? (sql, vals) => params.client.query(sql, vals)
+        : (sql, vals) => query(sql, vals);
+    const res = await runQ(`SELECT * FROM public.attendance_records
+      WHERE employee_id = $1::uuid
+        AND COALESCE(shift_date, date) >= $2::date
+        AND COALESCE(shift_date, date) < ($2::date + INTERVAL '1 month')
+      ORDER BY COALESCE(shift_date, date) ASC, updated_at DESC NULLS LAST`, [params.employeeUuid, monthStart]);
+    const evaluation = evaluateMonthlyLatePolicyForPayroll({
+        employee: params.employee,
+        attendanceRecords: res.rows || [],
+        policy: params.policy,
+        shifts: params.shifts,
+        assignedShift: params.assignedShift,
+        fullMonthlyBasic: 0,
+        calendarDays: 30,
+        payrollMonth: month,
+        payrollYear: year,
+    });
+    const updatedIds = [];
+    for (const audit of evaluation.dateAudits) {
+        if (!audit.attendanceId)
+            continue;
+        if (!audit.qualifiesAsLate)
+            continue;
+        let newLateStatus = `Late (${audit.lateRank}/${evaluation.allowedLateCount})`;
+        if (audit.penaltyApplied === 'LOP') {
+            newLateStatus = `Late - LOP (Late #${audit.lateRank})`;
+        }
+        else if (audit.penaltyApplied === 'HALF_DAY') {
+            newLateStatus = `Late - Half Day (Late #${audit.lateRank})`;
+        }
+        else if (audit.penaltyApplied === 'FREE' && params.policy.warningSystemEnabled) {
+            newLateStatus = `Late (Warning ${audit.lateRank}/${evaluation.allowedLateCount})`;
+        }
+        await runQ(`UPDATE public.attendance_records
+          SET late_status = $1,
+              late_duration_minutes = $2,
+              updated_at = NOW()
+        WHERE id = $3::uuid`, [newLateStatus, audit.lateMinutes, audit.attendanceId]);
+        updatedIds.push(audit.attendanceId);
+    }
+    return {
+        remainingLateCount: evaluation.lateCount,
+        updatedIds,
     };
 }
 //# sourceMappingURL=latePolicyService.js.map

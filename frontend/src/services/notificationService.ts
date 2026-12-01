@@ -2,6 +2,7 @@
 // Communicates with backend /api/v1/notifications with PostgreSQL persistence,
 // deduplication, and resilient fallback to company_settings.
 
+import { getApiBaseUrl } from '../config/api';
 import { authService } from './authService';
 import { NotificationItem } from '../types/hrms';
 
@@ -24,11 +25,13 @@ export interface NotificationResponse {
 }
 
 class NotificationService {
+  private baseUrl(): string {
+    return `${getApiBaseUrl()}/notifications`;
+  }
+
   private getHeaders(): HeadersInit {
-    const token = authService.getToken();
     return {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     };
   }
 
@@ -40,7 +43,7 @@ class NotificationService {
       if (options.limit) params.append('limit', String(options.limit));
       if (options.offset) params.append('offset', String(options.offset));
 
-      const res = await fetch(`/api/v1/notifications?${params.toString()}`, {
+      const res = await authService.authFetch(`${this.baseUrl()}?${params.toString()}`, {
         headers: this.getHeaders(),
       });
 
@@ -77,7 +80,7 @@ class NotificationService {
     metadata?: Record<string, any>;
   }): Promise<{ id: string; isNew: boolean } | null> {
     try {
-      const res = await fetch('/api/v1/notifications', {
+      const res = await authService.authFetch(this.baseUrl(), {
         method: 'POST',
         headers: this.getHeaders(),
         body: JSON.stringify(payload),
@@ -93,7 +96,7 @@ class NotificationService {
 
   async markAsRead(id: string): Promise<boolean> {
     try {
-      const res = await fetch(`/api/v1/notifications/${encodeURIComponent(id)}/read`, {
+      const res = await authService.authFetch(`${this.baseUrl()}/${encodeURIComponent(id)}/read`, {
         method: 'PATCH',
         headers: this.getHeaders(),
       });
@@ -105,7 +108,7 @@ class NotificationService {
 
   async markAllAsRead(): Promise<boolean> {
     try {
-      const res = await fetch('/api/v1/notifications/read-all', {
+      const res = await authService.authFetch(`${this.baseUrl()}/read-all`, {
         method: 'PATCH',
         headers: this.getHeaders(),
       });
@@ -117,8 +120,8 @@ class NotificationService {
 
   async markActionHandled(moduleName: string, recordId: string): Promise<boolean> {
     try {
-      const res = await fetch(
-        `/api/v1/notifications/actions/${encodeURIComponent(moduleName)}/${encodeURIComponent(recordId)}/handle`,
+      const res = await authService.authFetch(
+        `${this.baseUrl()}/actions/${encodeURIComponent(moduleName)}/${encodeURIComponent(recordId)}/handle`,
         {
           method: 'PATCH',
           headers: this.getHeaders(),
@@ -132,7 +135,7 @@ class NotificationService {
 
   async getUnreadCount(): Promise<{ unread: number; actionRequired: number } | null> {
     try {
-      const res = await fetch('/api/v1/notifications/unread-count', {
+      const res = await authService.authFetch(`${this.baseUrl()}/unread-count`, {
         headers: this.getHeaders(),
       });
       if (!res.ok) return null;

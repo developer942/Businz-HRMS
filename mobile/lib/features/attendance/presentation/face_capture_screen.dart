@@ -10,6 +10,7 @@ import 'package:uuid/uuid.dart';
 import '../../../app/providers.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../auth/application/auth_controller.dart';
+import '../../tracking/application/duty_tracking_controller.dart';
 import '../application/attendance_permissions.dart';
 
 /// Direct full-screen Front Camera Face Attendance screen.
@@ -337,7 +338,7 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
         'locationLng': gps.longitude,
         'accuracyMeters': gps.accuracy,
         'locationTimestamp': gps.timestamp.toUtc().toIso8601String(),
-        'locationAddress': 'Device GPS',
+        'locationAddress': '',
         'photoBase64': photoBase64,
         'idempotencyKey': const Uuid().v4(),
         'gpsReadingAgeMs':
@@ -361,9 +362,59 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
           ? DateFormat('hh:mm a').format(DateTime.now())
           : _formatTime(rawTime.toString());
 
+      final resolvedMethod = (record['attendanceMethod'] ??
+              status['attendanceMethod'] ??
+              user.normalizedAttendanceMethod)
+          .toString()
+          .trim();
+      final isTrackingField = resolvedMethod.toLowerCase() == 'tracking field' ||
+          status['trackingRequired'] == true;
+      final trackingSession = record['trackingSession'] is Map
+          ? Map<String, dynamic>.from(record['trackingSession'] as Map)
+          : null;
+      final tripId = (trackingSession?['id'] ??
+              record['trackingSessionId'] ??
+              '')
+          .toString()
+          .trim();
+      final travelKmRaw = trackingSession?['totalKm'] ?? record['travelKm'];
+      final travelKm = travelKmRaw is num ? travelKmRaw.toDouble() : null;
+
+      // Authoritative Tracking Field lifecycle: start on Punch In, stop on Punch Out.
+      // Flexible & Face Attendance NEVER start continuous GPS tracking.
+      if (isTrackingField) {
+        final trackingCtrl = ref.read(dutyTrackingControllerProvider.notifier);
+        if (!canOut && tripId.isNotEmpty) {
+          await trackingCtrl.startForTrackingFieldDuty(
+            tripId: tripId,
+            employeeId: user.employeeId,
+            initialTotalKm: travelKm ?? 0.0,
+            isTrackingAuthorized: true,
+          );
+        } else if (canOut) {
+          await trackingCtrl.stopForPunchOut(finalTotalKm: travelKm);
+        }
+      }
+
+      final confirmedAddress = (canOut
+              ? (record['checkOutLocation'] ?? record['locationAddress'] ?? '')
+              : (record['checkInLocation'] ?? record['locationAddress'] ?? ''))
+          .toString()
+          .trim();
+
       ref.read(attendanceSyncTickProvider.notifier).state++;
       ref.read(homeRefreshTickProvider.notifier).state++;
 
+      final detailsLines = <String>[
+        'Verified at $formattedTime · $resolvedMethod',
+        if (confirmedAddress.isNotEmpty) confirmedAddress,
+        if (isTrackingField && !canOut && tripId.isNotEmpty)
+          'Duty GPS tracking active until Punch Out.',
+        if (isTrackingField && canOut && travelKm != null)
+          'Duty tracking stopped · Travel: ${travelKm.toStringAsFixed(2)} km',
+      ];
+
+      if (!mounted) return;
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
@@ -390,7 +441,7 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
             style: const TextStyle(fontWeight: FontWeight.w800),
           ),
           content: Text(
-            'Verified at $formattedTime',
+            detailsLines.join('\n'),
             textAlign: TextAlign.center,
           ),
           actionsAlignment: MainAxisAlignment.center,
@@ -444,6 +495,12 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
 
   @override
   Widget build(BuildContext context) {
+    final authUser = ref.watch(authControllerProvider).value;
+    final methodLabel = (_shiftStatus?['attendanceMethod'] ??
+            authUser?.normalizedAttendanceMethod ??
+            'Face Attendance')
+        .toString()
+        .trim();
     final controller = _controller;
     final canOut = _shiftStatus?['canCheckOut'] == true;
     final canIn = _shiftStatus?['canCheckIn'] == true;
@@ -566,57 +623,88 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
                                 ),
                               )
                             else
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 7,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0x73000000),
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.18),
+                              Wrap(
+                                alignment: WrapAlignment.center,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 7,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0x73000000),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color:
+                                            Colors.white.withValues(alpha: 0.18),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.my_location_rounded,
+                                          color: _prewarmedPosition != null
+                                              ? AppTokens.brandEmerald
+                                              : Colors.white70,
+                                          size: 14,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          _prewarmedPosition != null
+                                              ? '$methodLabel · GPS ±${_prewarmedPosition!.accuracy.round()}m'
+                                              : '$methodLabel · Checking GPS…',
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(
-                                      Icons.schedule_rounded,
-                                      color: Colors.white,
-                                      size: 14,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      DateFormat('hh:mm a')
-                                          .format(DateTime.now()),
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
+                                  InkWell(
+                                    onTap: _capturing ? null : _prewarmGps,
+                                    borderRadius: BorderRadius.circular(999),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 7,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0x880E7490),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                        border: Border.all(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.25),
+                                        ),
+                                      ),
+                                      child: const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.refresh_rounded,
+                                            color: Colors.white,
+                                            size: 13,
+                                          ),
+                                          SizedBox(width: 4),
+                                          Text(
+                                            'Retry GPS',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
-                                    const SizedBox(width: 8),
-                                    Icon(
-                                      Icons.my_location_rounded,
-                                      color: _prewarmedPosition != null
-                                          ? AppTokens.brandEmerald
-                                          : Colors.white70,
-                                      size: 14,
-                                    ),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      _prewarmedPosition != null
-                                          ? 'GPS Verified'
-                                          : 'GPS Ready',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                                  ),
+                                ],
                               ),
                             const Spacer(),
                             Container(

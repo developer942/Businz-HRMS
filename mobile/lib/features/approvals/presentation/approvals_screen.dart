@@ -30,7 +30,18 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
 
   Future<_ApprovalsSnapshot> _load() async {
     final repo = ref.read(hrmsRepositoryProvider);
-    final user = ref.read(authControllerProvider).value!;
+    final user = ref.read(authControllerProvider).value ??
+        await ref.read(authControllerProvider.future);
+    if (user == null) {
+      return const _ApprovalsSnapshot(
+        leaves: [],
+        claims: [],
+        shifts: [],
+        pettyCash: [],
+        advances: [],
+        employeeNames: {},
+      );
+    }
 
     final results = await Future.wait<dynamic>([
       repo.leaves().catchError((_) => <Map<String, dynamic>>[]),
@@ -66,6 +77,10 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
       final status = (row['status'] ?? '').toString().trim().toUpperCase();
       return status == 'PENDING_APPROVAL' ||
           status == 'PENDING' ||
+          status == 'PENDING_ADVANCE_APPROVAL' ||
+          status == 'CLAIM_SUBMITTED' ||
+          status == 'PENDING_SETTLEMENT_VERIFICATION' ||
+          status == 'CORRECTION_REQUESTED' ||
           status == 'CORRECTION_REQUIRED';
     }).toList(growable: false);
 
@@ -77,7 +92,9 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
     final pendingPettyCash =
         (results[3] as List<Map<String, dynamic>>).where((row) {
       final status = (row['status'] ?? '').toString().trim().toUpperCase();
-      return status == 'PENDING' || status == 'PENDING_APPROVAL';
+      return status == 'PENDING_CEO_APPROVAL' ||
+          status == 'PENDING' ||
+          status == 'PENDING_APPROVAL';
     }).toList(growable: false);
 
     final pendingAdvances =
@@ -160,7 +177,9 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(successMessage)));
-      _reload();
+      final refreshed = _load();
+      setState(() => _future = refreshed);
+      await refreshed;
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -176,7 +195,10 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final user = ref.watch(authControllerProvider).value!;
+    final user = ref.watch(authControllerProvider).value;
+    if (user == null) {
+      return const AppSkeletonList(itemCount: 5, height: 108);
+    }
     return FutureBuilder<_ApprovalsSnapshot>(
       future: _future,
       builder: (context, snapshot) {
@@ -364,7 +386,9 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
     final key = 'leave_$id';
     final busy = _busyId == key;
     final name = _resolveName(row, names);
-    final type = (row['leave_type'] ?? row['type'] ?? 'Leave').toString();
+    final type =
+        (row['leaveType'] ?? row['leave_type'] ?? row['type'] ?? 'Leave')
+            .toString();
     final start =
         formatDisplayDate((row['start_date'] ?? row['startDate'])?.toString());
     final end =
@@ -473,12 +497,24 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
     final key = 'claim_$id';
     final busy = _busyId == key;
     final name = _resolveName(row, names);
-    final reqNo = (row['request_number'] ?? 'CLAIM').toString();
-    final location =
-        (row['visit_location'] ?? row['purpose'] ?? 'Field visit').toString();
-    final amount = double.tryParse(
+    final status = (row['status'] ?? '').toString().trim().toUpperCase();
+    final reqNo =
+        (row['trip_code'] ?? row['request_number'] ?? 'CLAIM').toString();
+    final location = (row['destination'] ??
+            row['visit_location'] ??
+            row['purpose'] ??
+            'Field visit')
+        .toString();
+    final requestedAmt = double.tryParse(
             '${row['requested_amount'] ?? row['estimated_amount'] ?? 0}') ??
         0;
+    final spentAmt = double.tryParse(
+            '${row['total_spent'] ?? row['totalSpent'] ?? 0}') ??
+        0;
+    final amount = (status == 'CLAIM_SUBMITTED' ||
+            status == 'PENDING_SETTLEMENT_VERIFICATION')
+        ? spentAmt
+        : requestedAmt;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
@@ -725,8 +761,8 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
                               () => ref
                                   .read(hrmsRepositoryProvider)
                                   .decidePettyCash(id, {
-                                'decision': 'REJECTED',
-                                'rejectionReason': note,
+                                'action': 'REJECT',
+                                'remarks': note,
                               }),
                               'Petty cash request rejected.',
                             );
@@ -744,8 +780,9 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
                               () => ref
                                   .read(hrmsRepositoryProvider)
                                   .decidePettyCash(id, {
-                                'decision': 'APPROVED',
+                                'action': 'APPROVE',
                                 'approvedAmount': amount,
+                                'remarks': 'Approved via Approvals Center',
                               }),
                               'Petty cash request approved.',
                             ),

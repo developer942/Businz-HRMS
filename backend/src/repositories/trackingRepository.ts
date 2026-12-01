@@ -3,7 +3,7 @@
 // ==============================================================================
 
 import crypto from 'crypto';
-import { query, withTransaction } from '../config/database.js';
+import { query, withTransaction, hasDatabaseColumn } from '../config/database.js';
 import {
   FieldAssignment,
   FieldTripSession,
@@ -232,8 +232,8 @@ export class TrackingRepository {
       data.trackingRequired ?? true,
       data.travelKmRequired ?? true,
       data.attendanceType || 'Site Geofence',
-      data.siteLat ?? 13.0827,
-      data.siteLng ?? 80.2707,
+      typeof data.siteLat === 'number' && Number.isFinite(data.siteLat) ? data.siteLat : null,
+      typeof data.siteLng === 'number' && Number.isFinite(data.siteLng) ? data.siteLng : null,
       data.allowedRadiusMeters ?? 200,
       data.notes || null,
       data.status || 'Scheduled',
@@ -796,36 +796,74 @@ export class TrackingRepository {
       if (tripRes.rows.length === 0) return null;
       const trip = tripRes.rows[0];
 
-      // Add final arrival point if provided
-      if (endLat && endLng) {
+      // Add final arrival point if valid coordinates provided (validated through GPS Accuracy Engine)
+      const hasValidEndCoords =
+        typeof endLat === 'number' &&
+        typeof endLng === 'number' &&
+        Number.isFinite(endLat) &&
+        Number.isFinite(endLng) &&
+        !(Math.abs(endLat) < 0.0001 && Math.abs(endLng) < 0.0001);
+
+      let calculatedFinalKm = Number(trip.total_km || 0);
+      if (hasValidEndCoords) {
+        const lastPtRes = await client.query(
+          `SELECT * FROM public.field_location_points
+           WHERE trip_id = $1 AND is_rejected = FALSE
+           ORDER BY recorded_at DESC LIMIT 1`,
+          [resolvedTripId]
+        );
+        const prevAccepted = lastPtRes.rows[0] ? this.mapLocationPointRow(lastPtRes.rows[0]) : null;
+        const validation = validateLocationPoint(
+          {
+            latitude: endLat,
+            longitude: endLng,
+            accuracy: 15,
+            recordedAt: new Date().toISOString(),
+          },
+          prevAccepted
+        );
         await client.query(
           `INSERT INTO public.field_location_points (
             trip_id, assignment_id, employee_id, recorded_at, latitude, longitude,
-            accuracy, speed, distance_from_prev_meters, is_rejected, source
-          ) VALUES ($1, $2, $3, NOW(), $4, $5, 10, 0, 0, FALSE, 'destination_arrival')`,
-          [resolvedTripId, trip.assignment_id, trip.employee_id, endLat, endLng]
+            accuracy, speed, distance_from_prev_meters, is_rejected, rejection_reason, source
+          ) VALUES ($1, $2, $3, NOW(), $4, $5, 15, $6, $7, $8, $9, 'destination_arrival')`,
+          [
+            resolvedTripId,
+            trip.assignment_id,
+            trip.employee_id,
+            endLat,
+            endLng,
+            validation.calculatedSpeedKmh,
+            validation.distanceFromPrevMeters,
+            !validation.accepted,
+            validation.rejectionReason || null,
+          ]
         );
+        if (validation.accepted && !validation.isGap && validation.distanceFromPrevMeters > 0) {
+          const nextMeters = Number(trip.recorded_distance_meters || 0) + validation.distanceFromPrevMeters;
+          calculatedFinalKm = metersToKm(nextMeters);
+        }
       }
 
-      const finalKm = totalKmOverride !== undefined ? totalKmOverride : Number(trip.total_km);
+      const finalKm = totalKmOverride !== undefined ? totalKmOverride : calculatedFinalKm;
 
       const updateSql = `
         UPDATE public.field_trip_sessions SET
-          end_lat = $1,
-          end_lng = $2,
+          end_lat = COALESCE($1, end_lat),
+          end_lng = COALESCE($2, end_lng),
           end_address = $3,
           trip_end_time = NOW(),
           total_km = $4,
           status = 'Completed',
           tracking_status = 'Completed',
-          gps_status = 'Completed',
+          gps_status = 'GPS Off',
           updated_at = NOW()
         WHERE id = $5
         RETURNING *
       `;
       const completedRes = await client.query(updateSql, [
-        endLat,
-        endLng,
+        hasValidEndCoords ? endLat : null,
+        hasValidEndCoords ? endLng : null,
         endAddress || 'Destination Site',
         finalKm,
         resolvedTripId,
@@ -840,6 +878,70 @@ export class TrackingRepository {
       }
 
       return this.mapTripRow(completedRes.rows[0]);
+    });
+  }
+
+  /**
+   * Records a truthful GPS interruption / tracking gap on an active tracking session
+   * WITHOUT fabricating any route coordinates or inflating Travel KM.
+   */
+  async recordTrackingGap(
+    tripId: string,
+    reason: string,
+    occurredAt?: string
+  ): Promise<FieldTripSession | null> {
+    const resolvedTripId = toDeterministicUuid(tripId);
+    const hasGapCols = await hasDatabaseColumn('field_trip_sessions', 'tracking_gaps_count').catch(() => false);
+    const cleanReason = String(reason || 'GPS signal interrupted').trim().slice(0, 300);
+    const gapTimestamp = occurredAt || new Date().toISOString();
+
+    return withTransaction(async (client) => {
+      const tripRes = await client.query(
+        `SELECT * FROM public.field_trip_sessions WHERE id = $1 FOR UPDATE`,
+        [resolvedTripId]
+      );
+      if (tripRes.rows.length === 0) return null;
+      const trip = tripRes.rows[0];
+
+      const updateSql = hasGapCols
+        ? `UPDATE public.field_trip_sessions
+           SET gps_status = 'GPS Interrupted',
+               tracking_status = 'Signal Interrupted',
+               gps_quality = 'GPS Gaps Detected',
+               tracking_gaps_count = COALESCE(tracking_gaps_count, 0) + 1,
+               last_gap_reason = $2,
+               updated_at = NOW()
+           WHERE id = $1
+           RETURNING *`
+        : `UPDATE public.field_trip_sessions
+           SET gps_status = 'GPS Interrupted',
+               tracking_status = 'Signal Interrupted',
+               gps_quality = 'GPS Gaps Detected',
+               notes = CASE
+                 WHEN COALESCE(notes, '') = '' THEN $2
+                 ELSE notes || ' | ' || $2
+               END,
+               updated_at = NOW()
+           WHERE id = $1
+           RETURNING *`;
+
+      const updatedRes = await client.query(updateSql, [resolvedTripId, cleanReason]);
+
+      // Record an open tracking alert safely so HR/managers see the interruption without fabricating location
+      await client.query('SAVEPOINT sp_gap_alert');
+      try {
+        await client.query(
+          `INSERT INTO public.field_tracking_alerts (
+             assignment_id, employee_id, alert_type, issue_start_time, last_known_location, status
+           ) VALUES ($1, $2, 'Tracking Interrupted', $3, $4, 'Open')`,
+          [trip.assignment_id || null, trip.employee_id, gapTimestamp, cleanReason]
+        );
+        await client.query('RELEASE SAVEPOINT sp_gap_alert');
+      } catch {
+        await client.query('ROLLBACK TO SAVEPOINT sp_gap_alert');
+      }
+
+      return this.mapTripRow(updatedRes.rows[0]);
     });
   }
 
@@ -1130,9 +1232,9 @@ export class TrackingRepository {
 
     const derivedQuality = row.derived_gps_quality || row.gps_quality || (
       rawPoints === 0 ? 'No GPS Data' :
-      acceptedPoints <= 1 ? 'Insufficient GPS Data' :
-      unverifiedDist > 0 ? 'GPS Gaps Detected' :
-      acceptedPoints >= 5 ? 'Good GPS Data' : 'Partial GPS Data'
+        acceptedPoints <= 1 ? 'Insufficient GPS Data' :
+          unverifiedDist > 0 ? 'GPS Gaps Detected' :
+            acceptedPoints >= 5 ? 'Good GPS Data' : 'Partial GPS Data'
     );
 
     return {
@@ -1167,9 +1269,11 @@ export class TrackingRepository {
       childVisits: Array.isArray(row.child_visits_json) ? row.child_visits_json : [],
       childVisitsCount: Array.isArray(row.child_visits_json) ? row.child_visits_json.length : Number(row.child_visits_count || 0),
       gpsQuality: derivedQuality,
-      gpsStatus: accurate.gpsStatus,
-      trackingStatus: accurate.trackingStatus,
+      gpsStatus: row.gps_status === 'GPS Interrupted' ? 'GPS Interrupted' : accurate.gpsStatus,
+      trackingStatus: row.tracking_status === 'Signal Interrupted' ? 'Signal Interrupted' : accurate.trackingStatus,
       lastGpsUpdate: row.last_gps_update,
+      trackingGapsCount: Number(row.tracking_gaps_count || 0),
+      lastGapReason: row.last_gap_reason || undefined,
       notes: row.notes,
       createdAt: row.created_at,
       updatedAt: row.updated_at,

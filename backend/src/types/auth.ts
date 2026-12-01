@@ -55,7 +55,8 @@ export type AuthAuditAction =
   | 'SMS_PROVIDER_CONFIG_UPDATED'
   | 'CREDENTIAL_SETUP_LINK_SENT'
   | 'ATTENDANCE_MANUAL_OVERRIDE'
-  | 'LEAVE_MANUAL_OVERRIDE';
+  | 'LEAVE_MANUAL_OVERRIDE'
+  | 'LEAVE_REVIEWED';
 
 export interface AuthAuditLog {
   id: string;
@@ -84,6 +85,8 @@ export interface AuthenticatedUser {
   tokenVersion?: number;
   passwordChangedAt?: string;
   authMethod?: 'password' | 'email_otp' | 'mobile_otp';
+  attendanceMethod?: string;
+  canonicalAttendanceMethod?: string;
 }
 
 declare global {

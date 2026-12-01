@@ -173,6 +173,7 @@ pettyCashRouter.post(
 
 pettyCashRouter.post(
   '/expenses/:id/resubmit',
+  requirePettyCashParticipant,
   (req, res, next) => pettyCashController.resubmitExpense(req, res, next)
 );
 

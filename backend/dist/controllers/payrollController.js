@@ -21,9 +21,10 @@ export class PayrollController {
             next(err);
         }
     }
-    async getComponents(_req, res, next) {
+    async getComponents(req, res, next) {
         try {
-            const components = await payrollService.getSalaryComponents();
+            const companyId = req.user?.company_id || req.query.company_id;
+            const components = await payrollService.getSalaryComponents(companyId);
             res.json({ success: true, data: components });
         }
         catch (err) {
@@ -37,11 +38,53 @@ export class PayrollController {
                 res.status(400).json({ success: false, message: 'Invalid payload: components array expected' });
                 return;
             }
-            const updated = await payrollService.updateSalaryComponents(components);
+            const companyId = req.user?.company_id || req.body?.company_id;
+            const updated = await payrollService.updateSalaryComponents(components, companyId);
             res.json({ success: true, data: updated });
         }
         catch (err) {
             res.status(400).json({ success: false, message: err.message });
+        }
+    }
+    async previewFormula(req, res, next) {
+        try {
+            const { formula, context, component } = req.body || {};
+            const companyId = req.user?.company_id || req.body?.company_id;
+            const result = await payrollService.previewSettingsFormula({
+                formula: String(formula || ''),
+                context: context || {},
+                component,
+                companyId,
+            });
+            res.json({ success: true, data: result });
+        }
+        catch (err) {
+            res.status(400).json({
+                success: false,
+                error: { code: err?.code || 'FORMULA_VALIDATION_ERROR', message: err?.message || 'Formula evaluation failed' },
+            });
+        }
+    }
+    async getDiagnostics(req, res, next) {
+        try {
+            const user = req.user;
+            const privileged = Boolean(user &&
+                ['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Finance Manager', 'Finance', 'Accountant', 'Admin', 'HR'].includes(user.role));
+            if (!privileged) {
+                res.status(403).json({
+                    success: false,
+                    error: { code: 'FORBIDDEN', message: 'Access denied: Only HR, CEO, or Finance/Accounts roles can inspect payroll diagnostics.' },
+                });
+                return;
+            }
+            const employeeId = String(req.params.employeeId || '').trim();
+            const month = Number(req.query.month) || (new Date().getMonth() + 1);
+            const year = Number(req.query.year) || new Date().getFullYear();
+            const diagnostic = await payrollService.getCalculationDiagnostics(employeeId, month, year);
+            res.json({ success: true, data: diagnostic });
+        }
+        catch (err) {
+            next(err);
         }
     }
     async evaluateEligibility(req, res, next) {
@@ -97,6 +140,26 @@ export class PayrollController {
     async previewPayroll(req, res, next) {
         try {
             const validated = payrollPreviewSchema.parse(req.body);
+            const user = req.user;
+            const privileged = Boolean(user &&
+                ['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Finance Manager', 'Finance', 'Accountant', 'Admin', 'HR'].includes(user.role));
+            if (user && !privileged) {
+                const targetEmp = String(validated.employee_id || '').trim().toLowerCase();
+                const isSelf = Boolean(targetEmp &&
+                    ((user.employeeId && targetEmp === user.employeeId.toLowerCase()) ||
+                        (user.id && targetEmp === user.id.toLowerCase())));
+                if (!isSelf) {
+                    res.status(403).json({
+                        success: false,
+                        error: {
+                            code: 'FORBIDDEN',
+                            message: 'Access denied: You are only authorized to preview your own payroll.',
+                            details: [],
+                        },
+                    });
+                    return;
+                }
+            }
             const result = await payrollService.previewPayroll(validated);
             res.json({
                 success: true,
@@ -138,6 +201,8 @@ export class PayrollController {
                     earnings: {
                         attendance_bonus: result.attendanceBonus,
                         overtime: result.overtimeAmount,
+                        overtime_hours: result.overtimeHours,
+                        overtime_rate: result.overtimeRate,
                         bonus: result.bonus,
                         incentive: result.incentive,
                         commission: result.commission,
@@ -153,16 +218,22 @@ export class PayrollController {
                         esic: result.esicAmount,
                         professional_tax: result.professionalTax,
                         lop: result.lopAmount,
+                        late_attendance_deduction: result.lateAttendanceDeduction ?? 0,
+                        late_count: result.lateCount ?? 0,
+                        late_policy_details: result.latePolicyDetails ?? 'No deduction',
                         advance_recovery: result.advanceRecovery,
                         loan_recovery: result.loanRecovery,
                         other: result.otherDeductions,
                         total: result.totalDeductions,
                     },
                     net_salary: result.netSalary,
+                    amount_in_words: result.amountInWords,
+                    settings_version: result.settingsVersion ?? 1,
                     breakdown: {
                         earnings: result.earningsBreakdown,
                         deductions: result.deductionsBreakdown,
                     },
+                    ...(privileged ? { calculation_audit: result.calculationAudit } : {}),
                 },
             });
         }
@@ -180,8 +251,22 @@ export class PayrollController {
             next(err);
         }
     }
-    async getAllRuns(_req, res, next) {
+    async getAllRuns(req, res, next) {
         try {
+            const user = req.user;
+            const privileged = Boolean(user &&
+                ['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Finance Manager', 'Finance', 'Accountant', 'Admin', 'HR'].includes(user.role));
+            if (!privileged) {
+                res.status(403).json({
+                    success: false,
+                    error: {
+                        code: 'FORBIDDEN',
+                        message: 'Access denied: Only HR, Finance, Accounts, or Executive roles can view company payroll runs.',
+                        details: [],
+                    },
+                });
+                return;
+            }
             const runs = await payrollService.getAllRuns();
             res.json({ success: true, data: runs });
         }
@@ -191,6 +276,20 @@ export class PayrollController {
     }
     async getRunById(req, res, next) {
         try {
+            const user = req.user;
+            const privileged = Boolean(user &&
+                ['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Finance Manager', 'Finance', 'Accountant', 'Admin', 'HR'].includes(user.role));
+            if (!privileged) {
+                res.status(403).json({
+                    success: false,
+                    error: {
+                        code: 'FORBIDDEN',
+                        message: 'Access denied: Only HR, Finance, Accounts, or Executive roles can view payroll run details.',
+                        details: [],
+                    },
+                });
+                return;
+            }
             const run = await payrollService.getRunById(req.params.id);
             if (!run) {
                 res.status(404).json({
@@ -255,7 +354,7 @@ export class PayrollController {
                 });
                 return;
             }
-            const isPrivilegedPayrollRole = ['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Finance Manager', 'Admin', 'HR'].includes(user.role);
+            const isPrivilegedPayrollRole = ['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Finance Manager', 'Finance', 'Accountant', 'Admin', 'HR'].includes(user.role);
             const month = req.query.month ? Number(req.query.month) : undefined;
             const year = req.query.year ? Number(req.query.year) : undefined;
             let requestedEmployeeId = req.query.employeeId;
@@ -293,7 +392,7 @@ export class PayrollController {
                 return;
             }
             const requestedEmpId = (req.params.employeeId || req.params.id);
-            const isPrivilegedPayrollRole = ['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Finance Manager', 'Admin', 'HR'].includes(user.role);
+            const isPrivilegedPayrollRole = ['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Finance Manager', 'Finance', 'Accountant', 'Admin', 'HR'].includes(user.role);
             const isOwnEmployee = Boolean((user.employeeId && requestedEmpId && user.employeeId.toLowerCase() === requestedEmpId.toLowerCase()) ||
                 (user.id && requestedEmpId && user.id.toLowerCase() === requestedEmpId.toLowerCase()));
             // IDOR / BOLA Prevention: Non-privileged users must only access their own payslip
@@ -316,6 +415,65 @@ export class PayrollController {
             res.json({ success: true, data: payslip });
         }
         catch (err) {
+            next(err);
+        }
+    }
+    async getAdjustments(req, res, next) {
+        try {
+            const user = req.user;
+            if (!user) {
+                res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Authentication required' } });
+                return;
+            }
+            const privileged = ['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Finance Manager', 'Finance', 'Accountant', 'Admin', 'HR'].includes(user.role);
+            const requestedEmp = req.query.employeeId || undefined;
+            if (!privileged && requestedEmp && requestedEmp.toLowerCase() !== String(user.employeeId || '').toLowerCase()) {
+                res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'You can only view your own payroll adjustments.' } });
+                return;
+            }
+            const adjustments = await payrollService.getPayrollAdjustments({
+                companyId: user.company_id || req.query.companyId || undefined,
+                employeeId: privileged ? requestedEmp : user.employeeId,
+                month: req.query.month ? Number(req.query.month) : undefined,
+                year: req.query.year ? Number(req.query.year) : undefined,
+                status: req.query.status || undefined,
+            });
+            res.json({ success: true, data: adjustments, total: adjustments.length });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async approveAdjustment(req, res, next) {
+        try {
+            const id = String(req.params.id || '');
+            const actor = req.user?.email || req.user?.name || 'CEO';
+            const updated = await payrollService.approvePayrollAdjustment(id, actor);
+            res.json({ success: true, data: updated });
+        }
+        catch (err) {
+            if (err?.statusCode) {
+                res.status(err.statusCode).json({ success: false, error: { code: err.code || 'ADJUSTMENT_ERROR', message: err.message } });
+                return;
+            }
+            next(err);
+        }
+    }
+    async disburseAdjustment(req, res, next) {
+        try {
+            const id = String(req.params.id || '');
+            const actor = req.user?.email || req.user?.name || 'Accounts';
+            const updated = await payrollService.disbursePayrollAdjustment(id, actor, {
+                paymentReference: req.body?.paymentReference || req.body?.payment_reference,
+                paymentMode: req.body?.paymentMode || req.body?.payment_mode,
+            });
+            res.json({ success: true, data: updated });
+        }
+        catch (err) {
+            if (err?.statusCode) {
+                res.status(err.statusCode).json({ success: false, error: { code: err.code || 'ADJUSTMENT_ERROR', message: err.message } });
+                return;
+            }
             next(err);
         }
     }

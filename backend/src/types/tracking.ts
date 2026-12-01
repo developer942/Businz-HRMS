@@ -55,7 +55,8 @@ export type GpsStatus =
   | 'Stale Location'
   | 'Tracking Stopped'
   | 'Completed'
-  | 'GPS Lost' 
+  | 'GPS Lost'
+  | 'GPS Interrupted'
   | 'GPS Off'
   | 'Low Accuracy'
   | 'No Signal';
@@ -77,6 +78,7 @@ export type TrackingStatus =
   | 'Pending GPS Fix'
   | 'Tracking Active'
   | 'Tracking Stopped'
+  | 'Signal Interrupted'
   | 'Visit Completed'
   | 'On Site' 
   | 'Duty Active' 
@@ -231,6 +233,8 @@ export interface FieldTripSession {
   gpsStatus: GpsStatus;
   trackingStatus: TrackingStatus;
   lastGpsUpdate?: string;
+  trackingGapsCount?: number;
+  lastGapReason?: string;
   createdAt: string;
   updatedAt: string;
 }

@@ -461,6 +461,21 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
                 <span style={{ fontSize: '0.94rem', fontWeight: 750, color: '#1E293B' }}>
                   {punchOutTimeDisplay}
                 </span>
+              ) : isToday && trip?.status === 'Active' ? (
+                <span
+                  style={{
+                    display: 'inline-block',
+                    backgroundColor: '#ECFEFF',
+                    color: '#0E7490',
+                    fontSize: '0.74rem',
+                    fontWeight: 750,
+                    padding: '2px 8px',
+                    borderRadius: '6px',
+                    border: '1px solid #A5F3FC',
+                  }}
+                >
+                  Active Duty (Pending Punch Out)
+                </span>
               ) : (
                 <span
                   style={{

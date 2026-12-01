@@ -130,10 +130,10 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
   // Interactive Map Controls State
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [followLive, setFollowLive] = useState<boolean>(false);
-  const [showBreadcrumbs, setShowBreadcrumbs] = useState<boolean>(true);
+  const [showBreadcrumbs, setShowBreadcrumbs] = useState<boolean>(!essentialControlsOnly);
   const [showGaps, setShowGaps] = useState<boolean>(true);
   const [showStops, setShowStops] = useState<boolean>(true);
-  const [showLegend, setShowLegend] = useState<boolean>(true);
+  const [showLegend, setShowLegend] = useState<boolean>(!hideLegend);
 
   // Leaflet refs
   const leafletMapRef = useRef<L.Map | null>(null);
@@ -161,7 +161,7 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
             setMatchedSegmentsState(res.segments);
           }
         })
-        .catch(() => {});
+        .catch(() => { });
     } else {
       setMatchedSegmentsState(null);
     }
@@ -255,9 +255,9 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
           Array.isArray(seg.coordinates) && seg.coordinates.length >= 2
             ? seg.coordinates
             : ([
-                [seg.startLat, seg.startLng],
-                [seg.endLat, seg.endLng],
-              ] as [number, number][]);
+              [seg.startLat, seg.startLng],
+              [seg.endLat, seg.endLng],
+            ] as [number, number][]);
 
         const stepCount = Math.min(coords.length - 1, 24);
         const stride = Math.max(1, Math.floor((coords.length - 1) / stepCount));
@@ -410,9 +410,9 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
   const handleToggleFullscreen = useCallback(() => {
     if (!containerRef.current?.parentElement) return;
     if (!document.fullscreenElement) {
-      containerRef.current.parentElement.requestFullscreen().catch(() => {});
+      containerRef.current.parentElement.requestFullscreen().catch(() => { });
     } else {
-      document.exitFullscreen().catch(() => {});
+      document.exitFullscreen().catch(() => { });
     }
   }, []);
 
@@ -434,9 +434,9 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
           !isGap && Array.isArray(seg.coordinates) && seg.coordinates.length >= 2
             ? seg.coordinates
             : [
-                [seg.startLat, seg.startLng],
-                [seg.endLat, seg.endLng],
-              ];
+              [seg.startLat, seg.startLng],
+              [seg.endLat, seg.endLng],
+            ];
 
         coords.forEach((c) => allBoundsCoords.push(c));
 
@@ -544,15 +544,14 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
         });
         const timeStr = pt.recordedAt
           ? new Date(pt.recordedAt).toLocaleTimeString('en-US', {
-              hour: '2-digit',
-              minute: '2-digit',
-              second: '2-digit',
-              hour12: true,
-            })
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: true,
+          })
           : '—';
         dot.bindTooltip(
-          `GPS Fix #${idx + 1} • ${timeStr} • ±${Math.round(pt.accuracy || 10)}m${
-            pt.speed ? ` • ${Math.round(pt.speed)} km/h` : ''
+          `GPS Fix #${idx + 1} • ${timeStr} • ±${Math.round(pt.accuracy || 10)}m${pt.speed ? ` • ${Math.round(pt.speed)} km/h` : ''
           }`,
           { direction: 'top', offset: [0, -4] }
         );
@@ -645,8 +644,8 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
         const avatarImg = m.avatar
           ? `<img src="${m.avatar}" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover;" />`
           : `<div style="width: 32px; height: 32px; border-radius: 50%; background: #1D4ED8; color: #FFFFFF; font-weight: 800; font-size: 12px; display: flex; align-items: center; justify-content: center;">${(
-              m.title || 'U'
-            ).charAt(0)}</div>`;
+            m.title || 'U'
+          ).charAt(0)}</div>`;
 
         iconHtml = `
           <div style="position: relative; width: 38px; height: 46px; transform: translate(-19px, -46px); cursor: pointer;">
@@ -734,9 +733,16 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
     }
   }, [markers, routePoints, detailedPoints, activeSegments, stops, circle, showBreadcrumbs, showGaps, showStops, autoFitBounds, followLive]);
 
-  // Update Moving Playback Marker
+  // Update Moving Playback Marker — only render during active playback so we never duplicate/clutter the Punch In marker
   useEffect(() => {
-    if (!leafletMapRef.current || !currentFrame) return;
+    if (!leafletMapRef.current) return;
+    if (!showPlaybackControls || !isPlaying || !currentFrame) {
+      if (leafletPlaybackMarkerRef.current) {
+        leafletPlaybackMarkerRef.current.remove();
+        leafletPlaybackMarkerRef.current = null;
+      }
+      return;
+    }
 
     const latlng: [number, number] = [currentFrame.lat, currentFrame.lng];
     const heading = currentFrame.heading || 0;
@@ -744,15 +750,12 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
 
     const playbackIconHtml = `
       <div style="position: relative; width: 38px; height: 38px; transform: translate(-19px, -19px);">
-        <div style="position: absolute; inset: -5px; border-radius: 50%; background: ${
-          isGap ? 'rgba(217, 119, 6, 0.28)' : 'rgba(29, 78, 216, 0.28)'
-        }; animation: ping 1.2s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
-        <div style="position: absolute; top: -10px; left: 50%; transform: translateX(-50%) rotate(${heading}deg); width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 9px solid ${
-          isGap ? '#D97706' : '#1D4ED8'
-        };"></div>
-        <div style="width: 34px; height: 34px; border-radius: 50%; background: ${
-          isGap ? '#D97706' : '#1D4ED8'
-        }; color: #FFFFFF; border: 2.5px solid #FFFFFF; box-shadow: 0 3px 10px rgba(15, 23, 42, 0.35); display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 800;">
+        <div style="position: absolute; inset: -5px; border-radius: 50%; background: ${isGap ? 'rgba(217, 119, 6, 0.28)' : 'rgba(29, 78, 216, 0.28)'
+      }; animation: ping 1.2s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
+        <div style="position: absolute; top: -10px; left: 50%; transform: translateX(-50%) rotate(${heading}deg); width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 9px solid ${isGap ? '#D97706' : '#1D4ED8'
+      };"></div>
+        <div style="width: 34px; height: 34px; border-radius: 50%; background: ${isGap ? '#D97706' : '#1D4ED8'
+      }; color: #FFFFFF; border: 2.5px solid #FFFFFF; box-shadow: 0 3px 10px rgba(15, 23, 42, 0.35); display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 800;">
           ${isGap ? 'GAP' : (currentFrame.speedKmh > 0 ? `${currentFrame.speedKmh}k` : '•')}
         </div>
       </div>
@@ -778,7 +781,7 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
     if (isPlaying) {
       leafletMapRef.current.panTo(latlng, { animate: true, duration: 0.25 });
     }
-  }, [currentFrame, isPlaying]);
+  }, [currentFrame, isPlaying, showPlaybackControls]);
 
   // Route Playback Timer
   useEffect(() => {
@@ -1216,11 +1219,11 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
               <span style={{ color: '#0F172A', fontVariantNumeric: 'tabular-nums' }}>
                 {currentFrame?.recordedAt
                   ? new Date(currentFrame.recordedAt).toLocaleTimeString('en-US', {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      second: '2-digit',
-                      hour12: true,
-                    })
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hour12: true,
+                  })
                   : ''}
               </span>
             </div>

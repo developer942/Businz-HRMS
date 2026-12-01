@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getAssignments, createAssignment, updateAssignment, startTrip, recordLocationPoints, endTrip, getTrips, getTripLocationPoints, getAlerts, resolveAlert, getTrackingOverview, streamLiveTracking, } from '../controllers/trackingController.js';
+import { getAssignments, createAssignment, updateAssignment, startTrip, recordLocationPoints, endTrip, reportTrackingGap, getTrips, getTripLocationPoints, getAlerts, resolveAlert, getTrackingOverview, streamLiveTracking, } from '../controllers/trackingController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import { requireRoles } from '../middleware/rbacMiddleware.js';
 export const trackingRouter = Router();
@@ -13,6 +13,7 @@ trackingRouter.put('/assignments/:id', requireRoles(['Super Admin', 'CEO', 'HR M
 // Trips & Live Telemetry
 trackingRouter.post('/trips/start', startTrip);
 trackingRouter.post('/trips/:id/end', endTrip);
+trackingRouter.post('/trips/:id/gap', reportTrackingGap);
 trackingRouter.get('/trips', getTrips);
 trackingRouter.post('/points', recordLocationPoints);
 trackingRouter.get('/points/:tripId', getTripLocationPoints);

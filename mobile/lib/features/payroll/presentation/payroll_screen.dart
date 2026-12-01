@@ -7,6 +7,7 @@ import 'package:printing/printing.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/theme/app_tokens.dart';
+import '../../../core/utils/amount_in_words.dart';
 import '../../../core/utils/employee_filters.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../../core/widgets/businz_design_system.dart';
@@ -319,7 +320,14 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
-                    children: ['All', 'Processed', 'Paid'].map((st) {
+                    children: [
+                      'All',
+                      'Draft',
+                      'Processed',
+                      'Approved',
+                      'Sent to Accounts',
+                      'Paid',
+                    ].map((st) {
                       return Padding(
                         padding: const EdgeInsets.only(right: 8),
                         child: FilterChip(
@@ -392,10 +400,7 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
                 final rec = records.first;
                 final basic = _number(rec, ['basicSalary', 'basic_salary']);
                 final gross = _number(rec, ['grossSalary', 'gross_salary']);
-                final directAllow = _number(rec, ['allowances', 'hra']);
-                final allowances = directAllow > 0
-                    ? directAllow
-                    : (gross - basic).clamp(0.0, double.infinity);
+                final allowances = (gross - basic).clamp(0.0, double.infinity);
                 final deductions = _number(rec, [
                   'totalDeductions',
                   'total_deductions',
@@ -901,7 +906,7 @@ class _PayslipView extends StatelessWidget {
       }
     }
 
-    const pfNeedles = ['pf', 'provident'];
+    const pfNeedles = ['pf', 'provident', 'erf'];
     const esiNeedles = ['esi', 'state insurance'];
 
     addMissing('EPF Employee Contribution', ['pf', 'epfDeduction'], pfNeedles);
@@ -1139,24 +1144,32 @@ class _PayslipView extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'NET PAY',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.8,
-                      color: scheme.onPrimaryContainer,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'NET PAY',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.8,
+                        color: scheme.onPrimaryContainer,
+                      ),
                     ),
-                  ),
-                  Text(
-                    'Take-home payable salary',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
+                    const SizedBox(height: 2),
+                    Text(
+                      _text(
+                        data,
+                        ['amountInWords', 'amount_in_words'],
+                        fallback: IndianAmountWords.format(netSalary),
+                      ),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 12),
               Text(
                 _money(netSalary),
                 style: TextStyle(
@@ -1343,10 +1356,30 @@ class _PayslipView extends StatelessWidget {
           color: const PdfColor.fromInt(0xFFECFEFF),
           child: pw.Row(
             mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: pw.CrossAxisAlignment.center,
             children: [
-              pw.Text('NET PAY',
-                  style: const pw.TextStyle(
-                      fontSize: 13, fontWeight: pw.FontWeight.bold)),
+              pw.Expanded(
+                child: pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Text('NET PAY',
+                        style: const pw.TextStyle(
+                            fontSize: 13, fontWeight: pw.FontWeight.bold)),
+                    pw.SizedBox(height: 2),
+                    pw.Text(
+                      _text(
+                        data,
+                        ['amountInWords', 'amount_in_words'],
+                        fallback: IndianAmountWords.format(
+                            _number(data, ['netSalary', 'net_salary'])),
+                      ),
+                      style: const pw.TextStyle(
+                          fontSize: 8.5, color: PdfColors.grey700),
+                    ),
+                  ],
+                ),
+              ),
+              pw.SizedBox(width: 10),
               pw.Text(_pdfMoney(_number(data, ['netSalary', 'net_salary'])),
                   style: const pw.TextStyle(
                     fontSize: 15,

@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import { getSupabaseAdmin, isRealSupabaseConfigured } from '../config/supabase.js';
-import { query, withTransaction } from '../config/database.js';
+import { query, withTransaction, hasDatabaseColumn } from '../config/database.js';
 import { employeeRepository } from './employeeRepository.js';
 import { shiftRepository } from './shiftRepository.js';
 import { toDeterministicUuid } from './trackingRepository.js';
-import { calculateHaversineMeters } from '../services/gpsAccuracyEngine.js';
+import { validateLocationPoint, metersToKm } from '../services/gpsAccuracyEngine.js';
+import { isValidCoordinate } from '../services/geofenceService.js';
+import { resolveAttendanceMethodPolicy, resolveAuthoritativeEmployeeAttendanceMethod, } from '../services/attendanceMethodService.js';
 import { evaluateBackendShiftAttendance, calculateShiftDateTimes, toTimezoneWallClockDate, toDateStr, DEFAULT_COMPANY_TIMEZONE, resolveOvernightAttendanceSession, } from '../services/shiftAttendanceEngine.js';
 import { assertAttendanceTransition } from '../services/attendanceStateMachine.js';
 import { loadActiveLatePoliciesFromDb, resolveEffectiveLatePolicyForEmployee, countEmployeeMonthlyLateOccurrences, evaluateCheckInPunctualityAndPenalty, } from '../services/latePolicyService.js';
@@ -41,7 +43,9 @@ const isGenericPlaceholderLocation = (addr) => {
         clean === 'location pending' ||
         clean === 'client site' ||
         clean === 'client location' ||
-        clean === 'current location') {
+        clean === 'current location' ||
+        clean === 'device gps' ||
+        clean === 'gps location') {
         return true;
     }
     if (clean.startsWith('live gps (') || clean.startsWith('authorized field duty')) {
@@ -133,24 +137,75 @@ export class AttendanceRepository {
         const rawStatus = String(row.status || 'Present');
         const lateDuration = Number(row.late_duration_minutes ?? parsedNotes?.lateDurationMinutes ?? 0);
         const rawLateStatus = String(row.late_status || (rawStatus === 'Late' ? 'Late' : 'On Time'));
-        const baseLocationAddress = (row.location_address && !isGenericPlaceholderLocation(row.location_address) ? row.location_address : '') ||
+        const effectiveMethodSource = row.attendance_method_used ||
+            parsedNotes?.attendanceMethod ||
+            row.emp_attendance_method ||
+            row.employees?.attendance_method ||
+            row.method;
+        const methodPolicy = resolveAttendanceMethodPolicy(effectiveMethodSource);
+        const baseLocationAddress = (row.check_in_address && !isGenericPlaceholderLocation(row.check_in_address) ? row.check_in_address : '') ||
+            (row.location_address && !isGenericPlaceholderLocation(row.location_address) ? row.location_address : '') ||
             (parsedNotes?.checkInLocation && !isGenericPlaceholderLocation(parsedNotes.checkInLocation) ? parsedNotes.checkInLocation : '') ||
+            row.check_in_address ||
             row.location_address ||
             '';
-        const rawInCandidate = (!isGenericPlaceholderLocation(parsedNotes?.checkInLocation) && parsedNotes?.checkInLocation) ||
+        const rawInCandidate = (!isGenericPlaceholderLocation(row.check_in_address) && row.check_in_address) ||
+            (!isGenericPlaceholderLocation(parsedNotes?.checkInLocation) && parsedNotes?.checkInLocation) ||
             (!isGenericPlaceholderLocation(row.check_in_location) && row.check_in_location) ||
             (!isGenericPlaceholderLocation(row.location_address) && row.location_address) ||
+            row.check_in_address ||
             parsedNotes?.checkInLocation ||
             row.check_in_location ||
             baseLocationAddress;
-        const rawOutCandidate = (!isGenericPlaceholderLocation(parsedNotes?.checkOutLocation) && parsedNotes?.checkOutLocation) ||
+        const rawOutCandidate = (!isGenericPlaceholderLocation(row.check_out_address) && row.check_out_address) ||
+            (!isGenericPlaceholderLocation(parsedNotes?.checkOutLocation) && parsedNotes?.checkOutLocation) ||
             (!isGenericPlaceholderLocation(row.check_out_location) && row.check_out_location) ||
             (!isGenericPlaceholderLocation(row.location_address) && row.location_address) ||
+            row.check_out_address ||
             parsedNotes?.checkOutLocation ||
             row.check_out_location ||
             baseLocationAddress;
         const checkInLocation = row.check_in ? String(rawInCandidate || '').trim() : undefined;
         const checkOutLocation = row.check_out ? String(rawOutCandidate || '').trim() : undefined;
+        const checkInLat = row.check_in_lat !== undefined && row.check_in_lat !== null
+            ? Number(row.check_in_lat)
+            : typeof parsedNotes?.checkInLat === 'number'
+                ? parsedNotes.checkInLat
+                : row.location_lat !== undefined && row.location_lat !== null
+                    ? Number(row.location_lat)
+                    : undefined;
+        const checkInLng = row.check_in_lng !== undefined && row.check_in_lng !== null
+            ? Number(row.check_in_lng)
+            : typeof parsedNotes?.checkInLng === 'number'
+                ? parsedNotes.checkInLng
+                : row.location_lng !== undefined && row.location_lng !== null
+                    ? Number(row.location_lng)
+                    : undefined;
+        const checkOutLat = row.check_out_lat !== undefined && row.check_out_lat !== null
+            ? Number(row.check_out_lat)
+            : typeof parsedNotes?.checkOutLat === 'number'
+                ? parsedNotes.checkOutLat
+                : row.check_out && row.location_lat !== undefined && row.location_lat !== null
+                    ? Number(row.location_lat)
+                    : undefined;
+        const checkOutLng = row.check_out_lng !== undefined && row.check_out_lng !== null
+            ? Number(row.check_out_lng)
+            : typeof parsedNotes?.checkOutLng === 'number'
+                ? parsedNotes.checkOutLng
+                : row.check_out && row.location_lng !== undefined && row.location_lng !== null
+                    ? Number(row.location_lng)
+                    : undefined;
+        const trackingSessionId = row.tracking_session_id || row.ts_id || undefined;
+        const travelKm = row.ts_total_km !== undefined && row.ts_total_km !== null
+            ? Number(row.ts_total_km)
+            : undefined;
+        const trackingSessionStatus = row.ts_status || undefined;
+        const trackingStatus = row.ts_tracking_status || undefined;
+        const gpsQuality = row.ts_gps_quality || undefined;
+        const gpsStatus = row.ts_gps_status || undefined;
+        const trackingGapsCount = row.ts_tracking_gaps_count !== undefined && row.ts_tracking_gaps_count !== null
+            ? Number(row.ts_tracking_gaps_count)
+            : undefined;
         const normalizedShiftDate = normalizeDateStr(row.shift_date || row.date);
         let safeWorkingHours = Number(row.working_hours) || 0;
         if (safeWorkingHours <= 0 && row.check_in && row.check_out) {
@@ -178,14 +233,27 @@ export class AttendanceRepository {
             lateStatus: rawLateStatus,
             lateDurationMinutes: lateDuration,
             method: row.method || 'Face Scan',
+            attendanceMethod: methodPolicy.label,
+            canonicalAttendanceMethod: methodPolicy.canonical,
             inGeofence: row.in_geofence !== false,
             shiftId: row.shift_id || undefined,
             shiftDate: normalizedShiftDate,
-            locationLat: row.location_lat ? Number(row.location_lat) : undefined,
-            locationLng: row.location_lng ? Number(row.location_lng) : undefined,
+            locationLat: row.location_lat !== undefined && row.location_lat !== null ? Number(row.location_lat) : undefined,
+            locationLng: row.location_lng !== undefined && row.location_lng !== null ? Number(row.location_lng) : undefined,
             locationAddress: baseLocationAddress,
             checkInLocation,
             checkOutLocation,
+            checkInLat,
+            checkInLng,
+            checkOutLat,
+            checkOutLng,
+            trackingSessionId,
+            travelKm,
+            trackingSessionStatus,
+            trackingStatus,
+            gpsQuality,
+            gpsStatus,
+            trackingGapsCount,
             notes: row.notes || undefined,
             checkInPhoto: row.check_in_photo || undefined,
             checkOutPhoto: row.check_out_photo || undefined,
@@ -199,6 +267,17 @@ export class AttendanceRepository {
             penaltyType: parsedNotes?.penaltyType,
             deductionDays: parsedNotes?.deductionDays,
             warningMessage: parsedNotes?.warningMessage ?? null,
+            calculatedOtHours: Number(row.calculated_ot_hours ?? 0),
+            approvedOtHours: Number(row.approved_ot_hours ?? 0),
+            otApprovalStatus: row.ot_status || undefined,
+            earlyCheckoutMinutes: Number(row.early_checkout_minutes ?? 0),
+            originalCheckIn: formatTime(row.original_check_in ?? parsedNotes?.originalCheckIn) || undefined,
+            originalCheckOut: formatTime(row.original_check_out ?? parsedNotes?.originalCheckOut) || undefined,
+            isCorrected: Boolean(row.is_corrected ?? parsedNotes?.isCorrected),
+            correctionVersion: Number(row.correction_version ?? parsedNotes?.correctionVersion ?? 0),
+            correctedBy: row.corrected_by ?? parsedNotes?.correctedBy ?? undefined,
+            correctionReason: row.correction_reason ?? parsedNotes?.correctionReason ?? undefined,
+            shiftPolicySnapshot: row.shift_policy_snapshot || undefined,
         };
     }
     cachedCompanyTimezone = null;
@@ -363,15 +442,50 @@ export class AttendanceRepository {
                 conditions.push(`(LOWER(e.employee_id) = LOWER($${params.length}) OR ar.employee_id::text = $${params.length} OR ar.id::text = $${params.length})`);
             }
             const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-            const sql = `
+            const [hasLocCols, hasGapCols, hasCorrCols, hasOtCols] = await Promise.all([
+                hasDatabaseColumn('attendance_records', 'check_in_address').catch(() => false),
+                hasDatabaseColumn('field_trip_sessions', 'tracking_gaps_count').catch(() => false),
+                hasDatabaseColumn('attendance_records', 'is_corrected').catch(() => false),
+                hasDatabaseColumn('attendance_records', 'calculated_ot_hours').catch(() => false),
+            ]);
+            const extraAttendanceCols = [
+                hasLocCols
+                    ? `, ar.attendance_method_used, ar.check_in_lat, ar.check_in_lng, ar.check_in_address,
+               ar.check_out_lat, ar.check_out_lng, ar.check_out_address, ar.tracking_session_id`
+                    : '',
+                hasOtCols
+                    ? `, ar.calculated_ot_hours, ar.approved_ot_hours, ar.ot_status, ar.early_checkout_minutes`
+                    : '',
+                hasCorrCols
+                    ? `, ar.original_check_in, ar.original_check_out, ar.original_status, ar.is_corrected,
+               ar.correction_version, ar.corrected_by, ar.corrected_at, ar.correction_reason`
+                    : '',
+            ].join('');
+            const tripMatchClause = hasLocCols
+                ? `(ts.id = ar.tracking_session_id OR ts.attendance_record_id = ar.id)`
+                : `ts.attendance_record_id = ar.id`;
+            const tripGapSelect = hasGapCols ? `, ts.tracking_gaps_count AS ts_tracking_gaps_count` : '';
+            const enrichedSql = `
         SELECT ar.id, ar.employee_id, ar.date, ar.shift_id, ar.shift_date,
                ar.check_in, ar.check_out, ar.working_hours, ar.status, ar.late_status,
                ar.late_duration_minutes, ar.method, ar.in_geofence, ar.face_verified,
                ar.location_lat, ar.location_lng, ar.location_address, ar.notes,
-               ar.created_at, ar.updated_at,
-               e.employee_id AS emp_code, e.first_name, e.last_name
+               ar.created_at, ar.updated_at${extraAttendanceCols},
+               e.employee_id AS emp_code, e.first_name, e.last_name,
+               e.attendance_method AS emp_attendance_method,
+               ts.id AS ts_id, ts.total_km AS ts_total_km, ts.status AS ts_status,
+               ts.tracking_status AS ts_tracking_status, ts.gps_quality AS ts_gps_quality,
+               ts.gps_status AS ts_gps_status${tripGapSelect}
         FROM public.attendance_records ar
         LEFT JOIN public.employees e ON e.id = ar.employee_id
+        LEFT JOIN LATERAL (
+          SELECT id, total_km, status, tracking_status, gps_quality, gps_status${hasGapCols ? ', tracking_gaps_count' : ''}
+          FROM public.field_trip_sessions ts
+          WHERE ${tripMatchClause}
+            AND COALESCE(ts.status, '') != 'Cancelled'
+          ORDER BY ts.updated_at DESC NULLS LAST, ts.created_at DESC NULLS LAST
+          LIMIT 1
+        ) ts ON TRUE
         ${whereSql}
         ORDER BY
           ar.date DESC,
@@ -381,7 +495,32 @@ export class AttendanceRepository {
           ar.check_in DESC NULLS LAST,
           ar.updated_at DESC NULLS LAST
       `;
-            const pgRes = await query(sql, params);
+            let pgRes = null;
+            try {
+                pgRes = await query(enrichedSql, params);
+            }
+            catch {
+                const fallbackSql = `
+          SELECT ar.id, ar.employee_id, ar.date, ar.shift_id, ar.shift_date,
+                 ar.check_in, ar.check_out, ar.working_hours, ar.status, ar.late_status,
+                 ar.late_duration_minutes, ar.method, ar.in_geofence, ar.face_verified,
+                 ar.location_lat, ar.location_lng, ar.location_address, ar.notes,
+                 ar.created_at, ar.updated_at,
+                 e.employee_id AS emp_code, e.first_name, e.last_name,
+                 e.attendance_method AS emp_attendance_method
+          FROM public.attendance_records ar
+          LEFT JOIN public.employees e ON e.id = ar.employee_id
+          ${whereSql}
+          ORDER BY
+            ar.date DESC,
+            CASE WHEN ar.check_in IS NOT NULL AND ar.check_out IS NULL THEN 0
+                 WHEN ar.check_in IS NOT NULL THEN 1
+                 ELSE 2 END,
+            ar.check_in DESC NULLS LAST,
+            ar.updated_at DESC NULLS LAST
+        `;
+                pgRes = await query(fallbackSql, params);
+            }
             if (pgRes && Array.isArray(pgRes.rows)) {
                 return pgRes.rows.map((r) => this.mapRowToAttendance(r, r.emp_code || undefined, r.first_name ? `${r.first_name || ''} ${r.last_name || ''}`.trim() : undefined));
             }
@@ -528,11 +667,60 @@ export class AttendanceRepository {
             holidayInfo,
             leaveInfo,
         });
+        const methodPolicy = resolveAuthoritativeEmployeeAttendanceMethod(emp);
+        let adjustedEvaluation = evaluation;
+        if (methodPolicy.bypassShiftWindow && evaluation.state === 'UPCOMING') {
+            adjustedEvaluation = {
+                ...evaluation,
+                state: 'CHECK_IN_AVAILABLE',
+                canCheckIn: true,
+                message: methodPolicy.canonical === 'TRACKING_FIELD'
+                    ? 'Tracking Field active — punch in from any valid GPS location to begin duty tracking.'
+                    : 'Flexible attendance active — punch in from any valid GPS location.',
+            };
+        }
+        let activeTrackingSession = null;
+        if (emp?.id && methodPolicy.dutyTrackingRequired) {
+            try {
+                const tripRes = await query(`SELECT id, status, tracking_status, gps_status, gps_quality, total_km,
+                  trip_start_time, start_address, attendance_record_id
+           FROM public.field_trip_sessions
+           WHERE employee_id = $1 AND status = 'Active'
+             AND trip_start_time::date = $2::date
+           ORDER BY trip_start_time DESC
+           LIMIT 1`, [emp.id, todayStr]);
+                const row = tripRes.rows[0];
+                if (row) {
+                    activeTrackingSession = {
+                        id: row.id,
+                        status: row.status,
+                        trackingStatus: row.tracking_status || 'Travelling',
+                        gpsStatus: row.gps_status || 'GPS Active',
+                        gpsQuality: row.gps_quality || 'Partial GPS Data',
+                        totalKm: Number(row.total_km) || 0,
+                        tripStartTime: row.trip_start_time instanceof Date
+                            ? row.trip_start_time.toISOString()
+                            : row.trip_start_time || undefined,
+                        startAddress: row.start_address || undefined,
+                        attendanceRecordId: row.attendance_record_id || undefined,
+                    };
+                }
+            }
+            catch {
+                activeTrackingSession = null;
+            }
+        }
         return {
-            ...evaluation,
+            ...adjustedEvaluation,
             employeeId: canonicalEmpCode,
-            checkInOpenDateTime: evaluation.earlyCheckInDateTime,
-            todayRecord: evaluation.activeAttendance,
+            checkInOpenDateTime: adjustedEvaluation.earlyCheckInDateTime,
+            todayRecord: adjustedEvaluation.activeAttendance,
+            attendanceMethod: methodPolicy.label,
+            canonicalAttendanceMethod: methodPolicy.canonical,
+            geofenceRequired: methodPolicy.officeGeofenceRequired,
+            allowAnyValidGps: methodPolicy.allowAnyValidGps,
+            trackingRequired: methodPolicy.dutyTrackingRequired,
+            activeTrackingSession,
             latePolicy: {
                 id: effectivePolicy.id,
                 policyName: effectivePolicy.policyName,
@@ -679,9 +867,21 @@ export class AttendanceRepository {
                 newPhotoFingerprint: newPhotoFingerprint || '',
                 checkInPhotoFingerprint,
             });
-            // 6. Enforce 3-hour pre-shift check-in window on Check-In (unless explicitly bypassed by admin manual override)
+            // 6. Resolve authoritative employee attendance method strictly from the locked PostgreSQL employee row
+            const methodPolicy = resolveAuthoritativeEmployeeAttendanceMethod(employee);
+            const isFlexibleWorker = methodPolicy.canonical === 'FLEXIBLE';
+            const isTrackingFieldWorker = methodPolicy.canonical === 'TRACKING_FIELD';
+            const hasLocationColumns = await hasDatabaseColumn('attendance_records', 'check_in_address').catch(() => false);
+            // Enforce valid GPS coordinates for GPS-mandatory methods (never fabricate coordinates!)
+            const isNonGpsMethod = params.method === 'Manual' || params.method === 'Biometric';
+            if (!isNonGpsMethod &&
+                (isFlexibleWorker || isTrackingFieldWorker) &&
+                !isValidCoordinate(params.locationLat, params.locationLng)) {
+                throw new AttendancePunchError('Valid GPS coordinates are required to record attendance. Please enable location permission and retry.', 422, 'GPS_COORDINATES_REQUIRED');
+            }
+            // 7. Enforce 3-hour pre-shift check-in window on Check-In (bypassed for Flexible / Tracking Field or explicit override)
             const shiftTimes = calculateShiftDateTimes(targetShiftDate, shiftWithPolicyGrace, 180, effectivePolicy.graceTimeMinutes);
-            if (params.type === 'IN' && !params.bypassShiftWindow && employee.attendance_method !== 'Flexible') {
+            if (params.type === 'IN' && !params.bypassShiftWindow && !methodPolicy.bypassShiftWindow) {
                 if (wallClockNow.getTime() < shiftTimes.earlyCheckInDateTime.getTime()) {
                     throw new AttendancePunchError(shiftEvaluation.message ||
                         `Check-in for ${assignedShift.shiftName} opens 3 hours before shift start (${shiftEvaluation.checkInOpenDisplay}).`, 409, 'SHIFT_CHECKIN_TOO_EARLY');
@@ -692,6 +892,7 @@ export class AttendanceRepository {
                 ? assignedShift.id
                 : null;
             let savedRow;
+            let trackingSessionSummary = null;
             if (params.type === 'IN') {
                 // Count previous late occurrences in the current month inside this transaction
                 const previousMonthlyLateCount = await countEmployeeMonthlyLateOccurrences(employee.id, targetShiftDate, client);
@@ -702,33 +903,42 @@ export class AttendanceRepository {
                     policy: effectivePolicy,
                     previousMonthlyLateCount,
                 });
-                const isFlexibleWorker = employee.attendance_method === 'Flexible';
-                const isTrackingFieldWorker = employee.attendance_method === 'Tracking Field' ||
-                    params.method === 'Tracking Field';
                 const finalStatus = (isFlexibleWorker || isTrackingFieldWorker) ? 'Present' : lateEval.status;
                 const finalLateStatus = (isFlexibleWorker || isTrackingFieldWorker) ? 'On-Time' : lateEval.lateStatus;
                 const finalLateMins = (isFlexibleWorker || isTrackingFieldWorker) ? 0 : lateEval.lateDurationMinutes;
                 const cleanClientInAddr = !isGenericPlaceholderLocation(params.locationAddress)
                     ? String(params.locationAddress).trim()
                     : null;
+                const fallbackCoordAddr = isValidCoordinate(params.locationLat, params.locationLng)
+                    ? `${Number(params.locationLat).toFixed(5)}, ${Number(params.locationLng).toFixed(5)}`
+                    : null;
                 const resolvedInAddress = cleanClientInAddr ||
                     serverGeocodedAddress ||
+                    ((isFlexibleWorker || isTrackingFieldWorker) && fallbackCoordAddr) ||
                     params.locationAddress ||
                     'Verified Office Geofence';
                 const rawNotesInput = params.notes ||
                     (isTrackingFieldWorker
-                        ? 'Permanent Field Duty (Automatic GPS Tracking)'
+                        ? 'Tracking Field (Automatic Duty GPS Tracking)'
                         : isFlexibleWorker
-                            ? 'Daily Field Work (Flexible Attendance)'
+                            ? 'Flexible Attendance (GPS Location Verified)'
                             : lateEval.notes);
                 let finalNotes = rawNotesInput;
                 try {
+                    const baseMeta = {
+                        attendanceMethod: methodPolicy.label,
+                        canonicalAttendanceMethod: methodPolicy.canonical,
+                        checkInLocation: resolvedInAddress,
+                        checkInLat: isValidCoordinate(params.locationLat, params.locationLng) ? params.locationLat : undefined,
+                        checkInLng: isValidCoordinate(params.locationLat, params.locationLng) ? params.locationLng : undefined,
+                        checkInAccuracy: typeof params.accuracyMeters === 'number' ? params.accuracyMeters : undefined,
+                    };
                     if (typeof rawNotesInput === 'string' && rawNotesInput.trim().startsWith('{')) {
                         const parsed = JSON.parse(rawNotesInput);
-                        finalNotes = JSON.stringify({ ...parsed, checkInLocation: resolvedInAddress });
+                        finalNotes = JSON.stringify({ ...parsed, ...baseMeta });
                     }
                     else {
-                        finalNotes = JSON.stringify({ note: rawNotesInput, checkInLocation: resolvedInAddress });
+                        finalNotes = JSON.stringify({ note: rawNotesInput, ...baseMeta });
                     }
                 }
                 catch {
@@ -806,42 +1016,81 @@ export class AttendanceRepository {
                     ]);
                     savedRow = updated.rows[0];
                 }
-                // Automatic GPS Tracking Session Start for Permanent Field Employees (Tracking Field)
-                if (isTrackingFieldWorker && savedRow?.id) {
+                if (hasLocationColumns && savedRow?.id) {
+                    await client.query('SAVEPOINT sp_in_loc_cols');
                     try {
-                        const hasGps = typeof params.locationLat === 'number' && typeof params.locationLng === 'number';
-                        const startLat = hasGps ? params.locationLat : 13.0827;
-                        const startLng = hasGps ? params.locationLng : 80.2707;
-                        const startAddr = resolvedInAddress || 'Starting Point (Field Duty)';
+                        const locUpdated = await client.query(`UPDATE public.attendance_records
+               SET attendance_method_used = $2,
+                   check_in_lat = COALESCE($3, check_in_lat),
+                   check_in_lng = COALESCE($4, check_in_lng),
+                   check_in_address = COALESCE($5, check_in_address),
+                   check_in_accuracy = COALESCE($6, check_in_accuracy),
+                   check_in_device_time = COALESCE($7::timestamptz, check_in_device_time)
+               WHERE id = $1
+               RETURNING *`, [
+                            savedRow.id,
+                            methodPolicy.label,
+                            params.locationLat ?? null,
+                            params.locationLng ?? null,
+                            resolvedInAddress,
+                            params.accuracyMeters ?? null,
+                            params.locationTimestamp || serverInstant.toISOString(),
+                        ]);
+                        if (locUpdated.rows[0])
+                            savedRow = locUpdated.rows[0];
+                        await client.query('RELEASE SAVEPOINT sp_in_loc_cols');
+                    }
+                    catch {
+                        await client.query('ROLLBACK TO SAVEPOINT sp_in_loc_cols');
+                    }
+                }
+                // Automatic GPS Tracking Session Start STRICTLY for Tracking Field Employees (NEVER for Flexible!)
+                if (isTrackingFieldWorker && savedRow?.id && isValidCoordinate(params.locationLat, params.locationLng)) {
+                    await client.query('SAVEPOINT sp_start_tracking_session');
+                    try {
+                        const startLat = params.locationLat;
+                        const startLng = params.locationLng;
+                        const startAddr = resolvedInAddress;
                         const tripUuid = toDeterministicUuid(`perm-trip-${savedRow.id}`);
                         const startPointUuid = toDeterministicUuid(`perm-pt-${savedRow.id}-start`);
-                        // 1. Check for any scheduled client/site visit for this employee today (do NOT create dummy assignments!)
+                        // 0. Auto-close any stale previous-day hanging active sessions without fabricating checkout time
+                        await client.query(`UPDATE public.field_trip_sessions
+               SET status = 'Auto Closed',
+                   trip_end_time = COALESCE(trip_end_time, last_gps_update, trip_start_time + interval '8 hours 30 minutes'),
+                   check_out_time = NULL,
+                   tracking_status = 'Auto Closed (Missing Punch Out)',
+                   gps_status = 'GPS Off',
+                   updated_at = NOW()
+               WHERE employee_id = $1 AND status = 'Active' AND trip_start_time::date < $2::date`, [employee.id, targetShiftDate]);
+                        // 1. Check for any scheduled client/site visit for this employee today
                         const assignedVisitRes = await client.query(`SELECT id FROM public.field_duty_assignments
                WHERE employee_id = $1 AND start_date <= $2::date AND end_date >= $2::date
                  AND status NOT IN ('Archived', 'Cancelled') AND is_permanent_field = FALSE
                ORDER BY created_at ASC LIMIT 1`, [employee.id, targetShiftDate]);
                         const assignedVisitId = assignedVisitRes.rows[0]?.id || null;
-                        // 2. Canonical Session Rule: Check if active session already exists for this employee
-                        const existingActive = await client.query(`SELECT id, raw_points_count, accepted_points_count FROM public.field_trip_sessions
-               WHERE employee_id = $1 AND status = 'Active' LIMIT 1`, [employee.id]);
+                        // 2. Canonical Session Rule: enforce strictly ONE active tracking session per employee per duty period
+                        const existingActive = await client.query(`SELECT id, total_km, raw_points_count, accepted_points_count, trip_start_time, start_address
+               FROM public.field_trip_sessions
+               WHERE employee_id = $1 AND status = 'Active'
+               ORDER BY trip_start_time DESC
+               LIMIT 1`, [employee.id]);
                         let canonicalTripId;
-                        const initialGpsQuality = hasGps ? 'Partial GPS Data' : 'No GPS Data';
+                        const initialGpsQuality = 'Partial GPS Data';
                         if (existingActive.rows.length > 0) {
                             canonicalTripId = existingActive.rows[0].id;
                             await client.query(`UPDATE public.field_trip_sessions SET
                   attendance_record_id = $1,
                   assignment_id = COALESCE(assignment_id, $2),
                   check_in_time = COALESCE(check_in_time, $3),
-                  last_gps_update = NOW(),
+                  last_gps_update = $3,
                   tracking_status = 'Travelling',
-                  gps_status = $4,
-                  gps_quality = CASE WHEN raw_points_count >= 2 THEN 'Good GPS Data' ELSE $5 END,
+                  gps_status = 'GPS Active',
+                  gps_quality = CASE WHEN raw_points_count >= 5 THEN 'Good GPS Data' ELSE $4 END,
                   updated_at = NOW()
-                 WHERE id = $6`, [
+                 WHERE id = $5`, [
                                 savedRow.id,
                                 assignedVisitId,
                                 serverInstant.toISOString(),
-                                hasGps ? 'GPS Active' : 'GPS Off',
                                 initialGpsQuality,
                                 canonicalTripId,
                             ]);
@@ -856,12 +1105,12 @@ export class AttendanceRepository {
                 ) VALUES ($1, $2, $3, $4, TRUE,
                   $5, $6, $7, $8,
                   0.0, 0.0, 0.0, 0.0,
-                  'Active', 'Travelling', $9, $10, $5, $11, $11, $5)
+                  'Active', 'Travelling', 'GPS Active', $9, $5, 1, 1, $5)
                 ON CONFLICT (id) DO UPDATE SET
                   attendance_record_id = EXCLUDED.attendance_record_id,
                   status = 'Active',
                   tracking_status = 'Travelling',
-                  gps_status = EXCLUDED.gps_status,
+                  gps_status = 'GPS Active',
                   last_gps_update = EXCLUDED.last_gps_update,
                   updated_at = NOW()`, [
                                 canonicalTripId,
@@ -872,37 +1121,57 @@ export class AttendanceRepository {
                                 startLat,
                                 startLng,
                                 startAddr,
-                                hasGps ? 'GPS Active' : 'GPS Off',
                                 initialGpsQuality,
-                                hasGps ? 1 : 0,
                             ]);
                         }
-                        // 3. Insert initial location point if valid GPS coordinates provided
-                        if (hasGps) {
-                            await client.query(`INSERT INTO public.field_location_points (
-                  id, trip_id, assignment_id, employee_id, recorded_at, latitude, longitude,
-                  accuracy, speed, heading, distance_from_prev_meters, is_rejected, source
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, 0, FALSE, 'face_punch_in')
-                ON CONFLICT (id) DO NOTHING`, [
-                                startPointUuid,
-                                canonicalTripId,
-                                assignedVisitId,
-                                employee.id,
-                                serverInstant.toISOString(),
-                                startLat,
-                                startLng,
-                                params.accuracyMeters ?? 15,
-                            ]);
+                        // 3. Link tracking_session_id back onto attendance_records atomically (if column exists)
+                        if (hasLocationColumns) {
+                            await client.query(`UPDATE public.attendance_records SET tracking_session_id = $2 WHERE id = $1`, [savedRow.id, canonicalTripId]);
+                            savedRow.tracking_session_id = canonicalTripId;
                         }
-                        // 4. Link any scheduled customer visits to this canonical session as child visits
+                        // 4. Insert initial Punch In GPS point with real validated coordinates
+                        await client.query(`INSERT INTO public.field_location_points (
+                id, trip_id, assignment_id, employee_id, recorded_at, latitude, longitude,
+                accuracy, speed, heading, distance_from_prev_meters, is_rejected, source
+              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, 0, FALSE, 'face_punch_in')
+              ON CONFLICT (id) DO NOTHING`, [
+                            startPointUuid,
+                            canonicalTripId,
+                            assignedVisitId,
+                            employee.id,
+                            serverInstant.toISOString(),
+                            startLat,
+                            startLng,
+                            params.accuracyMeters ?? 15,
+                        ]);
+                        // 5. Link any scheduled customer visits to this canonical session as child visits
                         if (assignedVisitId) {
                             await client.query(`UPDATE public.field_duty_assignments
                  SET canonical_session_id = $1, status = 'Active', updated_at = NOW()
                  WHERE employee_id = $2 AND start_date <= $3::date AND end_date >= $3::date
                    AND status NOT IN ('Archived', 'Cancelled') AND is_permanent_field = FALSE`, [canonicalTripId, employee.id, targetShiftDate]);
                         }
+                        trackingSessionSummary = {
+                            id: canonicalTripId,
+                            status: 'Active',
+                            trackingStatus: 'Travelling',
+                            gpsStatus: 'GPS Active',
+                            gpsQuality: initialGpsQuality,
+                            totalKm: Number(existingActive.rows[0]?.total_km || 0),
+                            tripStartTime: serverInstant.toISOString(),
+                            startAddress: startAddr,
+                            attendanceRecordId: savedRow.id,
+                        };
+                        savedRow.ts_id = canonicalTripId;
+                        savedRow.ts_total_km = trackingSessionSummary?.totalKm ?? 0;
+                        savedRow.ts_status = 'Active';
+                        savedRow.ts_tracking_status = 'Travelling';
+                        savedRow.ts_gps_quality = initialGpsQuality;
+                        savedRow.ts_gps_status = 'GPS Active';
+                        await client.query('RELEASE SAVEPOINT sp_start_tracking_session');
                     }
                     catch (trackingErr) {
+                        await client.query('ROLLBACK TO SAVEPOINT sp_start_tracking_session');
                         console.error('[attendanceRepository] Failed to auto-start permanent field tracking session:', trackingErr);
                     }
                 }
@@ -979,8 +1248,12 @@ export class AttendanceRepository {
                 const cleanClientOutAddr = !isGenericPlaceholderLocation(params.locationAddress)
                     ? String(params.locationAddress).trim()
                     : null;
+                const fallbackOutCoordAddr = isValidCoordinate(params.locationLat, params.locationLng)
+                    ? `${Number(params.locationLat).toFixed(5)}, ${Number(params.locationLng).toFixed(5)}`
+                    : null;
                 const resolvedOutAddress = cleanClientOutAddr ||
                     serverGeocodedAddress ||
+                    ((isFlexibleWorker || isTrackingFieldWorker) && fallbackOutCoordAddr) ||
                     (!isGenericPlaceholderLocation(currentRow.location_address) ? currentRow.location_address : null) ||
                     params.locationAddress ||
                     currentRow.location_address ||
@@ -997,15 +1270,21 @@ export class AttendanceRepository {
                     else if (typeof currentRow.notes === 'string' && currentRow.notes.trim()) {
                         existingNotesObj = { note: currentRow.notes };
                     }
-                    const preservedInLocation = (!isGenericPlaceholderLocation(existingNotesObj.checkInLocation) && existingNotesObj.checkInLocation) ||
+                    const preservedInLocation = (!isGenericPlaceholderLocation(currentRow.check_in_address) && currentRow.check_in_address) ||
+                        (!isGenericPlaceholderLocation(existingNotesObj.checkInLocation) && existingNotesObj.checkInLocation) ||
                         (!isGenericPlaceholderLocation(currentRow.location_address) && currentRow.location_address) ||
                         existingNotesObj.checkInLocation ||
                         currentRow.location_address ||
                         resolvedOutAddress;
                     updatedNotes = JSON.stringify({
                         ...existingNotesObj,
+                        attendanceMethod: existingNotesObj.attendanceMethod || methodPolicy.label,
+                        canonicalAttendanceMethod: existingNotesObj.canonicalAttendanceMethod || methodPolicy.canonical,
                         checkInLocation: preservedInLocation,
                         checkOutLocation: resolvedOutAddress,
+                        checkOutLat: isValidCoordinate(params.locationLat, params.locationLng) ? params.locationLat : undefined,
+                        checkOutLng: isValidCoordinate(params.locationLat, params.locationLng) ? params.locationLng : undefined,
+                        checkOutAccuracy: typeof params.accuracyMeters === 'number' ? params.accuracyMeters : undefined,
                     });
                 }
                 catch {
@@ -1036,26 +1315,82 @@ export class AttendanceRepository {
                     updatedNotes,
                 ]);
                 savedRow = updated.rows[0];
-                // Automatic GPS Tracking Session Stop for Permanent Field Employees (Tracking Field)
-                const isTrackingFieldWorkerOut = employee.attendance_method === 'Tracking Field' ||
-                    params.method === 'Tracking Field';
-                if (isTrackingFieldWorkerOut && currentRow?.id) {
+                if (hasLocationColumns && savedRow?.id) {
+                    await client.query('SAVEPOINT sp_out_loc_cols');
                     try {
-                        const endLat = typeof params.locationLat === 'number' ? params.locationLat : null;
-                        const endLng = typeof params.locationLng === 'number' ? params.locationLng : null;
-                        const endAddr = resolvedOutAddress || 'Destination (Field Duty Completed)';
+                        const locUpdated = await client.query(`UPDATE public.attendance_records
+               SET attendance_method_used = COALESCE(attendance_method_used, $2),
+                   check_out_lat = COALESCE($3, check_out_lat),
+                   check_out_lng = COALESCE($4, check_out_lng),
+                   check_out_address = COALESCE($5, check_out_address),
+                   check_out_accuracy = COALESCE($6, check_out_accuracy),
+                   check_out_device_time = COALESCE($7::timestamptz, check_out_device_time)
+               WHERE id = $1
+               RETURNING *`, [
+                            savedRow.id,
+                            methodPolicy.label,
+                            params.locationLat ?? null,
+                            params.locationLng ?? null,
+                            resolvedOutAddress,
+                            params.accuracyMeters ?? null,
+                            params.locationTimestamp || serverInstant.toISOString(),
+                        ]);
+                        if (locUpdated.rows[0])
+                            savedRow = locUpdated.rows[0];
+                        await client.query('RELEASE SAVEPOINT sp_out_loc_cols');
+                    }
+                    catch {
+                        await client.query('ROLLBACK TO SAVEPOINT sp_out_loc_cols');
+                    }
+                }
+                // Automatic GPS Tracking Session Stop STRICTLY for Tracking Field Employees
+                if (isTrackingFieldWorker && currentRow?.id) {
+                    await client.query('SAVEPOINT sp_stop_tracking_session');
+                    try {
+                        const hasValidEndGps = isValidCoordinate(params.locationLat, params.locationLng);
+                        const endLat = hasValidEndGps ? params.locationLat : null;
+                        const endLng = hasValidEndGps ? params.locationLng : null;
+                        const endAddr = resolvedOutAddress;
                         const outPointUuid = toDeterministicUuid(`perm-pt-${currentRow.id}-out`);
-                        // Find active trip session linked to this attendance record or active trip for this employee
-                        const activeTripRes = await client.query(`SELECT id, assignment_id, total_km FROM public.field_trip_sessions
+                        const activeTripRes = await client.query(`SELECT id, assignment_id, total_km, recorded_distance_meters, unverified_distance_meters, gps_quality
+               FROM public.field_trip_sessions
                WHERE (attendance_record_id = $1 OR (employee_id = $2 AND status = 'Active'))
-               ORDER BY is_permanent_field DESC, created_at DESC LIMIT 1`, [currentRow.id, employee.id]);
+               ORDER BY is_permanent_field DESC, created_at DESC LIMIT 1
+               FOR UPDATE`, [currentRow.id, employee.id]);
                         if (activeTripRes.rows.length > 0) {
                             const activeTrip = activeTripRes.rows[0];
+                            // Fetch previous accepted point to validate final Punch Out GPS point accurately
+                            const prevPtRes = await client.query(`SELECT id, trip_id, assignment_id, employee_id, latitude, longitude, accuracy, speed, recorded_at
+                 FROM public.field_location_points
+                 WHERE trip_id = $1 AND is_rejected = FALSE
+                 ORDER BY recorded_at DESC
+                 LIMIT 1`, [activeTrip.id]);
+                            const prevAccepted = prevPtRes.rows[0]
+                                ? {
+                                    id: prevPtRes.rows[0].id,
+                                    tripId: prevPtRes.rows[0].trip_id,
+                                    assignmentId: prevPtRes.rows[0].assignment_id || '',
+                                    employeeId: prevPtRes.rows[0].employee_id,
+                                    latitude: Number(prevPtRes.rows[0].latitude),
+                                    longitude: Number(prevPtRes.rows[0].longitude),
+                                    accuracy: prevPtRes.rows[0].accuracy ? Number(prevPtRes.rows[0].accuracy) : 15,
+                                    speed: prevPtRes.rows[0].speed ? Number(prevPtRes.rows[0].speed) : 0,
+                                    recordedAt: prevPtRes.rows[0].recorded_at instanceof Date
+                                        ? prevPtRes.rows[0].recorded_at.toISOString()
+                                        : String(prevPtRes.rows[0].recorded_at),
+                                }
+                                : null;
                             if (endLat !== null && endLng !== null) {
+                                const finalValidation = validateLocationPoint({
+                                    latitude: endLat,
+                                    longitude: endLng,
+                                    accuracy: params.accuracyMeters ?? 15,
+                                    recordedAt: serverInstant.toISOString(),
+                                }, prevAccepted);
                                 await client.query(`INSERT INTO public.field_location_points (
                     id, trip_id, assignment_id, employee_id, recorded_at, latitude, longitude,
-                    accuracy, speed, distance_from_prev_meters, is_rejected, source
-                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, FALSE, 'face_punch_out')
+                    accuracy, speed, distance_from_prev_meters, is_rejected, rejection_reason, source
+                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'face_punch_out')
                   ON CONFLICT (id) DO NOTHING`, [
                                     outPointUuid,
                                     activeTrip.id,
@@ -1065,55 +1400,115 @@ export class AttendanceRepository {
                                     endLat,
                                     endLng,
                                     params.accuracyMeters ?? 15,
+                                    finalValidation.calculatedSpeedKmh,
+                                    finalValidation.distanceFromPrevMeters,
+                                    !finalValidation.accepted,
+                                    finalValidation.rejectionReason || null,
                                 ]);
-                            }
-                            // Recalculate authoritative distance and GPS Quality based on chronological GPS points
-                            const ptsRes = await client.query(`SELECT latitude, longitude, accuracy, recorded_at
-                 FROM public.field_location_points
-                 WHERE trip_id = $1 AND is_rejected = FALSE
-                 ORDER BY recorded_at ASC`, [activeTrip.id]);
-                            const pts = ptsRes.rows;
-                            let calculatedKm = 0.0;
-                            let quality = 'No GPS Data';
-                            if (pts.length === 0) {
-                                quality = 'No GPS Data';
-                            }
-                            else if (pts.length === 1) {
-                                quality = 'Insufficient GPS Data';
-                            }
-                            else {
-                                quality = pts.length >= 5 ? 'Good GPS Data' : 'Partial GPS Data';
-                                for (let i = 1; i < pts.length; i++) {
-                                    const d = calculateHaversineMeters(Number(pts[i - 1].latitude), Number(pts[i - 1].longitude), Number(pts[i].latitude), Number(pts[i].longitude));
-                                    if (d >= 15 && d <= 50000) {
-                                        calculatedKm += d / 1000.0;
-                                    }
+                                if (finalValidation.accepted && finalValidation.isGap && prevAccepted) {
+                                    await client.query(`INSERT INTO public.field_visit_distance_segments (
+                      trip_id, segment_type, start_lat, start_lng, end_lat, end_lng,
+                      distance_meters, duration_seconds
+                    ) VALUES ($1, 'unverified_gap', $2, $3, $4, $5, $6, $7)`, [
+                                        activeTrip.id,
+                                        prevAccepted.latitude,
+                                        prevAccepted.longitude,
+                                        endLat,
+                                        endLng,
+                                        finalValidation.distanceFromPrevMeters,
+                                        finalValidation.gapDurationSeconds,
+                                    ]);
                                 }
                             }
-                            calculatedKm = Math.round(calculatedKm * 100) / 100;
+                            // Recompute verified travel KM sequentially using validateLocationPoint (excludes gaps & jumps!)
+                            const ptsRes = await client.query(`SELECT id, trip_id, assignment_id, employee_id, latitude, longitude, accuracy, speed, recorded_at, is_rejected
+                 FROM public.field_location_points
+                 WHERE trip_id = $1
+                 ORDER BY recorded_at ASC`, [activeTrip.id]);
+                            const allPts = ptsRes.rows;
+                            const acceptedPts = allPts.filter((p) => !p.is_rejected);
+                            let verifiedMeters = 0;
+                            let unverifiedMeters = Number(activeTrip.unverified_distance_meters || 0);
+                            let prevForCalc = null;
+                            for (const rowPt of acceptedPts) {
+                                const candidate = {
+                                    id: rowPt.id,
+                                    tripId: rowPt.trip_id,
+                                    assignmentId: rowPt.assignment_id || '',
+                                    employeeId: rowPt.employee_id,
+                                    latitude: Number(rowPt.latitude),
+                                    longitude: Number(rowPt.longitude),
+                                    accuracy: rowPt.accuracy ? Number(rowPt.accuracy) : 15,
+                                    speed: rowPt.speed ? Number(rowPt.speed) : 0,
+                                    recordedAt: rowPt.recorded_at instanceof Date
+                                        ? rowPt.recorded_at.toISOString()
+                                        : String(rowPt.recorded_at),
+                                };
+                                if (!prevForCalc) {
+                                    prevForCalc = candidate;
+                                    continue;
+                                }
+                                const step = validateLocationPoint(candidate, prevForCalc);
+                                if (!step.accepted) {
+                                    continue;
+                                }
+                                if (step.isGap) {
+                                    unverifiedMeters += step.distanceFromPrevMeters;
+                                }
+                                else {
+                                    verifiedMeters += step.distanceFromPrevMeters;
+                                }
+                                prevForCalc = candidate;
+                            }
+                            const calculatedKm = metersToKm(verifiedMeters);
+                            const hadPriorGaps = unverifiedMeters > 0 ||
+                                String(activeTrip.gps_quality || '').toLowerCase().includes('gap');
+                            let quality = 'No GPS Data';
+                            if (allPts.length === 0) {
+                                quality = 'No GPS Data';
+                            }
+                            else if (acceptedPts.length <= 1) {
+                                quality = 'Insufficient GPS Data';
+                            }
+                            else if (hadPriorGaps) {
+                                quality = 'GPS Gaps Detected';
+                            }
+                            else if (acceptedPts.length >= 5) {
+                                quality = 'Good GPS Data';
+                            }
+                            else {
+                                quality = 'Partial GPS Data';
+                            }
                             await client.query(`UPDATE public.field_trip_sessions
                  SET end_lat = COALESCE($1, end_lat, start_lat),
                      end_lng = COALESCE($2, end_lng, start_lng),
                      end_address = $3,
                      trip_end_time = $4,
                      check_out_time = $4,
-                     total_km = GREATEST(total_km, $5),
-                     recorded_distance_meters = GREATEST(recorded_distance_meters, $5 * 1000),
-                     gps_quality = $6,
-                     raw_points_count = $7,
-                     accepted_points_count = $7,
+                     total_km = $5,
+                     recorded_distance_meters = $6,
+                     road_matched_distance_meters = $6,
+                     unverified_distance_meters = $7,
+                     gps_quality = $8,
+                     raw_points_count = $9,
+                     accepted_points_count = $10,
+                     rejected_points_count = $11,
                      status = 'Completed',
                      tracking_status = 'Completed',
                      gps_status = 'GPS Off',
                      updated_at = NOW()
-                 WHERE id = $8`, [
+                 WHERE id = $12`, [
                                 endLat,
                                 endLng,
                                 endAddr,
                                 serverInstant.toISOString(),
                                 calculatedKm,
+                                Math.round(verifiedMeters),
+                                Math.round(unverifiedMeters),
                                 quality,
-                                pts.length,
+                                allPts.length,
+                                acceptedPts.length,
+                                allPts.length - acceptedPts.length,
                                 activeTrip.id,
                             ]);
                             if (activeTrip.assignment_id) {
@@ -1121,9 +1516,27 @@ export class AttendanceRepository {
                    SET status = 'Completed', updated_at = NOW()
                    WHERE id = $1`, [activeTrip.assignment_id]);
                             }
+                            trackingSessionSummary = {
+                                id: activeTrip.id,
+                                status: 'Completed',
+                                trackingStatus: 'Completed',
+                                gpsStatus: 'GPS Off',
+                                gpsQuality: quality,
+                                totalKm: calculatedKm,
+                                endAddress: endAddr,
+                                attendanceRecordId: currentRow.id,
+                            };
+                            savedRow.ts_id = activeTrip.id;
+                            savedRow.ts_total_km = calculatedKm;
+                            savedRow.ts_status = 'Completed';
+                            savedRow.ts_tracking_status = 'Completed';
+                            savedRow.ts_gps_quality = quality;
+                            savedRow.ts_gps_status = 'GPS Off';
                         }
+                        await client.query('RELEASE SAVEPOINT sp_stop_tracking_session');
                     }
                     catch (trackingEndErr) {
+                        await client.query('ROLLBACK TO SAVEPOINT sp_stop_tracking_session');
                         console.error('[attendanceRepository] Failed to auto-stop permanent field tracking session:', trackingEndErr);
                     }
                 }
@@ -1159,7 +1572,20 @@ export class AttendanceRepository {
                     await client.query('ROLLBACK TO SAVEPOINT sp_idempotency_insert');
                 }
             }
-            return this.mapRowToAttendance(savedRow, employee.employee_id, fullName);
+            const mapped = this.mapRowToAttendance({
+                ...savedRow,
+                emp_attendance_method: employee.attendance_method,
+            }, employee.employee_id, fullName);
+            if (trackingSessionSummary) {
+                mapped.trackingSession = trackingSessionSummary;
+                mapped.trackingSessionId = trackingSessionSummary.id;
+                mapped.trackingSessionStatus = trackingSessionSummary.status;
+                mapped.trackingStatus = trackingSessionSummary.trackingStatus;
+                mapped.gpsStatus = trackingSessionSummary.gpsStatus;
+                mapped.gpsQuality = trackingSessionSummary.gpsQuality;
+                mapped.travelKm = trackingSessionSummary.totalKm;
+            }
+            return mapped;
         });
     }
     /**

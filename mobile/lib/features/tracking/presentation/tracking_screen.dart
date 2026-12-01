@@ -17,6 +17,7 @@ import '../../../core/utils/employee_filters.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../auth/application/auth_controller.dart';
 import '../../shared/presentation/async_content.dart';
+import '../application/duty_tracking_controller.dart';
 
 /// Strict state & ownership guard: prevents showing "Start authorized tracking"
 /// on Completed, Archived, Cancelled, or another employee's field duty.
@@ -133,7 +134,19 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
       if (await Geolocator.isLocationServiceEnabled() &&
           permission != LocationPermission.denied &&
           permission != LocationPermission.deniedForever) {
-        _listenForPositions();
+        await ref
+            .read(dutyTrackingControllerProvider.notifier)
+            .startForTrackingFieldDuty(
+              tripId: (active['id'] ?? '').toString(),
+              employeeId: user.employeeId,
+              assignmentId:
+                  (active['assignmentId'] ?? active['assignment_id'] ?? '')
+                      .toString(),
+              initialTotalKm: active['totalKm'] is num
+                  ? (active['totalKm'] as num).toDouble()
+                  : 0.0,
+              isTrackingAuthorized: true,
+            );
       }
     } catch (_) {
       // Do not create another session when server restoration is unavailable.
@@ -178,7 +191,7 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
         'employeeId': user.employeeId,
         'startLat': position.latitude,
         'startLng': position.longitude,
-        'startAddress': 'Device GPS',
+        'startAddress': '',
       });
       final raw = response['data'];
       final trip = raw is Map ? Map<String, dynamic>.from(raw) : response;
@@ -192,7 +205,14 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
         _lastPosition = position;
         _activeTrip = trip;
       });
-      _listenForPositions();
+      await ref
+          .read(dutyTrackingControllerProvider.notifier)
+          .startForTrackingFieldDuty(
+            tripId: tripId,
+            employeeId: user.employeeId,
+            assignmentId: id,
+            isTrackingAuthorized: true,
+          );
       await _recordPoint(position);
     } catch (error) {
       if (mounted) {
@@ -316,13 +336,14 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
     try {
       await _subscription?.cancel();
       _subscription = null;
+      await ref.read(dutyTrackingControllerProvider.notifier).stopForPunchOut();
       final position = await _getPosition();
       await _recordPoint(position);
       await _flushSavedQueue();
       await ref.read(hrmsRepositoryProvider).endTrip(tripId, {
         'endLat': position.latitude,
         'endLng': position.longitude,
-        'endAddress': 'Device GPS',
+        'endAddress': '',
       });
       if (mounted) {
         setState(() {

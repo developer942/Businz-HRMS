@@ -18,6 +18,8 @@ class AppUser {
     this.companyId,
     this.avatarUrl,
     this.mustChangePassword = false,
+    this.attendanceMethod,
+    this.canonicalAttendanceMethod,
   });
 
   final String id;
@@ -30,6 +32,42 @@ class AppUser {
   final String? companyId;
   final String? avatarUrl;
   final bool mustChangePassword;
+  final String? attendanceMethod;
+  final String? canonicalAttendanceMethod;
+
+  String get _methodLower =>
+      (attendanceMethod ?? canonicalAttendanceMethod ?? '').trim().toLowerCase();
+
+  String get normalizedAttendanceMethod {
+    final canon = (canonicalAttendanceMethod ?? '').trim().toUpperCase();
+    if (canon == 'TRACKING_FIELD' ||
+        _methodLower == 'tracking field' ||
+        _methodLower == 'tracking_field' ||
+        _methodLower == 'tracking field (new)' ||
+        _methodLower == 'permanent field') {
+      return 'Tracking Field';
+    }
+    if (canon == 'FLEXIBLE' ||
+        _methodLower == 'flexible' ||
+        _methodLower == 'gps location') {
+      return 'Flexible';
+    }
+    if (canon == 'BIOMETRIC_FINGERPRINT' ||
+        _methodLower == 'biometric' ||
+        _methodLower == 'biometric fingerprint') {
+      return 'Biometric Fingerprint';
+    }
+    if (canon == 'EXEMPT' || _methodLower == 'exempt') {
+      return 'Exempt';
+    }
+    return 'Face Attendance';
+  }
+
+  bool get isTrackingFieldAttendance =>
+      normalizedAttendanceMethod == 'Tracking Field';
+  bool get isFlexibleAttendance => normalizedAttendanceMethod == 'Flexible';
+  bool get allowAnyValidGps =>
+      isFlexibleAttendance || isTrackingFieldAttendance;
 
   String get _roleLower => role.trim().toLowerCase();
   String get _deptLower => (department ?? '').trim().toLowerCase();
@@ -150,6 +188,9 @@ class AppUser {
     final desig = first(['designation', 'jobTitle', 'job_title']);
     final comp = first(['companyId', 'company_id']);
     final avatar = first(['avatarUrl', 'avatar_url', 'avatar']);
+    final attMethod = first(['attendanceMethod', 'attendance_method']);
+    final canonMethod =
+        first(['canonicalAttendanceMethod', 'canonical_attendance_method']);
 
     return AppUser(
       id: first(['id', 'userId', 'user_id']),
@@ -163,6 +204,8 @@ class AppUser {
       avatarUrl: avatar.isEmpty ? null : avatar,
       mustChangePassword: json['mustChangePassword'] == true ||
           json['must_change_password'] == true,
+      attendanceMethod: attMethod.isEmpty ? null : attMethod,
+      canonicalAttendanceMethod: canonMethod.isEmpty ? null : canonMethod,
     );
   }
 
@@ -177,9 +220,18 @@ class AppUser {
         if (companyId != null) 'companyId': companyId,
         if (avatarUrl != null) 'avatarUrl': avatarUrl,
         'mustChangePassword': mustChangePassword,
+        if (attendanceMethod != null) 'attendanceMethod': attendanceMethod,
+        if (canonicalAttendanceMethod != null)
+          'canonicalAttendanceMethod': canonicalAttendanceMethod,
       };
 
-  AppUser copyWith({bool? mustChangePassword, String? avatarUrl}) => AppUser(
+  AppUser copyWith({
+    bool? mustChangePassword,
+    String? avatarUrl,
+    String? attendanceMethod,
+    String? canonicalAttendanceMethod,
+  }) =>
+      AppUser(
         id: id,
         employeeId: employeeId,
         name: name,
@@ -190,5 +242,8 @@ class AppUser {
         companyId: companyId,
         avatarUrl: avatarUrl ?? this.avatarUrl,
         mustChangePassword: mustChangePassword ?? this.mustChangePassword,
+        attendanceMethod: attendanceMethod ?? this.attendanceMethod,
+        canonicalAttendanceMethod:
+            canonicalAttendanceMethod ?? this.canonicalAttendanceMethod,
       );
 }

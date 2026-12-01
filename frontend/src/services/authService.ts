@@ -167,6 +167,8 @@ export interface AuthUser {
   company_id?: string;
   companyId?: string;
   mustChangePassword?: boolean;
+  attendanceMethod?: string;
+  canonicalAttendanceMethod?: string;
 }
 
 interface ApiResponse<T> {
@@ -289,6 +291,8 @@ export const toAppUser = (user: AuthUser): User => {
     designation: user.designation || user.role || 'Employee',
     company_id: compId,
     companyId: compId,
+    attendanceMethod: user.attendanceMethod as User['attendanceMethod'],
+    canonicalAttendanceMethod: user.canonicalAttendanceMethod,
   };
 };
 

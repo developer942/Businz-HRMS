@@ -793,7 +793,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       setFormData(prev => ({
         ...prev,
         attendanceMethod: value,
-        gpsAllowed: value === 'Flexible' ? true : prev.gpsAllowed
+        gpsAllowed: (value === 'Flexible' || value === 'Tracking Field') ? true : prev.gpsAllowed
       }));
       if (validationError) setValidationError(null);
       return;
@@ -1482,8 +1482,8 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
         branch: formData.branch
       },
       attendanceMethod: isCEOEmp ? 'Exempt' : formData.attendanceMethod,
-      gpsAllowed: isCEOEmp ? false : formData.gpsAllowed,
-      faceRegistered: isCEOEmp ? false : (formData.attendanceMethod === 'Face Scan'),
+      gpsAllowed: isCEOEmp ? false : (formData.attendanceMethod === 'Flexible' || formData.attendanceMethod === 'Tracking Field' ? true : formData.gpsAllowed),
+      faceRegistered: isCEOEmp ? false : ['Face Scan', 'Face Attendance', 'Flexible', 'Tracking Field'].includes(formData.attendanceMethod),
       workShift: isCEOEmp ? 'Executive (Exempt)' : formData.shift,
       documents: isCEOEmp ? [] : documents.map(d => ({
         name: d.name,

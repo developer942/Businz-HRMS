@@ -36,6 +36,8 @@ class _PaymentDisbursementScreenState
 
   Future<List<_PaymentQueueItem>> _load() async {
     final repo = ref.read(hrmsRepositoryProvider);
+    final now = DateTime.now();
+    final prevMonth = DateTime(now.year, now.month - 1, 1);
     final results = await Future.wait<dynamic>([
       repo.fieldAllowanceRequests().catchError((_) => <Map<String, dynamic>>[]),
       repo.fieldAllowanceDistributions().catchError((_) => <Map<String, dynamic>>[]),
@@ -43,7 +45,9 @@ class _PaymentDisbursementScreenState
       repo.pettyCashRequests().catchError((_) => <Map<String, dynamic>>[]),
       repo.pettyCashDisbursements().catchError((_) => <Map<String, dynamic>>[]),
       repo.loanRecords().catchError((_) => <Map<String, dynamic>>[]),
-      repo.payrollRecords().catchError((_) => <Map<String, dynamic>>[]),
+      repo.payrollRecords(month: now.month, year: now.year).catchError((_) => <Map<String, dynamic>>[]),
+      repo.payrollRecords(month: prevMonth.month, year: prevMonth.year).catchError((_) => <Map<String, dynamic>>[]),
+      repo.payrollAdjustments().catchError((_) => <Map<String, dynamic>>[]),
     ]);
 
     final items = <_PaymentQueueItem>[];
@@ -345,10 +349,18 @@ class _PaymentDisbursementScreenState
       ));
     }
 
-    // 5. Payroll Salary Records forwarded to Accounts (exact Web parity: Sent to Accounts / Paid)
-    for (final row in results[6] as List<Map<String, dynamic>>) {
+    // 5. Payroll Salary Records forwarded to Accounts (current + previous month for early-month payout)
+    final seenPayrollIds = <String>{};
+    final combinedPayroll = <Map<String, dynamic>>[
+      ...(results[6] as List<Map<String, dynamic>>),
+      ...(results[7] as List<Map<String, dynamic>>),
+    ];
+    for (final row in combinedPayroll) {
+      final rowKey =
+          '${row['id'] ?? ''}_${row['employeeId'] ?? ''}_${row['payrollMonth'] ?? row['month'] ?? ''}_${row['payrollYear'] ?? row['year'] ?? ''}';
+      if (!seenPayrollIds.add(rowKey)) continue;
       final status = (row['status'] ?? '').toString().trim().toLowerCase();
-      final isPending = status == 'sent to accounts';
+      final isPending = status == 'sent to accounts' || status == 'approved';
       final isDone = status == 'paid';
       if (!isPending && !isDone) continue;
       final amt =
@@ -373,6 +385,42 @@ class _PaymentDisbursementScreenState
       ));
     }
 
+    // 5b. Approved & Disbursed Paid-Payroll Adjustments (from persistent public.payroll_adjustments)
+    for (final adj in results[8] as List<Map<String, dynamic>>) {
+      final st = (adj['status'] ?? '').toString().trim().toUpperCase();
+      final isPending = st == 'APPROVED';
+      final isDone = st == 'DISBURSED';
+      if (!isPending && !isDone) continue;
+      final amt = double.tryParse(
+              '${adj['adjustment_amount'] ?? adj['adjustmentAmount'] ?? 0}') ??
+          0;
+      if (amt <= 0) continue;
+      final m = adj['payroll_month'] ?? adj['payrollMonth'] ?? '';
+      final y = adj['payroll_year'] ?? adj['payrollYear'] ?? '';
+      final rawId = adj['id']?.toString() ?? '';
+      items.add(_PaymentQueueItem(
+        id: rawId,
+        source: _PaymentSource.payrollAdjustment,
+        typeLabel: 'Payroll Adjustment ($m/$y)',
+        reference:
+            'ADJ-${rawId.length >= 8 ? rawId.substring(0, 8).toUpperCase() : rawId.toUpperCase()}',
+        employeeName:
+            (adj['employee_name'] ?? adj['employee_code'] ?? 'Employee')
+                .toString(),
+        subtitle:
+            (adj['reason'] ?? 'Post-payment payroll adjustment · $m/$y')
+                .toString(),
+        amount: amt,
+        dateLabel: formatDisplayDate(
+            (adj['approved_at'] ?? adj['created_at'])?.toString()),
+        pending: isPending,
+        statusLabel: isPending ? 'Ready to Pay' : 'Disbursed',
+        employeeId: (adj['employee_code'] ?? adj['employee_id'])?.toString(),
+        payrollMonth: int.tryParse('$m'),
+        payrollYear: int.tryParse('$y'),
+      ));
+    }
+
     return items;
   }
 
@@ -382,7 +430,7 @@ class _PaymentDisbursementScreenState
     final user = ref.read(authControllerProvider).value;
     if (user == null) return;
     final amountCtrl =
-        TextEditingController(text: item.amount.toStringAsFixed(0));
+        TextEditingController(text: item.amount.toStringAsFixed(2));
     final refCtrl = TextEditingController();
     final notesCtrl = TextEditingController();
     var mode = item.source == _PaymentSource.pettyCash ? 'Cash' : 'Bank Transfer';
@@ -577,7 +625,7 @@ class _PaymentDisbursementScreenState
                                 });
                               case _PaymentSource.expense:
                                 await repo.disburseExpense(item.id, {
-                                  'amount': amt,
+                                  'amountPaid': amt,
                                   'paymentMode': mode,
                                   'transactionRef': txRef,
                                   if (paymentProofDataUri != null)
@@ -614,6 +662,12 @@ class _PaymentDisbursementScreenState
                                   employeeId: item.employeeId,
                                   month: item.payrollMonth,
                                   year: item.payrollYear,
+                                );
+                              case _PaymentSource.payrollAdjustment:
+                                await repo.disbursePayrollAdjustment(
+                                  id: item.id,
+                                  paymentReference: txRef,
+                                  paymentMode: mode,
                                 );
                             }
                             if (!context.mounted) return;
@@ -686,8 +740,9 @@ class _PaymentDisbursementScreenState
                     item.source == _PaymentSource.expense),
             _PaymentFilter.pettyCash =>
                 item.pending && item.source == _PaymentSource.pettyCash,
-            _PaymentFilter.payroll =>
-                item.pending && item.source == _PaymentSource.payroll,
+            _PaymentFilter.payroll => item.pending &&
+                (item.source == _PaymentSource.payroll ||
+                    item.source == _PaymentSource.payrollAdjustment),
             _PaymentFilter.advances =>
                 item.pending && item.source == _PaymentSource.advance,
             _PaymentFilter.history => !item.pending,
@@ -917,6 +972,7 @@ enum _PaymentSource {
   pettyCash,
   advance,
   payroll,
+  payrollAdjustment,
 }
 
 class _PaymentQueueItem {

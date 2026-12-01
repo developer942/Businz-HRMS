@@ -15,9 +15,14 @@ class AuthRepository {
     try {
       final response = await _api.get('/auth/me');
       final user = _extractUser(response);
+      // Re-read tokens after /auth/me so any single-flight 401 refresh rotation
+      // performed by ApiClient is NEVER overwritten with the stale pre-call token.
+      final freshAccess = await _store.readAccessToken() ?? token;
       final refresh = await _store.readRefreshToken();
       await _store.save(
-          accessToken: token, refreshToken: refresh, user: user.toJson());
+          accessToken: freshAccess,
+          refreshToken: refresh,
+          user: user.toJson());
       return user;
     } on ApiException catch (error) {
       if (error.isUnauthorized || error.code == 'ACCOUNT_DEACTIVATED') {

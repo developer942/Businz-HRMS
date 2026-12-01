@@ -4,6 +4,7 @@ import { withTransaction } from '../config/database.js';
 import { computeFullPayroll } from './calculationEngine.js';
 import { memoryCache } from './cacheService.js';
 import { authRepository } from '../repositories/authRepository.js';
+import { normalizeStoredAttendanceMethod } from './attendanceMethodService.js';
 
 type Actor = { id?: string; employeeId?: string; email?: string; role?: string; company_id?: string };
 
@@ -75,7 +76,8 @@ const ensureProfileSyncSchema = async (client: PoolClient, force = false) => {
 
     ALTER TABLE public.attendance_records
       ADD COLUMN IF NOT EXISTS shift_policy_snapshot JSONB,
-      ADD COLUMN IF NOT EXISTS is_finalized BOOLEAN NOT NULL DEFAULT FALSE;
+      ADD COLUMN IF NOT EXISTS is_finalized BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS is_corrected BOOLEAN NOT NULL DEFAULT FALSE;
 
     ALTER TABLE public.shift_assignments
       ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT 'company-a',
@@ -309,7 +311,7 @@ const FIELD_ALIAS_GROUPS: Record<string, string[]> = {
   employmentType: ['employmentType'],
   status: ['status', 'accountStatus', 'payrollEligible'],
   workLocation: ['workLocation', 'branch'],
-  attendanceMethod: ['attendanceMethod'],
+  attendanceMethod: ['attendanceMethod', 'attendance_method'],
   gpsAllowed: ['gpsAllowed'],
   workShift: ['workShift', 'shiftDetails'],
   weeklyOff: ['weeklyOff', 'holidayCalendar', 'leavePolicy'],
@@ -464,6 +466,9 @@ const normalizeValueForComparison = (field: string, val: unknown): string => {
   }
   if (field === 'gpsAllowed') {
     return String(Boolean(val));
+  }
+  if (field === 'attendanceMethod') {
+    return normalizeStoredAttendanceMethod(val);
   }
   if (field === 'bankDetails' && typeof val === 'object') {
     const b = val as Record<string, any>;
@@ -1177,12 +1182,17 @@ export class EmployeeProfileSyncService {
         const ifscCodeVal = rawIfsc ? rawIfsc.toUpperCase() : oldEmployee.ifsc_code;
         const branchVal = resolveVal(input.workLocation ?? input.branch ?? input.bankDetails?.branch, oldEmployee.branch);
 
-        const attendanceMethodVal = input.attendanceMethod !== undefined
-          ? (String(input.attendanceMethod || '').trim() || oldEmployee.attendance_method || 'Face Scan')
-          : (oldEmployee.attendance_method || 'Face Scan');
+        const rawIncomingAttendanceMethod = input.attendanceMethod ?? input.attendance_method;
+        const attendanceMethodVal = rawIncomingAttendanceMethod !== undefined && String(rawIncomingAttendanceMethod || '').trim() !== ''
+          ? normalizeStoredAttendanceMethod(rawIncomingAttendanceMethod)
+          : normalizeStoredAttendanceMethod(oldEmployee.attendance_method || oldProfile.attendanceMethod || 'Face Attendance');
+        profileData.attendanceMethod = attendanceMethodVal;
         const gpsAllowedVal = input.gpsAllowed !== undefined
           ? Boolean(input.gpsAllowed)
-          : Boolean(oldEmployee.gps_allowed ?? true);
+          : (attendanceMethodVal === 'Flexible' || attendanceMethodVal === 'Tracking Field')
+            ? true
+            : Boolean(oldEmployee.gps_allowed ?? true);
+        profileData.gpsAllowed = gpsAllowedVal;
         const workShiftVal = effectiveActiveShift !== undefined && effectiveActiveShift !== null
           ? (String(effectiveActiveShift || '').trim() || null)
           : oldEmployee.work_shift;
@@ -1381,7 +1391,7 @@ export class EmployeeProfileSyncService {
                 `UPDATE public.attendance_records SET shift_id=$2::uuid,
                     shift_policy_snapshot=jsonb_build_object('shiftId',($2::uuid)::text,'shiftName',$3::text,'startTime',($4::time)::text,'endTime',($5::time)::text,'gracePeriodMins',$6::int,'overnight',($5::time <= $4::time)),
                     late_status=CASE WHEN check_in IS NULL THEN late_status
-                      WHEN check_in > (shift_date::timestamp + $4::time + make_interval(mins=>$6::int)) THEN 'Late (<30m)' ELSE 'On Time' END,
+                      WHEN (check_in AT TIME ZONE 'Asia/Kolkata') > (shift_date::timestamp + $4::time + make_interval(mins=>$6::int)) THEN 'Late (<30m)' ELSE 'On Time' END,
                     updated_at=NOW()
                   WHERE id IN (
                     SELECT id FROM (
@@ -1398,6 +1408,7 @@ export class EmployeeProfileSyncService {
                        WHERE ar.employee_id=$1::uuid
                          AND ar.shift_date>=$7::date
                          AND COALESCE(ar.is_finalized, FALSE)=FALSE
+                         AND COALESCE(ar.is_corrected, FALSE)=FALSE
                          AND (
                            ar.shift_id = $2::uuid
                            OR NOT EXISTS (
@@ -1473,6 +1484,7 @@ export class EmployeeProfileSyncService {
           let hra = amount(salaryDetails.hra ?? hraVal);
           let coreGross = Number((basic + da + conveyance + hra).toFixed(2));
           const monthlyCtcNum = amount(salaryDetails.monthlyCtc);
+          const effectiveMonthlySalary = monthlyCtcNum > 0 ? monthlyCtcNum : coreGross;
           if (coreGross <= 0 && monthlyCtcNum > 0) {
             basic = Number((monthlyCtcNum * 0.4).toFixed(2));
             da = Number((monthlyCtcNum * 0.2).toFixed(2));
@@ -1480,8 +1492,22 @@ export class EmployeeProfileSyncService {
             hra = Number((monthlyCtcNum - basic - da - conveyance).toFixed(2));
             coreGross = monthlyCtcNum;
           }
-          if (coreGross > 0) {
-            const pct = (value: number) => Number((value * 100 / coreGross).toFixed(2));
+          // Keep uppercase component codes strictly aligned with authoritative lowercase salary values
+          // (prevents stale BASIC/HRA/DA/CONV drift like Pavithra 35,300 vs approved 35,000)
+          components.BASIC = basic;
+          components.DA = da;
+          components.CONV = conveyance;
+          components.HRA = hra;
+          const rawScheme = String(salaryDetails.salaryScheme || '').trim().toUpperCase();
+          const resolvedWithPf = rawScheme === 'WITHOUT_PF'
+            ? false
+            : rawScheme === 'WITH_PF'
+              ? true
+              : Boolean(salaryDetails.withPf ?? input.withPf ?? true);
+          const resolvedScheme = resolvedWithPf ? 'WITH_PF' : 'WITHOUT_PF';
+          if (effectiveMonthlySalary > 0) {
+            const pctBase = coreGross > 0 ? coreGross : effectiveMonthlySalary;
+            const pct = (value: number) => Number((value * 100 / pctBase).toFixed(2));
             const basicPct = pct(basic);
             const daPct = pct(da);
             const conveyancePct = pct(conveyance);
@@ -1501,10 +1527,10 @@ export class EmployeeProfileSyncService {
               [oldEmployee.id, salaryEffectiveFrom]
             );
             const salaryArgs = [
-              oldEmployee.id, companyId, coreGross, basicPct, daPct, conveyancePct, hraPct,
+              oldEmployee.id, companyId, effectiveMonthlySalary, basicPct, daPct, conveyancePct, hraPct,
               salaryEffectiveFrom, next.rows[0]?.next_date || null,
-              JSON.stringify({ ...components, monthlyCtc: monthlyCtcNum || coreGross }),
-              salaryDetails.salaryScheme || null, Boolean(salaryDetails.withPf ?? input.withPf ?? true),
+              JSON.stringify({ ...components, monthlyCtc: effectiveMonthlySalary }),
+              resolvedScheme, resolvedWithPf,
               options.revisionReason || 'Employee profile revision', performer
             ];
             const saved = existingRevision.rows[0]

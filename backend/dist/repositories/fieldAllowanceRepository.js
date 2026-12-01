@@ -338,10 +338,14 @@ async function writeAuditLog(client, input) {
 export class FieldAllowanceRepository {
     async lookupEmployeeRole(companyId, employeeId) {
         try {
-            const result = await query(`SELECT role, department, designation
-         FROM public.employees
-         WHERE (employee_id = $1 OR id::text = $1)
-           AND (company_id = $2 OR company_id IS NULL)
+            const result = await query(`SELECT COALESCE(r.name, e.profile_data->>'role') AS role,
+                COALESCE(d.name, e.profile_data->>'department') AS department,
+                e.designation
+         FROM public.employees e
+         LEFT JOIN public.roles r ON r.id = e.role_id
+         LEFT JOIN public.departments d ON d.id = e.department_id
+         WHERE (e.employee_id = $1 OR e.id::text = $1)
+           AND (e.company_id = $2 OR e.company_id IS NULL)
          LIMIT 1`, [employeeId, companyId]);
             if (!result.rows[0])
                 return null;

@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { isValidAttendanceMethodInput, normalizeStoredAttendanceMethod } from '../services/attendanceMethodService.js';
+const attendanceMethodSchema = z.preprocess((val) => (typeof val === 'string' ? val.trim() : val), z.string().refine(isValidAttendanceMethodInput, 'Attendance Verification Method must be Face Attendance, Biometric Fingerprint, Flexible, or Tracking Field.').transform((val) => normalizeStoredAttendanceMethod(val)));
 // ============================================================================
 // 1. REUSABLE ATOMIC VALIDATORS & REGEX PATTERNS
 // ============================================================================
@@ -699,6 +701,8 @@ export const createEmployeeSchema = z.object({
     pan: emptyToUndefined(panNumberSchema),
     uanNumber: uanNumberSchema.optional(),
     uan: uanNumberSchema.optional(),
+    attendanceMethod: emptyToUndefined(attendanceMethodSchema),
+    attendance_method: emptyToUndefined(attendanceMethodSchema),
     portalPassword: emptyToUndefined(z.string().min(6)),
 }).passthrough().superRefine((data, ctx) => {
     // Validate employment start and end dates if both provided at top-level
@@ -856,6 +860,8 @@ export const updateEmployeeSchema = z.object({
     pan: emptyToUndefined(panNumberSchema),
     uanNumber: uanNumberSchema.optional(),
     uan: uanNumberSchema.optional(),
+    attendanceMethod: emptyToUndefined(attendanceMethodSchema),
+    attendance_method: emptyToUndefined(attendanceMethodSchema),
 }).passthrough().superRefine((data, ctx) => {
     const start = data.employmentStartDate || data.startDate || data.expStartDate;
     const end = data.employmentEndDate || data.endDate || data.expEndDate;

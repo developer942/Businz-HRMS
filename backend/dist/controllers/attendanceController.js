@@ -3,10 +3,14 @@ import { auditRepository } from '../repositories/auditRepository.js';
 import { punchSchema, verifyFaceSchema, gpsDiagnosticSchema, attendanceCorrectionSchema } from '../validators/attendanceValidators.js';
 import { settingsRepository } from '../repositories/settingsRepository.js';
 import { employeeRepository } from '../repositories/employeeRepository.js';
-import { verifyPunchGeofence, recordGpsDiagnostic, getRecentGpsDiagnostics, } from '../services/geofenceService.js';
+import { verifyPunchGeofence, recordGpsDiagnostic, getRecentGpsDiagnostics, isValidCoordinate, } from '../services/geofenceService.js';
+import { resolveAuthoritativeEmployeeAttendanceMethod } from '../services/attendanceMethodService.js';
 import { isCeoOrOwnerEmployee } from '../services/calculationEngine.js';
 import { resolveOvernightAttendanceSession, parseTimeOrIsoInTimezone, } from '../services/shiftAttendanceEngine.js';
-import { query } from '../config/database.js';
+import { loadActiveLatePoliciesFromDb, resolveEffectiveLatePolicyForEmployee, countEmployeeMonthlyLateOccurrences, evaluateCheckInPunctualityAndPenalty, rerankEmployeeMonthlyLateRecords, } from '../services/latePolicyService.js';
+import { shiftRepository } from '../repositories/shiftRepository.js';
+import * as dbConfig from '../config/database.js';
+const { query } = dbConfig;
 export const getAttendanceLogs = async (req, res, next) => {
     try {
         const user = req.user;
@@ -115,19 +119,12 @@ export const recordPunch = async (req, res, next) => {
             });
             return;
         }
-        // Server-side Geofence & GPS Accuracy Verification
-        let isInsideGeofence = validated.inGeofence ?? true;
-        const isGpsOrFacePunch = !validated.method ||
-            validated.method.toLowerCase().includes('gps') ||
-            validated.method.toLowerCase().includes('face') ||
-            validated.method.toLowerCase().includes('mobile') ||
-            validated.method.toLowerCase().includes('geofence') ||
-            validated.method.toLowerCase().includes('field');
+        // Server-side Authoritative Attendance Method & Geofence Verification
+        // SECURITY: Never trust client-supplied `method` or `fieldDutyAuthorized` flags to bypass geofence!
+        let isInsideGeofence = false;
         const normalizedType = validated.type === 'OUT' || validated.type === 'Check-Out' ? 'OUT' : 'IN';
         const [geofence, preloadedEmployee, dbFieldDuty] = await Promise.all([
-            isGpsOrFacePunch && !isCeo
-                ? settingsRepository.getGeofenceSettings()
-                : Promise.resolve(null),
+            !isCeo ? settingsRepository.getGeofenceSettings() : Promise.resolve(null),
             employeeRepository.getEmployeeById(targetEmpId),
             attendanceRepository.getTodayFieldDutyAssignment(targetEmpId),
         ]);
@@ -142,133 +139,151 @@ export const recordPunch = async (req, res, next) => {
             });
             return;
         }
-        const isTrackingFieldWorker = preloadedEmployee?.attendance_method === 'Tracking Field' ||
-            preloadedEmployee?.attendanceMethod === 'Tracking Field' ||
-            String(validated.method || '').toLowerCase().includes('tracking field');
-        const isFlexibleWorker = preloadedEmployee?.attendance_method === 'Flexible' ||
-            preloadedEmployee?.attendanceMethod === 'Flexible' ||
-            String(validated.method || '').toLowerCase().includes('flexible');
-        const isAuthorizedFieldDuty = Boolean(validated.fieldDutyAuthorized || dbFieldDuty.authorized || isFlexibleWorker || isTrackingFieldWorker);
-        if (isGpsOrFacePunch && !isCeo) {
-            const geofenceEnabled = Boolean(geofence && (geofence.isEnabled || geofence.enabled));
-            if (geofenceEnabled || isAuthorizedFieldDuty) {
-                const configuredRadius = Number((isAuthorizedFieldDuty && dbFieldDuty.radiusMeters) || geofence?.radiusMeters || 500);
-                const maxAccuracyMeters = typeof geofence?.maxAccuracyMeters === 'number'
-                    ? Number(geofence.maxAccuracyMeters)
-                    : undefined;
-                if (typeof validated.locationLat !== 'number' || typeof validated.locationLng !== 'number') {
-                    recordGpsDiagnostic({
-                        employeeCode: targetEmpId,
-                        punchType: normalizedType,
-                        gpsRequestDurationMs: validated.gpsDurationMs ?? 0,
-                        gpsAcquisitionStatus: 'POSITION_UNAVAILABLE',
-                        reportedAccuracyMeters: null,
-                        locationReadingAgeMs: null,
-                        calculatedDistanceMeters: null,
-                        configuredRadiusMeters: configuredRadius,
-                        errorCode: 'INVALID_COORDINATES',
-                        browserDeviceCategory: validated.browserDeviceCategory || String(req.headers['user-agent'] || 'Unknown').slice(0, 80),
-                        classification: 'N/A',
-                        sampleCount: validated.gpsSampleCount,
-                        retryCount: validated.gpsRetryCount,
-                    });
-                    res.status(422).json({
-                        success: false,
-                        error: {
-                            code: 'GEOFENCE_LOCATION_REQUIRED',
-                            message: 'Unable to obtain your location. Please retry with location services enabled.',
-                            details: [],
-                        },
-                    });
-                    return;
-                }
-                const deviceMeasuredAgeMs = typeof validated.gpsReadingAgeMs === 'number' && Number.isFinite(validated.gpsReadingAgeMs)
-                    ? validated.gpsReadingAgeMs
-                    : null;
-                const freshnessTimestamp = deviceMeasuredAgeMs !== null
-                    ? new Date(Date.now() - deviceMeasuredAgeMs).toISOString()
-                    : validated.locationTimestamp;
-                const readingAgeMs = deviceMeasuredAgeMs !== null
-                    ? deviceMeasuredAgeMs
-                    : validated.locationTimestamp
-                        ? Math.max(0, Date.now() - new Date(validated.locationTimestamp).getTime())
-                        : 0;
-                // If Field Duty has specific site coordinates, evaluate against site or allow field duty with accuracy check
-                const rawFieldLat = isAuthorizedFieldDuty && typeof dbFieldDuty.latitude === 'number' && dbFieldDuty.latitude !== 0
-                    ? dbFieldDuty.latitude
-                    : undefined;
-                const rawFieldLng = isAuthorizedFieldDuty && typeof dbFieldDuty.longitude === 'number' && dbFieldDuty.longitude !== 0
-                    ? dbFieldDuty.longitude
-                    : undefined;
-                const rawGeoLat = Number(geofence?.latitude ?? geofence?.centerLat ?? 0);
-                const rawGeoLng = Number(geofence?.longitude ?? geofence?.centerLng ?? 0);
-                const targetOfficeLat = rawFieldLat ?? (Number.isFinite(rawGeoLat) && rawGeoLat !== 0 ? rawGeoLat : 13.15166);
-                const targetOfficeLng = rawFieldLng ?? (Number.isFinite(rawGeoLng) && rawGeoLng !== 0 ? rawGeoLng : 80.208618);
-                const targetOfficeName = (isAuthorizedFieldDuty && dbFieldDuty.locationName) ||
-                    geofence?.officeName ||
-                    'VRM Structures India Pvt Ltd';
-                const geoResult = verifyPunchGeofence({
-                    userLat: validated.locationLat,
-                    userLng: validated.locationLng,
-                    officeLat: targetOfficeLat,
-                    officeLng: targetOfficeLng,
-                    radiusMeters: configuredRadius,
-                    accuracyMeters: validated.accuracyMeters,
-                    maxAccuracyMeters,
-                    locationTimestamp: freshnessTimestamp,
-                    officeName: targetOfficeName,
-                    fieldDutyAuthorized: isAuthorizedFieldDuty && !dbFieldDuty.latitude,
-                });
+        const methodPolicy = resolveAuthoritativeEmployeeAttendanceMethod(preloadedEmployee);
+        const isFlexibleWorker = methodPolicy.canonical === 'FLEXIBLE';
+        const isTrackingFieldWorker = methodPolicy.canonical === 'TRACKING_FIELD';
+        const isBiometricWorker = methodPolicy.canonical === 'BIOMETRIC_FINGERPRINT';
+        const isTemporaryFieldDuty = Boolean(dbFieldDuty.authorized);
+        // Only HR/Admin performing a manual/biometric punch or an employee assigned BIOMETRIC_FINGERPRINT
+        // may skip GPS/geofence verification. Office FACE_ATTENDANCE employees cannot spoof method='Manual'/'Flexible'.
+        const requestedMethodLower = String(validated.method || '').toLowerCase();
+        const isAuthorizedNonGpsPunch = (isBiometricWorker && requestedMethodLower.includes('biometric')) ||
+            (isHrOrAdmin && !isSelfPunch && (requestedMethodLower === 'manual' || requestedMethodLower.includes('biometric')));
+        const allowAnyValidGps = isFlexibleWorker ||
+            isTrackingFieldWorker ||
+            (isTemporaryFieldDuty && !(typeof dbFieldDuty.latitude === 'number' && dbFieldDuty.latitude !== 0));
+        const geofenceEnabled = Boolean(geofence && (geofence.isEnabled || geofence.enabled));
+        const mustValidateLocation = !isCeo &&
+            !isAuthorizedNonGpsPunch &&
+            (methodPolicy.gpsCoordinatesMandatory || allowAnyValidGps || isTemporaryFieldDuty || (methodPolicy.officeGeofenceRequired && geofenceEnabled));
+        let freshnessTimestamp = validated.locationTimestamp;
+        if (mustValidateLocation) {
+            const configuredRadius = Number((isTemporaryFieldDuty && !isFlexibleWorker && !isTrackingFieldWorker && dbFieldDuty.radiusMeters) ||
+                geofence?.radiusMeters ||
+                300);
+            const maxAccuracyMeters = typeof geofence?.maxAccuracyMeters === 'number' && Number(geofence.maxAccuracyMeters) > 0
+                ? Number(geofence.maxAccuracyMeters)
+                : undefined;
+            if (!isValidCoordinate(validated.locationLat, validated.locationLng)) {
                 recordGpsDiagnostic({
                     employeeCode: targetEmpId,
                     punchType: normalizedType,
                     gpsRequestDurationMs: validated.gpsDurationMs ?? 0,
-                    gpsAcquisitionStatus: geoResult.valid
-                        ? 'SUCCESS'
-                        : geoResult.evaluation?.errorCode === 'LOW_GPS_ACCURACY'
-                            ? 'LOW_ACCURACY'
-                            : 'SUCCESS',
-                    reportedAccuracyMeters: validated.accuracyMeters ?? geoResult.evaluation?.accuracyMeters ?? null,
-                    locationReadingAgeMs: Number.isFinite(readingAgeMs) ? Math.round(readingAgeMs) : null,
-                    calculatedDistanceMeters: geoResult.evaluation?.distanceMeters ?? null,
+                    gpsAcquisitionStatus: 'POSITION_UNAVAILABLE',
+                    reportedAccuracyMeters: null,
+                    locationReadingAgeMs: null,
+                    calculatedDistanceMeters: null,
                     configuredRadiusMeters: configuredRadius,
-                    errorCode: geoResult.evaluation?.errorCode || (geoResult.valid ? 'NONE' : 'INVALID_COORDINATES'),
+                    errorCode: 'INVALID_COORDINATES',
                     browserDeviceCategory: validated.browserDeviceCategory || String(req.headers['user-agent'] || 'Unknown').slice(0, 80),
-                    classification: geoResult.evaluation?.classification || 'N/A',
+                    classification: 'N/A',
                     sampleCount: validated.gpsSampleCount,
                     retryCount: validated.gpsRetryCount,
                 });
-                if (!geoResult.valid) {
-                    const isUncertain = geoResult.evaluation?.classification === 'UNCERTAIN';
-                    res.status(geoResult.statusCode || 422).json({
-                        success: false,
-                        error: {
-                            code: isUncertain ? 'GPS_ACCURACY_INSUFFICIENT' : 'GEOFENCE_BREACH',
-                            message: geoResult.evaluation?.userMessage ||
-                                geoResult.error ||
-                                'Geofence boundary verification failed',
-                            reason: geoResult.error,
-                            evaluation: geoResult.evaluation,
-                            canRequestCorrection: Boolean(geoResult.evaluation?.canRequestCorrection),
-                            details: geoResult.evaluation
-                                ? [
-                                    `Distance: ${geoResult.evaluation.distanceMeters}m`,
-                                    `Radius: ${geoResult.evaluation.radiusMeters}m`,
-                                    `Accuracy: ±${geoResult.evaluation.accuracyMeters}m`,
-                                    `Classification: ${geoResult.evaluation.classification}`,
-                                ]
-                                : [],
-                        },
-                    });
-                    return;
-                }
-                isInsideGeofence = true;
+                res.status(422).json({
+                    success: false,
+                    error: {
+                        code: 'GEOFENCE_LOCATION_REQUIRED',
+                        message: 'Location permission and valid GPS coordinates are required to record attendance. Please enable Location Services and retry.',
+                        details: [],
+                    },
+                });
+                return;
             }
+            const deviceMeasuredAgeMs = typeof validated.gpsReadingAgeMs === 'number' && Number.isFinite(validated.gpsReadingAgeMs)
+                ? validated.gpsReadingAgeMs
+                : null;
+            freshnessTimestamp =
+                deviceMeasuredAgeMs !== null
+                    ? new Date(Date.now() - deviceMeasuredAgeMs).toISOString()
+                    : validated.locationTimestamp;
+            const readingAgeMs = deviceMeasuredAgeMs !== null
+                ? deviceMeasuredAgeMs
+                : validated.locationTimestamp
+                    ? Math.max(0, Date.now() - new Date(validated.locationTimestamp).getTime())
+                    : 0;
+            // For Flexible and Tracking Field, NEVER enforce office or fixed site geofence radius.
+            // For temporary Field Duty on a Face Attendance employee, evaluate against the assigned site if coordinates exist.
+            const rawFieldLat = !isFlexibleWorker && !isTrackingFieldWorker && isTemporaryFieldDuty && typeof dbFieldDuty.latitude === 'number' && dbFieldDuty.latitude !== 0
+                ? dbFieldDuty.latitude
+                : undefined;
+            const rawFieldLng = !isFlexibleWorker && !isTrackingFieldWorker && isTemporaryFieldDuty && typeof dbFieldDuty.longitude === 'number' && dbFieldDuty.longitude !== 0
+                ? dbFieldDuty.longitude
+                : undefined;
+            const rawGeoLat = Number(geofence?.latitude ?? geofence?.centerLat ?? 0);
+            const rawGeoLng = Number(geofence?.longitude ?? geofence?.centerLng ?? 0);
+            const targetOfficeLat = rawFieldLat ?? (Number.isFinite(rawGeoLat) && rawGeoLat !== 0 ? rawGeoLat : 13.151968);
+            const targetOfficeLng = rawFieldLng ?? (Number.isFinite(rawGeoLng) && rawGeoLng !== 0 ? rawGeoLng : 80.208605);
+            const targetOfficeName = (!isFlexibleWorker && !isTrackingFieldWorker && isTemporaryFieldDuty && dbFieldDuty.locationName) ||
+                geofence?.officeName ||
+                'Office';
+            const geoResult = verifyPunchGeofence({
+                userLat: validated.locationLat,
+                userLng: validated.locationLng,
+                officeLat: targetOfficeLat,
+                officeLng: targetOfficeLng,
+                radiusMeters: configuredRadius,
+                accuracyMeters: validated.accuracyMeters,
+                maxAccuracyMeters,
+                locationTimestamp: freshnessTimestamp,
+                officeName: targetOfficeName,
+                allowAnyValidGps,
+                fieldDutyAuthorized: allowAnyValidGps,
+                attendanceModeLabel: methodPolicy.label,
+            });
+            recordGpsDiagnostic({
+                employeeCode: targetEmpId,
+                punchType: normalizedType,
+                gpsRequestDurationMs: validated.gpsDurationMs ?? 0,
+                gpsAcquisitionStatus: geoResult.valid
+                    ? 'SUCCESS'
+                    : geoResult.evaluation?.errorCode === 'LOW_GPS_ACCURACY'
+                        ? 'LOW_ACCURACY'
+                        : 'SUCCESS',
+                reportedAccuracyMeters: validated.accuracyMeters ?? geoResult.evaluation?.accuracyMeters ?? null,
+                locationReadingAgeMs: Number.isFinite(readingAgeMs) ? Math.round(readingAgeMs) : null,
+                calculatedDistanceMeters: geoResult.evaluation?.distanceMeters ?? null,
+                configuredRadiusMeters: configuredRadius,
+                errorCode: geoResult.evaluation?.errorCode || (geoResult.valid ? 'NONE' : 'INVALID_COORDINATES'),
+                browserDeviceCategory: validated.browserDeviceCategory || String(req.headers['user-agent'] || 'Unknown').slice(0, 80),
+                classification: geoResult.evaluation?.classification || 'N/A',
+                sampleCount: validated.gpsSampleCount,
+                retryCount: validated.gpsRetryCount,
+            });
+            if (!geoResult.valid) {
+                const isUncertain = geoResult.evaluation?.classification === 'UNCERTAIN';
+                res.status(geoResult.statusCode || 422).json({
+                    success: false,
+                    error: {
+                        code: isUncertain ? 'GPS_ACCURACY_INSUFFICIENT' : 'GEOFENCE_BREACH',
+                        message: geoResult.evaluation?.userMessage ||
+                            geoResult.error ||
+                            'Geofence boundary verification failed',
+                        reason: geoResult.error,
+                        evaluation: geoResult.evaluation,
+                        canRequestCorrection: Boolean(geoResult.evaluation?.canRequestCorrection),
+                        details: geoResult.evaluation
+                            ? [
+                                `Distance: ${geoResult.evaluation.distanceMeters}m`,
+                                `Radius: ${geoResult.evaluation.radiusMeters}m`,
+                                `Accuracy: ±${geoResult.evaluation.accuracyMeters}m`,
+                                `Classification: ${geoResult.evaluation.classification}`,
+                                `Attendance Method: ${methodPolicy.label}`,
+                            ]
+                            : [],
+                    },
+                });
+                return;
+            }
+            isInsideGeofence = true;
         }
-        const normalizedMethod = String(validated.method || 'Face Scan').toLowerCase();
-        const isFacePunch = normalizedMethod.includes('face');
+        else {
+            isInsideGeofence = true;
+        }
+        const isFaceRequired = !isAuthorizedNonGpsPunch &&
+            (methodPolicy.facePhotoRequired || requestedMethodLower.includes('face'));
         const facePhoto = validated.photoBase64 || validated.photoUrl;
-        if (isFacePunch) {
+        if (isFaceRequired) {
             if (!facePhoto || facePhoto.trim().length < 50) {
                 res.status(422).json({
                     success: false,
@@ -295,13 +310,24 @@ export const recordPunch = async (req, res, next) => {
         }
         const punch = await attendanceRepository.recordPunch({
             ...validated,
-            // Never allow a client-supplied clock to become the authoritative punch time.
+            // Never allow a client-supplied clock or attendance method to override server authority.
             type: normalizedType,
             employeeId: targetEmpId,
+            method: isAuthorizedNonGpsPunch && requestedMethodLower === 'manual'
+                ? 'Manual'
+                : isBiometricWorker && requestedMethodLower.includes('biometric')
+                    ? 'Biometric'
+                    : 'Face Scan',
             inGeofence: isInsideGeofence,
             photoBase64: facePhoto,
-            bypassShiftWindow: isFlexibleWorker || isAuthorizedFieldDuty || isTrackingFieldWorker,
-            notes: validated.notes || (isTrackingFieldWorker ? 'Permanent Field Duty (Automatic GPS Tracking)' : (isFlexibleWorker ? 'Daily Field Work (Flexible Attendance)' : undefined)),
+            locationTimestamp: freshnessTimestamp,
+            bypassShiftWindow: methodPolicy.bypassShiftWindow || isTemporaryFieldDuty,
+            notes: validated.notes ||
+                (isTrackingFieldWorker
+                    ? 'Tracking Field (Automatic Duty GPS Tracking)'
+                    : isFlexibleWorker
+                        ? 'Flexible Attendance (GPS Location Verified)'
+                        : undefined),
         });
         res.status(201).json({
             success: true,
@@ -400,7 +426,27 @@ export const getTodaySummary = async (_req, res, next) => {
 };
 export const getShiftStatus = async (req, res, next) => {
     try {
-        const employeeId = req.query.employeeId || req.user?.employeeId;
+        const requestedEmployeeId = req.query.employeeId?.trim();
+        const user = req.user;
+        const isPrivileged = Boolean(user &&
+            ['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'HR', 'Department Manager', 'Department Head', 'ERP Administrator'].includes(user.role));
+        if (user && !isPrivileged && requestedEmployeeId) {
+            const ownCode = String(user.employeeId || '').trim().toLowerCase();
+            const ownId = String(user.id || '').trim().toLowerCase();
+            const reqLower = requestedEmployeeId.toLowerCase();
+            if (reqLower !== ownCode && reqLower !== ownId) {
+                res.status(403).json({
+                    success: false,
+                    error: {
+                        code: 'FORBIDDEN',
+                        message: 'Access denied: You can only view your own attendance shift status.',
+                        details: [],
+                    },
+                });
+                return;
+            }
+        }
+        const employeeId = (isPrivileged ? requestedEmployeeId : undefined) || user?.employeeId || requestedEmployeeId;
         if (!employeeId) {
             res.status(422).json({
                 success: false,
@@ -545,12 +591,49 @@ export const correctAttendance = async (req, res, next) => {
         }
         const canonicalEmpId = emp.employeeId || emp.id;
         const employeeDbId = emp.id;
+        const companyId = emp.companyId || emp.company_id || user.company_id || 'company-a';
+        // 1. Fetch existing record(s) FIRST so partial edits preserve untouched valid fields
+        //    and original raw punches are archived safely before any update.
+        const existingRecResult = UUID_REGEX.test(String(employeeDbId || ''))
+            ? await query(`SELECT * FROM public.attendance_records
+           WHERE employee_id = $1::uuid
+             AND (date = $2::date OR shift_date = $2::date)
+           ORDER BY COALESCE(correction_version, 0) DESC NULLS LAST, updated_at DESC NULLS LAST, created_at DESC NULLS LAST`, [employeeDbId, validated.date]).catch(async () => query(`SELECT * FROM public.attendance_records
+             WHERE employee_id = $1::uuid
+               AND (date = $2::date OR shift_date = $2::date)
+             ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST`, [employeeDbId, validated.date]))
+            : await query(`SELECT * FROM public.attendance_records
+           WHERE employee_id::text = $1
+             AND (date = $2::date OR shift_date = $2::date)
+           ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST`, [String(employeeDbId || canonicalEmpId), validated.date]);
+        const existingRec = existingRecResult?.rows?.[0] || null;
+        const hasDuplicateExistingRows = (existingRecResult?.rows?.length || 0) > 1;
+        // Concurrency protection: reject stale overwrite if caller passed expectedCorrectionVersion
+        const currentCorrectionVersion = Number(existingRec?.correction_version ?? 0);
+        if (validated.expectedCorrectionVersion !== undefined &&
+            existingRec &&
+            currentCorrectionVersion > validated.expectedCorrectionVersion) {
+            res.status(409).json({
+                success: false,
+                error: {
+                    code: 'STALE_CORRECTION_VERSION',
+                    message: 'A newer attendance correction has already been saved for this date. Reload and re-apply if needed.',
+                    details: [{ currentCorrectionVersion, expectedCorrectionVersion: validated.expectedCorrectionVersion }],
+                },
+            });
+            return;
+        }
         let computedHours = validated.workingHours;
-        let rawCheckIn = isBlankPunchValue(validated.checkIn) ? null : String(validated.checkIn).trim();
-        let rawCheckOut = isBlankPunchValue(validated.checkOut) ? null : String(validated.checkOut).trim();
+        // Partial-field preservation: undefined preserves existing punch; explicit null/"" clears it
+        let rawCheckIn = validated.checkIn === undefined
+            ? (existingRec?.check_in ? String(existingRec.check_in instanceof Date ? existingRec.check_in.toISOString() : existingRec.check_in) : null)
+            : (isBlankPunchValue(validated.checkIn) ? null : String(validated.checkIn).trim());
+        let rawCheckOut = validated.checkOut === undefined
+            ? (existingRec?.check_out ? String(existingRec.check_out instanceof Date ? existingRec.check_out.toISOString() : existingRec.check_out) : null)
+            : (isBlankPunchValue(validated.checkOut) ? null : String(validated.checkOut).trim());
         let cleanCheckIn = null;
         let cleanCheckOut = null;
-        let otHours = validated.otHours || 0;
+        let otHours = validated.otHours !== undefined ? validated.otHours : Number(existingRec?.calculated_ot_hours ?? 0);
         let effectiveRequestedStatus = validated.status;
         const isRequestedMu = effectiveRequestedStatus === 'MU' ||
             effectiveRequestedStatus === 'Missed Punch' ||
@@ -559,7 +642,7 @@ export const correctAttendance = async (req, res, next) => {
             effectiveRequestedStatus === 'Missing Punch';
         // If HR/CEO entered both valid Check-In and Check-Out times while status was still MU / Missing Punch,
         // automatically regularize to Present instead of discarding the entered times!
-        if (isRequestedMu && rawCheckIn && rawCheckOut) {
+        if (isRequestedMu && rawCheckIn && rawCheckOut && validated.checkIn !== undefined && validated.checkOut !== undefined) {
             effectiveRequestedStatus = 'Present';
         }
         const isNonWorking = ['Absent', 'Holiday', 'Week Off', 'Paid Leave', 'On Leave', 'Unpaid Leave'].includes(effectiveRequestedStatus);
@@ -575,8 +658,12 @@ export const correctAttendance = async (req, res, next) => {
             otHours = 0;
         }
         else if (isFinalMu) {
-            // Missed Punch-In (checkIn null, checkOut present), Missed Punch-Out (checkIn present, checkOut null),
-            // or both punches missed (both null): preserve whichever punch was recorded, zero hours & OT.
+            if (effectiveRequestedStatus === 'Missed Punch-In' && validated.checkIn === undefined) {
+                rawCheckIn = null;
+            }
+            if (effectiveRequestedStatus === 'Missed Punch-Out' && validated.checkOut === undefined) {
+                rawCheckOut = null;
+            }
             if (rawCheckIn) {
                 const parsedIn = parseTimeOrIsoInTimezone(rawCheckIn, validated.date);
                 if (!parsedIn) {
@@ -622,6 +709,7 @@ export const correctAttendance = async (req, res, next) => {
                 unpaidBreakMinutes: validated.breakDurationMinutes || 0,
                 deductBreakAlways: (validated.breakDurationMinutes || 0) > 0,
                 allowAutoRollSameDateIsoCheckOut: true,
+                otEligible: validated.otHours !== undefined && validated.otHours > 0,
             });
             if (!session.isValid) {
                 res.status(422).json({
@@ -638,12 +726,11 @@ export const correctAttendance = async (req, res, next) => {
             if (computedHours === undefined || computedHours <= 0) {
                 computedHours = session.workingHours;
             }
-            if (otHours <= 0 && session.otHours > 0) {
-                otHours = session.otHours;
+            if (validated.otHours !== undefined) {
+                otHours = validated.otHours;
             }
         }
         else {
-            // Single punch or Half Day without both punches — still convert any provided time to ISO TIMESTAMPTZ
             if (rawCheckIn) {
                 const parsedIn = parseTimeOrIsoInTimezone(rawCheckIn, validated.date);
                 if (!parsedIn) {
@@ -676,55 +763,273 @@ export const correctAttendance = async (req, res, next) => {
                 computedHours = 4.0;
             }
         }
-        const { dbStatus, dbMethod, lateStatus } = mapCorrectionStatusToDbEnum(effectiveRequestedStatus);
-        // Find existing record(s) in PostgreSQL without passing non-UUID codes into UUID columns
-        const existingRecResult = UUID_REGEX.test(String(employeeDbId || ''))
-            ? await query(`SELECT * FROM public.attendance_records
-           WHERE employee_id = $1::uuid
-             AND (date = $2::date OR shift_date = $2::date)
-           ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST`, [employeeDbId, validated.date])
-            : await query(`SELECT * FROM public.attendance_records
-           WHERE employee_id::text = $1
-             AND (date = $2::date OR shift_date = $2::date)
-           ORDER BY updated_at DESC NULLS LAST, created_at DESC NULLS LAST`, [String(employeeDbId || canonicalEmpId), validated.date]);
-        const existingRec = existingRecResult.rows[0] || null;
-        const hasDuplicateExistingRows = existingRecResult.rows.length > 1;
+        let { dbStatus, dbMethod, lateStatus } = mapCorrectionStatusToDbEnum(effectiveRequestedStatus);
+        let lateDurationMinutes = 0;
+        let earlyCheckoutMinutes = 0;
+        let resolvedShift = null;
+        let effectivePolicy = null;
+        let allShiftsForRerank = [];
+        // 2. Authoritative Shift + Grace Punctuality Re-evaluation for working attendance
+        const isWorkingPunctualityStatus = !isNonWorking &&
+            !isFinalMu &&
+            effectiveRequestedStatus !== 'Half Day';
+        if (isWorkingPunctualityStatus && cleanCheckIn) {
+            try {
+                const methodPolicy = resolveAuthoritativeEmployeeAttendanceMethod(emp);
+                const isFlexibleOrTracking = Boolean(methodPolicy &&
+                    (methodPolicy.canonical === 'FLEXIBLE' ||
+                        methodPolicy.canonical === 'TRACKING_FIELD' ||
+                        methodPolicy.canonical === 'EXEMPT'));
+                allShiftsForRerank = await shiftRepository.getShifts(companyId, validated.date).catch(() => []);
+                // Preserve historical shift_id already stamped on this date's attendance record (or sibling duplicate row)
+                // so later shift reassignments do not retroactively distort punctuality on earlier dates.
+                const recordedShiftIdOnDate = existingRec?.shift_id ||
+                    (existingRecResult?.rows || []).find((r) => r?.shift_id)?.shift_id ||
+                    null;
+                const recordedShiftMatch = recordedShiftIdOnDate
+                    ? allShiftsForRerank.find((s) => String(s.id) === String(recordedShiftIdOnDate))
+                    : null;
+                resolvedShift =
+                    recordedShiftMatch ||
+                        (await shiftRepository.resolveEmployeeShift(emp, validated.date, companyId).catch(() => null));
+                const activePolicies = await loadActiveLatePoliciesFromDb(undefined, companyId).catch(() => []);
+                effectivePolicy = resolveEffectiveLatePolicyForEmployee(activePolicies, emp, resolvedShift);
+                if (isFlexibleOrTracking || validated.waiveLate === true) {
+                    lateDurationMinutes = 0;
+                    lateStatus = 'On Time';
+                    if (dbStatus === 'Late') {
+                        dbStatus = 'Present';
+                    }
+                }
+                else {
+                    const shiftStartStr = resolvedShift?.startTime ? String(resolvedShift.startTime).slice(0, 5) : '09:00';
+                    const parsedShiftStart = parseTimeOrIsoInTimezone(shiftStartStr, validated.date);
+                    const checkInInstant = new Date(cleanCheckIn);
+                    if (parsedShiftStart && !Number.isNaN(checkInInstant.getTime())) {
+                        const priorLateCount = UUID_REGEX.test(String(employeeDbId || ''))
+                            ? await countEmployeeMonthlyLateOccurrences(employeeDbId, validated.date).catch(() => 0)
+                            : 0;
+                        const punctuality = evaluateCheckInPunctualityAndPenalty({
+                            checkInTime: checkInInstant,
+                            shiftStartDateTime: parsedShiftStart.instant,
+                            policy: effectivePolicy,
+                            previousMonthlyLateCount: priorLateCount,
+                        });
+                        if (!punctuality.isLate) {
+                            // Corrected punch-in is ON TIME / within grace: automatically clear Late status & minutes!
+                            lateDurationMinutes = 0;
+                            lateStatus = punctuality.isWithinGrace ? 'Within Grace' : 'On Time';
+                            if (dbStatus === 'Late') {
+                                dbStatus = 'Present';
+                            }
+                        }
+                        else {
+                            lateDurationMinutes = punctuality.lateDurationMinutes;
+                            lateStatus = punctuality.lateStatus;
+                            if (dbStatus === 'Present' || dbStatus === 'Late') {
+                                dbStatus = 'Late';
+                            }
+                        }
+                    }
+                }
+                // Preserve independent early-departure consequence when check-out is before shift end
+                if (cleanCheckOut && resolvedShift?.endTime) {
+                    const shiftEndStr = String(resolvedShift.endTime).slice(0, 5);
+                    const shiftStartStr = resolvedShift?.startTime ? String(resolvedShift.startTime).slice(0, 5) : '09:00';
+                    const parsedStart = parseTimeOrIsoInTimezone(shiftStartStr, validated.date);
+                    const parsedEnd = parseTimeOrIsoInTimezone(shiftEndStr, validated.date);
+                    if (parsedStart && parsedEnd) {
+                        let shiftEndMs = parsedEnd.instant.getTime();
+                        if (shiftEndMs <= parsedStart.instant.getTime()) {
+                            shiftEndMs += 24 * 60 * 60_000; // overnight shift end
+                        }
+                        const outMs = new Date(cleanCheckOut).getTime();
+                        if (outMs < shiftEndMs) {
+                            earlyCheckoutMinutes = Math.max(0, Math.round((shiftEndMs - outMs) / 60_000));
+                        }
+                    }
+                }
+            }
+            catch (evalErr) {
+                console.warn('[correctAttendance] Shift/late re-evaluation notice:', evalErr?.message || evalErr);
+            }
+        }
+        else if (dbStatus === 'Late') {
+            lateDurationMinutes = Number(existingRec?.late_duration_minutes ?? 1);
+        }
+        else {
+            lateDurationMinutes = 0;
+        }
         const oldValues = existingRec
             ? {
                 status: existingRec.status,
                 checkIn: existingRec.check_in,
                 checkOut: existingRec.check_out,
                 workingHours: existingRec.working_hours,
+                lateStatus: existingRec.late_status,
+                lateDurationMinutes: Number(existingRec.late_duration_minutes ?? 0),
+                earlyCheckoutMinutes: Number(existingRec.early_checkout_minutes ?? 0),
+                correctionVersion: currentCorrectionVersion,
             }
             : null;
-        const noteEntry = `Correction (${user.email}): ${validated.reason}`;
+        const nextCorrectionVersion = currentCorrectionVersion + 1;
+        const correctedAtIso = new Date().toISOString();
+        const originalCheckInVal = existingRec?.original_check_in ?? existingRec?.check_in ?? null;
+        const originalCheckOutVal = existingRec?.original_check_out ?? existingRec?.check_out ?? null;
+        const originalStatusVal = existingRec?.original_status ?? existingRec?.status ?? null;
+        // Preserve structured JSON notes without corrupting existing GPS/location/method metadata
+        let mergedNotesObj = {};
+        if (existingRec?.notes && typeof existingRec.notes === 'string') {
+            const trimmed = existingRec.notes.trim();
+            if (trimmed.startsWith('{')) {
+                try {
+                    mergedNotesObj = JSON.parse(trimmed);
+                }
+                catch {
+                    mergedNotesObj = { legacyNotes: trimmed };
+                }
+            }
+            else if (trimmed) {
+                mergedNotesObj = { legacyNotes: trimmed };
+            }
+        }
+        const existingHistory = Array.isArray(mergedNotesObj.correctionHistory) ? mergedNotesObj.correctionHistory : [];
+        const notePayload = JSON.stringify({
+            ...mergedNotesObj,
+            lateDurationMinutes,
+            earlyCheckoutMinutes,
+            lateStatus,
+            isCorrected: true,
+            correctionVersion: nextCorrectionVersion,
+            correctedBy: user.email,
+            correctedAt: correctedAtIso,
+            correctionReason: validated.reason,
+            originalCheckIn: originalCheckInVal,
+            originalCheckOut: originalCheckOutVal,
+            originalStatus: originalStatusVal,
+            waiveLate: Boolean(validated.waiveLate),
+            shiftName: resolvedShift?.shiftName || mergedNotesObj.shiftName,
+            shiftStartTime: resolvedShift?.startTime || mergedNotesObj.shiftStartTime,
+            gracePeriodMins: effectivePolicy?.graceTimeMinutes ?? mergedNotesObj.gracePeriodMins,
+            correctionHistory: [
+                ...existingHistory.slice(-19),
+                {
+                    revision: nextCorrectionVersion,
+                    actor: user.email,
+                    role: user.role,
+                    at: correctedAtIso,
+                    reason: validated.reason,
+                    oldStatus: oldValues?.status ?? null,
+                    newStatus: dbStatus,
+                    oldCheckIn: oldValues?.checkIn ?? null,
+                    newCheckIn: cleanCheckIn,
+                    oldCheckOut: oldValues?.checkOut ?? null,
+                    newCheckOut: cleanCheckOut,
+                    oldLateMinutes: oldValues?.lateDurationMinutes ?? 0,
+                    newLateMinutes: lateDurationMinutes,
+                },
+            ],
+        });
+        let hasCorrCols = false;
+        try {
+            const hasColFn = dbConfig['hasDatabaseColumn'];
+            if (typeof hasColFn === 'function') {
+                hasCorrCols = await hasColFn('attendance_records', 'is_corrected').catch(() => false);
+            }
+        }
+        catch {
+            hasCorrCols = false;
+        }
+        const resolvedShiftUuid = resolvedShift?.id && UUID_REGEX.test(String(resolvedShift.id)) ? resolvedShift.id : null;
+        // Guard against legacy duplicate attendance_records rows on the same date:
+        // If another sibling row on (employee_id, shift_date) already owns resolvedShiftUuid,
+        // either target that row or avoid mutating shift_id into a UNIQUE (employee_id, shift_id, shift_date) collision.
+        const existingRowsList = existingRecResult?.rows || [];
+        let targetExistingRec = existingRec;
+        let safeShiftUuidForUpdate = resolvedShiftUuid;
+        if (existingRec && existingRowsList.length > 1 && resolvedShiftUuid) {
+            const siblingWithShift = existingRowsList.find((r) => r.id !== existingRec.id && String(r.shift_id || '') === String(resolvedShiftUuid));
+            if (siblingWithShift) {
+                if (Number(existingRec.correction_version ?? 0) === 0 && !existingRec.is_corrected) {
+                    // Prefer updating the sibling row that already owns the canonical shift_id
+                    targetExistingRec = siblingWithShift;
+                }
+                else {
+                    // Keep existingRec's current shift_id to avoid 23505 unique_employee_shift_date collision
+                    safeShiftUuidForUpdate = null;
+                }
+            }
+        }
         let updatedRecord = null;
-        if (existingRec) {
-            const updateResult = await query(`UPDATE public.attendance_records
-         SET status = $1::hr_attendance_status,
-             check_in = $2::timestamptz,
-             check_out = $3::timestamptz,
-             working_hours = $4,
-             calculated_ot_hours = $5,
-             late_status = $6,
-             method = $7,
-             notes = CASE
-               WHEN notes IS NULL OR BTRIM(notes) = '' THEN $8
-               ELSE notes || ' | ' || $8
-             END,
-             updated_at = NOW()
-         WHERE id = $9::uuid
-         RETURNING *`, [
-                dbStatus,
-                cleanCheckIn,
-                cleanCheckOut,
-                computedHours || 0,
-                otHours,
-                lateStatus,
-                dbMethod,
-                noteEntry,
-                existingRec.id,
-            ]);
+        if (targetExistingRec) {
+            const updateResult = hasCorrCols
+                ? await query(`UPDATE public.attendance_records
+             SET status = $1::hr_attendance_status,
+                 check_in = $2::timestamptz,
+                 check_out = $3::timestamptz,
+                 working_hours = $4,
+                 calculated_ot_hours = $5,
+                 late_status = $6,
+                 late_duration_minutes = $7,
+                 early_checkout_minutes = $8,
+                 method = $9,
+                 notes = $10,
+                 shift_id = COALESCE($11::uuid, shift_id),
+                 original_check_in = COALESCE(original_check_in, $12::timestamptz),
+                 original_check_out = COALESCE(original_check_out, $13::timestamptz),
+                 original_status = COALESCE(original_status, $14),
+                 is_corrected = TRUE,
+                 is_finalized = TRUE,
+                 correction_version = $15,
+                 corrected_by = $16,
+                 corrected_at = NOW(),
+                 correction_reason = $17,
+                 updated_at = NOW()
+             WHERE id = $18::uuid
+             RETURNING *`, [
+                    dbStatus,
+                    cleanCheckIn,
+                    cleanCheckOut,
+                    computedHours || 0,
+                    otHours,
+                    lateStatus,
+                    lateDurationMinutes,
+                    earlyCheckoutMinutes,
+                    dbMethod,
+                    notePayload,
+                    safeShiftUuidForUpdate,
+                    originalCheckInVal,
+                    originalCheckOutVal,
+                    originalStatusVal,
+                    nextCorrectionVersion,
+                    user.email,
+                    validated.reason,
+                    targetExistingRec.id,
+                ])
+                : await query(`UPDATE public.attendance_records
+             SET status = $1::hr_attendance_status,
+                 check_in = $2::timestamptz,
+                 check_out = $3::timestamptz,
+                 working_hours = $4,
+                 calculated_ot_hours = $5,
+                 late_status = $6,
+                 late_duration_minutes = $7,
+                 method = $8,
+                 notes = $9,
+                 updated_at = NOW()
+             WHERE id = $10::uuid
+             RETURNING *`, [
+                    dbStatus,
+                    cleanCheckIn,
+                    cleanCheckOut,
+                    computedHours || 0,
+                    otHours,
+                    lateStatus,
+                    lateDurationMinutes,
+                    dbMethod,
+                    notePayload,
+                    targetExistingRec.id,
+                ]);
             updatedRecord = updateResult.rows[0];
             // Remove any duplicate attendance rows for the same employee & date so stale Holiday/Absent rows never shadow this correction
             if (hasDuplicateExistingRows && UUID_REGEX.test(String(employeeDbId || ''))) {
@@ -740,22 +1045,53 @@ export const correctAttendance = async (req, res, next) => {
             }
         }
         else {
-            const insertResult = await query(`INSERT INTO public.attendance_records (
-           id, employee_id, date, shift_date, status, check_in, check_out, working_hours, calculated_ot_hours, late_status, method, notes, created_at, updated_at
-         ) VALUES (
-           gen_random_uuid(), $1::uuid, $2::date, $2::date, $3::hr_attendance_status, $4::timestamptz, $5::timestamptz, $6, $7, $8, $9, $10, NOW(), NOW()
-         ) RETURNING *`, [
-                employeeDbId,
-                validated.date,
-                dbStatus,
-                cleanCheckIn,
-                cleanCheckOut,
-                computedHours || 0,
-                otHours,
-                lateStatus,
-                dbMethod,
-                noteEntry,
-            ]);
+            const insertResult = hasCorrCols
+                ? await query(`INSERT INTO public.attendance_records (
+               id, employee_id, date, shift_date, status, check_in, check_out, working_hours, calculated_ot_hours,
+               late_status, late_duration_minutes, early_checkout_minutes, method, notes, shift_id,
+               is_corrected, is_finalized, correction_version, corrected_by, corrected_at, correction_reason,
+               created_at, updated_at
+             ) VALUES (
+               gen_random_uuid(), $1::uuid, $2::date, $2::date, $3::hr_attendance_status, $4::timestamptz, $5::timestamptz,
+               $6, $7, $8, $9, $10, $11, $12, $13::uuid,
+               TRUE, TRUE, $14, $15, NOW(), $16, NOW(), NOW()
+             ) RETURNING *`, [
+                    employeeDbId,
+                    validated.date,
+                    dbStatus,
+                    cleanCheckIn,
+                    cleanCheckOut,
+                    computedHours || 0,
+                    otHours,
+                    lateStatus,
+                    lateDurationMinutes,
+                    earlyCheckoutMinutes,
+                    dbMethod,
+                    notePayload,
+                    resolvedShiftUuid,
+                    nextCorrectionVersion,
+                    user.email,
+                    validated.reason,
+                ])
+                : await query(`INSERT INTO public.attendance_records (
+               id, employee_id, date, shift_date, status, check_in, check_out, working_hours, calculated_ot_hours,
+               late_status, late_duration_minutes, method, notes, created_at, updated_at
+             ) VALUES (
+               gen_random_uuid(), $1::uuid, $2::date, $2::date, $3::hr_attendance_status, $4::timestamptz, $5::timestamptz,
+               $6, $7, $8, $9, $10, $11, NOW(), NOW()
+             ) RETURNING *`, [
+                    employeeDbId,
+                    validated.date,
+                    dbStatus,
+                    cleanCheckIn,
+                    cleanCheckOut,
+                    computedHours || 0,
+                    otHours,
+                    lateStatus,
+                    lateDurationMinutes,
+                    dbMethod,
+                    notePayload,
+                ]);
             updatedRecord = insertResult.rows[0];
         }
         if (!updatedRecord) {
@@ -774,7 +1110,80 @@ export const correctAttendance = async (req, res, next) => {
             checkOut: updatedRecord.check_out ?? cleanCheckOut,
             workingHours: Number(updatedRecord.working_hours ?? computedHours ?? 0),
             otHours: Number(updatedRecord.calculated_ot_hours ?? otHours ?? 0),
+            lateStatus: updatedRecord.late_status || lateStatus,
+            lateDurationMinutes: Number(updatedRecord.late_duration_minutes ?? lateDurationMinutes),
+            earlyCheckoutMinutes: Number(updatedRecord.early_checkout_minutes ?? earlyCheckoutMinutes),
+            correctionVersion: nextCorrectionVersion,
         };
+        // 3. Post-commit period-wide late re-ranking & payroll lifecycle propagation (only on real DB)
+        let rerankSummary = null;
+        let payrollImpact = null;
+        if (hasCorrCols && UUID_REGEX.test(String(employeeDbId || ''))) {
+            try {
+                if (!effectivePolicy) {
+                    const activePolicies = await loadActiveLatePoliciesFromDb(undefined, companyId).catch(() => []);
+                    allShiftsForRerank = allShiftsForRerank.length
+                        ? allShiftsForRerank
+                        : await shiftRepository.getShifts(companyId, validated.date).catch(() => []);
+                    resolvedShift = resolvedShift || await shiftRepository.resolveEmployeeShift(emp, validated.date, companyId).catch(() => null);
+                    effectivePolicy = resolveEffectiveLatePolicyForEmployee(activePolicies, emp, resolvedShift);
+                }
+                rerankSummary = await rerankEmployeeMonthlyLateRecords({
+                    employeeUuid: employeeDbId,
+                    employee: emp,
+                    yearMonth: validated.date.slice(0, 7),
+                    policy: effectivePolicy,
+                    shifts: allShiftsForRerank,
+                    assignedShift: resolvedShift,
+                });
+            }
+            catch (rerankErr) {
+                console.warn('[correctAttendance] Monthly late re-rank notice:', rerankErr?.message || rerankErr);
+            }
+            // Propagate to affected payroll period (Draft -> auto-recalculate; Processed/Approved -> mark needs_recalculation; Paid -> adjustment diff)
+            try {
+                const [yrStr, moStr] = validated.date.split('-');
+                const corrYear = Number(yrStr);
+                const corrMonth = Number(moStr);
+                const { payrollService } = await import('../services/payrollService.js');
+                if (typeof payrollService.handleAttendanceCorrectionImpact === 'function') {
+                    payrollImpact = await payrollService.handleAttendanceCorrectionImpact({
+                        employeeId: canonicalEmpId,
+                        employeeUuid: employeeDbId,
+                        payrollMonth: corrMonth,
+                        payrollYear: corrYear,
+                        actorEmail: user.email,
+                        reason: `Attendance correction on ${validated.date}: ${validated.reason}`,
+                        correctionVersion: nextCorrectionVersion,
+                    });
+                }
+            }
+            catch (payErr) {
+                console.warn('[correctAttendance] Payroll propagation notice:', payErr?.message || payErr);
+            }
+            // Record dedicated append-only attendance_correction_audit_logs entry
+            try {
+                await query(`INSERT INTO public.attendance_correction_audit_logs (
+             attendance_record_id, employee_id, employee_code, attendance_date, revision_number,
+             actor_email, actor_role, reason, old_values, new_values, payroll_impact
+           ) VALUES ($1::uuid, $2::uuid, $3, $4::date, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb)`, [
+                    updatedRecord.id || null,
+                    employeeDbId,
+                    canonicalEmpId,
+                    validated.date,
+                    nextCorrectionVersion,
+                    user.email,
+                    user.role,
+                    validated.reason,
+                    JSON.stringify(oldValues || {}),
+                    JSON.stringify(newValues),
+                    JSON.stringify(payrollImpact || {}),
+                ]);
+            }
+            catch {
+                // Optional table before Migration 043
+            }
+        }
         // Record audit trail in auth_audit_logs
         try {
             await auditRepository.recordLog('ATTENDANCE_CORRECTION', canonicalEmpId, user.email, {
@@ -783,8 +1192,10 @@ export const correctAttendance = async (req, res, next) => {
                 reason: validated.reason,
                 editor: user.email,
                 role: user.role,
+                revision: nextCorrectionVersion,
                 oldValues,
                 newValues,
+                payrollImpact,
             });
         }
         catch (auditErr) {
@@ -795,13 +1206,25 @@ export const correctAttendance = async (req, res, next) => {
             message: `Attendance for employee ${canonicalEmpId} on ${validated.date} corrected successfully.`,
             data: {
                 record: updatedRecord,
+                effectiveLateness: {
+                    status: newValues.status,
+                    lateStatus: newValues.lateStatus,
+                    lateDurationMinutes: newValues.lateDurationMinutes,
+                    earlyCheckoutMinutes: newValues.earlyCheckoutMinutes,
+                    remainingMonthlyLateCount: rerankSummary?.remainingLateCount ?? null,
+                    correctionVersion: nextCorrectionVersion,
+                },
+                payrollImpact,
                 audit: {
                     fieldChanged: `Attendance Correction (${oldValues?.status || 'None'} -> ${newValues.status})`,
-                    oldValue: oldValues ? `Status: ${oldValues.status}, In: ${oldValues.checkIn || '-'}, Out: ${oldValues.checkOut || '-'}` : 'No Previous Record',
-                    newValue: `Status: ${newValues.status}, In: ${newValues.checkIn || '-'}, Out: ${newValues.checkOut || '-'}, Hours: ${newValues.workingHours}`,
+                    oldValue: oldValues
+                        ? `Status: ${oldValues.status}, In: ${oldValues.checkIn || '-'}, Out: ${oldValues.checkOut || '-'}, LateMins: ${oldValues.lateDurationMinutes}`
+                        : 'No Previous Record',
+                    newValue: `Status: ${newValues.status}, In: ${newValues.checkIn || '-'}, Out: ${newValues.checkOut || '-'}, LateMins: ${newValues.lateDurationMinutes}, Hours: ${newValues.workingHours}`,
                     reason: validated.reason,
                     changedBy: user.email,
-                    timestamp: new Date().toISOString(),
+                    timestamp: correctedAtIso,
+                    revision: nextCorrectionVersion,
                 },
             },
         });

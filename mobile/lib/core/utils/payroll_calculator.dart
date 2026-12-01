@@ -288,16 +288,21 @@ class PayrollCalculator {
       if (existing == null) {
         empAttByDate[dIso] = rec;
       } else {
-        final hasOut = _hasCompletedOut(rec['check_out'] ?? rec['checkOut']);
-        final existingOut =
-            _hasCompletedOut(existing['check_out'] ?? existing['checkOut']);
-        final isManual =
-            (rec['method'] ?? '').toString().toLowerCase().contains('manual');
-        final existingManual = (existing['method'] ?? '')
-            .toString()
-            .toLowerCase()
-            .contains('manual');
-        if ((isManual && !existingManual) || (hasOut && !existingOut)) {
+        int scoreRec(Map<String, dynamic> r) {
+          var s = 0;
+          if (r['is_corrected'] == true || r['isCorrected'] == true) s += 1000;
+          s += (_num(r['correction_version'] ?? r['correctionVersion']).toInt()) * 100;
+          final m = '${r['method'] ?? ''} ${r['notes'] ?? ''}'.toLowerCase();
+          if (m.contains('manual') || m.contains('correction')) s += 50;
+          if (_hasCompletedOut(r['check_out'] ?? r['checkOut'])) s += 10;
+          if (_num(r['late_duration_minutes'] ?? r['lateDurationMinutes']) == 0) s += 5;
+          return s;
+        }
+        final sNew = scoreRec(rec);
+        final sOld = scoreRec(existing);
+        final updNew = (rec['updated_at'] ?? rec['updatedAt'] ?? '').toString();
+        final updOld = (existing['updated_at'] ?? existing['updatedAt'] ?? '').toString();
+        if (sNew > sOld || (sNew == sOld && updNew.compareTo(updOld) > 0)) {
           empAttByDate[dIso] = rec;
         }
       }
@@ -735,13 +740,13 @@ class PayrollCalculator {
         'name': 'EPF Employee Contribution',
         'description': withPf
             ? '12% of Basic + DA + Conveyance'
-            : 'Exempt (< 6 Months)',
+            : 'Exempt (Without PF/ESIC Scheme)',
         'amount': epfDeduction,
       },
       {
         'name': 'ESIC Contribution',
         'description': !withPf
-            ? 'Exempt (< 6 Months)'
+            ? 'Exempt (Without PF/ESIC Scheme)'
             : esicCovered
                 ? '0.75% of Gross Salary'
                 : 'Exempt (Gross exceeds ₹${esicLimit.toInt()})',
@@ -820,6 +825,12 @@ class PayrollCalculator {
     final esi = _num(record['esicAmount'] ?? record['esiDeduction']);
     final gross = _num(record['grossSalary'] ?? record['gross_salary']);
 
+    final otAmt = _num(record['overtimeAmount'] ?? record['otVariableAmount'] ?? record['overtime_amount']);
+    final otHrs = _num(record['overtimeHours'] ?? record['overtime_hours']);
+    final bonus = _num(record['bonus']);
+    final attBonus = _num(record['attendanceBonus'] ?? record['attendance_bonus']);
+    final lateDed = _num(record['lateAttendanceDeduction'] ?? record['late_attendance_deduction']);
+
     final existingEarnings = record['earningsBreakdown'];
     final earningsBreakdown =
         (existingEarnings is List && existingEarnings.isNotEmpty)
@@ -853,6 +864,26 @@ class PayrollCalculator {
                         '5% of CTC | Paid $paidStr/$effectiveCal days',
                     'amount': conv,
                   },
+                if (attBonus > 0)
+                  {
+                    'name': 'Attendance Bonus',
+                    'description': 'Full attendance incentive',
+                    'amount': attBonus,
+                  },
+                if (otAmt > 0)
+                  {
+                    'name': otHrs > 0
+                        ? 'Overtime (OT) - ${otHrs.toStringAsFixed(otHrs == otHrs.roundToDouble() ? 0 : 2)} hrs'
+                        : 'Overtime (OT)',
+                    'description': 'Approved overtime earnings',
+                    'amount': otAmt,
+                  },
+                if (bonus > 0)
+                  {
+                    'name': 'Bonus',
+                    'description': 'Bonus payout',
+                    'amount': bonus,
+                  },
               ];
 
     final existingDeds = record['deductionsBreakdown'];
@@ -863,21 +894,28 @@ class PayrollCalculator {
                 {
                   'name': 'EPF Employee Contribution',
                   'description': !withPf && pf == 0
-                      ? 'Exempt (< 6 Months)'
+                      ? 'Exempt (Without PF/ESIC Scheme)'
                       : '12% of Basic + DA + Conveyance',
                   'amount': pf,
                 },
                 {
                   'name': 'ESIC Contribution',
                   'description': !withPf && esi == 0
-                      ? 'Exempt (< 6 Months)'
+                      ? 'Exempt (Without PF/ESIC Scheme)'
                       : (esi > 0
                           ? '0.75% of Gross Salary'
                           : (gross > 21000
-                              ? 'Exempt (Gross exceeds ₹21,000)'
-                              : 'Exempt (< 6 Months)')),
+                              ? 'Exempt (Exceeds INR 21,000 limit)'
+                              : 'Exempt (Without PF/ESIC Scheme)')),
                   'amount': esi,
                 },
+                if (lateDed > 0)
+                  {
+                    'name': 'Late Attendance Deduction',
+                    'description':
+                        record['latePolicyDetails']?.toString() ?? 'Late attendance penalty',
+                    'amount': lateDed,
+                  },
               ];
 
     return {
@@ -928,18 +966,8 @@ class PayrollCalculator {
       }
     }
 
-    // Check tenure (< 6 months probation exemption) BEFORE trusting an older
-    // payroll snapshot's stale `record['withPf']` flag.
-    if (joiningIso != null) {
-      final joinDt = DateTime.tryParse(joiningIso);
-      if (joinDt != null) {
-        final periodEnd = DateTime(year, month + 1, 0);
-        final monthsTenure = (periodEnd.year - joinDt.year) * 12 +
-            (periodEnd.month - joinDt.month);
-        if (monthsTenure < 6) return false;
-      }
-    }
-
+    // Respect explicit employee salary_scheme / with_pf configuration and
+    // active Payroll Settings without hardcoding a non-statutory < 6 months exemption.
     final recFlag = record['withPf'];
     if (recFlag is bool) return recFlag;
     if (recFlag is String) {
@@ -1363,41 +1391,59 @@ class PayrollCalculator {
       }
     }
 
+    // Flexible & Tracking Field employees are exempt from fixed-shift late penalties
+    final attMethod = (employee?['attendance_method'] ??
+            employee?['attendanceMethod'] ??
+            empProfile['attendanceMethod'] ??
+            '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    if (const [
+      'flexible',
+      'tracking field',
+      'tracking_field',
+      'tracking field (new)',
+      'permanent field',
+      'exempt',
+    ].contains(attMethod)) {
+      return (deductionAmount: 0.0, ruleApplied: '');
+    }
+
     final graceMins = _num(policy['graceTimeMinutes']).toInt() > 0
         ? _num(policy['graceTimeMinutes']).toInt()
         : 10;
     final policyStart = (policy['startTime'] ?? '09:30').toString();
     final defaultStartMins = _parseTimeMinutes(policyStart) ?? (9 * 60 + 30);
 
-    int resolveRecordStartMins(Map<String, dynamic> rec) {
+    ({int startMins, double shiftHrs}) resolveRecordShift(Map<String, dynamic> rec) {
+      Map<String, dynamic>? matched;
       final recShiftId =
           (rec['shift_id'] ?? rec['shiftId'] ?? '').toString().trim().toLowerCase();
-      if (recShiftId.isNotEmpty) {
-        final matched = shiftById[recShiftId];
-        final st = (matched?['startTime'] ?? matched?['start_time'] ?? '').toString().trim();
-        if (st.isNotEmpty) {
-          final parsed = _parseTimeMinutes(st);
-          if (parsed != null) return parsed;
+      if (recShiftId.isNotEmpty) matched = shiftById[recShiftId];
+      if (matched == null) {
+        final recShiftName =
+            (rec['shiftName'] ?? rec['shift_name'] ?? '').toString().trim().toLowerCase();
+        if (recShiftName.isNotEmpty) matched = shiftByName[recShiftName];
+      }
+      matched ??= empShift;
+
+      int startMins = defaultStartMins;
+      double shiftHrs = 9.0;
+      if (matched != null) {
+        final st = (matched['startTime'] ?? matched['start_time'] ?? '').toString().trim();
+        final et = (matched['endTime'] ?? matched['end_time'] ?? '').toString().trim();
+        final parsedStart = st.isNotEmpty ? _parseTimeMinutes(st) : null;
+        if (parsedStart != null) startMins = parsedStart;
+        final parsedEnd = et.isNotEmpty ? _parseTimeMinutes(et) : null;
+        if (parsedStart != null && parsedEnd != null) {
+          final diff = parsedEnd >= parsedStart
+              ? parsedEnd - parsedStart
+              : parsedEnd + 1440 - parsedStart;
+          if (diff > 0) shiftHrs = diff / 60.0;
         }
       }
-      final recShiftName =
-          (rec['shiftName'] ?? rec['shift_name'] ?? '').toString().trim().toLowerCase();
-      if (recShiftName.isNotEmpty) {
-        final matched = shiftByName[recShiftName];
-        final st = (matched?['startTime'] ?? matched?['start_time'] ?? '').toString().trim();
-        if (st.isNotEmpty) {
-          final parsed = _parseTimeMinutes(st);
-          if (parsed != null) return parsed;
-        }
-      }
-      if (empShift != null) {
-        final st = (empShift['startTime'] ?? empShift['start_time'] ?? '').toString().trim();
-        if (st.isNotEmpty) {
-          final parsed = _parseTimeMinutes(st);
-          if (parsed != null) return parsed;
-        }
-      }
-      return defaultStartMins;
+      return (startMins: startMins, shiftHrs: shiftHrs);
     }
 
     int lateCount = 0;
@@ -1406,7 +1452,21 @@ class PayrollCalculator {
       if (st == 'absent' ||
           st == 'holiday' ||
           st == 'week off' ||
-          st == 'on leave') {
+          st == 'on leave' ||
+          st == 'paid leave' ||
+          st == 'unpaid leave' ||
+          st == 'half day' ||
+          st == 'half-day' ||
+          st == 'hd' ||
+          rec['waiveLate'] == true ||
+          rec['waive_late'] == true) {
+        continue;
+      }
+      final shiftInfo = resolveRecordShift(rec);
+      final hasOut = _hasCompletedOut(rec['check_out'] ?? rec['checkOut']);
+      final workedHrs = _computeWorkedHours(rec);
+      if (hasOut && workedHrs > 0 && workedHrs < shiftInfo.shiftHrs * 0.7) {
+        // Half-Day by worked hours already deducts 0.5 day LOP — never double-charge Late Deduction
         continue;
       }
       final rawIn = (rec['check_in'] ?? rec['checkIn'] ?? '').toString().trim();
@@ -1414,14 +1474,13 @@ class PayrollCalculator {
       if (rawIn.isNotEmpty && rawIn != '--:--') {
         final inMins = _parseTimeMinutes(rawIn);
         if (inMins != null) {
-          final recStartMins = resolveRecordStartMins(rec);
-          isLate = inMins > (recStartMins + graceMins);
+          isLate = inMins > (shiftInfo.startMins + graceMins);
         }
       } else {
         final lateSt =
             (rec['late_status'] ?? rec['lateStatus'] ?? '').toString().trim().toLowerCase();
         isLate = st == 'late' ||
-            (lateSt.isNotEmpty && lateSt != 'on time' && lateSt != 'n/a');
+            (lateSt.isNotEmpty && lateSt != 'on time' && lateSt != 'within grace' && lateSt != 'n/a');
       }
       if (isLate) lateCount++;
     }

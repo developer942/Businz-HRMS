@@ -1,11 +1,15 @@
 import { Request, Response, NextFunction } from 'express';
-import { trackingRepository } from '../repositories/trackingRepository.js';
+import { trackingRepository, toDeterministicUuid } from '../repositories/trackingRepository.js';
+import { employeeRepository } from '../repositories/employeeRepository.js';
+import { resolveAuthoritativeEmployeeAttendanceMethod } from '../services/attendanceMethodService.js';
+import { query } from '../config/database.js';
 import {
   createAssignmentSchema,
   updateAssignmentSchema,
   startTripSchema,
   endTripSchema,
   locationPointsSchema,
+  reportTrackingGapSchema,
 } from '../validators/trackingValidators.js';
 import { FieldAssignment, LocationPoint } from '../types/tracking.js';
 import { checkDuplicateFieldAssignment, DUPLICATE_REQUEST_ERROR_MESSAGE } from '../utils/requestValidation.js';
@@ -30,8 +34,11 @@ async function callerOwnsTrip(req: Request, tripId: string): Promise<boolean> {
   if (canViewAllTracking(req)) return true;
   const employeeId = req.user?.employeeId || req.user?.id;
   if (!employeeId) return false;
+  const normalizedTarget = toDeterministicUuid(tripId);
   const trips = await trackingRepository.getTrips({ employeeId });
-  return trips.some((trip) => String(trip.id) === String(tripId));
+  return trips.some(
+    (trip) => String(trip.id) === String(tripId) || String(trip.id) === normalizedTarget
+  );
 }
 
 function denyTrackingAccess(res: Response): void {
@@ -167,13 +174,64 @@ export const startTrip = async (req: Request, res: Response, next: NextFunction)
       return;
     }
 
-    if (!canViewAllTracking(req)) {
+    // Privacy & Security Guard: Tracking may ONLY run during an employee's active recorded duty session
+    // (punched in without punch out). Neither employees nor admins may start hidden tracking outside duty.
+    const targetEmp = await employeeRepository.getEmployeeById(targetEmpId);
+    if (!targetEmp) {
+      res.status(404).json({
+        success: false,
+        error: {
+          code: 'EMPLOYEE_NOT_FOUND',
+          message: `Employee '${targetEmpId}' was not found.`,
+          details: [],
+        },
+      });
+      return;
+    }
+
+    const methodPolicy = resolveAuthoritativeEmployeeAttendanceMethod(targetEmp as any);
+    const activeDutyRes = await query<{ id: string }>(
+      `SELECT id FROM public.attendance_records
+       WHERE employee_id = $1
+         AND check_in IS NOT NULL
+         AND check_out IS NULL
+         AND date >= CURRENT_DATE - INTERVAL '1 day'
+       ORDER BY check_in DESC
+       LIMIT 1`,
+      [targetEmp.id]
+    );
+    const hasActiveRecordedDuty = activeDutyRes.rows.length > 0;
+    if (!hasActiveRecordedDuty) {
+      res.status(403).json({
+        success: false,
+        error: {
+          code: 'TRACKING_REQUIRES_ACTIVE_DUTY',
+          message:
+            'Duty tracking can only be started after the employee has recorded Punch In and before Punch Out.',
+          details: [],
+        },
+      });
+      return;
+    }
+
+    const isPermanentTrackingEmployee = methodPolicy.canonical === 'TRACKING_FIELD';
+    if (!isPermanentTrackingEmployee) {
       const assignments = await trackingRepository.getAssignments({ employeeId: targetEmpId });
       const ownsAssignment = assignments.some(
         (assignment) => String(assignment.id) === String(validated.assignmentId)
       );
       if (!ownsAssignment) {
-        denyTrackingAccess(res);
+        res.status(403).json({
+          success: false,
+          error: {
+            code: 'TRACKING_NOT_AUTHORIZED',
+            message:
+              methodPolicy.canonical === 'FLEXIBLE'
+                ? 'Flexible attendance employees do not use continuous duty GPS tracking unless assigned a field visit.'
+                : 'Tracking requires either Tracking Field attendance method or an authorized field duty assignment.',
+            details: [],
+          },
+        });
         return;
       }
     }
@@ -299,6 +357,44 @@ export const endTrip = async (req: Request, res: Response, next: NextFunction): 
   }
 };
 
+export const reportTrackingGap = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const id = String(req.params.id);
+    const validated = reportTrackingGapSchema.parse(req.body || {});
+
+    if (!(await callerOwnsTrip(req, id))) {
+      denyTrackingAccess(res);
+      return;
+    }
+
+    const updated = await trackingRepository.recordTrackingGap(id, validated.reason, validated.occurredAt);
+    if (!updated) {
+      res.status(404).json({
+        success: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: `Tracking session ${id} not found`,
+          details: [],
+        },
+      });
+      return;
+    }
+
+    broadcastTrackingEvent({
+      type: 'tracking_gap',
+      trip: updated,
+      reason: validated.reason,
+    });
+
+    res.status(200).json({
+      success: true,
+      data: updated,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
 export const getTrips = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { employeeId, status } = req.query;
@@ -338,10 +434,33 @@ export const getTripLocationPoints = async (req: Request, res: Response, next: N
   }
 };
 
+const TRACKING_PRIVILEGED_ROLES = new Set([
+  'Super Admin',
+  'CEO',
+  'HR Manager',
+  'HR Admin',
+  'HR',
+  'Admin',
+  'Department Manager',
+  'Department Head',
+  'ERP Administrator',
+]);
+
 export const getAlerts = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { status } = req.query;
     const alerts = await trackingRepository.getAlerts(status as string);
+    const user = req.user;
+    if (user && !TRACKING_PRIVILEGED_ROLES.has(user.role)) {
+      const ownCode = String(user.employeeId || '').trim().toLowerCase();
+      const ownId = String(user.id || '').trim().toLowerCase();
+      const scoped = alerts.filter((a: any) => {
+        const aEmp = String(a.employeeId || a.employee_id || '').trim().toLowerCase();
+        return Boolean(aEmp && (aEmp === ownCode || aEmp === ownId));
+      });
+      res.status(200).json({ success: true, data: scoped });
+      return;
+    }
 
     res.status(200).json({
       success: true,
@@ -378,8 +497,20 @@ export const resolveAlert = async (req: Request, res: Response, next: NextFuncti
   }
 };
 
-export const getTrackingOverview = async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
+export const getTrackingOverview = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
+    const user = req.user;
+    if (!user || !TRACKING_PRIVILEGED_ROLES.has(user.role)) {
+      res.status(403).json({
+        success: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Access denied: Only HR, Management, or Department Managers can view company-wide tracking overview.',
+          details: [],
+        },
+      });
+      return;
+    }
     const overview = await trackingRepository.getTrackingOverview();
 
     res.status(200).json({
@@ -397,6 +528,8 @@ export const getTrackingOverview = async (_req: Request, res: Response, next: Ne
 interface TrackingSseClient {
   id: string;
   res: Response;
+  canViewAll: boolean;
+  employeeId?: string;
 }
 
 const sseClients: TrackingSseClient[] = [];
@@ -412,7 +545,12 @@ export const streamLiveTracking = (req: Request, res: Response): void => {
   res.write(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date().toISOString() })}\n\n`);
 
   const clientId = `sse-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-  sseClients.push({ id: clientId, res });
+  sseClients.push({
+    id: clientId,
+    res,
+    canViewAll: canViewAllTracking(req),
+    employeeId: req.user?.employeeId ? String(req.user.employeeId).trim().toLowerCase() : undefined,
+  });
 
   // 25s keepalive heartbeat ping
   const pingInterval = setInterval(() => {
@@ -432,9 +570,14 @@ export const streamLiveTracking = (req: Request, res: Response): void => {
 
 export const broadcastTrackingEvent = (event: { type: string; [key: string]: any }): void => {
   const payload = `data: ${JSON.stringify(event)}\n\n`;
+  const eventEmp = String(event.employeeId || event.trip?.employeeId || '').trim().toLowerCase();
   for (let i = sseClients.length - 1; i >= 0; i--) {
+    const client = sseClients[i];
+    if (!client.canViewAll && (!client.employeeId || !eventEmp || client.employeeId !== eventEmp)) {
+      continue;
+    }
     try {
-      sseClients[i].res.write(payload);
+      client.res.write(payload);
     } catch {
       sseClients.splice(i, 1);
     }

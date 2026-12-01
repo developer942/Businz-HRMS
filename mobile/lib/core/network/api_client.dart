@@ -146,54 +146,6 @@ class ApiClient {
         retryAfterRefresh: false,
       );
 
-  /// Compatibility direct PostgREST call against `${AppConfig.apiOrigin}/rest/v1/...`
-  /// matching Web's `supabaseDirectService.ts` fallback when a live server's
-  /// data-gateway proxy rejects an authorized module before backend redeploy.
-  Future<dynamic> directRest(
-    String method,
-    String resourcePath, {
-    Object? body,
-    String? prefer,
-  }) async {
-    final normalized =
-        resourcePath.startsWith('/') ? resourcePath : '/$resourcePath';
-    final uri = Uri.parse('${AppConfig.apiOrigin}/rest/v1$normalized');
-    const restKey = 'vps-local-rest-key';
-    final headers = <String, String>{
-      'Accept': 'application/json',
-      'apikey': restKey,
-      'Authorization': 'Bearer $restKey',
-      if (body != null) 'Content-Type': 'application/json',
-      if (prefer != null && prefer.isNotEmpty) 'Prefer': prefer,
-    };
-    try {
-      final request = http.Request(method, uri)..headers.addAll(headers);
-      if (body != null) request.body = jsonEncode(body);
-      final streamed = await _http.send(request).timeout(AppConfig.requestTimeout);
-      final response = await http.Response.fromStream(streamed);
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw ApiException(
-          'Unable to complete direct database request (${response.statusCode}).',
-          statusCode: response.statusCode,
-        );
-      }
-      if (response.body.trim().isEmpty) return const <String, dynamic>{};
-      return jsonDecode(response.body);
-    } on ApiException {
-      rethrow;
-    } on TimeoutException {
-      throw const ApiException(
-          'The server took too long to respond. Please try again.');
-    } on SocketException {
-      throw const ApiException(
-          'No network connection. Check your internet and try again.');
-    } on http.ClientException {
-      throw const ApiException('Unable to reach the HRMS server.');
-    } on FormatException {
-      throw const ApiException('The server returned an unreadable response.');
-    }
-  }
-
   Future<bool> _singleFlightRefresh() {
     final current = _refreshInFlight;
     if (current != null) return current;

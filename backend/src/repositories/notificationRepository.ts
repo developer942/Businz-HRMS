@@ -170,24 +170,29 @@ export class NotificationRepository {
         const roleParams: unknown[] = [];
 
         if (targetRoles.includes('CEO')) {
-          roleParams.push('CEO', 'Super Admin');
-          roleClauses.push(`role = ANY($${roleParams.length}) OR designation ILIKE '%CEO%' OR designation ILIKE '%Managing Director%'`);
+          roleParams.push(['CEO', 'Super Admin']);
+          roleClauses.push(`COALESCE(r.name, e.profile_data->>'role', '') = ANY($${roleParams.length}::text[]) OR e.designation ILIKE '%CEO%' OR e.designation ILIKE '%Managing Director%'`);
         }
         if (targetRoles.includes('HR')) {
-          roleParams.push('HR', 'HR Manager', 'HR Admin');
-          roleClauses.push(`role = ANY($${roleParams.length}) OR department ILIKE '%HR%' OR department ILIKE '%Human Resource%' OR designation ILIKE '%HR%'`);
+          roleParams.push(['HR', 'HR Manager', 'HR Admin']);
+          roleClauses.push(`COALESCE(r.name, e.profile_data->>'role', '') = ANY($${roleParams.length}::text[]) OR COALESCE(d.name, e.profile_data->>'department', '') ILIKE '%HR%' OR COALESCE(d.name, e.profile_data->>'department', '') ILIKE '%Human Resource%' OR e.designation ILIKE '%HR%'`);
         }
         if (targetRoles.includes('ACCOUNTS')) {
-          roleParams.push('Finance Manager', 'Accounts');
-          roleClauses.push(`role = ANY($${roleParams.length}) OR department ILIKE '%Finance%' OR department ILIKE '%Account%' OR designation ILIKE '%Account%'`);
+          roleParams.push(['Finance Manager', 'Finance', 'Accountant', 'Accounts']);
+          roleClauses.push(`COALESCE(r.name, e.profile_data->>'role', '') = ANY($${roleParams.length}::text[]) OR COALESCE(d.name, e.profile_data->>'department', '') ILIKE '%Finance%' OR COALESCE(d.name, e.profile_data->>'department', '') ILIKE '%Account%' OR e.designation ILIKE '%Account%'`);
         }
         if (targetRoles.includes('ALL')) {
-          roleClauses.push(`account_status = 'ACTIVE'`);
+          roleClauses.push(`UPPER(COALESCE(e.account_status, 'ACTIVE')) = 'ACTIVE'`);
         }
 
         if (roleClauses.length > 0) {
           const roleEmpRes = await client.query<{ id: string }>(
-            `SELECT id FROM public.employees WHERE ${roleClauses.join(' OR ')}`,
+            `SELECT e.id
+             FROM public.employees e
+             LEFT JOIN public.roles r ON r.id = e.role_id
+             LEFT JOIN public.departments d ON d.id = e.department_id
+             WHERE (${roleClauses.join(' OR ')})
+               AND LOWER(COALESCE(e.status::text, 'active')) = 'active'`,
             roleParams
           );
           roleEmpRes.rows.forEach(r => recipientUuids.add(r.id));

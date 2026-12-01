@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
+import { API_BASE_URL } from '../../config/api';
+import { authService } from '../../services/authService';
 import { pettyCashService } from '../../services/pettyCashService';
 import { fieldAllowanceService } from '../../services/fieldAllowanceService';
 import { disburseExpenseApi } from '../../services/expenseService';
@@ -36,7 +38,7 @@ import {
 
 const formatCurrency = (val: number | string | undefined | null): string => {
   const num = Number(val) || 0;
-  return '₹' + num.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  return '₹' + num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
 /**
@@ -117,7 +119,7 @@ interface UnifiedPaymentItem {
     remarks?: string;
     disbursedBy?: string;
   };
-  rawRecord: Expense | LoanRecord | PettyCashRequest | FieldAllowanceRequest | PayrollRecord;
+  rawRecord: Expense | LoanRecord | PettyCashRequest | FieldAllowanceRequest | PayrollRecord | any;
 }
 
 export const AccountsPaymentDashboard: React.FC = () => {
@@ -143,6 +145,7 @@ export const AccountsPaymentDashboard: React.FC = () => {
   const [pettyCashDisbursements, setPettyCashDisbursements] = useState<PettyCashDisbursement[]>([]);
   const [fieldAllowanceRequests, setFieldAllowanceRequests] = useState<FieldAllowanceRequest[]>([]);
   const [fieldAllowanceDistributions, setFieldAllowanceDistributions] = useState<FieldAllowanceDistribution[]>([]);
+  const [payrollAdjustments, setPayrollAdjustments] = useState<any[]>([]);
 
   // Proof Viewer Modal State
   const [proofViewer, setProofViewer] = useState<{
@@ -197,10 +200,23 @@ export const AccountsPaymentDashboard: React.FC = () => {
     }
   };
 
+  const fetchPayrollAdjustments = async () => {
+    try {
+      const resp = await authService.authFetch(`${API_BASE_URL}/payroll/adjustments`);
+      const body = await resp.json().catch(() => null);
+      if (resp.ok && body?.success && Array.isArray(body.data)) {
+        setPayrollAdjustments(body.data);
+      }
+    } catch (err) {
+      console.warn('[AccountsPaymentDashboard] Could not fetch payroll adjustments:', err);
+    }
+  };
+
   useEffect(() => {
     const handle = window.setTimeout(() => {
       void fetchPettyCashRequests();
       void fetchFieldAllowancePayments();
+      void fetchPayrollAdjustments();
     }, 0);
     return () => window.clearTimeout(handle);
   }, []);
@@ -539,6 +555,49 @@ export const AccountsPaymentDashboard: React.FC = () => {
       });
     });
 
+    // 5b. Approved / Disbursed Paid-Payroll Adjustments (from persistent public.payroll_adjustments)
+    (payrollAdjustments || []).forEach((adj: any) => {
+      const st = String(adj.status || '').toUpperCase();
+      if (st !== 'APPROVED' && st !== 'DISBURSED') return;
+      const amt = Math.round(Number(adj.adjustment_amount ?? adj.adjustmentAmount ?? 0) * 100) / 100;
+      if (amt <= 0) return;
+
+      const emp = employees.find(
+        (e) => e.id === adj.employee_id || e.employeeId === adj.employee_code || e.employeeId === adj.employee_id
+      );
+      const monthNames = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const mLabel = monthNames[Number(adj.payroll_month)] || String(adj.payroll_month || '');
+      const yLabel = String(adj.payroll_year || '');
+      const isDisbursed = st === 'DISBURSED';
+
+      list.push({
+        id: `PAY-ADJ-${adj.id}`,
+        sourceType: 'SALARY',
+        typeLabel: `Paid Payroll Adjustment (${mLabel} ${yLabel})`,
+        requestNumber: `ADJ-${String(adj.id || '').slice(0, 8).toUpperCase()}`,
+        employeeName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : String(adj.employee_name || adj.employee_code || 'Employee'),
+        employeeId: String(adj.employee_code || emp?.employeeId || adj.employee_id || 'STAFF'),
+        department: emp?.department || 'General',
+        approvedAmount: amt,
+        requestedAmount: amt,
+        approvedDate: String(adj.approved_at || adj.created_at || new Date().toISOString()).slice(0, 10),
+        approvedBy: resolveApproverLabel(adj.approved_by || adj.created_by, employees),
+        purpose: adj.reason || `Post-payment adjustment for ${mLabel} ${yLabel} payroll`,
+        status: isDisbursed ? 'DISBURSED' : 'PENDING_DISBURSEMENT',
+        employeeProofs: [],
+        paymentDetails: isDisbursed
+          ? {
+              paidAmount: amt,
+              paymentDate: String(adj.disbursed_at || '').slice(0, 10) || undefined,
+              paymentMode: adj.payment_mode || 'Bank Transfer',
+              transactionRef: adj.payment_reference || undefined,
+              disbursedBy: adj.disbursed_by || 'Accounts Dept',
+            }
+          : undefined,
+        rawRecord: adj,
+      });
+    });
+
     return list.sort((a, b) => {
       if (a.status === 'PENDING_DISBURSEMENT' && b.status !== 'PENDING_DISBURSEMENT') return -1;
       if (a.status !== 'PENDING_DISBURSEMENT' && b.status === 'PENDING_DISBURSEMENT') return 1;
@@ -548,6 +607,7 @@ export const AccountsPaymentDashboard: React.FC = () => {
     expenses,
     loanRecords,
     payrollRecords,
+    payrollAdjustments,
     pettyCashRequests,
     pettyCashDisbursements,
     fieldAllowanceRequests,
@@ -734,18 +794,14 @@ export const AccountsPaymentDashboard: React.FC = () => {
     try {
       if (selectedItem.sourceType === 'EXPENSE') {
         const exp = selectedItem.rawRecord as Expense;
-        try {
-          await disburseExpenseApi(exp.id, {
-            amountPaid,
-            paymentMode,
-            paymentDate,
-            transactionRef: transactionRef.trim() || undefined,
-            paymentProofPath: paymentProofPath || undefined,
-            remarks: remarks.trim() || undefined,
-          });
-        } catch (apiErr: any) {
-          console.warn('[AccountsPaymentDashboard] API call warning, applying state update:', apiErr.message);
-        }
+        await disburseExpenseApi(exp.id, {
+          amountPaid,
+          paymentMode,
+          paymentDate,
+          transactionRef: transactionRef.trim() || undefined,
+          paymentProofPath: paymentProofPath || undefined,
+          remarks: remarks.trim() || undefined,
+        });
 
         approveExpense(exp.id, currentUser.name || 'Accounts Dept', 'Reimbursed', {
           paymentDetails: {
@@ -847,24 +903,51 @@ export const AccountsPaymentDashboard: React.FC = () => {
 
         await fetchFieldAllowancePayments();
       } else if (selectedItem.sourceType === 'SALARY') {
-        const payRec = selectedItem.rawRecord as PayrollRecord;
-        markPayrollRecordsPaid([payRec.id], {
-          paidAmount: amountPaid,
-          paymentDate,
-          paymentMode,
-          transactionRef: transactionRef.trim() || undefined,
-          paymentProofPath: paymentProofPath || undefined,
-          remarks: remarks.trim() || undefined,
-          disbursedBy: currentUser.name || 'Accounts Dept',
-        });
+        if (selectedItem.id.startsWith('PAY-ADJ-')) {
+          const adj = selectedItem.rawRecord;
+          const resp = await authService.authFetch(
+            `${API_BASE_URL}/payroll/adjustments/${encodeURIComponent(adj.id)}/disburse`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                paymentReference: transactionRef.trim() || (paymentMode === 'Cash' ? 'CASH-ADJ-SETTLEMENT' : `ADJ-${Date.now()}`),
+                paymentMode,
+              }),
+            }
+          );
+          const body = await resp.json().catch(() => null);
+          if (!resp.ok || !body?.success) {
+            throw new Error(body?.error?.message || 'Payroll adjustment disbursement failed.');
+          }
+          await fetchPayrollAdjustments();
+          addNotification({
+            title: 'Payroll Adjustment Disbursed by Accounts',
+            message: `Your payroll adjustment of ${formatCurrency(amountPaid)} (${selectedItem.typeLabel}) has been disbursed via ${paymentMode}.`,
+            priority: 'Important',
+            category: 'Payroll',
+            targetEmployeeIds: [selectedItem.employeeId],
+          });
+        } else {
+          const payRec = selectedItem.rawRecord as PayrollRecord;
+          markPayrollRecordsPaid([payRec.id], {
+            paidAmount: amountPaid,
+            paymentDate,
+            paymentMode,
+            transactionRef: transactionRef.trim() || undefined,
+            paymentProofPath: paymentProofPath || undefined,
+            remarks: remarks.trim() || undefined,
+            disbursedBy: currentUser.name || 'Accounts Dept',
+          });
 
-        addNotification({
-          title: 'Salary Distributed by Accounts',
-          message: `Your ${payRec.month} ${payRec.year} salary of ${formatCurrency(amountPaid)} has been distributed via ${paymentMode}.`,
-          priority: 'Important',
-          category: 'Payroll',
-          targetEmployeeIds: [selectedItem.employeeId],
-        });
+          addNotification({
+            title: 'Salary Distributed by Accounts',
+            message: `Your ${payRec.month} ${payRec.year} salary of ${formatCurrency(amountPaid)} has been distributed via ${paymentMode}.`,
+            priority: 'Important',
+            category: 'Payroll',
+            targetEmployeeIds: [selectedItem.employeeId],
+          });
+        }
       }
 
       setSuccessMessage(

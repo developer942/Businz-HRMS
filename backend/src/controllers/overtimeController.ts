@@ -2,10 +2,35 @@ import { Request, Response, NextFunction } from 'express';
 import { overtimeService } from '../services/overtimeService.js';
 import { overtimeCreateSchema } from '../validators/payrollValidators.js';
 
+const PRIVILEGED_OT_ROLES = new Set([
+  'Super Admin',
+  'CEO',
+  'HR Manager',
+  'HR Admin',
+  'HR',
+  'Department Manager',
+  'Department Head',
+  'Finance Manager',
+  'Finance',
+  'Accountant',
+  'Admin',
+]);
+
 export class OvertimeController {
-  async getAllOvertime(_req: Request, res: Response, next: NextFunction): Promise<void> {
+  async getAllOvertime(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
+      const user = req.user;
       const records = await overtimeService.getAllOvertime();
+      if (user && !PRIVILEGED_OT_ROLES.has(user.role)) {
+        const ownCode = String(user.employeeId || '').trim().toLowerCase();
+        const ownId = String(user.id || '').trim().toLowerCase();
+        const scoped = records.filter((r: any) => {
+          const rEmp = String(r.employeeId || r.employee_id || '').trim().toLowerCase();
+          return Boolean(rEmp && (rEmp === ownCode || rEmp === ownId));
+        });
+        res.json({ success: true, data: scoped });
+        return;
+      }
       res.json({ success: true, data: records });
     } catch (err) {
       next(err);
@@ -15,6 +40,26 @@ export class OvertimeController {
   async createOvertime(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const validated = overtimeCreateSchema.parse(req.body);
+      const user = req.user;
+      if (user && !PRIVILEGED_OT_ROLES.has(user.role)) {
+        const requestedEmp = String((validated as any).employee_id || (validated as any).employeeId || '').trim().toLowerCase();
+        const ownCode = String(user.employeeId || '').trim().toLowerCase();
+        const ownId = String(user.id || '').trim().toLowerCase();
+        if (requestedEmp && requestedEmp !== ownCode && requestedEmp !== ownId) {
+          res.status(403).json({
+            success: false,
+            error: {
+              code: 'FORBIDDEN',
+              message: 'Access denied: Employees can only submit overtime records for themselves.',
+              details: [],
+            },
+          });
+          return;
+        }
+        if (user.employeeId) {
+          (validated as any).employee_id = user.employeeId;
+        }
+      }
       const record = await overtimeService.createOvertime(validated);
       res.status(201).json({ success: true, data: record });
     } catch (err) {

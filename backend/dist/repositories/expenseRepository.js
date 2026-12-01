@@ -191,19 +191,22 @@ export class ExpenseRepository {
             const inserted = await client.query(`INSERT INTO expenses (employee_id, category, amount, date, description, receipt_url, status)
          VALUES ($1, $2, $3, $4, $5, $6, 'Pending Manager')
          RETURNING id, employee_id, category, amount, date, description, receipt_url, status, created_at`, [employee.id, input.category, input.amount, input.date, input.description, input.receiptUrl]);
-            return mapExpense({ ...inserted.rows[0], employee_code: employee.employee_id, ...employee });
+            return mapExpense({ ...employee, ...inserted.rows[0], id: inserted.rows[0].id, employee_code: employee.employee_id });
         });
     }
     async approve(expenseId, approvedById, approvedByName, approvedByRole) {
         await ensureExpenseAuditSchema();
         return withTransaction(async (client) => {
-            const existing = await client.query(`SELECT id, status FROM expenses WHERE id = $1 LIMIT 1`, [expenseId]);
+            const existing = await client.query(`SELECT id, employee_id, status FROM expenses WHERE id = $1 FOR UPDATE`, [expenseId]);
             if (!existing.rowCount)
                 throw new Error('Expense claim not found');
             if (existing.rows[0].status === 'Approved' || existing.rows[0].status === 'Reimbursed') {
                 throw new Error('Expense claim is already approved');
             }
             const validUuid = approvedById && /^[0-9a-f-]{36}$/i.test(approvedById) ? approvedById : null;
+            if (validUuid && String(existing.rows[0].employee_id) === validUuid) {
+                throw new Error('Self-approval of your own expense claim is not permitted');
+            }
             const updated = await client.query(`UPDATE expenses
          SET status = 'Approved',
              ${validUuid ? 'approved_by = $2,' : ''}
@@ -221,9 +224,12 @@ export class ExpenseRepository {
     async reject(expenseId, _rejectionReason, approvedById, approvedByName, approvedByRole) {
         await ensureExpenseAuditSchema();
         return withTransaction(async (client) => {
-            const existing = await client.query(`SELECT id, status FROM expenses WHERE id = $1 LIMIT 1`, [expenseId]);
+            const existing = await client.query(`SELECT id, status FROM expenses WHERE id = $1 FOR UPDATE`, [expenseId]);
             if (!existing.rowCount)
                 throw new Error('Expense claim not found');
+            if (existing.rows[0].status === 'Reimbursed') {
+                throw new Error('Cannot reject an expense claim that has already been reimbursed');
+            }
             const validUuid = approvedById && /^[0-9a-f-]{36}$/i.test(approvedById) ? approvedById : null;
             const updated = await client.query(`UPDATE expenses
          SET status = 'Rejected',
@@ -242,7 +248,7 @@ export class ExpenseRepository {
     async disburse(expenseId, disburseData) {
         await ensureExpenseAuditSchema();
         return withTransaction(async (client) => {
-            const existing = await client.query(`SELECT id, amount, status FROM expenses WHERE id = $1 LIMIT 1`, [expenseId]);
+            const existing = await client.query(`SELECT id, amount, status FROM expenses WHERE id = $1 FOR UPDATE`, [expenseId]);
             if (!existing.rowCount)
                 throw new Error('Expense claim not found');
             if (existing.rows[0].status !== 'Approved') {

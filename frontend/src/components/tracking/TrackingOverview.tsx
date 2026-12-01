@@ -100,8 +100,8 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
 
       const checkInFormatted = todayAtt?.checkIn
         ? (todayAtt.checkIn.includes('T')
-            ? new Date(todayAtt.checkIn).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
-            : todayAtt.checkIn)
+          ? new Date(todayAtt.checkIn).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+          : todayAtt.checkIn)
         : trip?.checkInTime
           ? new Date(trip.checkInTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
           : undefined;
@@ -113,10 +113,10 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
       const pointsCount = trip?.locationPoints?.length || 0;
       const metrics = trip
         ? calculateSequentialRouteMetrics(
-            trip.locationPoints || [],
-            trip.segments,
-            trip.tripEndTime || trip.checkOutTime
-          )
+          trip.locationPoints || [],
+          trip.segments,
+          trip.tripEndTime || trip.checkOutTime
+        )
         : null;
 
       const travelKm = (metrics && pointsCount >= 2) ? metrics.verifiedKm : (trip?.totalKm || 0);
@@ -128,9 +128,9 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
         lastGpsUpdate: trip?.lastGpsUpdate,
       });
 
-      const customerSiteName = siteAssign?.customerSiteName || 
+      const customerSiteName = siteAssign?.customerSiteName ||
         (trip?.customerSiteName && trip.customerSiteName !== 'Site' && trip.customerSiteName !== 'Assigned Site'
-          ? trip.customerSiteName 
+          ? trip.customerSiteName
           : 'Regular Field Duty');
 
       const lastLocPoint = trip?.locationPoints && trip.locationPoints.length > 0
@@ -166,8 +166,8 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
       if (alreadyMapped) return;
 
       // Also verify if the employee profile is Permanent Field
-      const empProfile = employees.find(e => 
-        String(e.employeeId || '').toLowerCase() === empUuidOrCode || 
+      const empProfile = employees.find(e =>
+        String(e.employeeId || '').toLowerCase() === empUuidOrCode ||
         String(e.id || '').toLowerCase() === empUuidOrCode
       );
       if (empProfile && (empProfile.attendanceMethod === 'Tracking Field' || (empProfile as any).attendance_method === 'Tracking Field')) {
@@ -175,7 +175,7 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
       }
 
       const trip = tripSessions.find(t => t.assignmentId === assignment.id) ||
-                   tripSessions.find(t => String(t.employeeId || '').toLowerCase() === empUuidOrCode && t.status === 'Active');
+        tripSessions.find(t => String(t.employeeId || '').toLowerCase() === empUuidOrCode && t.status === 'Active');
 
       const checkInFormatted = trip?.checkInTime
         ? new Date(trip.checkInTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
@@ -188,10 +188,10 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
       const pointsCount = trip?.locationPoints?.length || 0;
       const metrics = trip
         ? calculateSequentialRouteMetrics(
-            trip.locationPoints || [],
-            trip.segments,
-            trip.tripEndTime || trip.checkOutTime
-          )
+          trip.locationPoints || [],
+          trip.segments,
+          trip.tripEndTime || trip.checkOutTime
+        )
         : null;
 
       const travelKm = (metrics && pointsCount >= 2) ? metrics.verifiedKm : (trip?.totalKm || 0);
@@ -230,16 +230,16 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
   const filteredRows = useMemo(() => {
     return tableData.filter(row => {
       const matchSearch = row.employeeName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          row.customerSiteName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          row.department.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          row.employeeId.toLowerCase().includes(searchQuery.toLowerCase());
+        row.customerSiteName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        row.department.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        row.employeeId.toLowerCase().includes(searchQuery.toLowerCase());
       const matchDept = departmentFilter === 'All' || row.department === departmentFilter;
       const matchStatus =
         statusFilter === 'All' ? true :
-        statusFilter === 'Travelling' ? (row.trackingStatus === 'Travelling' || row.gpsStatus === 'Travelling') :
-        statusFilter === 'Stationary' ? (row.trackingStatus === 'Stationary' || row.trackingStatus === 'On Site' || row.gpsStatus === 'Stationary' || row.trackingStatus === 'Idle') :
-        statusFilter === 'Issues' ? (row.gpsStatus === 'GPS Weak' || row.gpsStatus === 'GPS Disabled' || row.gpsStatus === 'Permission Denied' || row.gpsStatus === 'Offline' || row.gpsStatus === 'GPS Lost' || row.gpsStatus === 'Stale Location') :
-        row.trackingStatus === statusFilter;
+          statusFilter === 'Travelling' ? (row.trackingStatus === 'Travelling' || row.gpsStatus === 'Travelling') :
+            statusFilter === 'Stationary' ? (row.trackingStatus === 'Stationary' || row.trackingStatus === 'On Site' || row.gpsStatus === 'Stationary' || row.trackingStatus === 'Idle') :
+              statusFilter === 'Issues' ? (row.gpsStatus === 'GPS Weak' || row.gpsStatus === 'GPS Disabled' || row.gpsStatus === 'Permission Denied' || row.gpsStatus === 'Offline' || row.gpsStatus === 'GPS Lost' || row.gpsStatus === 'Stale Location') :
+                row.trackingStatus === statusFilter;
       const matchDutyType =
         dutyTypeFilter === 'All' ||
         (dutyTypeFilter === 'Permanent Field' && row.isPermanentField) ||
@@ -266,7 +266,7 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
   const atSiteOrStationary = tableData.filter(r => r.trackingStatus === 'Stationary' || r.trackingStatus === 'On Site' || r.gpsStatus === 'Stationary' || r.trackingStatus === 'Idle').length;
   const totalKmToday = tableData.reduce((acc, curr) => acc + (curr.travelKm || 0), 0);
   const openGpsAlertsCount = trackingAlerts.filter(a => a.status === 'Open').length;
-  const gpsIssuesEmployees = tableData.filter(r => 
+  const gpsIssuesEmployees = tableData.filter(r =>
     r.gpsStatus === 'GPS Weak' || r.gpsStatus === 'GPS Disabled' || r.gpsStatus === 'Permission Denied' || r.gpsStatus === 'Offline' || r.gpsStatus === 'GPS Lost' || r.gpsStatus === 'Stale Location'
   ).length;
   const totalGpsIssues = Math.max(openGpsAlertsCount, gpsIssuesEmployees);
@@ -282,10 +282,48 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
 
   const handleOpenDetail = (assignmentId: string) => {
     const assignment = fieldAssignments.find(a => a.id === assignmentId);
-    if (!assignment) return;
-    const trip = tripSessions.find(t => t.assignmentId === assignmentId) ||
-                 tripSessions.find(t => t.employeeId === assignment.employeeId);
-    setSelectedAssignment(assignment);
+    if (assignment) {
+      const trip = tripSessions.find(t => t.assignmentId === assignmentId) ||
+        tripSessions.find(t => t.employeeId === assignment.employeeId);
+      setSelectedAssignment(assignment);
+      setSelectedTrip(trip);
+      return;
+    }
+
+    // Support Permanent Tracking Field sessions without a manual fieldAssignments record
+    const rowMatch = tableData.find(r => r.assignmentId === assignmentId || r.employeeId === assignmentId);
+    const trip = tripSessions.find(
+      t =>
+        t.id === assignmentId ||
+        t.assignmentId === assignmentId ||
+        (rowMatch && t.employeeId === rowMatch.employeeId)
+    );
+    if (!trip && !rowMatch) return;
+    const todayIso = new Date().toISOString().split('T')[0];
+    const syntheticAssignment: FieldAssignment = {
+      id: trip?.id || assignmentId,
+      employeeId: trip?.employeeId || rowMatch?.employeeId || '',
+      employeeName: trip?.employeeName || rowMatch?.employeeName || 'Field Employee',
+      department: trip?.department || rowMatch?.department || 'Operations',
+      dutyType: 'Permanent Field',
+      scheduleType: 'One Day',
+      startDate: trip?.tripStartTime ? trip.tripStartTime.split('T')[0] : todayIso,
+      endDate: trip?.tripStartTime ? trip.tripStartTime.split('T')[0] : todayIso,
+      startTime: '09:00',
+      endTime: '18:00',
+      customerSiteName: trip?.customerSiteName || 'Tracking Field Duty',
+      siteAddress: trip?.startAddress || 'Field Duty',
+      purpose: 'Tracking Field Attendance Session',
+      trackingRequired: true,
+      travelKmRequired: true,
+      attendanceType: 'Flexible Field Check-in',
+      allowedRadiusMeters: 200,
+      isPermanentField: true,
+      status: trip?.status === 'Completed' ? 'Completed' : 'Active',
+      createdAt: trip?.createdAt || new Date().toISOString(),
+      updatedAt: trip?.updatedAt || new Date().toISOString(),
+    };
+    setSelectedAssignment(syntheticAssignment);
     setSelectedTrip(trip);
   };
 

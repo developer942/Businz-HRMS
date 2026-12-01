@@ -633,6 +633,8 @@ class HrmsRepository {
   Future<Map<String, dynamic>> createLeave(Map<String, dynamic> payload) async {
     final res = await _api.post('/leaves', body: payload);
     _leaveBalanceCache.clear();
+    _settingsBundleCache = null;
+    _settingsBundleCacheAt = null;
     return res;
   }
 
@@ -641,12 +643,27 @@ class HrmsRepository {
     String decision, {
     String? comment,
   }) async {
-    final res = await _api.patch('/leaves/$id/decision', body: {
+    final trimmedId = id.trim();
+    if (trimmedId.isEmpty) {
+      throw const ApiException('Leave request ID is missing.');
+    }
+    final res = await _api.patch('/leaves/$trimmedId/decision', body: {
       'decision': decision,
       if (comment != null && comment.trim().isNotEmpty)
         'comment': comment.trim(),
     });
+    if (res['success'] == false) {
+      final err = res['error'];
+      throw ApiException(
+        err is Map && err['message'] != null
+            ? err['message'].toString()
+            : 'Failed to update leave request.',
+      );
+    }
     _leaveBalanceCache.clear();
+    _settingsBundleCache = null;
+    _settingsBundleCacheAt = null;
+    _payrollRecordsCache.clear();
     return res;
   }
 
@@ -903,13 +920,18 @@ class HrmsRepository {
       },
     ).catchError((_) => <String, dynamic>{});
 
-    // 2. Sync company_settings.shift_requests_data used by Web ShiftManagement.
+    // 2. Sync both company_settings keys used by Web ShiftManagement
+    // (`shift_requests_vps_data` is Web's primary key; `shift_requests_data` is legacy).
+    final nowIso = DateTime.now().toUtc().toIso8601String();
     final rows = await gatewayList(
       'company_settings',
-      query: 'select=*&setting_key=eq.shift_requests_data&limit=1',
+      query:
+          'select=setting_key,setting_val&setting_key=in.(shift_requests_vps_data,shift_requests_data)&limit=2',
     ).catchError((_) => <Map<String, dynamic>>[]);
-    if (rows.isNotEmpty && rows.first['setting_val'] is List) {
-      final list = (rows.first['setting_val'] as List)
+    for (final row in rows) {
+      final settingKey = (row['setting_key'] ?? '').toString().trim();
+      if (settingKey.isEmpty || row['setting_val'] is! List) continue;
+      final list = (row['setting_val'] as List)
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
@@ -918,7 +940,7 @@ class HrmsRepository {
         if (item['id']?.toString() == requestId) {
           item['status'] = status;
           item['approvedBy'] = decidedBy;
-          item['approvedAt'] = DateTime.now().toUtc().toIso8601String();
+          item['approvedAt'] = nowIso;
           if (rejectionReason != null && rejectionReason.isNotEmpty) {
             item['rejectionReason'] = rejectionReason;
           }
@@ -927,12 +949,14 @@ class HrmsRepository {
       }
       if (changed) {
         await _gatewayMutation(
-          'company_settings?setting_key=eq.shift_requests_data',
+          'company_settings?setting_key=eq.$settingKey',
           'PATCH',
           {'setting_val': list},
         );
       }
     }
+    _settingsBundleCache = null;
+    _settingsBundleCacheAt = null;
   }
 
   // ---------------------------------------------------------------------------
@@ -1563,8 +1587,20 @@ class HrmsRepository {
       settingsByKey['${code}_${sp.year}_${sp.month}'] = sr;
     }
 
+    // Prefer authoritative backend /api/v1/payroll/records FIRST so Mobile always matches
+    // Web, PDF & Accounts using the single server-side Payroll Settings, OT & Late engine.
+    final backendApiRecords = await _list('/payroll/records', query: {
+      if (month != null) 'month': month,
+      if (year != null) 'year': year,
+      if (employeeId != null && employeeId.isNotEmpty) 'employeeId': employeeId,
+    }).catchError((_) => <Map<String, dynamic>>[]);
+
     List<Map<String, dynamic>> rawSourceRecords;
-    if (gatewayRecords.isNotEmpty) {
+    if (backendApiRecords.isNotEmpty) {
+      rawSourceRecords = backendApiRecords
+          .map((br) => <String, dynamic>{...br, '_authoritativeBackend': true})
+          .toList(growable: false);
+    } else if (gatewayRecords.isNotEmpty) {
       rawSourceRecords = gatewayRecords.map((gr) {
         final code = (gr['employeeId'] ?? gr['employee_id'] ?? '')
             .toString()
@@ -1574,24 +1610,16 @@ class HrmsRepository {
         final saved = settingsByKey['${code}_${gp.year}_${gp.month}'];
         if (saved == null) return gr;
         return <String, dynamic>{
-          ...gr,
           ...saved,
-          // Keep relational id/status authoritative when relational status is Paid
+          ...gr,
           'id': gr['id'] ?? saved['id'],
           'status': (gr['status']?.toString().toLowerCase() == 'paid')
               ? gr['status']
               : (saved['status'] ?? gr['status'] ?? 'Processed'),
         };
       }).toList(growable: false);
-    } else if (settingsRecords.isNotEmpty) {
-      rawSourceRecords = settingsRecords;
     } else {
-      rawSourceRecords = await _list('/payroll/records', query: {
-        if (month != null) 'month': month,
-        if (year != null) 'year': year,
-        if (employeeId != null && employeeId.isNotEmpty)
-          'employeeId': employeeId,
-      }).catchError((_) => <Map<String, dynamic>>[]);
+      rawSourceRecords = settingsRecords;
     }
 
     // Strict deduplication per (employeeId, year, month) matching Web PayrollManagement.tsx:278-290.
@@ -1642,6 +1670,21 @@ class HrmsRepository {
             if (_isInactiveEmployee(emp)) return null;
           } else if (isCompanyWideView && allEmployees.isNotEmpty) {
             return null;
+          }
+
+          // Preserve authoritative backend-calculated snapshots directly instead of overwriting
+          // Payroll Settings formulas, OT policies, or Late policies with local hardcoded splits.
+          if (rec['_authoritativeBackend'] == true) {
+            return <String, dynamic>{
+              ...rec,
+              'employeeName': rec['employeeName'] ??
+                  (emp != null
+                      ? '${emp['firstName'] ?? ''} ${emp['lastName'] ?? ''}'
+                          .trim()
+                      : rec['employeeId']),
+              'department': rec['department'] ?? emp?['department'] ?? '',
+              'designation': rec['designation'] ?? emp?['designation'] ?? '',
+            };
           }
 
           final recMonth = month ?? p.month;
@@ -1727,19 +1770,24 @@ class HrmsRepository {
       }
 
       final basic = double.tryParse('${row['basic_salary'] ?? 0}') ?? 0;
-      final allowances = double.tryParse('${row['allowances'] ?? 0}') ?? 0;
+      final da = double.tryParse('${row['da'] ?? 0}') ?? 0;
+      final conv = double.tryParse('${row['conveyance'] ?? 0}') ?? 0;
+      final hra = double.tryParse('${row['hra'] ?? row['allowances'] ?? 0}') ?? 0;
       final bonus = double.tryParse('${row['bonus'] ?? 0}') ?? 0;
-      final otAmt = double.tryParse('${row['ot_variable_amount'] ?? 0}') ?? 0;
+      final otAmt = double.tryParse(
+              '${row['overtime_amount'] ?? row['ot_variable_amount'] ?? 0}') ??
+          0;
+      final otHrs = double.tryParse('${row['overtime_hours'] ?? 0}') ?? 0;
       final gross = double.tryParse('${row['gross_salary'] ?? ''}') ??
-          (basic + allowances + bonus + otAmt);
-      final taxDed = double.tryParse('${row['tax_deduction'] ?? 0}') ?? 0;
-      final leaveDed = double.tryParse('${row['leave_deduction'] ?? 0}') ?? 0;
-      final pf =
-          double.tryParse('${row['employer_pf_contribution'] ?? 0}') ?? 0;
-      final esic =
-          double.tryParse('${row['employer_esic_contribution'] ?? 0}') ?? 0;
+          (basic + da + conv + hra + bonus + otAmt);
+      final pt = double.tryParse('${row['professional_tax'] ?? 0}') ?? 0;
+      final leaveDed = double.tryParse('${row['lop_amount'] ?? row['leave_deduction'] ?? 0}') ?? 0;
+      final lateDed =
+          double.tryParse('${row['late_attendance_deduction'] ?? 0}') ?? 0;
+      final pf = double.tryParse('${row['pf_amount'] ?? 0}') ?? 0;
+      final esic = double.tryParse('${row['esic_amount'] ?? 0}') ?? 0;
       final totalDed = double.tryParse('${row['total_deductions'] ?? ''}') ??
-          (taxDed + leaveDed);
+          (pf + esic + pt + lateDed);
 
       normalized.add({
         ...row,
@@ -1749,13 +1797,17 @@ class HrmsRepository {
         'payrollMonth': recMonth ?? month ?? DateTime.now().month,
         'payrollYear': recYear ?? year ?? DateTime.now().year,
         'basicSalary': basic,
-        'hra': allowances,
+        'da': da,
+        'conveyance': conv,
+        'hra': hra,
         'bonus': bonus,
+        'overtimeHours': otHrs,
         'overtimeAmount': otAmt,
         'grossSalary': gross,
         'pfAmount': pf,
         'esicAmount': esic,
-        'professionalTax': taxDed,
+        'professionalTax': pt,
+        'lateAttendanceDeduction': lateDed,
         'lopAmount': leaveDed,
         'totalDeductions': totalDed,
         'netSalary': double.tryParse('${row['net_salary'] ?? 0}') ?? 0,
@@ -2152,11 +2204,15 @@ class HrmsRepository {
           String id, Map<String, dynamic> payload) =>
       _api.post('/expenses/$id/disburse', body: payload);
 
-  Future<List<Map<String, dynamic>>> loanRecords() async {
-    final rows = await gatewayList(
+  Future<List<Map<String, dynamic>>> _loanRecordsInternal(
+      {required bool throwOnError}) async {
+    final future = gatewayList(
       'company_settings',
       query: 'select=*&setting_key=eq.loan_records_data&limit=1',
-    ).catchError((_) => <Map<String, dynamic>>[]);
+    );
+    final rows = throwOnError
+        ? await future
+        : await future.catchError((_) => <Map<String, dynamic>>[]);
     if (rows.isNotEmpty && rows.first['setting_val'] is List) {
       return (rows.first['setting_val'] as List)
           .whereType<Map>()
@@ -2166,11 +2222,14 @@ class HrmsRepository {
     return const [];
   }
 
+  Future<List<Map<String, dynamic>>> loanRecords() =>
+      _loanRecordsInternal(throwOnError: false);
+
   Future<void> _saveLoanRecords(List<Map<String, dynamic>> records) async {
     final existing = await gatewayList(
       'company_settings',
       query: 'select=id,setting_key&setting_key=eq.loan_records_data&limit=1',
-    ).catchError((_) => <Map<String, dynamic>>[]);
+    );
     if (existing.isNotEmpty) {
       await _gatewayMutation(
         'company_settings?setting_key=eq.loan_records_data',
@@ -2186,7 +2245,9 @@ class HrmsRepository {
   }
 
   Future<void> submitLoanRequest(Map<String, dynamic> record) async {
-    final current = List<Map<String, dynamic>>.from(await loanRecords());
+    final current =
+        List<Map<String, dynamic>>.from(
+            await _loanRecordsInternal(throwOnError: true));
     current.insert(0, record);
     await _saveLoanRecords(current);
   }
@@ -2198,10 +2259,14 @@ class HrmsRepository {
     num? approvedAmount,
     String? rejectionReason,
   }) async {
-    final current = List<Map<String, dynamic>>.from(await loanRecords());
+    final current =
+        List<Map<String, dynamic>>.from(
+            await _loanRecordsInternal(throwOnError: true));
     final now = DateTime.now().toUtc().toIso8601String();
+    var matched = false;
     for (final item in current) {
       if (item['id']?.toString() == id) {
+        matched = true;
         final prevStatus = (item['status'] ?? 'Pending').toString();
         item['status'] = status;
         if (approvedAmount != null) {
@@ -2236,7 +2301,12 @@ class HrmsRepository {
         break;
       }
     }
+    if (!matched) {
+      throw const ApiException('Advance salary request could not be found.');
+    }
     await _saveLoanRecords(current);
+    _settingsBundleCache = null;
+    _settingsBundleCacheAt = null;
   }
 
   Future<void> disburseLoanRequest({
@@ -2248,10 +2318,14 @@ class HrmsRepository {
     String? notes,
     String? paymentProofUrl,
   }) async {
-    final current = List<Map<String, dynamic>>.from(await loanRecords());
+    final current =
+        List<Map<String, dynamic>>.from(
+            await _loanRecordsInternal(throwOnError: true));
     final now = DateTime.now().toUtc().toIso8601String();
+    var matched = false;
     for (final item in current) {
       if (item['id']?.toString() == id) {
+        matched = true;
         item['status'] = 'Active';
         item['disbursedAmount'] = amount;
         item['outstandingBalance'] = amount;
@@ -2267,8 +2341,35 @@ class HrmsRepository {
         break;
       }
     }
+    if (!matched) {
+      throw const ApiException('Advance salary request could not be found.');
+    }
     await _saveLoanRecords(current);
   }
+
+  Future<List<Map<String, dynamic>>> payrollAdjustments({
+    int? month,
+    int? year,
+    String? status,
+  }) =>
+      _list('/payroll/adjustments', query: {
+        if (month != null) 'month': month,
+        if (year != null) 'year': year,
+        if (status != null && status.isNotEmpty) 'status': status,
+      });
+
+  Future<Map<String, dynamic>> disbursePayrollAdjustment({
+    required String id,
+    required String paymentReference,
+    required String paymentMode,
+  }) =>
+      _api.post(
+        '/payroll/adjustments/$id/disburse',
+        body: {
+          'paymentReference': paymentReference,
+          'paymentMode': paymentMode,
+        },
+      );
 
   Future<void> markPayrollRecordPaid({
     required String id,
@@ -2420,6 +2521,16 @@ class HrmsRepository {
   Future<Map<String, dynamic>> endTrip(
           String tripId, Map<String, dynamic> payload) =>
       _api.post('/tracking/trips/$tripId/end', body: payload);
+
+  Future<Map<String, dynamic>> reportTrackingGap(
+    String tripId, {
+    required String reason,
+    String? occurredAt,
+  }) =>
+      _api.post('/tracking/trips/$tripId/gap', body: {
+        'reason': reason,
+        'occurredAt': occurredAt ?? DateTime.now().toUtc().toIso8601String(),
+      });
 
   // ---------------------------------------------------------------------------
   // Tasks
@@ -2644,7 +2755,7 @@ class HrmsRepository {
       _api.post('/customers', body: payload);
 
   // ---------------------------------------------------------------------------
-  // Assets (Data Gateway primary + Web PostgREST /rest/v1/assets fallback on 403)
+  // Assets (Authenticated Data Gateway — never falls back to unauthenticated PostgREST)
   // ---------------------------------------------------------------------------
 
   Future<List<Map<String, dynamic>>> assets() async {
@@ -2654,49 +2765,17 @@ class HrmsRepository {
         query:
             'select=*,assigned_employee:employees!assets_assigned_employee_id_fkey(id,employee_id,first_name,last_name)&order=created_at.desc&limit=500',
       );
-    } catch (firstErr) {
-      try {
-        return await gatewayList(
-          'assets',
-          query: 'select=*&order=created_at.desc&limit=500',
-        );
-      } catch (secondErr) {
-        if (_isForbiddenError(firstErr) || _isForbiddenError(secondErr)) {
-          final raw = await _api.directRest(
-            'GET',
-            '/assets?select=*&order=created_at.desc&limit=500',
-          );
-          if (raw is List) {
-            return raw
-                .whereType<Map>()
-                .map((e) => Map<String, dynamic>.from(e))
-                .toList(growable: false);
-          }
-          return const <Map<String, dynamic>>[];
-        }
-        rethrow;
-      }
+    } catch (_) {
+      return gatewayList(
+        'assets',
+        query: 'select=*&order=created_at.desc&limit=500',
+      );
     }
   }
 
   Future<Map<String, dynamic>> createAsset(Map<String, dynamic> payload) async {
     final normalized = _normalizeAssetPayload(payload);
-    try {
-      return await _gatewayMutation('assets', 'POST', normalized);
-    } catch (err) {
-      if (!_isForbiddenError(err)) rethrow;
-      final res = await _api.directRest(
-        'POST',
-        '/assets',
-        body: normalized,
-        prefer: 'return=representation',
-      );
-      if (res is List && res.isNotEmpty && res.first is Map) {
-        return Map<String, dynamic>.from(res.first as Map);
-      }
-      if (res is Map) return Map<String, dynamic>.from(res);
-      return const {'success': true};
-    }
+    return _gatewayMutation('assets', 'POST', normalized);
   }
 
   Future<Map<String, dynamic>> updateAsset(
@@ -2705,46 +2784,12 @@ class HrmsRepository {
   ) async {
     final normalized = _normalizeAssetPayload(updates, isPatch: true);
     final resource = 'assets?id=eq.${Uri.encodeQueryComponent(id)}';
-    try {
-      return await _gatewayMutation(resource, 'PATCH', normalized);
-    } catch (err) {
-      if (!_isForbiddenError(err)) rethrow;
-      final res = await _api.directRest(
-        'PATCH',
-        '/$resource',
-        body: normalized,
-        prefer: 'return=representation',
-      );
-      if (res is List && res.isNotEmpty && res.first is Map) {
-        return Map<String, dynamic>.from(res.first as Map);
-      }
-      if (res is Map) return Map<String, dynamic>.from(res);
-      return const {'success': true};
-    }
+    return _gatewayMutation(resource, 'PATCH', normalized);
   }
 
   Future<Map<String, dynamic>> deleteAsset(String id) async {
     final resource = 'assets?id=eq.${Uri.encodeQueryComponent(id)}';
-    try {
-      return await _gatewayMutation(resource, 'DELETE', null);
-    } catch (err) {
-      if (!_isForbiddenError(err)) rethrow;
-      await _api.directRest('DELETE', '/$resource');
-      return const {'success': true};
-    }
-  }
-
-  static bool _isForbiddenError(Object error) {
-    if (error is ApiException) {
-      if (error.statusCode == 403 || error.code == 'FORBIDDEN') return true;
-    }
-    final msg = error.toString().toLowerCase();
-    return msg.contains('403') ||
-        msg.contains('not permitted') ||
-        msg.contains('cannot view asset') ||
-        msg.contains('cannot create asset') ||
-        msg.contains('cannot edit asset') ||
-        msg.contains('cannot delete asset');
+    return _gatewayMutation(resource, 'DELETE', null);
   }
 
   static Map<String, dynamic> _normalizeAssetPayload(

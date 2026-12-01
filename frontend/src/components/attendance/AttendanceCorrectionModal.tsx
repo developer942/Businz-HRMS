@@ -65,8 +65,8 @@ const AttendanceCorrectionModalInner: React.FC<AttendanceCorrectionModalInnerPro
   const [selectedStatus, setSelectedStatus] = useState<AttendanceRecord['status']>(
     record.status === 'Late' ? 'Present' : (record.status || 'Present')
   );
-  const [checkInTime, setCheckInTime] = useState<string>(record.checkIn || '09:00 AM');
-  const [checkOutTime, setCheckOutTime] = useState<string>(record.checkOut || '06:00 PM');
+  const [checkInTime, setCheckInTime] = useState<string>(record.checkIn || '');
+  const [checkOutTime, setCheckOutTime] = useState<string>(record.checkOut || '');
   const [breakDuration, setBreakDuration] = useState<number | string>(record.breakDurationMinutes || 45);
 
   const inMins = parseTimeToMinutes(checkInTime);

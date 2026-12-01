@@ -4,8 +4,19 @@ import { authenticateToken } from '../middleware/authMiddleware.js';
 import { requireRoles } from '../middleware/rbacMiddleware.js';
 export const leaveRouter = Router();
 leaveRouter.use(authenticateToken);
+const LEAVE_APPROVER_ROLES = [
+    'Super Admin',
+    'CEO',
+    'HR Manager',
+    'HR Admin',
+    'Admin',
+    'HR',
+    'Department Manager',
+    'Department Head',
+];
 leaveRouter.get('/', getLeaves);
 leaveRouter.post('/', createLeave);
-leaveRouter.patch('/:id/decision', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Department Manager', 'Department Head']), reviewLeave);
+leaveRouter.patch('/:id/decision', requireRoles([...LEAVE_APPROVER_ROLES]), reviewLeave);
+leaveRouter.post('/:id/decision', requireRoles([...LEAVE_APPROVER_ROLES]), reviewLeave);
 leaveRouter.get('/balances/:employeeId', getLeaveBalances);
 //# sourceMappingURL=leaveRoutes.js.map

@@ -12,11 +12,27 @@ export const leaveRouter = Router();
 
 leaveRouter.use(authenticateToken);
 
+const LEAVE_APPROVER_ROLES = [
+  'Super Admin',
+  'CEO',
+  'HR Manager',
+  'HR Admin',
+  'Admin',
+  'HR',
+  'Department Manager',
+  'Department Head',
+] as const;
+
 leaveRouter.get('/', getLeaves);
 leaveRouter.post('/', createLeave);
 leaveRouter.patch(
   '/:id/decision',
-  requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Department Manager', 'Department Head']),
+  requireRoles([...LEAVE_APPROVER_ROLES]),
+  reviewLeave
+);
+leaveRouter.post(
+  '/:id/decision',
+  requireRoles([...LEAVE_APPROVER_ROLES]),
   reviewLeave
 );
 leaveRouter.get('/balances/:employeeId', getLeaveBalances);

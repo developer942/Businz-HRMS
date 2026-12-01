@@ -378,6 +378,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (key == 'notifications') {
         ref.invalidate(unreadNotificationCountProvider);
       }
+      if (mounted) {
+        await _reload(force: true);
+      }
     } else {
       widget.onNavigateTab(key);
     }
@@ -2024,7 +2027,13 @@ class _DashboardData {
 
   int get pendingApprovalClaimsCount => claims.where((e) {
         final s = (e['status'] ?? '').toString().trim().toUpperCase();
-        return s == 'PENDING_APPROVAL' || s == 'PENDING';
+        return s == 'PENDING_APPROVAL' ||
+            s == 'PENDING' ||
+            s == 'PENDING_ADVANCE_APPROVAL' ||
+            s == 'CLAIM_SUBMITTED' ||
+            s == 'PENDING_SETTLEMENT_VERIFICATION' ||
+            s == 'CORRECTION_REQUESTED' ||
+            s == 'CORRECTION_REQUIRED';
       }).length;
 
   static bool _claimNeedsDisbursement(Map<String, dynamic> c) {

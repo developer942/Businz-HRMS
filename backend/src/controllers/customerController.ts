@@ -12,11 +12,19 @@ import {
   verifyImageMagicBytes
 } from '../validators/customerValidators.js';
 
+const resolveTenantCompanyId = (req: Request, requested?: unknown): string => {
+  const userCompany = req.user?.company_id || (req.user as any)?.companyId || 'company-a';
+  if (req.user?.role === 'Super Admin' && typeof requested === 'string' && requested.trim()) {
+    return requested.trim();
+  }
+  return userCompany;
+};
+
 export class CustomerController {
   // 1. Get Customers List
   async getCustomers(req: Request, res: Response): Promise<void> {
     try {
-      const companyId = (req.query.companyId as string) || req.user?.company_id || 'company-a';
+      const companyId = resolveTenantCompanyId(req, req.query.companyId);
       const search = req.query.search as string;
       const employeeName = req.query.employeeName as string;
       const collectedFrom = req.query.collectedFrom as string;
@@ -51,7 +59,7 @@ export class CustomerController {
   // 2. Get Single Customer
   async getCustomerById(req: Request, res: Response): Promise<void> {
     try {
-      const companyId = (req.query.companyId as string) || req.user?.company_id || 'company-a';
+      const companyId = resolveTenantCompanyId(req, req.query.companyId);
       const paramId = req.params.id;
       const customerId = Array.isArray(paramId) ? paramId[0] : paramId;
       const customer = await customerRepository.getCustomerById(customerId, companyId);
@@ -190,7 +198,7 @@ export class CustomerController {
 
       const contactId = parsed.data.customerContactId || parsed.data.customerId || '';
       const record = await customerRepository.recordConsent({
-        companyId: parsed.data.companyId,
+        companyId: resolveTenantCompanyId(req, parsed.data.companyId),
         customerContactId: contactId,
         consentStatus: parsed.data.consentStatus,
         source: parsed.data.source,
@@ -272,7 +280,7 @@ export class CustomerController {
   // 7. Get WhatsApp Templates
   async getTemplates(req: Request, res: Response): Promise<void> {
     try {
-      const companyId = (req.query.companyId as string) || req.user?.company_id || 'company-a';
+      const companyId = resolveTenantCompanyId(req, req.query.companyId);
       const templates = await customerRepository.getTemplates(companyId);
 
       res.status(200).json({
@@ -299,7 +307,7 @@ export class CustomerController {
         return;
       }
 
-      const companyId = parsed.data.companyId || req.user?.company_id || 'company-a';
+      const companyId = resolveTenantCompanyId(req, parsed.data.companyId);
       const saved = await customerRepository.saveTemplate({
         ...parsed.data,
         companyId,
@@ -322,7 +330,7 @@ export class CustomerController {
   // 9. Submit Template to Meta for Approval
   async submitTemplate(req: Request, res: Response): Promise<void> {
     try {
-      const companyId = (req.body.companyId as string) || req.user?.company_id || 'company-a';
+      const companyId = resolveTenantCompanyId(req, req.body.companyId);
       const templateId = req.params.id;
 
       const templates = await customerRepository.getTemplates(companyId);
@@ -361,7 +369,7 @@ export class CustomerController {
   // 10. Check Template Approval Status with Meta
   async checkTemplateStatus(req: Request, res: Response): Promise<void> {
     try {
-      const companyId = (req.query.companyId as string) || req.user?.company_id || 'company-a';
+      const companyId = resolveTenantCompanyId(req, req.query.companyId);
       const paramId = req.params.id || (req.params as any).name;
       const templateId = Array.isArray(paramId) ? paramId[0] : paramId;
 
@@ -401,7 +409,7 @@ export class CustomerController {
         return;
       }
 
-      const companyId = parsed.data.companyId || req.user?.company_id || 'company-a';
+      const companyId = resolveTenantCompanyId(req, parsed.data.companyId);
 
       const customerContactId = parsed.data.customerContactId || parsed.data.customerId;
       let customerName = parsed.data.customerName || '';
@@ -485,7 +493,7 @@ export class CustomerController {
   // 12. Get WhatsApp Message History
   async getMessageHistory(req: Request, res: Response): Promise<void> {
     try {
-      const companyId = (req.query.companyId as string) || req.user?.company_id || 'company-a';
+      const companyId = resolveTenantCompanyId(req, req.query.companyId);
       const customerName = req.query.customerName as string;
       const employeeName = req.query.employeeName as string;
       const templateName = req.query.templateName as string;
@@ -522,7 +530,7 @@ export class CustomerController {
   // 13. Get WhatsApp Integration Status
   async getWhatsAppConfig(req: Request, res: Response): Promise<void> {
     try {
-      const companyId = (req.query.companyId as string) || req.user?.company_id || 'company-a';
+      const companyId = resolveTenantCompanyId(req, req.query.companyId);
       const config = await whatsappService.getCompanyWhatsAppConfig(companyId);
 
       res.status(200).json({
@@ -634,7 +642,7 @@ export class CustomerController {
   // 15. Save and Test WhatsApp Config on Backend
   async saveWhatsAppConfig(req: Request, res: Response): Promise<void> {
     try {
-      const companyId = req.body.companyId || req.user?.company_id || 'company-a';
+      const companyId = resolveTenantCompanyId(req, req.body.companyId);
       const { phoneNumberId, wabaId, accessToken, webhookSecret } = req.body;
 
       const cleanPhoneId = typeof phoneNumberId === 'string' ? phoneNumberId.trim() : String(phoneNumberId || '').trim();

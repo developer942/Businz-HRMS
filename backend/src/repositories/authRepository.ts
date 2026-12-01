@@ -9,6 +9,7 @@ import { normalizeMobileToE164 } from '../services/smsOtpService.js';
 import { auditRepository } from './auditRepository.js';
 import { memoryCache } from '../services/cacheService.js';
 import { refreshSessionRepository } from './refreshSessionRepository.js';
+import { resolveAuthoritativeEmployeeAttendanceMethod } from '../services/attendanceMethodService.js';
 
 const AUTH_USER_CACHE_PREFIX = 'auth:user:';
 const AUTH_USER_CACHE_TTL_MS = 15_000; // 15s short TTL, invalidated immediately on mutations
@@ -113,6 +114,8 @@ export interface UserAccount {
   tokenVersion?: number;
   passwordChangedAt?: string;
   isSystemAccount?: boolean;
+  attendanceMethod?: string;
+  canonicalAttendanceMethod?: string;
 }
 
 const inMemoryTestOverrides = new Map<string, UserAccount>();
@@ -223,6 +226,7 @@ export class AuthRepository {
     try {
       const hasCompanyId = await hasDatabaseColumn('employees', 'company_id');
       const hasProfileData = await hasDatabaseColumn('employees', 'profile_data');
+      const hasAttendanceMethod = await hasDatabaseColumn('employees', 'attendance_method');
       const result = await query(
         `SELECT employee.id, employee.auth_id, employee.employee_id, employee.first_name, employee.last_name,
                 employee.email, employee.phone, employee.designation, employee.status, employee.must_change_password,
@@ -231,6 +235,7 @@ export class AuthRepository {
                 role.key AS role_key, role.name AS role_name
                 ${hasCompanyId ? ', employee.company_id' : ''}
                 ${hasProfileData ? ', employee.profile_data' : ''}
+                ${hasAttendanceMethod ? ', employee.attendance_method' : ''}
          FROM employees employee
          LEFT JOIN departments department ON department.id = employee.department_id
          LEFT JOIN roles role ON role.id = employee.role_id
@@ -286,6 +291,7 @@ export class AuthRepository {
     const tokenVersion = Number(profileData?.tokenVersion) || 1;
     const passwordChangedAt = typeof profileData?.passwordChangedAt === 'string' ? profileData.passwordChangedAt : undefined;
 
+    const methodPolicy = resolveAuthoritativeEmployeeAttendanceMethod(data);
     return {
       id: data.auth_id || data.id,
       email: data.email || '',
@@ -307,6 +313,8 @@ export class AuthRepository {
       lastLoginAt: data.last_login_at || undefined,
       tokenVersion,
       passwordChangedAt,
+      attendanceMethod: methodPolicy.label,
+      canonicalAttendanceMethod: methodPolicy.canonical,
     };
   }
 
@@ -363,6 +371,7 @@ export class AuthRepository {
     try {
       const hasCompanyId = await hasDatabaseColumn('employees', 'company_id');
       const hasProfileData = await hasDatabaseColumn('employees', 'profile_data');
+      const hasAttendanceMethod = await hasDatabaseColumn('employees', 'attendance_method');
       const digits10 = normalizedPhone.replace(/^\+91/, '');
 
       const result = await query(
@@ -373,6 +382,7 @@ export class AuthRepository {
                 role.key AS role_key, role.name AS role_name
                 ${hasCompanyId ? ', employee.company_id' : ''}
                 ${hasProfileData ? ', employee.profile_data' : ''}
+                ${hasAttendanceMethod ? ', employee.attendance_method' : ''}
          FROM employees employee
          LEFT JOIN departments department ON department.id = employee.department_id
          LEFT JOIN roles role ON role.id = employee.role_id

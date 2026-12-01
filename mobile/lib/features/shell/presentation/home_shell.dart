@@ -13,6 +13,7 @@ import '../../leave/presentation/leave_screen.dart';
 import '../../modules/presentation/auxiliary_screens.dart';
 import '../../modules/presentation/more_screen.dart';
 import '../../tasks/presentation/tasks_screen.dart';
+import '../../tracking/application/duty_tracking_controller.dart';
 
 class HomeShell extends ConsumerStatefulWidget {
   const HomeShell({super.key});
@@ -24,6 +25,47 @@ class HomeShell extends ConsumerStatefulWidget {
 class _HomeShellState extends ConsumerState<HomeShell> {
   int _index = 0;
   final Set<int> _visitedTabs = {0};
+  bool _checkedActiveTracking = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _resumeActiveTrackingFieldIfNeeded();
+    });
+  }
+
+  Future<void> _resumeActiveTrackingFieldIfNeeded() async {
+    if (_checkedActiveTracking || !mounted) return;
+    _checkedActiveTracking = true;
+    final user = ref.read(authControllerProvider).value;
+    if (user == null || !user.canPunchAttendance) return;
+    final empId = user.employeeId.trim().isNotEmpty ? user.employeeId.trim() : user.id.trim();
+    if (empId.isEmpty) return;
+    try {
+      final status = await ref
+          .read(hrmsRepositoryProvider)
+          .shiftStatus(empId);
+      final trackingRequired = status['trackingRequired'] == true;
+      final active = status['activeTrackingSession'];
+      if (trackingRequired && active is Map) {
+        final tripId = (active['id'] ?? '').toString().trim();
+        final km = double.tryParse('${active['totalKm'] ?? 0}') ?? 0.0;
+        if (tripId.isNotEmpty) {
+          await ref
+              .read(dutyTrackingControllerProvider.notifier)
+              .startForTrackingFieldDuty(
+                tripId: tripId,
+                employeeId: empId,
+                initialTotalKm: km,
+                isTrackingAuthorized: true,
+              );
+        }
+      }
+    } catch (_) {
+      // Non-fatal on startup; FaceCaptureScreen / TrackingScreen will also re-check
+    }
+  }
 
   Future<void> _openFaceAttendance(BuildContext context) async {
     await Navigator.of(context).push<void>(

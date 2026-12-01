@@ -102,6 +102,8 @@ function buildSessionUserPayload(user: any) {
     credentialEmailStatus: user.credentialEmailStatus,
     credentialEmailSentAt: user.credentialEmailSentAt,
     lastLoginAt: user.lastLoginAt,
+    attendanceMethod: user.attendanceMethod || 'Face Attendance',
+    canonicalAttendanceMethod: user.canonicalAttendanceMethod || 'FACE_ATTENDANCE',
   };
 }
 
@@ -283,9 +285,23 @@ export const me = async (req: Request, res: Response, next: NextFunction): Promi
       return;
     }
 
+    // Hydrate fresh authoritative attendanceMethod from PostgreSQL so HR updates take effect immediately on refresh
+    const identifier = req.user.employeeId || req.user.email || req.user.id;
+    const liveAccount = identifier
+      ? await authRepository.findByIdentifier(identifier).catch(() => null)
+      : null;
+
     res.status(200).json({
       success: true,
-      data: req.user,
+      data: {
+        ...req.user,
+        ...(liveAccount
+          ? {
+              attendanceMethod: liveAccount.attendanceMethod || 'Face Attendance',
+              canonicalAttendanceMethod: liveAccount.canonicalAttendanceMethod || 'FACE_ATTENDANCE',
+            }
+          : {}),
+      },
     });
   } catch (err) {
     next(err);

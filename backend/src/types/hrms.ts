@@ -46,7 +46,8 @@ export interface EmployeeFullRecord {
   accountNumber?: string;
   ifscCode?: string;
   branch?: string;
-  attendanceMethod?: 'Face Attendance' | 'Face Scan' | 'Biometric Fingerprint' | 'Biometric' | 'Flexible' | 'GPS Location' | 'Manual' | 'Exempt';
+  attendanceMethod?: 'Face Attendance' | 'Face Scan' | 'Biometric Fingerprint' | 'Biometric' | 'Flexible' | 'Tracking Field' | 'GPS Location' | 'Manual' | 'Exempt';
+  canonicalAttendanceMethod?: 'FACE_ATTENDANCE' | 'BIOMETRIC_FINGERPRINT' | 'FLEXIBLE' | 'TRACKING_FIELD' | 'EXEMPT';
   gpsAllowed?: boolean;
   faceRegistered?: boolean;
   facePhotoUrl?: string;
@@ -75,6 +76,35 @@ export interface AttendanceLogRecord {
   locationAddress?: string;
   checkInLocation?: string;
   checkOutLocation?: string;
+  checkInLat?: number;
+  checkInLng?: number;
+  checkOutLat?: number;
+  checkOutLng?: number;
+  attendanceMethod?: string;
+  canonicalAttendanceMethod?: 'FACE_ATTENDANCE' | 'BIOMETRIC_FINGERPRINT' | 'FLEXIBLE' | 'TRACKING_FIELD' | 'EXEMPT';
+  trackingSessionId?: string;
+  travelKm?: number;
+  trackingSessionStatus?: string;
+  trackingStatus?: string;
+  gpsQuality?: string;
+  gpsStatus?: string;
+  trackingGapsCount?: number;
+  trackingSession?: {
+    id: string;
+    status: string;
+    trackingStatus: string;
+    gpsStatus: string;
+    gpsQuality: string;
+    totalKm: number;
+    tripStartTime?: string;
+    startLat?: number;
+    startLng?: number;
+    startAddress?: string;
+    endLat?: number;
+    endLng?: number;
+    endAddress?: string;
+    attendanceRecordId?: string;
+  } | null;
   notes?: string;
   checkInPhoto?: string;
   checkOutPhoto?: string;
@@ -124,6 +154,24 @@ export interface ShiftWindowEvaluation {
   holidayName?: string;
   isOnApprovedLeave?: boolean;
   leaveType?: string;
+  attendanceMethod?: string;
+  canonicalAttendanceMethod?: 'FACE_ATTENDANCE' | 'BIOMETRIC_FINGERPRINT' | 'FLEXIBLE' | 'TRACKING_FIELD' | 'EXEMPT';
+  geofenceRequired?: boolean;
+  allowAnyValidGps?: boolean;
+  trackingRequired?: boolean;
+  activeTrackingSession?: {
+    id: string;
+    status: string;
+    trackingStatus: string;
+    gpsStatus: string;
+    gpsQuality: string;
+    totalKm: number;
+    startLat?: number;
+    startLng?: number;
+    startAddress?: string;
+    tripStartTime?: string;
+    attendanceRecordId?: string;
+  } | null;
   latePolicy?: {
     id: string;
     policyName: string;
@@ -152,25 +200,25 @@ export interface LeaveRecord {
   employeeName?: string;
   department?: string;
   leaveType:
-    | 'Casual'
-    | 'Casual Leave'
-    | 'Casual Leave (CL)'
-    | 'Sick'
-    | 'Sick Leave'
-    | 'Sick Leave (SL)'
-    | 'Earned'
-    | 'Earned Leave'
-    | 'Earned Leave (EL)'
-    | 'Paid Leave'
-    | 'Emergency'
-    | 'Emergency Leave'
-    | 'Maternity'
-    | 'Paternity'
-    | 'Unpaid'
-    | 'Unpaid Leave'
-    | 'Unpaid Leave (LWP)'
-    | 'Compensatory Off'
-    | 'Work From Home';
+  | 'Casual'
+  | 'Casual Leave'
+  | 'Casual Leave (CL)'
+  | 'Sick'
+  | 'Sick Leave'
+  | 'Sick Leave (SL)'
+  | 'Earned'
+  | 'Earned Leave'
+  | 'Earned Leave (EL)'
+  | 'Paid Leave'
+  | 'Emergency'
+  | 'Emergency Leave'
+  | 'Maternity'
+  | 'Paternity'
+  | 'Unpaid'
+  | 'Unpaid Leave'
+  | 'Unpaid Leave (LWP)'
+  | 'Compensatory Off'
+  | 'Work From Home';
   startDate: string; // YYYY-MM-DD
   endDate: string;   // YYYY-MM-DD
   daysCount: number;

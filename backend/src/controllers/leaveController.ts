@@ -153,9 +153,14 @@ export const reviewLeave = async (req: Request, res: Response, next: NextFunctio
     const validated = reviewLeaveSchema.parse(req.body);
 
     const normalizedDecision = validated.decision.toLowerCase() === 'approved' ? 'Approved' : 'Rejected';
-    const approverName = req.user?.name ? `${req.user.name} (${req.user.role})` : 'Pavithra (HR Manager)';
+    const approverName = req.user?.name
+      ? `${req.user.name} (${req.user.role})`
+      : req.user?.email || 'HR Manager';
+    const comment = typeof validated.comment === 'string' && validated.comment.trim().length > 0
+      ? validated.comment.trim()
+      : undefined;
 
-    const updated = await leaveRepository.updateLeaveStatus(id, normalizedDecision, approverName, validated.comment);
+    const updated = await leaveRepository.updateLeaveStatus(id, normalizedDecision, approverName, comment);
 
     if (!updated) {
       res.status(404).json({
@@ -168,6 +173,13 @@ export const reviewLeave = async (req: Request, res: Response, next: NextFunctio
       });
       return;
     }
+
+    await auditRepository.recordLog('LEAVE_REVIEWED', updated.employeeId, req.user?.email || approverName, {
+      leaveId: updated.id,
+      decision: normalizedDecision,
+      approvedBy: approverName,
+      comment,
+    }).catch(() => {});
 
     res.status(200).json({
       success: true,

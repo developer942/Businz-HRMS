@@ -102,6 +102,28 @@ export const markAllNotificationsRead = async (req, res, next) => {
 };
 export const markActionHandled = async (req, res, next) => {
     try {
+        const user = req.user;
+        const allowedRoles = new Set([
+            'Super Admin',
+            'CEO',
+            'HR',
+            'HR Manager',
+            'HR Admin',
+            'Admin',
+            'Department Manager',
+            'Department Head',
+            'Finance Manager',
+            'Finance',
+            'Accountant',
+            'ERP Administrator',
+        ]);
+        if (!allowedRoles.has(user.role)) {
+            res.status(403).json({
+                success: false,
+                error: { code: 'FORBIDDEN', message: 'Only authorized approvers can mark workflow action notifications as handled.', details: [] },
+            });
+            return;
+        }
         const moduleName = String(req.params.module || '').trim();
         const recordId = String(req.params.recordId || '').trim();
         if (!moduleName || !recordId) {
@@ -111,7 +133,7 @@ export const markActionHandled = async (req, res, next) => {
             });
             return;
         }
-        const count = await notificationRepository.markActionHandled(moduleName, recordId, req.user.id);
+        const count = await notificationRepository.markActionHandled(moduleName, recordId, user.id);
         res.json({ success: true, data: { module: moduleName, recordId, handledCount: count } });
     }
     catch (error) {

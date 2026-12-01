@@ -53,6 +53,32 @@ export const authenticateToken = async (req, res, next) => {
         });
         return;
     }
+    // Strictly block non-session JWTs (password reset tokens, credential setup tokens, refresh tokens)
+    const tokenPurpose = String(verifiedUser.purpose || verifiedUser.type || verifiedUser.tokenType || '').trim().toLowerCase();
+    if (tokenPurpose &&
+        tokenPurpose !== 'access' &&
+        tokenPurpose !== 'session') {
+        res.status(401).json({
+            success: false,
+            error: {
+                code: 'HRMS_TOKEN_INVALID',
+                message: 'This token cannot be used to access authenticated HRMS endpoints.',
+                details: [],
+            },
+        });
+        return;
+    }
+    if (!verifiedUser.role && !verifiedUser.employeeId) {
+        res.status(401).json({
+            success: false,
+            error: {
+                code: 'HRMS_TOKEN_INVALID',
+                message: 'Invalid HRMS session token claims. Please sign in again.',
+                details: [],
+            },
+        });
+        return;
+    }
     try {
         const currentAccount = await authRepository.findByIdentifierCached(verifiedUser.employeeId || verifiedUser.email);
         if (currentAccount) {
@@ -119,7 +145,10 @@ export const authenticateToken = async (req, res, next) => {
             return;
         }
     }
-    if (verifiedUser.mustChangePassword && !req.originalUrl?.endsWith('/auth/change-password')) {
+    const cleanRequestPath = String(req.originalUrl || '').split('?')[0].replace(/\/+$/, '');
+    const isPasswordChangeOrLogoutPath = cleanRequestPath.endsWith('/auth/change-password') ||
+        cleanRequestPath.endsWith('/auth/logout');
+    if (verifiedUser.mustChangePassword && !isPasswordChangeOrLogoutPath) {
         res.status(403).json({
             success: false,
             error: {

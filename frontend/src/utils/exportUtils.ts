@@ -892,24 +892,41 @@ const twoDigitWords = (val: number): string => {
   return [tensWords[t], onesWords[o]].filter(Boolean).join(' ');
 };
 
-function convertAmountToWords(value: unknown): string {
-  const num = Math.max(0, Math.round(Number(value) || 0));
-  if (num === 0) return 'INR Zero only';
-
+function integerWordsIndian(num: number): string {
+  const n = Math.max(0, Math.floor(num));
+  if (n === 0) return 'Zero';
   const parts: string[] = [];
-  const crore = Math.floor(num / 10000000);
-  const lakh = Math.floor((num % 10000000) / 100000);
-  const thousand = Math.floor((num % 100000) / 1000);
-  const hundred = Math.floor((num % 1000) / 100);
-  const rest = num % 100;
+  const crore = Math.floor(n / 10000000);
+  const lakh = Math.floor((n % 10000000) / 100000);
+  const thousand = Math.floor((n % 100000) / 1000);
+  const hundred = Math.floor((n % 1000) / 100);
+  const rest = n % 100;
 
-  if (crore) parts.push(`${twoDigitWords(crore)} Crore`);
+  if (crore) parts.push(`${integerWordsIndian(crore)} Crore`);
   if (lakh) parts.push(`${twoDigitWords(lakh)} Lakh`);
   if (thousand) parts.push(`${twoDigitWords(thousand)} Thousand`);
   if (hundred) parts.push(`${onesWords[hundred]} Hundred`);
   if (rest) parts.push(twoDigitWords(rest));
 
-  return `INR ${parts.join(' ')} only`;
+  return parts.join(' ');
+}
+
+function convertAmountToWords(value: unknown): string {
+  const numeric = Number(value) || 0;
+  if (!Number.isFinite(numeric) || numeric <= 0) return 'INR Zero only';
+
+  const totalPaise = Math.round(numeric * 100);
+  const rupees = Math.floor(totalPaise / 100);
+  const paise = totalPaise % 100;
+
+  if (rupees === 0 && paise === 0) return 'INR Zero only';
+  if (rupees === 0 && paise > 0) {
+    return `INR ${twoDigitWords(paise)} ${paise === 1 ? 'Paisa' : 'Paise'} only`;
+  }
+  if (paise === 0) {
+    return `INR ${integerWordsIndian(rupees)} only`;
+  }
+  return `INR ${integerWordsIndian(rupees)} and ${twoDigitWords(paise)} ${paise === 1 ? 'Paisa' : 'Paise'} only`;
 }
 
 async function resolveImageAsBase64(url?: string, selector?: string): Promise<string> {

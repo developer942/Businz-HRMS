@@ -467,7 +467,7 @@ void main() {
       expect(result['esiDeduction'], 0.0);
       expect(result['netSalary'], 21583.0);
       final deds = result['deductionsBreakdown'] as List;
-      expect(deds.first['description'], 'Exempt (< 6 Months)');
+      expect(deds.first['description'], 'Exempt (Without PF/ESIC Scheme)');
     });
 
     test('PayrollCalculator matches Web exact EPF (12%) + ESIC (0.75%) math (26/30d)',

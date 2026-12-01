@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
-import { 
+import {
   SalaryComponentConfig,
   ComponentEligibilityType,
   ComponentEligibilityBase,
@@ -10,20 +10,20 @@ import {
 import { payrollApi } from '../../services/payrollApi';
 import { INITIAL_PAYROLL_CONFIG } from '../../data/settingsInitialData';
 import { formatCurrency } from '../../utils/numbers';
-import { 
-  getEligibilityBadgeLabel, 
+import {
+  getEligibilityBadgeLabel,
   validateComponentEligibility,
   validateFormula,
   evaluateFormula,
 } from '../../services/policyEngine';
-import { 
-  CreditCard, 
-  Plus, 
-  Edit3, 
-  CheckCircle2, 
-  Sliders, 
-  FileText, 
-  Layers, 
+import {
+  CreditCard,
+  Plus,
+  Edit3,
+  CheckCircle2,
+  Sliders,
+  FileText,
+  Layers,
   AlertCircle,
   ToggleLeft,
   ToggleRight,
@@ -37,9 +37,9 @@ import {
 } from 'lucide-react';
 
 export const PayrollSettings: React.FC = () => {
-  const { 
-    payrollSettingsConfig, 
-    updatePayrollSettingsConfig, 
+  const {
+    payrollSettingsConfig,
+    updatePayrollSettingsConfig,
     toggleSalaryComponent,
     currentUser,
     employees
@@ -109,7 +109,7 @@ export const PayrollSettings: React.FC = () => {
       return { isValid: true, referencedVariables: [] as string[] };
     }
     const upperCode = (compForm.code || '').toUpperCase().trim();
-    const statutoryKind = ['EPF', 'PF'].includes(upperCode)
+    const statutoryKind = ['EPF', 'ERF', 'PF'].includes(upperCode)
       ? 'PF'
       : ['ESI', 'ESIC'].includes(upperCode)
         ? 'ESIC'
@@ -169,7 +169,7 @@ export const PayrollSettings: React.FC = () => {
   const filteredPickerEmployees = useMemo(() => {
     const q = empSearchQuery.trim().toLowerCase();
     if (!q) return employees;
-    return employees.filter(e => 
+    return employees.filter(e =>
       e.employeeId?.toLowerCase().includes(q) ||
       e.firstName?.toLowerCase().includes(q) ||
       e.lastName?.toLowerCase().includes(q) ||
@@ -306,7 +306,7 @@ export const PayrollSettings: React.FC = () => {
         return c;
       });
       updatePayrollSettingsConfig({ components: updated });
-      payrollApi.updatePayrollSettingsConfig({ components: updated }).catch(() => {});
+      payrollApi.updatePayrollSettingsConfig({ components: updated }).catch(() => { });
     } else {
       const newComp: SalaryComponentConfig = {
         id: `c-${Date.now()}`,
@@ -315,7 +315,7 @@ export const PayrollSettings: React.FC = () => {
       } as SalaryComponentConfig;
       const updated = [...payrollSettingsConfig.components, newComp];
       updatePayrollSettingsConfig({ components: updated });
-      payrollApi.updatePayrollSettingsConfig({ components: updated }).catch(() => {});
+      payrollApi.updatePayrollSettingsConfig({ components: updated }).catch(() => { });
     }
     setIsCompModalOpen(false);
   };
@@ -392,11 +392,11 @@ export const PayrollSettings: React.FC = () => {
           type="button"
           className="btn btn-primary btn-sm"
           onClick={() => openAddCompModal()}
-          style={{ 
-            display: 'inline-flex', 
-            alignItems: 'center', 
-            gap: '6px', 
-            borderRadius: '10px', 
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            borderRadius: '10px',
             fontWeight: 750,
             backgroundColor: '#0E7490',
             color: '#FFFFFF',
@@ -413,198 +413,198 @@ export const PayrollSettings: React.FC = () => {
 
       {/* SALARY COMPONENTS TABLES */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          {/* Earnings Table */}
-          <div style={{ backgroundColor: '#FFFFFF', borderRadius: '16px', border: '1px solid #E7ECF3', padding: '20px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '14px' }}>
-              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#166534', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#22C55E' }} />
-                Earnings & Allowances ({earnings.length})
-              </h3>
-            </div>
-
-            <table className="hrms-table">
-              <thead>
-                <tr>
-                  <th>Component</th>
-                  <th>Code</th>
-                  <th>Method</th>
-                  <th>Calculation Details</th>
-                  <th>Eligibility</th>
-                  <th>Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {earnings.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: '32px 16px', color: '#64748B', fontSize: '13px' }}>
-                      No earnings & allowances configured. Click <strong>+ Add Salary Component</strong> to create one.
-                    </td>
-                  </tr>
-                ) : (
-                  earnings.map(comp => (
-                    <tr key={comp.id} style={{ opacity: comp.active ? 1 : 0.55 }}>
-                      <td>
-                        <strong>{comp.name}</strong>
-                        <div style={{ fontSize: '0.74rem', color: '#64748B' }}>{comp.description}</div>
-                      </td>
-                      <td><code>{comp.code}</code></td>
-                      <td><span className="status-pill eta">{comp.calculationMethod.replace(/_/g, ' ')}</span></td>
-                      <td>
-                        {getCalculationDetails(comp)}
-                      </td>
-                      <td>
-                        <span className="status-pill eta" style={{ fontSize: '0.74rem', whiteSpace: 'nowrap' }}>
-                          {getEligibilityBadgeLabel(comp)}
-                        </span>
-                      </td>
-                      <td>
-                        <span className={`status-pill ${comp.active ? 'approved' : 'overdue'}`}>
-                          {comp.active ? 'Active' : 'Inactive'}
-                        </span>
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', gap: '6px' }}>
-                          <button
-                            className="btn btn-secondary btn-sm"
-                            style={{ padding: '4px 8px' }}
-                            onClick={() => openEditCompModal(comp)}
-                          >
-                            <Edit3 size={13} /> Edit
-                          </button>
-                          <button
-                            className="btn btn-secondary btn-sm"
-                            style={{ padding: '4px 8px' }}
-                            onClick={() => toggleSalaryComponent(comp.code)}
-                          >
-                            {comp.active ? 'Disable' : 'Enable'}
-                          </button>
-                          {isPrivileged && (
-                            <button
-                              className="btn btn-secondary btn-sm"
-                              style={{ padding: '4px 8px', color: '#DC2626', borderColor: '#FECACA' }}
-                              onClick={() => handleDeleteComp(comp.id, comp.name)}
-                              title="Delete Component"
-                            >
-                              <Trash2 size={13} /> Delete
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+        {/* Earnings Table */}
+        <div style={{ backgroundColor: '#FFFFFF', borderRadius: '16px', border: '1px solid #E7ECF3', padding: '20px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '14px' }}>
+            <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#166534', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#22C55E' }} />
+              Earnings & Allowances ({earnings.length})
+            </h3>
           </div>
 
-          {/* Deductions Table */}
-          <div style={{ backgroundColor: '#FFFFFF', borderRadius: '16px', border: '1px solid #E7ECF3', padding: '20px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '14px' }}>
-              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#991B1B', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#EF4444' }} />
-                Deductions & Statutory Contributions ({deductions.length})
-              </h3>
-            </div>
-
-            <table className="hrms-table">
-              <thead>
+          <table className="hrms-table">
+            <thead>
+              <tr>
+                <th>Component</th>
+                <th>Code</th>
+                <th>Method</th>
+                <th>Calculation Details</th>
+                <th>Eligibility</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {earnings.length === 0 ? (
                 <tr>
-                  <th>Component</th>
-                  <th>Code</th>
-                  <th>Method</th>
-                  <th>Calculation Details</th>
-                  <th>Eligibility</th>
-                  <th>Employee Visibility</th>
-                  <th>Status</th>
-                  <th>Actions</th>
+                  <td colSpan={7} style={{ textAlign: 'center', padding: '32px 16px', color: '#64748B', fontSize: '13px' }}>
+                    No earnings & allowances configured. Click <strong>+ Add Salary Component</strong> to create one.
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {deductions.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} style={{ textAlign: 'center', padding: '32px 16px', color: '#64748B', fontSize: '13px' }}>
-                      No deductions configured. Click <strong>+ Add Salary Component</strong> to create one.
+              ) : (
+                earnings.map(comp => (
+                  <tr key={comp.id} style={{ opacity: comp.active ? 1 : 0.55 }}>
+                    <td>
+                      <strong>{comp.name}</strong>
+                      <div style={{ fontSize: '0.74rem', color: '#64748B' }}>{comp.description}</div>
+                    </td>
+                    <td><code>{comp.code}</code></td>
+                    <td><span className="status-pill eta">{comp.calculationMethod.replace(/_/g, ' ')}</span></td>
+                    <td>
+                      {getCalculationDetails(comp)}
+                    </td>
+                    <td>
+                      <span className="status-pill eta" style={{ fontSize: '0.74rem', whiteSpace: 'nowrap' }}>
+                        {getEligibilityBadgeLabel(comp)}
+                      </span>
+                    </td>
+                    <td>
+                      <span className={`status-pill ${comp.active ? 'approved' : 'overdue'}`}>
+                        {comp.active ? 'Active' : 'Inactive'}
+                      </span>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          style={{ padding: '4px 8px' }}
+                          onClick={() => openEditCompModal(comp)}
+                        >
+                          <Edit3 size={13} /> Edit
+                        </button>
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          style={{ padding: '4px 8px' }}
+                          onClick={() => toggleSalaryComponent(comp.code)}
+                        >
+                          {comp.active ? 'Disable' : 'Enable'}
+                        </button>
+                        {isPrivileged && (
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            style={{ padding: '4px 8px', color: '#DC2626', borderColor: '#FECACA' }}
+                            onClick={() => handleDeleteComp(comp.id, comp.name)}
+                            title="Delete Component"
+                          >
+                            <Trash2 size={13} /> Delete
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
-                ) : (
-                  deductions.map(comp => (
-                    <tr key={comp.id} style={{ opacity: comp.active ? 1 : 0.55 }}>
-                      <td>
-                        <strong>{comp.name}</strong>
-                        <div style={{ fontSize: '0.74rem', color: '#64748B' }}>{comp.description}</div>
-                      </td>
-                      <td><code>{comp.code}</code></td>
-                      <td><span className="status-pill eta">{comp.calculationMethod.replace(/_/g, ' ')}</span></td>
-                      <td>
-                        {comp.code === 'EPF' && comp.calculationMethod !== 'FORMULA' ? (
-                          <span style={{ fontWeight: 600, color: '#0F172A' }}>12% of Base (Basic + DA + Conveyance)</span>
-                        ) : comp.code === 'ESIC' && comp.calculationMethod !== 'FORMULA' ? (
-                          <span style={{ fontWeight: 600, color: '#0F172A' }}>0.75% of Gross (wage ceiling ₹21,000.00)</span>
-                        ) : (
-                          <>
-                            {comp.calculationMethod === 'FIXED_AMOUNT' && formatCurrency(comp.defaultValue)}
-                            {comp.calculationMethod === 'PERCENTAGE' && `${comp.defaultValue}% of ${comp.percentageBase || 'Gross'}`}
-                            {comp.calculationMethod === 'FORMULA' && `Formula: ${comp.formula}`}
-                          </>
-                        )}
-                      </td>
-                      <td>
-                        <span className="status-pill eta" style={{ fontSize: '0.74rem', whiteSpace: 'nowrap' }}>
-                          {getEligibilityBadgeLabel(comp)}
-                        </span>
-                      </td>
-                      <td>
-                        {comp.isConfidential ? (
-                          <span style={{ fontSize: '0.76rem', color: '#DC2626', fontWeight: 600 }}>
-                            Confidential (OTHERS)
-                          </span>
-                        ) : (
-                          <span style={{ fontSize: '0.76rem', color: '#16A34A', fontWeight: 600 }}>
-                            Visible
-                          </span>
-                        )}
-                      </td>
-                      <td>
-                        <span className={`status-pill ${comp.active ? 'approved' : 'overdue'}`}>
-                          {comp.active ? 'Active' : 'Inactive'}
-                        </span>
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', gap: '6px' }}>
-                          <button
-                            className="btn btn-secondary btn-sm"
-                            style={{ padding: '4px 8px' }}
-                            onClick={() => openEditCompModal(comp)}
-                          >
-                            <Edit3 size={13} /> Edit
-                          </button>
-                          <button
-                            className="btn btn-secondary btn-sm"
-                            style={{ padding: '4px 8px' }}
-                            onClick={() => toggleSalaryComponent(comp.code)}
-                          >
-                            {comp.active ? 'Disable' : 'Enable'}
-                          </button>
-                          {isPrivileged && (
-                            <button
-                              className="btn btn-secondary btn-sm"
-                              style={{ padding: '4px 8px', color: '#DC2626', borderColor: '#FECACA' }}
-                              onClick={() => handleDeleteComp(comp.id, comp.name)}
-                              title="Delete Component"
-                            >
-                              <Trash2 size={13} /> Delete
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
+
+        {/* Deductions Table */}
+        <div style={{ backgroundColor: '#FFFFFF', borderRadius: '16px', border: '1px solid #E7ECF3', padding: '20px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '14px' }}>
+            <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#991B1B', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#EF4444' }} />
+              Deductions & Statutory Contributions ({deductions.length})
+            </h3>
+          </div>
+
+          <table className="hrms-table">
+            <thead>
+              <tr>
+                <th>Component</th>
+                <th>Code</th>
+                <th>Method</th>
+                <th>Calculation Details</th>
+                <th>Eligibility</th>
+                <th>Employee Visibility</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {deductions.length === 0 ? (
+                <tr>
+                  <td colSpan={8} style={{ textAlign: 'center', padding: '32px 16px', color: '#64748B', fontSize: '13px' }}>
+                    No deductions configured. Click <strong>+ Add Salary Component</strong> to create one.
+                  </td>
+                </tr>
+              ) : (
+                deductions.map(comp => (
+                  <tr key={comp.id} style={{ opacity: comp.active ? 1 : 0.55 }}>
+                    <td>
+                      <strong>{comp.name}</strong>
+                      <div style={{ fontSize: '0.74rem', color: '#64748B' }}>{comp.description}</div>
+                    </td>
+                    <td><code>{comp.code}</code></td>
+                    <td><span className="status-pill eta">{comp.calculationMethod.replace(/_/g, ' ')}</span></td>
+                    <td>
+                      {comp.code === 'EPF' && comp.calculationMethod !== 'FORMULA' ? (
+                        <span style={{ fontWeight: 600, color: '#0F172A' }}>12% of Base (Basic + DA + Conveyance)</span>
+                      ) : comp.code === 'ESIC' && comp.calculationMethod !== 'FORMULA' ? (
+                        <span style={{ fontWeight: 600, color: '#0F172A' }}>0.75% of Gross (wage ceiling ₹21,000.00)</span>
+                      ) : (
+                        <>
+                          {comp.calculationMethod === 'FIXED_AMOUNT' && formatCurrency(comp.defaultValue)}
+                          {comp.calculationMethod === 'PERCENTAGE' && `${comp.defaultValue}% of ${comp.percentageBase || 'Gross'}`}
+                          {comp.calculationMethod === 'FORMULA' && `Formula: ${comp.formula}`}
+                        </>
+                      )}
+                    </td>
+                    <td>
+                      <span className="status-pill eta" style={{ fontSize: '0.74rem', whiteSpace: 'nowrap' }}>
+                        {getEligibilityBadgeLabel(comp)}
+                      </span>
+                    </td>
+                    <td>
+                      {comp.isConfidential ? (
+                        <span style={{ fontSize: '0.76rem', color: '#DC2626', fontWeight: 600 }}>
+                          Confidential (OTHERS)
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: '0.76rem', color: '#16A34A', fontWeight: 600 }}>
+                          Visible
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      <span className={`status-pill ${comp.active ? 'approved' : 'overdue'}`}>
+                        {comp.active ? 'Active' : 'Inactive'}
+                      </span>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          style={{ padding: '4px 8px' }}
+                          onClick={() => openEditCompModal(comp)}
+                        >
+                          <Edit3 size={13} /> Edit
+                        </button>
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          style={{ padding: '4px 8px' }}
+                          onClick={() => toggleSalaryComponent(comp.code)}
+                        >
+                          {comp.active ? 'Disable' : 'Enable'}
+                        </button>
+                        {isPrivileged && (
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            style={{ padding: '4px 8px', color: '#DC2626', borderColor: '#FECACA' }}
+                            onClick={() => handleDeleteComp(comp.id, comp.name)}
+                            title="Delete Component"
+                          >
+                            <Trash2 size={13} /> Delete
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       {/* COMPONENT CREATE / EDIT MODAL */}
       {isCompModalOpen && (

@@ -14,12 +14,10 @@ import type {
 const base = () => `${getApiBaseUrl()}/field-allowance`;
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const token = authService.getToken();
-  const response = await fetch(`${base()}${path}`, {
+  const response = await authService.authFetch(`${base()}${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init.headers || {}),
     },
   });

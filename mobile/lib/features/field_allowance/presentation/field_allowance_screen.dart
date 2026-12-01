@@ -1039,24 +1039,34 @@ class _FieldAllowanceScreenState extends ConsumerState<FieldAllowanceScreen> {
                 ),
               if (canDecide && pendingApproval && id.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    OutlinedButton(
-                      onPressed: () => _decide(id, 'REJECTED', requested),
-                      child: const Text('Reject'),
-                    ),
-                    OutlinedButton(
-                      onPressed: () =>
-                          _decide(id, 'CORRECTION_REQUESTED', requested),
-                      child: const Text('Correction'),
-                    ),
-                    FilledButton(
-                      onPressed: () => _decide(id, 'APPROVED', requested),
-                      child: const Text('Approve'),
-                    ),
-                  ],
+                Builder(
+                  builder: (_) {
+                    final decisionAmount = (status == 'CLAIM_SUBMITTED' ||
+                            status == 'PENDING_SETTLEMENT_VERIFICATION')
+                        ? spent
+                        : requested;
+                    return Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton(
+                          onPressed: () =>
+                              _decide(id, 'REJECTED', decisionAmount),
+                          child: const Text('Reject'),
+                        ),
+                        OutlinedButton(
+                          onPressed: () => _decide(
+                              id, 'CORRECTION_REQUESTED', decisionAmount),
+                          child: const Text('Correction'),
+                        ),
+                        FilledButton(
+                          onPressed: () =>
+                              _decide(id, 'APPROVED', decisionAmount),
+                          child: const Text('Approve'),
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ],
               if (canDistributeAdvance && id.isNotEmpty) ...[

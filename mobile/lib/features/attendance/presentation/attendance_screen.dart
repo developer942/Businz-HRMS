@@ -9,6 +9,7 @@ import '../../../app/providers.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/widgets/businz_design_system.dart';
 import '../../auth/application/auth_controller.dart';
+import '../../tracking/application/duty_tracking_controller.dart';
 import '../application/attendance_permissions.dart';
 import 'face_capture_screen.dart';
 
@@ -37,7 +38,32 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     final response =
         await ref.read(hrmsRepositoryProvider).shiftStatus(user.employeeId);
     final data = response['data'];
-    return data is Map ? Map<String, dynamic>.from(data) : response;
+    final statusMap =
+        data is Map ? Map<String, dynamic>.from(data) : response;
+
+    // Auto-resume active Tracking Field session if already checked in today
+    if (statusMap['trackingRequired'] == true &&
+        statusMap['activeTrackingSession'] is Map) {
+      final session = Map<String, dynamic>.from(
+        statusMap['activeTrackingSession'] as Map,
+      );
+      final tripId = (session['id'] ?? '').toString().trim();
+      final tripStatus = (session['status'] ?? '').toString().toLowerCase();
+      if (tripId.isNotEmpty && tripStatus == 'active') {
+        final km = session['totalKm'] is num
+            ? (session['totalKm'] as num).toDouble()
+            : 0.0;
+        ref
+            .read(dutyTrackingControllerProvider.notifier)
+            .startForTrackingFieldDuty(
+              tripId: tripId,
+              employeeId: user.employeeId,
+              initialTotalKm: km,
+              isTrackingAuthorized: true,
+            );
+      }
+    }
+    return statusMap;
   }
 
   void _reload() => setState(() => _future = _load());
@@ -75,7 +101,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
         'locationLng': location.longitude,
         'accuracyMeters': location.accuracy,
         'locationTimestamp': location.timestamp.toUtc().toIso8601String(),
-        'locationAddress': 'Device GPS',
+        'locationAddress': '',
         'photoBase64': photo,
         'idempotencyKey': const Uuid().v4(),
         'gpsReadingAgeMs':
@@ -94,6 +120,53 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
       final time = canOut
           ? record['checkOut'] ?? record['check_out']
           : record['checkIn'] ?? record['check_in'];
+      final resolvedMethod = (record['attendanceMethod'] ??
+              status['attendanceMethod'] ??
+              user.normalizedAttendanceMethod)
+          .toString()
+          .trim();
+      final isTrackingField = resolvedMethod.toLowerCase() == 'tracking field' ||
+          status['trackingRequired'] == true;
+      final trackingSession = record['trackingSession'] is Map
+          ? Map<String, dynamic>.from(record['trackingSession'] as Map)
+          : null;
+      final tripId = (trackingSession?['id'] ??
+              record['trackingSessionId'] ??
+              '')
+          .toString()
+          .trim();
+      final travelKmRaw = trackingSession?['totalKm'] ?? record['travelKm'];
+      final travelKm = travelKmRaw is num ? travelKmRaw.toDouble() : null;
+
+      if (isTrackingField) {
+        final ctrl = ref.read(dutyTrackingControllerProvider.notifier);
+        if (!canOut && tripId.isNotEmpty) {
+          await ctrl.startForTrackingFieldDuty(
+            tripId: tripId,
+            employeeId: user.employeeId,
+            initialTotalKm: travelKm ?? 0.0,
+            isTrackingAuthorized: true,
+          );
+        } else if (canOut) {
+          await ctrl.stopForPunchOut(finalTotalKm: travelKm);
+        }
+      }
+
+      final confirmedAddress = (canOut
+              ? (record['checkOutLocation'] ?? record['locationAddress'] ?? '')
+              : (record['checkInLocation'] ?? record['locationAddress'] ?? ''))
+          .toString()
+          .trim();
+      final lines = <String>[
+        time == null
+            ? 'Confirmed ($resolvedMethod)'
+            : 'Server time: ${_formatTime(time.toString())} · $resolvedMethod',
+        if (confirmedAddress.isNotEmpty) confirmedAddress,
+        if (isTrackingField && canOut && travelKm != null)
+          'Tracking stopped · Travel: ${travelKm.toStringAsFixed(2)} km',
+      ];
+
+      if (!mounted) return;
       await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
@@ -104,9 +177,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
           ),
           title: Text(canOut ? 'Punch Out Confirmed' : 'Punch In Confirmed'),
           content: Text(
-            time == null
-                ? 'Your attendance was confirmed by the server.'
-                : 'Server timestamp: ${_formatTime(time.toString())}',
+            lines.join('\n'),
             textAlign: TextAlign.center,
           ),
           actions: [
@@ -275,7 +346,138 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 10),
+              // Attendance Method Pill + Truthful Duty Tracking Status
+              Builder(
+                builder: (context) {
+                  final dutyState = ref.watch(dutyTrackingControllerProvider);
+                  final methodLabel = (status['attendanceMethod'] ??
+                          user.normalizedAttendanceMethod)
+                      .toString()
+                      .trim();
+                  final isTrack =
+                      methodLabel.toLowerCase() == 'tracking field' ||
+                          status['trackingRequired'] == true;
+                  final isFlex = methodLabel.toLowerCase() == 'flexible';
+                  return Column(
+                    children: [
+                      Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isTrack
+                                ? const Color(0xFFECFEFF)
+                                : scheme.surfaceContainerHighest
+                                    .withValues(alpha: 0.6),
+                            borderRadius:
+                                BorderRadius.circular(AppTokens.radiusPill),
+                            border: Border.all(
+                              color: isTrack
+                                  ? AppTokens.brandPrimary.withValues(alpha: 0.35)
+                                  : scheme.outlineVariant,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                isTrack
+                                    ? Icons.route_rounded
+                                    : isFlex
+                                        ? Icons.my_location_rounded
+                                        : Icons.verified_user_outlined,
+                                size: 14,
+                                color: AppTokens.brandPrimary,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                isTrack
+                                    ? 'Tracking Field · Any Valid GPS + Duty Route'
+                                    : isFlex
+                                        ? 'Flexible · Any Valid GPS'
+                                        : '$methodLabel · Office Geofence',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .labelMedium
+                                    ?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                      color: AppTokens.brandPrimary,
+                                    ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (isTrack && canOut && !isCompleted) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: dutyState.isInterrupted
+                                ? AppTokens.dangerBg
+                                : dutyState.isActivelyCollecting
+                                    ? const Color(0xFFECFEFF)
+                                    : AppTokens.warningBg,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: dutyState.isInterrupted
+                                  ? AppTokens.danger.withValues(alpha: 0.4)
+                                  : dutyState.isActivelyCollecting
+                                      ? AppTokens.brandPrimary
+                                          .withValues(alpha: 0.35)
+                                      : AppTokens.warning.withValues(alpha: 0.4),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                dutyState.isInterrupted
+                                    ? Icons.gps_off_rounded
+                                    : dutyState.isActivelyCollecting
+                                        ? Icons.gps_fixed_rounded
+                                        : Icons.gps_not_fixed_rounded,
+                                size: 18,
+                                color: dutyState.isInterrupted
+                                    ? AppTokens.danger
+                                    : dutyState.isActivelyCollecting
+                                        ? AppTokens.brandPrimary
+                                        : AppTokens.warning,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  dutyState.isInterrupted
+                                      ? dutyState.statusMessage
+                                      : dutyState.isActivelyCollecting
+                                          ? 'Duty Tracking Active · ${dutyState.totalKm.toStringAsFixed(2)} km recorded'
+                                          : 'Tracking paused — awaiting GPS fix',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                        color: dutyState.isInterrupted
+                                            ? AppTokens.danger
+                                            : AppTokens.brandPrimary,
+                                      ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 16),
 
               // Iconic Glowing Circular Face Attendance Ring (States A / B / C)
               Center(

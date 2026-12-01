@@ -1,8 +1,11 @@
-import { getSupabaseAdmin, isRealSupabaseConfigured } from '../config/supabase.js';
+import { isRealSupabaseConfigured } from '../config/supabase.js';
 import { query } from '../config/database.js';
 import { LeaveRecord, LeaveBalance } from '../types/hrms.js';
 import { employeeRepository } from './employeeRepository.js';
 import { getTodayKolkata, REQUEST_REASON_ERROR_MESSAGE, validateRequestReason } from '../utils/requestValidation.js';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isUuid = (val?: string | null): boolean => UUID_REGEX.test(String(val || '').trim());
 
 const toDatabaseLeaveType = (leaveType?: string): string => {
   const rawType = (leaveType || '').toLowerCase();
@@ -96,37 +99,246 @@ const isPolicyApplicableToEmp = (policy: any, emp: any, employeeId: string): boo
   return true;
 };
 
+const buildLeaveMatchKey = (employeeId?: string | null, startDate?: string | null, endDate?: string | null): string => {
+  const emp = String(employeeId || '').trim().toLowerCase();
+  const s = normalizeDateStr(startDate);
+  const e = normalizeDateStr(endDate) || s;
+  if (!emp || !s) return '';
+  return `${emp}|${s}|${e}`;
+};
+
+const toIsoOrUndefined = (val: unknown): string | undefined => {
+  if (!val) return undefined;
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? undefined : val.toISOString();
+  const str = String(val).trim();
+  return str || undefined;
+};
+
+const resolveEffectiveDaysCount = (sqlDays: unknown, metaDays: unknown): number => {
+  const nSql = Number(sqlDays);
+  const nMeta = Number(metaDays);
+  // public.leave_requests.days_count is INTEGER (e.g. 1 for a 0.5 half-day request),
+  // while company_settings.leave_requests_data preserves fractional half-day counts (0.5, 1.5).
+  if (Number.isFinite(nMeta) && nMeta > 0 && Number.isFinite(nSql) && nSql > 0 && Math.abs(nMeta - nSql) <= 0.5) {
+    return nMeta;
+  }
+  if (Number.isFinite(nSql) && nSql > 0) return nSql;
+  if (Number.isFinite(nMeta) && nMeta > 0) return nMeta;
+  return 1;
+};
+
 export class LeaveRepository {
-  async getLeaves(filters?: { employeeId?: string; status?: string }): Promise<LeaveRecord[]> {
-    if (!isRealSupabaseConfigured()) {
+  private async readLeaveSettingsBlob(): Promise<any[]> {
+    try {
+      const res = await query<{ setting_val: any }>(
+        `SELECT setting_val
+           FROM public.company_settings
+          WHERE setting_key = 'leave_requests_data'
+          LIMIT 1`
+      );
+      const val = res.rows?.[0]?.setting_val;
+      return Array.isArray(val) ? [...val] : [];
+    } catch (err) {
+      console.warn('[LeaveRepository] Could not read company_settings.leave_requests_data:', err);
       return [];
     }
+  }
 
+  private async saveLeaveSettingsBlob(list: any[]): Promise<void> {
+    await query(
+      `INSERT INTO public.company_settings (setting_key, setting_val, updated_at)
+       VALUES ('leave_requests_data', $1::jsonb, NOW())
+       ON CONFLICT (setting_key)
+       DO UPDATE SET setting_val = EXCLUDED.setting_val, updated_at = NOW()`,
+      [JSON.stringify(list)]
+    );
+  }
+
+  private async syncApprovedWfhAttendance(employeeUuid: string, startDate: string, endDate: string): Promise<void> {
+    const start = normalizeDateStr(startDate);
+    const end = normalizeDateStr(endDate) || start;
+    if (!employeeUuid || !start) return;
+    const cur = new Date(`${start}T12:00:00Z`);
+    const endObj = new Date(`${end}T12:00:00Z`);
+    if (Number.isNaN(cur.getTime()) || Number.isNaN(endObj.getTime())) return;
+
+    let guard = 0;
+    while (cur <= endObj && guard < 62) {
+      const iso = cur.toISOString().slice(0, 10);
+      try {
+        const existing = await query<{ id: string }>(
+          `SELECT id::text AS id
+             FROM public.attendance_records
+            WHERE employee_id = $1::uuid AND date = $2::date
+            LIMIT 1`,
+          [employeeUuid, iso]
+        );
+        if (existing.rows?.[0]?.id) {
+          await query(
+            `UPDATE public.attendance_records
+                SET status = 'Work From Home'::hr_attendance_status,
+                    late_status = 'N/A',
+                    late_duration_minutes = 0,
+                    updated_at = NOW()
+              WHERE id = $1::uuid`,
+            [existing.rows[0].id]
+          );
+        } else {
+          await query(
+            `INSERT INTO public.attendance_records
+               (employee_id, date, shift_date, status, late_status, method)
+             VALUES ($1::uuid, $2::date, $2::date, 'Work From Home'::hr_attendance_status, 'N/A', 'Manual Punch')`,
+            [employeeUuid, iso]
+          );
+        }
+      } catch (err) {
+        console.warn(`[LeaveRepository] Could not sync WFH attendance for ${iso}:`, err);
+      }
+      cur.setUTCDate(cur.getUTCDate() + 1);
+      guard++;
+    }
+  }
+
+  async getLeaves(filters?: { employeeId?: string; status?: string }): Promise<LeaveRecord[]> {
     try {
-      const supabase = getSupabaseAdmin();
+      const [sqlRes, csList] = await Promise.all([
+        query<any>(
+          `SELECT
+             l.id::text AS id,
+             l.employee_id::text AS employee_uuid,
+             COALESCE(e.employee_id, l.employee_id::text) AS employee_code,
+             TRIM(CONCAT_WS(' ', e.first_name, e.last_name)) AS employee_name,
+             COALESCE(d.name, 'General') AS department,
+             l.leave_type::text AS leave_type,
+             TO_CHAR(l.start_date, 'YYYY-MM-DD') AS start_date,
+             TO_CHAR(l.end_date, 'YYYY-MM-DD') AS end_date,
+             COALESCE(l.days_count, 1) AS days_count,
+             COALESCE(l.reason, '') AS reason,
+             l.status::text AS status,
+             TO_CHAR(COALESCE(l.applied_date, l.created_at::date), 'YYYY-MM-DD') AS applied_date,
+             l.approved_by,
+             l.approved_at,
+             l.comment,
+             l.created_at,
+             l.updated_at
+           FROM public.leave_requests l
+           LEFT JOIN public.employees e ON e.id = l.employee_id
+           LEFT JOIN public.departments d ON d.id = e.department_id
+           ORDER BY l.created_at DESC`
+        ),
+        this.readLeaveSettingsBlob(),
+      ]);
 
-      // 1. Try company_settings leave_requests_data
-      const { data: csData } = await supabase
-        .from('company_settings')
-        .select('setting_val')
-        .eq('setting_key', 'leave_requests_data')
-        .maybeSingle();
+      const sqlRows = sqlRes.rows || [];
+      const csById = new Map<string, any>();
+      const csBySpanKey = new Map<string, any>();
+      for (const item of csList) {
+        if (!item || typeof item !== 'object') continue;
+        const itemId = String(item.id || '').trim();
+        if (itemId && !csById.has(itemId)) csById.set(itemId, item);
+        const spanKey = buildLeaveMatchKey(
+          item.employeeId || item.employee_id,
+          item.startDate || item.start_date,
+          item.endDate || item.end_date
+        );
+        if (spanKey && !csBySpanKey.has(spanKey)) csBySpanKey.set(spanKey, item);
+      }
 
+      const seenIds = new Set<string>();
+      const seenSpanKeys = new Set<string>();
       let leaves: LeaveRecord[] = [];
 
-      if (csData?.setting_val && Array.isArray(csData.setting_val)) {
-        leaves = csData.setting_val.map((d: any) => ({
+      if (sqlRows.length > 0) {
+        // Authoritative SQL table `public.leave_requests` always governs status/approval,
+        // enriched with Web policy metadata (full leaveType label, split paid/unpaid days, hrOverride).
+        leaves = sqlRows.map((row: any) => {
+          const spanCodeKey = buildLeaveMatchKey(row.employee_code, row.start_date, row.end_date);
+          const spanUuidKey = buildLeaveMatchKey(row.employee_uuid, row.start_date, row.end_date);
+          const meta =
+            csById.get(row.id) ||
+            (spanCodeKey ? csBySpanKey.get(spanCodeKey) : undefined) ||
+            (spanUuidKey ? csBySpanKey.get(spanUuidKey) : undefined);
+
+          seenIds.add(String(row.id));
+          if (meta?.id) seenIds.add(String(meta.id));
+          if (spanCodeKey) seenSpanKeys.add(spanCodeKey);
+          if (spanUuidKey) seenSpanKeys.add(spanUuidKey);
+
+          const status = (row.status || 'Pending') as LeaveRecord['status'];
+          const isDecided = String(status).toLowerCase() !== 'pending';
+
+          return {
+            id: row.id,
+            employeeId: row.employee_code || row.employee_uuid,
+            employeeName: row.employee_name || meta?.employeeName || meta?.employee_name || 'Staff',
+            department: row.department || meta?.department || 'General',
+            leaveType: (meta?.leaveType && String(meta.leaveType).trim()) || row.leave_type || 'Casual Leave',
+            startDate: row.start_date,
+            endDate: row.end_date,
+            daysCount: resolveEffectiveDaysCount(row.days_count, meta?.daysCount ?? meta?.days_count),
+            reason: row.reason || meta?.reason || '',
+            status,
+            appliedDate: row.applied_date || meta?.appliedDate || meta?.applied_date || getTodayKolkata(),
+            approvedBy: row.approved_by || (isDecided ? meta?.approvedBy || meta?.approved_by : undefined),
+            approvedAt:
+              toIsoOrUndefined(row.approved_at) ||
+              (isDecided ? toIsoOrUndefined(meta?.approvedAt || meta?.approved_at || row.updated_at) : undefined),
+            comment: row.comment ?? meta?.comment,
+            paidDaysCount: meta?.paidDaysCount,
+            unpaidDaysCount: meta?.unpaidDaysCount,
+            sandwichDays: meta?.sandwichDays,
+            isSandwichApplied: meta?.isSandwichApplied,
+            hrOverride: meta?.hrOverride,
+          } as LeaveRecord;
+        });
+
+        // Append any non-duplicate legacy company_settings entries not yet present in public.leave_requests
+        for (const d of csList) {
+          if (!d || typeof d !== 'object' || !d.id) continue;
+          const idStr = String(d.id).trim();
+          const spanKey = buildLeaveMatchKey(
+            d.employeeId || d.employee_id,
+            d.startDate || d.start_date,
+            d.endDate || d.end_date
+          );
+          if (seenIds.has(idStr) || (spanKey && seenSpanKeys.has(spanKey))) continue;
+          seenIds.add(idStr);
+          if (spanKey) seenSpanKeys.add(spanKey);
+          leaves.push({
+            id: idStr,
+            employeeId: d.employeeId || d.employee_id,
+            employeeName: d.employeeName || d.employee_name || 'Staff',
+            department: d.department || 'General',
+            leaveType: d.leaveType || d.leave_type || 'Casual Leave',
+            startDate: normalizeDateStr(d.startDate || d.start_date) || d.startDate || d.start_date,
+            endDate: normalizeDateStr(d.endDate || d.end_date) || d.endDate || d.end_date,
+            daysCount: Number(d.daysCount || d.days_count) || 1,
+            reason: d.reason || '',
+            status: d.status || 'Pending',
+            appliedDate: d.appliedDate || d.applied_date || getTodayKolkata(),
+            approvedBy: d.approvedBy || d.approved_by,
+            approvedAt: d.approvedAt || d.approved_at,
+            comment: d.comment,
+            paidDaysCount: d.paidDaysCount,
+            unpaidDaysCount: d.unpaidDaysCount,
+            sandwichDays: d.sandwichDays,
+            isSandwichApplied: d.isSandwichApplied,
+            hrOverride: d.hrOverride,
+          } as LeaveRecord);
+        }
+      } else if (csList.length > 0) {
+        leaves = csList.map((d: any) => ({
           id: d.id,
           employeeId: d.employeeId || d.employee_id,
           employeeName: d.employeeName || d.employee_name || 'Staff',
           department: d.department || 'General',
-          leaveType: d.leaveType || d.leave_type || 'Casual',
-          startDate: d.startDate || d.start_date,
-          endDate: d.endDate || d.end_date,
+          leaveType: d.leaveType || d.leave_type || 'Casual Leave',
+          startDate: normalizeDateStr(d.startDate || d.start_date) || d.startDate || d.start_date,
+          endDate: normalizeDateStr(d.endDate || d.end_date) || d.endDate || d.end_date,
           daysCount: Number(d.daysCount || d.days_count) || 1,
           reason: d.reason || '',
           status: d.status || 'Pending',
-          appliedDate: d.appliedDate || d.applied_date || new Date().toISOString().split('T')[0],
+          appliedDate: d.appliedDate || d.applied_date || getTodayKolkata(),
           approvedBy: d.approvedBy || d.approved_by,
           approvedAt: d.approvedAt || d.approved_at,
           comment: d.comment,
@@ -135,31 +347,7 @@ export class LeaveRepository {
           sandwichDays: d.sandwichDays,
           isSandwichApplied: d.isSandwichApplied,
           hrOverride: d.hrOverride,
-        } as any));
-      } else {
-        // 2. Query leave_requests table
-        let query = supabase.from('leave_requests').select('*').order('created_at', { ascending: false });
-
-        if (filters?.employeeId) query = query.eq('employee_id', filters.employeeId);
-        if (filters?.status) query = query.eq('status', filters.status);
-
-        const { data, error } = await query;
-        if (data && !error && data.length > 0) {
-          leaves = data.map((d: any) => ({
-            id: d.id,
-            employeeId: d.employee_id,
-            leaveType: d.leave_type || 'Casual',
-            startDate: d.start_date,
-            endDate: d.end_date,
-            daysCount: Number(d.days_count) || 1,
-            reason: d.reason || '',
-            status: d.status || 'Pending',
-            appliedDate: d.applied_date || d.created_at?.split('T')[0] || new Date().toISOString().split('T')[0],
-            approvedBy: d.approved_by,
-            approvedAt: d.approved_at,
-            comment: d.comment,
-          }));
-        }
+        } as LeaveRecord));
       }
 
       if (filters?.employeeId) {
@@ -200,67 +388,70 @@ export class LeaveRepository {
       throw new Error(reasonValidation.error || REQUEST_REASON_ERROR_MESSAGE);
     }
 
-    const emp = await employeeRepository.getEmployeeById(data.employeeId);
+    const emp = await employeeRepository.getEmployeeById(data.employeeId).catch(() => null);
     const empName = emp ? `${emp.firstName} ${emp.lastName}`.trim() : data.employeeId;
+    const canonicalEmpCode = emp?.employeeId || data.employeeId;
 
-    const s = new Date(data.startDate || new Date().toISOString().split('T')[0]);
-    const e = new Date(data.endDate || data.startDate || new Date().toISOString().split('T')[0]);
+    const todayStr = getTodayKolkata();
+    const startDate = normalizeDateStr(data.startDate) || todayStr;
+    const endDate = normalizeDateStr(data.endDate) || startDate;
+    const s = new Date(`${startDate}T12:00:00Z`);
+    const e = new Date(`${endDate}T12:00:00Z`);
     const diffTime = Math.abs(e.getTime() - s.getTime());
-    const days = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
+    const computedDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
 
     const newRecord: LeaveRecord = {
       id: `LV-${Date.now()}`,
-      employeeId: data.employeeId,
+      employeeId: canonicalEmpCode,
       employeeName: empName,
       department: emp?.department || 'General',
-      leaveType: data.leaveType || 'Casual',
-      startDate: data.startDate || new Date().toISOString().split('T')[0],
-      endDate: data.endDate || new Date().toISOString().split('T')[0],
-      daysCount: data.daysCount || days || 1,
+      leaveType: data.leaveType || 'Casual Leave',
+      startDate,
+      endDate,
+      daysCount: data.daysCount || computedDays || 1,
       reason: reasonValidation.value!,
       status: 'Pending',
-      appliedDate: new Date().toISOString().split('T')[0],
+      appliedDate: todayStr,
     };
 
     if (isRealSupabaseConfigured()) {
+      // 1. Insert into authoritative public.leave_requests FIRST so Web & Mobile share the exact PostgreSQL UUID.
+      if (emp?.id) {
+        const sqlDaysCount = Math.max(1, Math.round(Number(newRecord.daysCount) || 1));
+        const insertRes = await query<{ id: string; applied_date: string }>(
+          `INSERT INTO public.leave_requests
+             (employee_id, leave_type, start_date, end_date, days_count, reason, status, applied_date)
+           VALUES
+             ($1::uuid, $2::hr_leave_type, $3::date, $4::date, $5::integer, $6, 'Pending'::hr_request_status, $7::date)
+           RETURNING
+             id::text AS id,
+             TO_CHAR(applied_date, 'YYYY-MM-DD') AS applied_date`,
+          [
+            emp.id,
+            toDatabaseLeaveType(newRecord.leaveType),
+            newRecord.startDate,
+            newRecord.endDate,
+            sqlDaysCount,
+            newRecord.reason,
+            newRecord.appliedDate,
+          ]
+        );
+        if (insertRes.rows?.[0]?.id) {
+          newRecord.id = insertRes.rows[0].id;
+          if (insertRes.rows[0].applied_date) {
+            newRecord.appliedDate = insertRes.rows[0].applied_date;
+          }
+        }
+      }
+
+      // 2. Mirror the exact UUID record into company_settings.leave_requests_data for Web rich metadata sync.
       try {
-        const supabase = getSupabaseAdmin();
-
-        // 1. Sync to company_settings leave_requests_data
-        const { data: csData } = await supabase
-          .from('company_settings')
-          .select('id, setting_val')
-          .eq('setting_key', 'leave_requests_data')
-          .maybeSingle();
-
-        const currentList: any[] = Array.isArray(csData?.setting_val) ? csData!.setting_val : [];
-        currentList.unshift(newRecord);
-
-        if (csData?.id) {
-          await supabase
-            .from('company_settings')
-            .update({ setting_val: currentList, updated_at: new Date().toISOString() })
-            .eq('id', csData.id);
-        } else {
-          await supabase
-            .from('company_settings')
-            .insert({ setting_key: 'leave_requests_data', setting_val: currentList });
-        }
-
-        // 2. Insert to leave_requests table if employee DB id exists
-        if (emp?.id) {
-          await supabase.from('leave_requests').insert({
-            employee_id: emp.id,
-            leave_type: toDatabaseLeaveType(newRecord.leaveType),
-            start_date: newRecord.startDate,
-            end_date: newRecord.endDate,
-            days_count: newRecord.daysCount,
-            reason: newRecord.reason,
-            status: newRecord.status,
-          });
-        }
+        const currentList = await this.readLeaveSettingsBlob();
+        const filtered = currentList.filter((item: any) => String(item?.id || '').trim() !== newRecord.id);
+        filtered.unshift(newRecord);
+        await this.saveLeaveSettingsBlob(filtered);
       } catch (err) {
-        console.warn('Could not persist leave to Supabase:', err);
+        console.warn('[LeaveRepository] Could not mirror new leave to company_settings:', err);
       }
     }
 
@@ -273,51 +464,186 @@ export class LeaveRepository {
     approverName: string,
     comment?: string
   ): Promise<LeaveRecord | null> {
-    if (isRealSupabaseConfigured()) {
+    const cleanId = String(id || '').trim();
+    if (!cleanId || !isRealSupabaseConfigured()) {
+      return null;
+    }
+
+    const approvedAt = new Date().toISOString();
+    const cleanComment = typeof comment === 'string' && comment.trim().length > 0 ? comment.trim() : null;
+
+    // 1. Read company_settings.leave_requests_data to capture rich metadata & legacy LV-... IDs.
+    const csList = await this.readLeaveSettingsBlob();
+    const csTarget = csList.find((l: any) => String(l?.id || '').trim() === cleanId);
+
+    // 2. ALWAYS update authoritative public.leave_requests table (never early-return before SQL update).
+    let sqlRow: any = null;
+    const runLeaveSqlUpdate = async (sqlText: string, params: unknown[]) => {
       try {
-        const supabase = getSupabaseAdmin();
-
-        // 1. Update in company_settings leave_requests_data
-        const { data: csData } = await supabase
-          .from('company_settings')
-          .select('id, setting_val')
-          .eq('setting_key', 'leave_requests_data')
-          .maybeSingle();
-
-        if (csData?.setting_val && Array.isArray(csData.setting_val)) {
-          const leaves = csData.setting_val;
-          const target = leaves.find((l: any) => l.id === id);
-          if (target) {
-            target.status = status;
-            target.approvedBy = approverName;
-            target.approvedAt = new Date().toISOString();
-            if (comment) target.comment = comment;
-
-            await supabase
-              .from('company_settings')
-              .update({ setting_val: leaves, updated_at: new Date().toISOString() })
-              .eq('id', csData.id);
-
-            return target;
-          }
+        return await query<any>(sqlText, params);
+      } catch (err: any) {
+        // Handle schema.sql environments where leave_requests.approved_by is UUID instead of TEXT
+        if (err?.code === '22P02' && String(err?.message || '').toLowerCase().includes('uuid')) {
+          const fallbackParams = [...params];
+          fallbackParams[1] = isUuid(String(params[1] || '')) ? params[1] : null;
+          return await query<any>(sqlText, fallbackParams);
         }
-
-        // 2. Update in leave_requests table
-        await supabase
-          .from('leave_requests')
-          .update({
-            status,
-            approved_by: approverName,
-            approved_at: new Date().toISOString(),
-            comment,
-          })
-          .eq('id', id);
-      } catch (err) {
-        console.warn('Could not update leave in Supabase:', err);
+        throw err;
+      }
+    };
+    if (isUuid(cleanId)) {
+      const sqlRes = await runLeaveSqlUpdate(
+        `UPDATE public.leave_requests
+            SET status = $1::hr_request_status,
+                approved_by = $2,
+                approved_at = $3::timestamptz,
+                comment = COALESCE($4, comment),
+                updated_at = NOW()
+          WHERE id = $5::uuid
+        RETURNING
+          id::text AS id,
+          employee_id::text AS employee_uuid,
+          leave_type::text AS leave_type,
+          TO_CHAR(start_date, 'YYYY-MM-DD') AS start_date,
+          TO_CHAR(end_date, 'YYYY-MM-DD') AS end_date,
+          COALESCE(days_count, 1) AS days_count,
+          COALESCE(reason, '') AS reason,
+          status::text AS status,
+          TO_CHAR(COALESCE(applied_date, created_at::date), 'YYYY-MM-DD') AS applied_date,
+          approved_by,
+          approved_at,
+          comment`,
+        [status, approverName, approvedAt, cleanComment, cleanId]
+      );
+      sqlRow = sqlRes.rows?.[0] || null;
+    } else if (csTarget) {
+      // Legacy non-UUID ID in company_settings: resolve matching row in public.leave_requests by employee + date span.
+      const targetEmpRef = String(csTarget.employeeId || csTarget.employee_id || '').trim();
+      const targetStart = normalizeDateStr(csTarget.startDate || csTarget.start_date);
+      const targetEnd = normalizeDateStr(csTarget.endDate || csTarget.end_date) || targetStart;
+      if (targetEmpRef && targetStart) {
+        const emp = await employeeRepository.getEmployeeById(targetEmpRef).catch(() => null);
+        if (emp?.id) {
+          const sqlRes = await runLeaveSqlUpdate(
+            `UPDATE public.leave_requests
+                SET status = $1::hr_request_status,
+                    approved_by = $2,
+                    approved_at = $3::timestamptz,
+                    comment = COALESCE($4, comment),
+                    updated_at = NOW()
+              WHERE employee_id = $5::uuid
+                AND start_date = $6::date
+                AND end_date = $7::date
+            RETURNING
+              id::text AS id,
+              employee_id::text AS employee_uuid,
+              leave_type::text AS leave_type,
+              TO_CHAR(start_date, 'YYYY-MM-DD') AS start_date,
+              TO_CHAR(end_date, 'YYYY-MM-DD') AS end_date,
+              COALESCE(days_count, 1) AS days_count,
+              COALESCE(reason, '') AS reason,
+              status::text AS status,
+              TO_CHAR(COALESCE(applied_date, created_at::date), 'YYYY-MM-DD') AS applied_date,
+              approved_by,
+              approved_at,
+              comment`,
+            [status, approverName, approvedAt, cleanComment, emp.id, targetStart, targetEnd]
+          );
+          sqlRow = sqlRes.rows?.[0] || null;
+        }
       }
     }
 
-    return null;
+    if (!sqlRow && !csTarget) {
+      return null;
+    }
+
+    // 3. Resolve employee code/name/department for the response & company_settings sync.
+    let empMeta: { employee_id?: string; employee_name?: string; department?: string } | null = null;
+    if (sqlRow?.employee_uuid) {
+      try {
+        const empRes = await query<{ employee_id: string; employee_name: string; department: string }>(
+          `SELECT e.employee_id,
+                  TRIM(CONCAT_WS(' ', e.first_name, e.last_name)) AS employee_name,
+                  COALESCE(d.name, 'General') AS department
+             FROM public.employees e
+             LEFT JOIN public.departments d ON d.id = e.department_id
+            WHERE e.id = $1::uuid
+            LIMIT 1`,
+          [sqlRow.employee_uuid]
+        );
+        empMeta = empRes.rows?.[0] || null;
+      } catch (err) {
+        console.warn('[LeaveRepository] Could not resolve employee metadata for leave decision:', err);
+      }
+    }
+
+    const updatedRecord: LeaveRecord = {
+      ...(csTarget && typeof csTarget === 'object' ? csTarget : {}),
+      id: sqlRow?.id || csTarget?.id || cleanId,
+      employeeId: empMeta?.employee_id || csTarget?.employeeId || csTarget?.employee_id || sqlRow?.employee_uuid || '',
+      employeeName: empMeta?.employee_name || csTarget?.employeeName || csTarget?.employee_name || 'Staff',
+      department: empMeta?.department || csTarget?.department || 'General',
+      leaveType: (csTarget?.leaveType && String(csTarget.leaveType).trim()) || sqlRow?.leave_type || 'Casual Leave',
+      startDate: sqlRow?.start_date || normalizeDateStr(csTarget?.startDate || csTarget?.start_date) || '',
+      endDate: sqlRow?.end_date || normalizeDateStr(csTarget?.endDate || csTarget?.end_date) || '',
+      daysCount: resolveEffectiveDaysCount(sqlRow?.days_count, csTarget?.daysCount ?? csTarget?.days_count),
+      reason: sqlRow?.reason ?? csTarget?.reason ?? '',
+      status,
+      appliedDate: sqlRow?.applied_date || csTarget?.appliedDate || csTarget?.applied_date || getTodayKolkata(),
+      approvedBy: approverName,
+      approvedAt,
+      comment: cleanComment ?? sqlRow?.comment ?? csTarget?.comment,
+    };
+
+    // 4. Synchronize company_settings.leave_requests_data so Web & Mobile stay 100% consistent.
+    try {
+      const targetSpanKey = buildLeaveMatchKey(
+        updatedRecord.employeeId,
+        updatedRecord.startDate,
+        updatedRecord.endDate
+      );
+      let matchedAny = false;
+      const nextList = csList.map((item: any) => {
+        if (!item || typeof item !== 'object') return item;
+        const itemId = String(item.id || '').trim();
+        const itemSpanKey = buildLeaveMatchKey(
+          item.employeeId || item.employee_id,
+          item.startDate || item.start_date,
+          item.endDate || item.end_date
+        );
+        const isMatch =
+          itemId === cleanId ||
+          itemId === updatedRecord.id ||
+          (targetSpanKey !== '' && itemSpanKey === targetSpanKey);
+        if (!isMatch) return item;
+        matchedAny = true;
+        return {
+          ...item,
+          id: updatedRecord.id,
+          employeeId: updatedRecord.employeeId,
+          employeeName: updatedRecord.employeeName,
+          department: updatedRecord.department,
+          status,
+          approvedBy: approverName,
+          approvedAt,
+          ...(cleanComment ? { comment: cleanComment } : {}),
+        };
+      });
+      if (!matchedAny) {
+        nextList.unshift(updatedRecord);
+      }
+      await this.saveLeaveSettingsBlob(nextList);
+    } catch (err) {
+      console.warn('[LeaveRepository] Could not mirror leave status to company_settings:', err);
+    }
+
+    // 5. If approving a Work From Home leave, mirror Web's automatic WFH attendance upsert.
+    if (status === 'Approved' && isWfhLeaveType(updatedRecord.leaveType) && sqlRow?.employee_uuid) {
+      await this.syncApprovedWfhAttendance(sqlRow.employee_uuid, updatedRecord.startDate, updatedRecord.endDate);
+    }
+
+    return updatedRecord;
   }
 
   async getLeaveBalances(employeeId: string): Promise<LeaveBalance & Record<string, any>> {
