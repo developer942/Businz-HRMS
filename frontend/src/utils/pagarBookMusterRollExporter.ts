@@ -605,11 +605,6 @@ export async function buildPagarBookMusterRollExcelData(
           totalFineAmount += dayFineAmt;
         }
       } else if (!leave && !rec && (() => {
-        const joinIso = normalizeToYYYYMMDD(emp.joiningDate || (emp as any).dateOfJoining || (emp as any).profile_data?.joiningDate);
-        return Boolean(joinIso && dStr < joinIso);
-      })()) {
-        state = '-';
-      } else if (!leave && !rec && (() => {
         const exitIso = normalizeToYYYYMMDD((emp as any).exitDate || (emp as any).relievingDate || (emp as any).lastWorkingDate);
         return Boolean(exitIso && dStr > exitIso);
       })()) {

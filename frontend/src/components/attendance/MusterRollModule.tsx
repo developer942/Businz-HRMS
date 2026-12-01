@@ -767,25 +767,9 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       };
     }
 
-    // Check Employee Joining and Exit Boundaries BEFORE Holidays/Sundays/Absent:
-    // If date is strictly before joining date (and no explicit attendance record or approved leave exists) -> Not Employed (-)
-    const empJoiningIso = normalizeToYYYYMMDD(
-      employee.joiningDate ||
-      (employee as any).dateOfJoining ||
-      (employee as any).profile_data?.joiningDate
-    );
-    if (empJoiningIso && targetDateNorm < empJoiningIso) {
-      return {
-        status: '-' as AttendanceStatusCode,
-        checkIn: '-',
-        checkOut: '-',
-        workingHours: '00:00',
-        shift: employee.workShift || shifts[0]?.shiftName || 'Shift 1 (09:00 AM - 06:00 PM)',
-        location: employee.address || 'Corporate HQ',
-        remarks: `Not Employed / Pre-joining (Joined: ${formatDateDDMMYYYY(empJoiningIso)})`
-      };
-    }
-
+    // Check Employee Exit Boundary for relieved staff:
+    // Note: Pre-joining dates (for employees added mid-month/month-end) are intentionally NOT left blank ('-');
+    // they auto-fill as 'H' on Sundays/Holidays and 'A' on working days so HR/CEO can manually adjust them.
     const empExitIso = normalizeToYYYYMMDD(
       (employee as any).exitDate ||
       (employee as any).relievingDate ||
@@ -2198,7 +2182,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
                 >
                   <AlertCircle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
                   <span>
-                    Pre-joining date (Joined: <strong>{formatDateDDMMYYYY(selectedCellJoiningIso)}</strong>). Currently marked <strong>{selectedCellDetail.currentStatus === '-' ? 'Not Employed (-)' : selectedCellDetail.currentStatus}</strong>. Select any status below and click <strong>Save Attendance</strong> to override.
+                    Pre-joining date (Recorded Joining: <strong>{formatDateDDMMYYYY(selectedCellJoiningIso)}</strong>). Currently marked <strong>{selectedCellDetail.currentStatus}</strong>. You can manually update this day to Present, Paid Leave, Absent, or any status below.
                   </span>
                 </div>
               )}

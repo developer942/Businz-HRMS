@@ -782,13 +782,18 @@ export function calculateCalendarDayPayrollAttendance(params: CalendarDayPayroll
     st === 'work from home' ||
     st === 'wfh' ||
     st === 'on duty' ||
-    st === 'field visit';
+    st === 'field visit' ||
+    st === 'on leave' ||
+    st === 'leave' ||
+    st === 'paid leave';
 
   for (const dayObj of dayList) {
     const attForPreCheck = monthAttMap.get(dayObj.dateStr);
-    if (!dayObj.isEligible && attForPreCheck) {
-      const preSt = String(attForPreCheck.status || '').trim().toLowerCase();
-      if (isExplicitPreJoiningWorkStatus(preSt)) {
+    const leaveForPreCheck = leaveDatesInRequestRange.get(dayObj.dateStr);
+    if (!dayObj.isEligible) {
+      const preSt = String(attForPreCheck?.status || '').trim().toLowerCase();
+      const hasExplicitPreLeave = Boolean(leaveForPreCheck && (!leaveForPreCheck.isUnpaid || leaveForPreCheck.isWfh));
+      if ((attForPreCheck && isExplicitPreJoiningWorkStatus(preSt)) || hasExplicitPreLeave) {
         dayObj.isEligible = true;
         eligibleDays += 1;
       }

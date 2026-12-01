@@ -250,6 +250,7 @@ async function setupMusterRollMocks(page: Page) {
 }
 
 async function openMusterRoll(page: Page) {
+  await page.clock.install({ time: new Date('2026-11-30T11:30:00+05:30') });
   await page.goto('/', { waitUntil: 'domcontentloaded' });
 
   // Muster Roll is active by default inside AttendanceReportsView — wait for VRM-041 matrix cell
@@ -356,32 +357,36 @@ test.describe('Muster Roll 4 Fixes — E2E Verification', () => {
     await expect(modal).toBeHidden();
 
     // =========================================================================
-    // CASE 3: Month-End Joiner (VRM-047, joined 30/11/2026) pre-joining '-' & manual override to Present
+    // CASE 3: Mid/Month-End Joiner (VRM-047, joined 30/11/2026) — NO empty '-' cells:
+    // Holidays/Sundays auto-fill as 'H', working days auto-fill as 'A', and HR can manually edit to 'P'
     // =========================================================================
     const preJoinWeekday = page.getByTestId('muster-cell-VRM-047-2026-11-25');
     const preJoinSunday = page.getByTestId('muster-cell-VRM-047-2026-11-22');
+    const preJoinHoliday = page.getByTestId('muster-cell-VRM-047-2026-11-10');
     const joinDay = page.getByTestId('muster-cell-VRM-047-2026-11-30');
 
-    // Before joining date: strictly '-' (Not Employed), NOT 'A' and NOT 'H'!
-    await expect(preJoinWeekday).toHaveText('-');
-    await expect(preJoinSunday).toHaveText('-');
+    // Before joining date: Holidays/Sundays show 'H', unmarked working days show 'A' (NO empty '-'!)
+    await expect(preJoinWeekday).toHaveText('A');
+    await expect(preJoinSunday).toHaveText('H');
+    await expect(preJoinHoliday).toHaveText('H');
     await expect(joinDay).toHaveText('P');
-    await expect(page.getByTestId('muster-summary-VRM-047-a')).toHaveText('0');
-    await expect(page.getByTestId('muster-summary-VRM-047-h')).toHaveText('0');
+    await expect(page.getByTestId('muster-summary-VRM-047-h')).toHaveText('6');
+    await expect(page.getByTestId('muster-summary-VRM-047-a')).toHaveText('23');
     await expect(page.getByTestId('muster-summary-VRM-047-p')).toHaveText('1');
 
-    // Click pre-joining cell Nov 25 -> verify Pre-joining info banner & immediate Save as P - Present
+    // Click pre-joining working day Nov 25 (currently 'A') -> manually change to 'P - Present'
     await preJoinWeekday.click();
     await expect(modal).toBeVisible();
     await expect(modal.getByTestId('muster-roll-prejoining-banner')).toContainText('30/11/2026');
-    await expect(modal.getByTestId('muster-roll-status-select')).toHaveValue('P');
+    await expect(modal.getByTestId('muster-roll-status-select')).toHaveValue('A');
+    await modal.getByTestId('muster-roll-status-select').selectOption('P');
     await modal.getByTestId('muster-roll-save-btn').click();
     await expect(modal).toBeHidden();
 
-    // Verify pre-joining cell changed from '-' to 'P' (NOT stuck in 'A'!) and P count is now 2
+    // Verify pre-joining cell changed from 'A' to 'P' cleanly!
     await expect(preJoinWeekday).toHaveText('P');
     await expect(page.getByTestId('muster-summary-VRM-047-p')).toHaveText('2');
-    await expect(page.getByTestId('muster-summary-VRM-047-a')).toHaveText('0');
+    await expect(page.getByTestId('muster-summary-VRM-047-a')).toHaveText('22');
 
     // =========================================================================
     // CASE 4: Manual Holiday (H) -> Absent (A) Override Stays Absent (A)

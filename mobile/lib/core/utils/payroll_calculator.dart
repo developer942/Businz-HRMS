@@ -390,16 +390,20 @@ class PayrollCalculator {
       final leave = leaveByDate[dIso];
       final att = empAttByDate[dIso];
       final attStPre = (att?['status'] ?? '').toString().trim().toLowerCase();
-      final hasExplicitPreJoiningWork = att != null &&
-          (attStPre == 'present' ||
-              attStPre == 'late' ||
-              attStPre == 'half day' ||
-              attStPre == 'half-day' ||
-              attStPre == 'hd' ||
-              attStPre == 'work from home' ||
-              attStPre == 'wfh' ||
-              attStPre == 'on duty' ||
-              attStPre == 'field visit');
+      final hasExplicitPreJoiningWork = (att != null &&
+              (attStPre == 'present' ||
+                  attStPre == 'late' ||
+                  attStPre == 'half day' ||
+                  attStPre == 'half-day' ||
+                  attStPre == 'hd' ||
+                  attStPre == 'work from home' ||
+                  attStPre == 'wfh' ||
+                  attStPre == 'on duty' ||
+                  attStPre == 'field visit' ||
+                  attStPre == 'on leave' ||
+                  attStPre == 'leave' ||
+                  attStPre == 'paid leave')) ||
+          (leave != null && (!leave.isUnpaid || leave.isWfh));
       final isEligible = (dIso.compareTo(activeStart) >= 0 &&
               dIso.compareTo(activeEnd) <= 0) ||
           hasExplicitPreJoiningWork;
