@@ -50,29 +50,35 @@ test('Payroll Management downloads complete Excel (.xlsx) workbook with Late Ded
       company_id: 'company-a',
       salary_details: { monthlyCtc: 35000, panNumber: 'DXRPP2414N' },
       salaryDetails: { monthlyCtc: 35000, panNumber: 'DXRPP2414N' },
-      bank_details: { accountNumber: '123456789' },
-      bankDetails: { accountNumber: '123456789' },
+      bank_name: 'HDFC Bank',
+      account_number: '50100123456789',
+      ifsc_code: 'HDFC0001234',
+      bank_details: { bankName: 'HDFC Bank', accountNumber: '50100123456789', ifscCode: 'HDFC0001234' },
+      bankDetails: { bankName: 'HDFC Bank', accountNumber: '50100123456789', ifscCode: 'HDFC0001234' },
     },
     {
-      id: 'emp-027',
-      employee_id: 'VRM-027',
-      employeeId: 'VRM-027',
-      first_name: 'Ahilesh',
-      last_name: 'K',
-      firstName: 'Ahilesh',
-      lastName: 'K',
-      department: 'DEVELOPER',
-      designation: 'JUNIOR',
-      joining_date: '2026-08-01',
-      joiningDate: '2026-08-01',
-      basic_salary: 7200,
-      basicSalary: 7200,
+      id: 'emp-003',
+      employee_id: 'VRM-003',
+      employeeId: 'VRM-003',
+      first_name: 'Kaleeshwari',
+      last_name: 'Perumal',
+      firstName: 'Kaleeshwari',
+      lastName: 'Perumal',
+      department: 'Production',
+      designation: 'Machine operator',
+      joining_date: '2024-01-27',
+      joiningDate: '2024-01-27',
+      basic_salary: 6000,
+      basicSalary: 6000,
       status: 'Active',
       company_id: 'company-a',
-      salary_details: { monthlyCtc: 18000, panNumber: 'OZIPK5680M' },
-      salaryDetails: { monthlyCtc: 18000, panNumber: 'OZIPK5680M' },
-      bank_details: { accountNumber: '1233153000006279' },
-      bankDetails: { accountNumber: '1233153000006279' },
+      salary_details: { monthlyCtc: 15000, panNumber: 'ABCDE1234F' },
+      salaryDetails: { monthlyCtc: 15000, panNumber: 'ABCDE1234F' },
+      bank_name: 'State Bank of India',
+      account_number: '1233153000006279',
+      ifsc_code: 'SBIN0002063',
+      bank_details: { bankName: 'State Bank of India', accountNumber: '1233153000006279', ifscCode: 'SBIN0002063' },
+      bankDetails: { bankName: 'State Bank of India', accountNumber: '1233153000006279', ifscCode: 'SBIN0002063' },
     },
   ];
 
@@ -152,44 +158,117 @@ test('Payroll Management downloads complete Excel (.xlsx) workbook with Late Ded
           ],
         },
         {
-          id: `PAY-${currentYear}-VRM-027`,
-          employeeId: 'VRM-027',
-          employeeName: 'Ahilesh K',
-          department: 'DEVELOPER',
-          designation: 'JUNIOR',
+          id: `PAY-${currentYear}-VRM-003`,
+          employeeId: 'VRM-003',
+          employeeName: 'Kaleeshwari Perumal',
+          department: 'Production',
+          designation: 'Machine operator',
           month: currentMonth,
           year: currentYear,
           calendarDays: 30,
           workingDays: 24,
-          presentDays: 22.5,
+          presentDays: 24,
           paidWeekOffDays: 5,
           paidHolidayDays: 1,
-          paidLeaveDays: 1,
-          lopDays: 0.5,
-          totalPaidDays: 29.5,
-          basicSalary: 7080,
-          hra: 6195,
-          da: 3540,
-          conveyance: 885,
-          grossSalary: 17700,
-          epfDeduction: 0,
-          esiDeduction: 0,
+          paidLeaveDays: 0,
+          lopDays: 0,
+          totalPaidDays: 30,
+          basicSalary: 6000,
+          hra: 5250,
+          da: 3000,
+          conveyance: 750,
+          grossSalary: 15000,
+          epfDeduction: 1170,
+          esiDeduction: 112.5,
           professionalTax: 0,
           lateAttendanceDeduction: 0,
           advanceDeduction: 0,
-          totalDeductions: 0,
-          netSalary: 17700,
-          withPf: false,
+          totalDeductions: 1282.5,
+          netSalary: 13717.5,
+          withPf: true,
           status: 'Processed',
           earningsBreakdown: [
-            { name: 'BASIC SALARY', category: 'EARNING', amount: 7080 },
-            { name: 'House Rent Allowance', category: 'EARNING', amount: 6195 },
-            { name: 'Dearness Allowance', category: 'EARNING', amount: 3540 },
-            { name: 'Conveyance', category: 'EARNING', amount: 885 },
+            { name: 'BASIC SALARY', category: 'EARNING', amount: 6000 },
+            { name: 'House Rent Allowance', category: 'EARNING', amount: 5250 },
+            { name: 'Dearness Allowance', category: 'EARNING', amount: 3000 },
+            { name: 'Conveyance', category: 'EARNING', amount: 750 },
           ],
-          deductionsBreakdown: [],
+          deductionsBreakdown: [
+            { name: "Employees' Provident Fund", category: 'DEDUCTION', amount: 1170 },
+            { name: 'ESIC Contribution', category: 'DEDUCTION', amount: 112.5 },
+          ],
         },
       ],
+    },
+    {
+      setting_key: 'overtime_policy_data',
+      updated_at: '2026-12-02T10:00:00Z',
+      setting_val: {
+        id: 'OTP-001',
+        enabled: true,
+        policyName: 'Standard Corporate Overtime Policy',
+        rateMethod: 'Daily Salary Based',
+        divisorMode: 'CALENDAR_DAYS',
+        wageBase: 'GROSS',
+        defaultDailyPaidHours: 9,
+        defaultMultiplier: '1x Salary',
+        regularMultiplier: 1,
+        effectiveFrom: '2026-01-01',
+      },
+    },
+    {
+      setting_key: 'department_ot_policies_data',
+      updated_at: '2026-12-02T10:00:00Z',
+      setting_val: [
+        {
+          id: 'DOT-HR',
+          department: 'HR',
+          otAllowed: false,
+          effectiveFrom: '2026-01-01',
+          defaultMultiplier: '1x Salary',
+          standardShiftHours: 9,
+        },
+        {
+          id: 'DOT-PROD',
+          department: 'Production',
+          otAllowed: true,
+          effectiveFrom: '2026-01-01',
+          defaultMultiplier: '1x Salary',
+          standardShiftHours: 9,
+        },
+      ],
+    },
+  ];
+
+  const mPad = String(now.getMonth() + 1).padStart(2, '0');
+  const mockAttendance = [
+    // Non-OT-eligible HR employee with 11h working hours -> MUST still show '—' for OT in Excel!
+    {
+      id: 'att-010-1',
+      employee_id: 'emp-010',
+      employees: { employee_id: 'VRM-010', first_name: 'Pavithra', last_name: 'Ravi' },
+      date: `${currentYear}-${mPad}-02`,
+      shift_date: `${currentYear}-${mPad}-02`,
+      check_in: `${currentYear}-${mPad}-02T04:00:00.000Z`,
+      check_out: `${currentYear}-${mPad}-02T15:00:00.000Z`,
+      working_hours: 11,
+      status: 'Present',
+      late_status: 'On Time',
+      method: 'Face Scan',
+    },
+    // OT-eligible Production employee with 11h working hours (2h OT) -> MUST show '2h 00m' & calculated OT Amount!
+    {
+      id: 'att-003-1',
+      employee_id: 'emp-003',
+      employees: { employee_id: 'VRM-003', first_name: 'Kaleeshwari', last_name: 'Perumal' },
+      date: `${currentYear}-${mPad}-02`,
+      shift_date: `${currentYear}-${mPad}-02`,
+      check_in: `${currentYear}-${mPad}-02T04:00:00.000Z`,
+      check_out: `${currentYear}-${mPad}-02T15:00:00.000Z`,
+      working_hours: 11,
+      status: 'Present',
+      late_status: 'On Time',
+      method: 'Face Scan',
     },
   ];
 
@@ -203,8 +282,15 @@ test('Payroll Management downloads complete Excel (.xlsx) workbook with Late Ded
       });
       return;
     }
+    if (url.includes('/attendance_records')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(mockAttendance),
+      });
+      return;
+    }
     if (url.includes('/payroll_records')) {
-      const mPad = String(now.getMonth() + 1).padStart(2, '0');
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -227,20 +313,20 @@ test('Payroll Management downloads complete Excel (.xlsx) workbook with Late Ded
             status: 'Processed',
           },
           {
-            id: `PAY-${currentYear}-VRM-027`,
-            employee_id: 'emp-027',
-            employee: { employee_id: 'VRM-027' },
+            id: `PAY-${currentYear}-VRM-003`,
+            employee_id: 'emp-003',
+            employee: { employee_id: 'VRM-003' },
             payroll_month: `${currentYear}-${mPad}-01`,
-            basic_salary: 7080,
-            allowances: 10620,
-            gross_salary: 17700,
-            tax_deduction: 0,
+            basic_salary: 6000,
+            allowances: 9000,
+            gross_salary: 15000,
+            tax_deduction: 1282.5,
             leave_deduction: 0,
             working_days: 24,
-            present_days: 22.5,
-            paid_leaves: 1,
-            unpaid_leaves: 0.5,
-            net_salary: 17700,
+            present_days: 24,
+            paid_leaves: 0,
+            unpaid_leaves: 0,
+            net_salary: 13717.5,
             status: 'Processed',
           },
         ]),
@@ -290,18 +376,33 @@ test('Payroll Management downloads complete Excel (.xlsx) workbook with Late Ded
   expect(buf[0]).toBe(0x50);
   expect(buf[1]).toBe(0x4b);
 
+  // Verify raw OpenXML styling inside the uncompressed .xlsx ZIP:
+  // teal header (#0E7490), grid borders (#D8E2EC), currency/text number formats, alignments, and frozen header row!
+  const rawXmlText = buf.toString('utf8');
+  expect(rawXmlText).toContain('FF0E7490');
+  expect(rawXmlText).toContain('FFD8E2EC');
+  expect(rawXmlText).toContain('FFECFEFF');
+  expect(rawXmlText).toContain('horizontal="center"');
+  expect(rawXmlText).toContain('horizontal="right"');
+  expect(rawXmlText).toContain('numFmtId="4"');
+  expect(rawXmlText).toContain('numFmtId="49"');
+  expect(rawXmlText).toContain('<pane ySplit="1"');
+
   const wb = XLSX.read(buf, { type: 'buffer' });
   const sheet = wb.Sheets[wb.SheetNames[0]];
   const headerMatrix = XLSX.utils.sheet_to_json<string[]>(sheet, { header: 1 });
   expect(headerMatrix[0]).toEqual([
     'Employee Name',
+    'Bank Name',
+    'Account Number',
+    'IFSC Code',
     'Employee CTC',
     'Overall Working Days',
     'Present Days',
     'Absent Days',
     'Holiday',
     'Paid Leave',
-    'OT Hrs',
+    'OT Total Time',
     'OT Amount',
     'Basic',
     'DA',
@@ -319,37 +420,43 @@ test('Payroll Management downloads complete Excel (.xlsx) workbook with Late Ded
   const rows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet);
   expect(rows).toHaveLength(3); // 2 employees + 1 TOTAL row
 
+  // Non-OT-eligible employee (HR): Bank details populated, OT Total Time & OT Amount MUST be '—'
   const pavithra = rows.find((r) => r['Employee Name'] === 'Pavithra Ravi');
   expect(pavithra, `Downloaded rows: ${JSON.stringify(rows, null, 2)}`).toBeDefined();
+  expect(pavithra!['Bank Name']).toBe('HDFC Bank');
+  expect(String(pavithra!['Account Number'])).toBe('50100123456789');
+  expect(pavithra!['IFSC Code']).toBe('HDFC0001234');
   expect(pavithra!['Employee CTC']).toBe(35000);
-  expect(Number(pavithra!['Basic'])).toBeGreaterThan(0);
-  expect(Number(pavithra!['DA'])).toBeGreaterThan(0);
-  expect(Number(pavithra!['Conv'])).toBeGreaterThan(0);
-  expect(Number(pavithra!['HRA'])).toBeGreaterThan(0);
+  expect(pavithra!['OT Total Time']).toBe('—');
+  expect(pavithra!['OT Amount']).toBe('—');
   expect(Number(pavithra!['Gross'])).toBeGreaterThan(0);
-  expect(pavithra!).toHaveProperty('ESIC');
-  expect(pavithra!).toHaveProperty('PF');
-  expect(pavithra!).toHaveProperty('Late Ded');
-  expect(pavithra!).toHaveProperty('Salary Advance / EMI');
   expect(Math.round((Number(pavithra!['Gross']) - Number(pavithra!['Total Overall Ded'])) * 100) / 100)
     .toBe(Math.round(Number(pavithra!['Net Salary']) * 100) / 100);
 
-  const ahilesh = rows.find((r) => r['Employee Name'] === 'Ahilesh K');
-  expect(ahilesh).toBeDefined();
-  expect(ahilesh!['Employee CTC']).toBe(18000);
-  expect(Number(ahilesh!['Gross'])).toBeGreaterThan(0);
-  expect(Math.round((Number(ahilesh!['Gross']) - Number(ahilesh!['Total Overall Ded'])) * 100) / 100)
-    .toBe(Math.round(Number(ahilesh!['Net Salary']) * 100) / 100);
+  // OT-eligible employee (Production): Bank details populated, 16-digit account preserved as exact text, OT Total Time & Amount populated!
+  const kaleeshwari = rows.find((r) => r['Employee Name'] === 'Kaleeshwari Perumal');
+  expect(kaleeshwari).toBeDefined();
+  expect(kaleeshwari!['Bank Name']).toBe('State Bank of India');
+  expect(String(kaleeshwari!['Account Number'])).toBe('1233153000006279');
+  expect(kaleeshwari!['IFSC Code']).toBe('SBIN0002063');
+  expect(kaleeshwari!['Employee CTC']).toBe(15000);
+  expect(kaleeshwari!['OT Total Time']).toBe('2h 00m');
+  expect(Number(kaleeshwari!['OT Amount'])).toBeGreaterThan(0);
+  expect(Number(kaleeshwari!['Gross'])).toBeGreaterThan(0);
+  expect(Math.round((Number(kaleeshwari!['Gross']) - Number(kaleeshwari!['Total Overall Ded'])) * 100) / 100)
+    .toBe(Math.round(Number(kaleeshwari!['Net Salary']) * 100) / 100);
 
   const totalRow = rows.find((r) => String(r['Employee Name'] || '').startsWith('TOTAL'));
   expect(totalRow).toBeDefined();
   expect(totalRow!['Employee Name']).toBe('TOTAL (2 Employees)');
-  expect(totalRow!['Employee CTC']).toBe(53000);
-  expect(Math.round((Number(pavithra!['Gross']) + Number(ahilesh!['Gross'])) * 100) / 100)
+  expect(totalRow!['Employee CTC']).toBe(50000);
+  expect(totalRow!['OT Total Time']).toBe('2h 00m');
+  expect(Number(totalRow!['OT Amount'])).toBe(Number(kaleeshwari!['OT Amount']));
+  expect(Math.round((Number(pavithra!['Gross']) + Number(kaleeshwari!['Gross'])) * 100) / 100)
     .toBe(Math.round(Number(totalRow!['Gross']) * 100) / 100);
-  expect(Math.round((Number(pavithra!['Total Overall Ded']) + Number(ahilesh!['Total Overall Ded'])) * 100) / 100)
+  expect(Math.round((Number(pavithra!['Total Overall Ded']) + Number(kaleeshwari!['Total Overall Ded'])) * 100) / 100)
     .toBe(Math.round(Number(totalRow!['Total Overall Ded']) * 100) / 100);
-  expect(Math.round((Number(pavithra!['Net Salary']) + Number(ahilesh!['Net Salary'])) * 100) / 100)
+  expect(Math.round((Number(pavithra!['Net Salary']) + Number(kaleeshwari!['Net Salary'])) * 100) / 100)
     .toBe(Math.round(Number(totalRow!['Net Salary']) * 100) / 100);
 
   expect(pageErrors).toEqual([]);

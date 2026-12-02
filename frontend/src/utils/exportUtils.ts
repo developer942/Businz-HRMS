@@ -75,11 +75,36 @@ export const formatExportValue = (value: unknown, column: ExportColumn): unknown
   return parsed.includesTime ? formatDateTimeDDMMYYYY(parsed.date) : formatDateDDMMYYYY(parsed.date);
 };
 
+export type XlsxHorizontalAlign = 'left' | 'center' | 'right';
+export type XlsxColumnFormat = 'text' | 'number' | 'currency' | 'integer';
+
 export interface XlsxBoldStyleOptions {
   /** 1-based row numbers where every cell in the row should be styled bold (defaults to [1]) */
   boldRows?: number[];
   /** Specific cell coordinates (e.g. 'A4', 'B4', 'H5') that should be styled bold */
   boldCells?: string[];
+  /** Optional worksheet tab name (max 31 chars, defaults to 'Report') */
+  sheetName?: string;
+  /** Enable full enterprise table styling: teal header, borders, zebra rows, alignments, currency formatting & freeze pane */
+  styledTable?: boolean;
+  /** 1-based row number for the styled TOTAL summary row */
+  totalRow?: number;
+  /** Per-column (0-based index) horizontal alignment */
+  columnAlignments?: XlsxHorizontalAlign[];
+  /** Per-column (0-based index) format ('text' | 'number' | 'currency' | 'integer') */
+  columnFormats?: XlsxColumnFormat[];
+  /** Minimum character width per column (0-based index) */
+  minColumnWidths?: number[];
+  /** Freeze row 1 header when scrolling */
+  freezeHeader?: boolean;
+}
+
+function columnLettersToIndex(letters: string): number {
+  let idx = 0;
+  for (let i = 0; i < letters.length; i++) {
+    idx = idx * 26 + (letters.charCodeAt(i) - 64);
+  }
+  return idx - 1;
 }
 
 const CRC32_LOOKUP_TABLE = (() => {
@@ -231,55 +256,230 @@ export function applyBoldStylesToXlsxBuffer(
     const cellXfsMatch = stylesXml.match(/<cellXfs count="(\d+)">([\s\S]*?)<\/cellXfs>/);
     if (!fontsMatch || !cellXfsMatch) return input;
 
-    const origFontCount = parseInt(fontsMatch[1], 10);
-    const boldFontId = origFontCount;
-    const boldFontXml = `<font><b/><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font>`;
-    stylesXml = stylesXml.replace(
-      /<fonts count="\d+">[\s\S]*?<\/fonts>/,
-      `<fonts count="${origFontCount + 1}">${fontsMatch[2]}${boldFontXml}</fonts>`
-    );
+    if (options?.styledTable) {
+      const fillsMatch = stylesXml.match(/<fills count="(\d+)">([\s\S]*?)<\/fills>/);
+      const bordersMatch = stylesXml.match(/<borders count="(\d+)">([\s\S]*?)<\/borders>/);
+      if (!fillsMatch || !bordersMatch) return input;
 
-    const origXfCount = parseInt(cellXfsMatch[1], 10);
-    const boldXfId = origXfCount;
-    const boldXfXml = `<xf numFmtId="0" fontId="${boldFontId}" fillId="0" borderId="0" xfId="0" applyFont="1" applyNumberFormat="1"/>`;
-    stylesXml = stylesXml.replace(
-      /<cellXfs count="\d+">[\s\S]*?<\/cellXfs>/,
-      `<cellXfs count="${origXfCount + 1}">${cellXfsMatch[2]}${boldXfXml}</cellXfs>`
-    );
-
-    stylesEntry.dataBytes = encoder.encode(stylesXml);
-
-    for (const entry of localEntries) {
-      if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(entry.name)) continue;
-      let sheetXml = decoder.decode(entry.dataBytes);
-
-      sheetXml = sheetXml.replace(
-        /<row r="(\d+)"([^>]*)>([\s\S]*?)<\/row>/g,
-        (fullRow, rStr, rowAttrs, rowInner) => {
-          const rowNum = parseInt(rStr, 10);
-          const isEntireRowBold = boldRowSet.has(rowNum);
-
-          const updatedInner = rowInner.replace(
-            /<c r="([A-Z]+\d+)"([^>]*?)(\/?)>/g,
-            (fullCell: string, cellRef: string, cellAttrs: string, selfClose: string) => {
-              if (!isEntireRowBold && !boldCellSet.has(cellRef.toUpperCase())) {
-                return fullCell;
-              }
-              let nextAttrs = cellAttrs;
-              if (/\bs="\d+"/.test(nextAttrs)) {
-                nextAttrs = nextAttrs.replace(/\bs="\d+"/, `s="${boldXfId}"`);
-              } else {
-                nextAttrs = ` s="${boldXfId}"${nextAttrs}`;
-              }
-              return `<c r="${cellRef}"${nextAttrs}${selfClose}>`;
-            }
-          );
-
-          return `<row r="${rStr}"${rowAttrs}>${updatedInner}</row>`;
-        }
+      // 1. Append Header (white bold), Body (dark slate), and Total (dark navy bold) fonts
+      const origFontCount = parseInt(fontsMatch[1], 10);
+      const headerFontId = origFontCount;
+      const bodyFontId = origFontCount + 1;
+      const totalFontId = origFontCount + 2;
+      const addedFonts =
+        `<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font>` +
+        `<font><sz val="10"/><color rgb="FF1E293B"/><name val="Calibri"/><family val="2"/></font>` +
+        `<font><b/><sz val="10"/><color rgb="FF0F172A"/><name val="Calibri"/><family val="2"/></font>`;
+      stylesXml = stylesXml.replace(
+        /<fonts count="\d+">[\s\S]*?<\/fonts>/,
+        `<fonts count="${origFontCount + 3}">${fontsMatch[2]}${addedFonts}</fonts>`
       );
 
-      entry.dataBytes = encoder.encode(sheetXml);
+      // 2. Append Brand Teal Header, Pure White, Zebra Slate, and Soft Cyan Total fills
+      const origFillCount = parseInt(fillsMatch[1], 10);
+      const headerFillId = origFillCount;
+      const whiteFillId = origFillCount + 1;
+      const zebraFillId = origFillCount + 2;
+      const totalFillId = origFillCount + 3;
+      const addedFills =
+        `<fill><patternFill patternType="solid"><fgColor rgb="FF0E7490"/><bgColor indexed="64"/></patternFill></fill>` +
+        `<fill><patternFill patternType="solid"><fgColor rgb="FFFFFFFF"/><bgColor indexed="64"/></patternFill></fill>` +
+        `<fill><patternFill patternType="solid"><fgColor rgb="FFF8FAFC"/><bgColor indexed="64"/></patternFill></fill>` +
+        `<fill><patternFill patternType="solid"><fgColor rgb="FFECFEFF"/><bgColor indexed="64"/></patternFill></fill>`;
+      stylesXml = stylesXml.replace(
+        /<fills count="\d+">[\s\S]*?<\/fills>/,
+        `<fills count="${origFillCount + 4}">${fillsMatch[2]}${addedFills}</fills>`
+      );
+
+      // 3. Append Header, Body Grid, and Total Summary borders
+      const origBorderCount = parseInt(bordersMatch[1], 10);
+      const headerBorderId = origBorderCount;
+      const dataBorderId = origBorderCount + 1;
+      const totalBorderId = origBorderCount + 2;
+      const addedBorders =
+        `<border><left style="thin"><color rgb="FF0B5E75"/></left><right style="thin"><color rgb="FF0B5E75"/></right><top style="thin"><color rgb="FF0B5E75"/></top><bottom style="medium"><color rgb="FF0B5E75"/></bottom><diagonal/></border>` +
+        `<border><left style="thin"><color rgb="FFD8E2EC"/></left><right style="thin"><color rgb="FFD8E2EC"/></right><top style="thin"><color rgb="FFD8E2EC"/></top><bottom style="thin"><color rgb="FFD8E2EC"/></bottom><diagonal/></border>` +
+        `<border><left style="thin"><color rgb="FF94A3B8"/></left><right style="thin"><color rgb="FF94A3B8"/></right><top style="medium"><color rgb="FF0E7490"/></top><bottom style="medium"><color rgb="FF0E7490"/></bottom><diagonal/></border>`;
+      stylesXml = stylesXml.replace(
+        /<borders count="\d+">[\s\S]*?<\/borders>/,
+        `<borders count="${origBorderCount + 3}">${bordersMatch[2]}${addedBorders}</borders>`
+      );
+
+      // 4. Build cellXfs lookup table for Header + (white|zebra|total) x (left|center|right) x (general|currency|text)
+      const origXfCount = parseInt(cellXfsMatch[1], 10);
+      const addedXfs: string[] = [];
+      const addXf = (xfXml: string): number => {
+        const id = origXfCount + addedXfs.length;
+        addedXfs.push(xfXml);
+        return id;
+      };
+
+      const headerXfId = addXf(
+        `<xf numFmtId="0" fontId="${headerFontId}" fillId="${headerFillId}" borderId="${headerBorderId}" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>`
+      );
+
+      const styleMap = new Map<string, number>();
+      const rowKinds: Array<{ key: 'white' | 'zebra' | 'total'; fontId: number; fillId: number; borderId: number }> = [
+        { key: 'white', fontId: bodyFontId, fillId: whiteFillId, borderId: dataBorderId },
+        { key: 'zebra', fontId: bodyFontId, fillId: zebraFillId, borderId: dataBorderId },
+        { key: 'total', fontId: totalFontId, fillId: totalFillId, borderId: totalBorderId },
+      ];
+      const aligns: XlsxHorizontalAlign[] = ['left', 'center', 'right'];
+      const fmtMap: Array<{ key: 'general' | 'currency' | 'text'; numFmtId: number }> = [
+        { key: 'general', numFmtId: 0 },
+        { key: 'currency', numFmtId: 4 },  // Built-in #,##0.00
+        { key: 'text', numFmtId: 49 },     // Built-in @ (prevents bank account scientific notation)
+      ];
+
+      for (const rk of rowKinds) {
+        for (const al of aligns) {
+          for (const fm of fmtMap) {
+            const xfId = addXf(
+              `<xf numFmtId="${fm.numFmtId}" fontId="${rk.fontId}" fillId="${rk.fillId}" borderId="${rk.borderId}" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyNumberFormat="1"><alignment horizontal="${al}" vertical="center"/></xf>`
+            );
+            styleMap.set(`${rk.key}_${al}_${fm.key}`, xfId);
+          }
+        }
+      }
+
+      stylesXml = stylesXml.replace(
+        /<cellXfs count="\d+">[\s\S]*?<\/cellXfs>/,
+        `<cellXfs count="${origXfCount + addedXfs.length}">${cellXfsMatch[2]}${addedXfs.join('')}</cellXfs>`
+      );
+      stylesEntry.dataBytes = encoder.encode(stylesXml);
+
+      const totalRowNum = options.totalRow ?? (boldRowSet.size > 1 ? Math.max(...Array.from(boldRowSet)) : -1);
+      const colAligns = options.columnAlignments || [];
+      const colFormats = options.columnFormats || [];
+
+      for (const entry of localEntries) {
+        if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(entry.name)) continue;
+        let sheetXml = decoder.decode(entry.dataBytes);
+
+        // Optional frozen header row (Row 1)
+        if (options.freezeHeader !== false && !sheetXml.includes('<pane ')) {
+          sheetXml = sheetXml.replace(
+            /<sheetView([^>]*?)\/>/,
+            '<sheetView$1><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView>'
+          );
+          sheetXml = sheetXml.replace(
+            /<sheetView([^>]*?)>(?!<pane )/,
+            '<sheetView$1><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+          );
+        }
+
+        sheetXml = sheetXml.replace(
+          /<row r="(\d+)"([^>]*)>([\s\S]*?)<\/row>/g,
+          (_fullRow, rStr, rowAttrs, rowInner) => {
+            const rowNum = parseInt(rStr, 10);
+            const isHeader = rowNum === 1;
+            const isTotal = rowNum === totalRowNum && rowNum > 1;
+            const rowKind: 'white' | 'zebra' | 'total' = isTotal
+              ? 'total'
+              : (rowNum % 2 === 1 ? 'zebra' : 'white');
+            const desiredHeight = isHeader ? 28 : (isTotal ? 26 : 22);
+
+            let nextRowAttrs = rowAttrs;
+            if (!/\bht="/.test(nextRowAttrs)) {
+              nextRowAttrs += ` ht="${desiredHeight}" customHeight="1"`;
+            }
+
+            const updatedInner = rowInner.replace(
+              /<c r="([A-Z]+)(\d+)"([^>]*?)(\/?)>/g,
+              (_fullCell: string, colLetters: string, rIdx: string, cellAttrs: string, selfClose: string) => {
+                const colIdx = columnLettersToIndex(colLetters);
+                let targetXfId = headerXfId;
+
+                if (!isHeader) {
+                  const isStringCell = /\bt="(s|str|inlineStr)"/.test(cellAttrs);
+                  const requestedFmt = colFormats[colIdx] || 'number';
+                  let align: XlsxHorizontalAlign = colAligns[colIdx] || (isStringCell ? 'left' : 'right');
+                  let fmtKey: 'general' | 'currency' | 'text' = 'general';
+
+                  if (requestedFmt === 'text') {
+                    fmtKey = 'text';
+                  } else if (requestedFmt === 'currency') {
+                    if (isStringCell) {
+                      // Non-numeric placeholder like '—' inside a currency column -> center neatly
+                      align = 'center';
+                      fmtKey = 'general';
+                    } else {
+                      fmtKey = 'currency';
+                    }
+                  } else {
+                    fmtKey = 'general';
+                  }
+
+                  targetXfId = styleMap.get(`${rowKind}_${align}_${fmtKey}`) ?? headerXfId;
+                }
+
+                let nextAttrs = cellAttrs;
+                if (/\bs="\d+"/.test(nextAttrs)) {
+                  nextAttrs = nextAttrs.replace(/\bs="\d+"/, `s="${targetXfId}"`);
+                } else {
+                  nextAttrs = ` s="${targetXfId}"${nextAttrs}`;
+                }
+                return `<c r="${colLetters}${rIdx}"${nextAttrs}${selfClose}>`;
+              }
+            );
+
+            return `<row r="${rStr}"${nextRowAttrs}>${updatedInner}</row>`;
+          }
+        );
+
+        entry.dataBytes = encoder.encode(sheetXml);
+      }
+    } else {
+      const origFontCount = parseInt(fontsMatch[1], 10);
+      const boldFontId = origFontCount;
+      const boldFontXml = `<font><b/><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font>`;
+      stylesXml = stylesXml.replace(
+        /<fonts count="\d+">[\s\S]*?<\/fonts>/,
+        `<fonts count="${origFontCount + 1}">${fontsMatch[2]}${boldFontXml}</fonts>`
+      );
+
+      const origXfCount = parseInt(cellXfsMatch[1], 10);
+      const boldXfId = origXfCount;
+      const boldXfXml = `<xf numFmtId="0" fontId="${boldFontId}" fillId="0" borderId="0" xfId="0" applyFont="1" applyNumberFormat="1"/>`;
+      stylesXml = stylesXml.replace(
+        /<cellXfs count="\d+">[\s\S]*?<\/cellXfs>/,
+        `<cellXfs count="${origXfCount + 1}">${cellXfsMatch[2]}${boldXfXml}</cellXfs>`
+      );
+
+      stylesEntry.dataBytes = encoder.encode(stylesXml);
+
+      for (const entry of localEntries) {
+        if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(entry.name)) continue;
+        let sheetXml = decoder.decode(entry.dataBytes);
+
+        sheetXml = sheetXml.replace(
+          /<row r="(\d+)"([^>]*)>([\s\S]*?)<\/row>/g,
+          (_fullRow, rStr, rowAttrs, rowInner) => {
+            const rowNum = parseInt(rStr, 10);
+            const isEntireRowBold = boldRowSet.has(rowNum);
+
+            const updatedInner = rowInner.replace(
+              /<c r="([A-Z]+\d+)"([^>]*?)(\/?)>/g,
+              (fullCell: string, cellRef: string, cellAttrs: string, selfClose: string) => {
+                if (!isEntireRowBold && !boldCellSet.has(cellRef.toUpperCase())) {
+                  return fullCell;
+                }
+                let nextAttrs = cellAttrs;
+                if (/\bs="\d+"/.test(nextAttrs)) {
+                  nextAttrs = nextAttrs.replace(/\bs="\d+"/, `s="${boldXfId}"`);
+                } else {
+                  nextAttrs = ` s="${boldXfId}"${nextAttrs}`;
+                }
+                return `<c r="${cellRef}"${nextAttrs}${selfClose}>`;
+              }
+            );
+
+            return `<row r="${rStr}"${rowAttrs}>${updatedInner}</row>`;
+          }
+        );
+
+        entry.dataBytes = encoder.encode(sheetXml);
+      }
     }
 
     // Recompute CRC32, sizes, and offsets for all entries
@@ -340,13 +540,25 @@ export function applyBoldStylesToXlsxBuffer(
   }
 }
 
-export const buildExcelWorksheet = (data: Record<string, any>[], cols: ExportColumn[], xlsxInstance?: typeof XLSX): XLSX.WorkSheet => {
+export const buildExcelWorksheet = (
+  data: Record<string, any>[],
+  cols: ExportColumn[],
+  xlsxInstance?: typeof XLSX,
+  styleOptions?: XlsxBoldStyleOptions
+): XLSX.WorkSheet => {
   const xlsxLib = xlsxInstance;
   if (!xlsxLib) throw new Error('XLSX instance required for buildExcelWorksheet');
+  const colFormats = styleOptions?.columnFormats || [];
+  const minWidths = styleOptions?.minColumnWidths || [];
+
   const sheetData = data.map(item => {
     const row: Record<string, any> = {};
-    cols.forEach(column => {
+    cols.forEach((column, colIdx) => {
       const raw = item[column.key];
+      if (colFormats[colIdx] === 'text') {
+        row[column.label] = raw !== null && raw !== undefined ? String(raw) : '';
+        return;
+      }
       const parsed = isDateColumn(column) ? parseExportDate(raw) : null;
       row[column.label] = parsed?.date ?? (raw !== null && raw !== undefined ? raw : '');
     });
@@ -358,6 +570,17 @@ export const buildExcelWorksheet = (data: Record<string, any>[], cols: ExportCol
     if (worksheet[headerAddr]) {
       (worksheet[headerAddr] as any).s = { font: { bold: true } };
     }
+    if (colFormats[columnIndex] === 'text') {
+      data.forEach((item, rowIndex) => {
+        const address = xlsxLib.utils.encode_cell({ r: rowIndex + 1, c: columnIndex });
+        if (worksheet[address]) {
+          worksheet[address].t = 's';
+          worksheet[address].v = item[column.key] !== null && item[column.key] !== undefined ? String(item[column.key]) : '';
+          worksheet[address].z = '@';
+        }
+      });
+      return;
+    }
     if (!isDateColumn(column)) return;
     data.forEach((item, rowIndex) => {
       const parsed = parseExportDate(item[column.key]);
@@ -366,9 +589,21 @@ export const buildExcelWorksheet = (data: Record<string, any>[], cols: ExportCol
       if (worksheet[address]) worksheet[address].z = parsed.includesTime ? 'dd/mm/yyyy hh:mm' : 'dd/mm/yyyy';
     });
   });
-  worksheet['!cols'] = cols.map(column => {
-    const maxValLen = Math.max(column.label.length, ...data.slice(0, 50).map(item => String(item[column.key] ?? '').length));
-    return { wch: Math.min(Math.max(maxValLen + 4, 14), 45) };
+  worksheet['!cols'] = cols.map((column, colIdx) => {
+    const isCurrency = colFormats[colIdx] === 'currency';
+    const maxValLen = Math.max(
+      column.label.length,
+      ...data.map(item => {
+        const val = item[column.key];
+        if (val === null || val === undefined) return 0;
+        if (isCurrency && typeof val === 'number') {
+          return val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).length;
+        }
+        return String(val).length;
+      })
+    );
+    const minW = minWidths[colIdx] ?? 14;
+    return { wch: Math.min(Math.max(maxValLen + 5, minW), 45) };
   });
   return worksheet;
 };
@@ -418,9 +653,13 @@ export async function buildStyledExcelBuffer(
   const cols = columns && columns.length > 0
     ? columns
     : Object.keys(data[0] || {}).map(k => ({ key: k, label: k }));
-  const ws = buildExcelWorksheet(data, cols, XLSX);
+  const ws = buildExcelWorksheet(data, cols, XLSX, styleOptions);
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Report');
+  const safeSheetName = (styleOptions?.sheetName || 'Report')
+    .replace(/[\\/?*[\]:]/g, ' ')
+    .trim()
+    .slice(0, 31) || 'Report';
+  XLSX.utils.book_append_sheet(wb, ws, safeSheetName);
   const rawBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   return applyBoldStylesToXlsxBuffer(rawBuffer, styleOptions || { boldRows: [1] });
 }

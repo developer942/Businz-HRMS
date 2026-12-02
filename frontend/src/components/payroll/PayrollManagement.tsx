@@ -33,6 +33,11 @@ import {
   calculateCalendarDayPayrollAttendance
 } from '../../services/policyEngine';
 import { EmployeeSalaryEligibilityContext } from '../../types/settings';
+import {
+  buildEmployeeMonthlyAttendanceOtReport,
+  formatHoursAndMinutes
+} from '../../services/attendanceCalculationEngine';
+import type { XlsxColumnFormat, XlsxHorizontalAlign } from '../../utils/exportUtils';
 import { Clock } from 'lucide-react';
 
 export const PayrollManagement: React.FC = () => {
@@ -59,6 +64,9 @@ export const PayrollManagement: React.FC = () => {
     departments,
     overtimeRequests,
     overtimePolicy,
+    departmentOtPolicies,
+    employeeOtPolicies,
+    shifts,
     attendanceRecords,
     leaveRequests,
     holidayPolicies,
@@ -728,40 +736,94 @@ export const PayrollManagement: React.FC = () => {
     };
   };
 
-  // Export Handlers (Excel, PDF, CSV) — exact 20-column payroll register using verified payslip values
+  // Export Handlers (Excel, PDF, CSV) — aligned 23-column payroll register with Bank Details & OT-eligible totals
   const getPayrollExportData = (includeTotalsRow: boolean = false) => {
     const round2 = (v: number) => Math.round((toNum(v) + Number.EPSILON) * 100) / 100;
 
-    const columns = [
-      { key: 'employeeName', label: 'Employee Name' },
-      { key: 'employeeCtc', label: 'Employee CTC' },
-      { key: 'overallWorkingDays', label: 'Overall Working Days' },
-      { key: 'presentDays', label: 'Present Days' },
-      { key: 'absentDays', label: 'Absent Days' },
-      { key: 'holiday', label: 'Holiday' },
-      { key: 'paidLeave', label: 'Paid Leave' },
-      { key: 'otHrs', label: 'OT Hrs' },
-      { key: 'otAmount', label: 'OT Amount' },
-      { key: 'basic', label: 'Basic' },
-      { key: 'da', label: 'DA' },
-      { key: 'conv', label: 'Conv' },
-      { key: 'hra', label: 'HRA' },
-      { key: 'gross', label: 'Gross' },
-      { key: 'esic', label: 'ESIC' },
-      { key: 'pf', label: 'PF' },
-      { key: 'lateDed', label: 'Late Ded' },
-      { key: 'salaryAdvanceEmi', label: 'Salary Advance / EMI' },
-      { key: 'totalOverallDed', label: 'Total Overall Ded' },
-      { key: 'netSalary', label: 'Net Salary' }
+    const columnDefs: Array<{
+      key: string;
+      label: string;
+      align: XlsxHorizontalAlign;
+      format: XlsxColumnFormat;
+      minWidth: number;
+    }> = [
+      { key: 'employeeName', label: 'Employee Name', align: 'left', format: 'text', minWidth: 24 },
+      { key: 'bankName', label: 'Bank Name', align: 'left', format: 'text', minWidth: 18 },
+      { key: 'accountNumber', label: 'Account Number', align: 'center', format: 'text', minWidth: 22 },
+      { key: 'ifscCode', label: 'IFSC Code', align: 'center', format: 'text', minWidth: 15 },
+      { key: 'employeeCtc', label: 'Employee CTC', align: 'right', format: 'currency', minWidth: 15 },
+      { key: 'overallWorkingDays', label: 'Overall Working Days', align: 'center', format: 'number', minWidth: 20 },
+      { key: 'presentDays', label: 'Present Days', align: 'center', format: 'number', minWidth: 14 },
+      { key: 'absentDays', label: 'Absent Days', align: 'center', format: 'number', minWidth: 13 },
+      { key: 'holiday', label: 'Holiday', align: 'center', format: 'number', minWidth: 11 },
+      { key: 'paidLeave', label: 'Paid Leave', align: 'center', format: 'number', minWidth: 12 },
+      { key: 'otTotalTime', label: 'OT Total Time', align: 'center', format: 'text', minWidth: 15 },
+      { key: 'otAmount', label: 'OT Amount', align: 'right', format: 'currency', minWidth: 14 },
+      { key: 'basic', label: 'Basic', align: 'right', format: 'currency', minWidth: 14 },
+      { key: 'da', label: 'DA', align: 'right', format: 'currency', minWidth: 13 },
+      { key: 'conv', label: 'Conv', align: 'right', format: 'currency', minWidth: 12 },
+      { key: 'hra', label: 'HRA', align: 'right', format: 'currency', minWidth: 14 },
+      { key: 'gross', label: 'Gross', align: 'right', format: 'currency', minWidth: 15 },
+      { key: 'esic', label: 'ESIC', align: 'right', format: 'currency', minWidth: 12 },
+      { key: 'pf', label: 'PF', align: 'right', format: 'currency', minWidth: 13 },
+      { key: 'lateDed', label: 'Late Ded', align: 'right', format: 'currency', minWidth: 13 },
+      { key: 'salaryAdvanceEmi', label: 'Salary Advance / EMI', align: 'right', format: 'currency', minWidth: 21 },
+      { key: 'totalOverallDed', label: 'Total Overall Ded', align: 'right', format: 'currency', minWidth: 18 },
+      { key: 'netSalary', label: 'Net Salary', align: 'right', format: 'currency', minWidth: 16 }
     ];
+
+    const columns = columnDefs.map(({ key, label }) => ({ key, label }));
+    let totalEligibleOtHours = 0;
 
     const data = visibleRecords.map(p => {
       const emp = getEmployeeForPayroll(p);
+      const resolvedDept = resolveDepartmentName(p.department, emp);
       const ot = getEmployeeApprovedOt(p);
       const payslip = getPayslipRows(p);
       const cal = payslip.calSummary;
       const monthlyCtc = toNum(emp?.salaryDetails?.monthlyCtc || (emp as any)?.monthlyCtc)
         || (toNum(emp?.basicSalary) > 0 ? Math.round(toNum(emp?.basicSalary) / 0.4) : 0);
+
+      // Authoritative OT eligibility & monthly OT Total Time + Amount (strictly ONLY for OT-eligible employees)
+      const otReport = buildEmployeeMonthlyAttendanceOtReport({
+        employee: emp
+          ? {
+            ...emp,
+            department: resolvedDept,
+            salaryDetails: {
+              ...(emp.salaryDetails || {}),
+              monthlyCtc: monthlyCtc || emp.salaryDetails?.monthlyCtc
+            }
+          }
+          : {
+            employeeId: p.employeeId,
+            firstName: p.employeeName,
+            department: resolvedDept,
+            basicSalary: p.basicSalary,
+            salaryDetails: { monthlyCtc }
+          },
+        attendanceRecords,
+        overtimeRequests,
+        overtimePolicy,
+        departmentOtPolicies,
+        employeeOtPolicies,
+        payrollConfig: payrollSettingsConfig,
+        shifts,
+        month: p.month || activeMonthName,
+        year: Number(p.year || activeYear)
+      });
+
+      const isOtEligible = !otReport.excluded && otReport.showOtFields;
+      const resolvedOtHrs = isOtEligible
+        ? round2(ot.hours > 0 ? ot.hours : otReport.totalApprovedOtHours)
+        : 0;
+      const resolvedOtAmt = isOtEligible
+        ? round2(ot.amount > 0 ? ot.amount : otReport.totalApprovedOtAmount)
+        : 0;
+
+      if (isOtEligible) {
+        totalEligibleOtHours = round2(totalEligibleOtHours + resolvedOtHrs);
+      }
 
       const findEarning = (pattern: RegExp, compCodes: string[], fallbackVal: number) => {
         const line = payslip.earnings.find(e => pattern.test(e.label));
@@ -793,16 +855,29 @@ export const PayrollManagement: React.FC = () => {
           ? p.employeeName.trim()
           : (emp ? `${emp.firstName || ''} ${emp.lastName || ''}`.trim() : '') || p.employeeId;
 
+      const bankName = String(
+        emp?.bankDetails?.bankName || (emp as any)?.bankName || (emp as any)?.bank_name || ''
+      ).trim() || '—';
+      const accountNumber = String(
+        emp?.bankDetails?.accountNumber || (emp as any)?.bankAccountNumber || (emp as any)?.accountNumber || (emp as any)?.account_number || ''
+      ).trim() || '—';
+      const ifscCode = String(
+        emp?.bankDetails?.ifscCode || (emp as any)?.ifscCode || (emp as any)?.ifsc_code || ''
+      ).trim().toUpperCase() || '—';
+
       return {
         employeeName: resolvedEmployeeName,
+        bankName,
+        accountNumber,
+        ifscCode,
         employeeCtc: round2(monthlyCtc),
         overallWorkingDays: cal.workingDays,
         presentDays: cal.presentDays,
         absentDays: cal.lopDays,
         holiday: cal.paidHolidayDays,
         paidLeave: cal.paidLeaveDays,
-        otHrs: round2(ot.hours),
-        otAmount: round2(ot.amount),
+        otTotalTime: isOtEligible ? formatHoursAndMinutes(resolvedOtHrs) : '—',
+        otAmount: isOtEligible ? resolvedOtAmt : ('—' as any),
         basic: basicVal,
         da: daVal,
         conv: convVal,
@@ -821,13 +896,16 @@ export const PayrollManagement: React.FC = () => {
       const sumKey = (k: keyof (typeof data)[number]) => round2(data.reduce((acc, r) => acc + toNum(r[k]), 0));
       data.push({
         employeeName: `TOTAL (${data.length} Employee${data.length === 1 ? '' : 's'})`,
+        bankName: '',
+        accountNumber: '',
+        ifscCode: '',
         employeeCtc: sumKey('employeeCtc'),
         overallWorkingDays: '' as any,
         presentDays: sumKey('presentDays'),
         absentDays: sumKey('absentDays'),
         holiday: sumKey('holiday'),
         paidLeave: sumKey('paidLeave'),
-        otHrs: sumKey('otHrs'),
+        otTotalTime: totalEligibleOtHours > 0 ? formatHoursAndMinutes(totalEligibleOtHours) : '0h 00m',
         otAmount: sumKey('otAmount'),
         basic: sumKey('basic'),
         da: sumKey('da'),
@@ -843,7 +921,7 @@ export const PayrollManagement: React.FC = () => {
       });
     }
 
-    return { columns, data };
+    return { columns, columnDefs, data };
   };
 
   const buildPayrollExportFileBase = () =>
@@ -858,10 +936,17 @@ export const PayrollManagement: React.FC = () => {
     if (isExportingExcel) return;
     setIsExportingExcel(true);
     try {
-      const { columns, data } = getPayrollExportData(true);
+      const { columns, columnDefs, data } = getPayrollExportData(true);
       const totalRowNumber = data.length + 1; // Row 1 is header; last data row is TOTAL
       await downloadExcel(data, buildPayrollExportFileBase(), columns, {
-        boldRows: data.length > 0 ? [1, totalRowNumber] : [1]
+        boldRows: data.length > 0 ? [1, totalRowNumber] : [1],
+        sheetName: `${activeMonthName} ${activeYear} Payroll`,
+        styledTable: true,
+        totalRow: data.length > 0 ? totalRowNumber : undefined,
+        columnAlignments: columnDefs.map(c => c.align),
+        columnFormats: columnDefs.map(c => c.format),
+        minColumnWidths: columnDefs.map(c => c.minWidth),
+        freezeHeader: true
       });
     } finally {
       setIsExportingExcel(false);

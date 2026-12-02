@@ -1845,23 +1845,36 @@ String _pdfMoney(double value) =>
     NumberFormat.currency(locale: 'en_IN', symbol: 'INR ', decimalDigits: 2)
         .format(value);
 
-/// Builds an Excel-compatible SpreadsheetML workbook for the displayed payroll
-/// records with the exact 20 requested payroll columns (plus a TOTAL summary row)
-/// without altering any payslip math.
+/// Builds a neatly aligned Excel-compatible SpreadsheetML workbook for the
+/// displayed payroll records with Bank Details, OT-eligible-only OT Total Time
+/// & OT Amount, and a bold shaded TOTAL summary row without altering any
+/// payslip math.
 Uint8List buildPayrollExcelBytes(
   List<Map<String, dynamic>> records,
   String period,
 ) {
-  String fmtNum(double v) => v.toStringAsFixed(2);
+  final numFmt = NumberFormat('#,##0.00', 'en_US');
+  String fmtNum(double v) => numFmt.format(v);
+  String fmtOtTime(double hoursVal) {
+    final safe = hoursVal.isFinite && hoursVal > 0 ? hoursVal : 0.0;
+    final totalMins = (safe * 60).round();
+    final h = totalMins ~/ 60;
+    final m = totalMins % 60;
+    return '${h}h ${m.toString().padLeft(2, '0')}m';
+  }
+
   const headers = [
     'Employee Name',
+    'Bank Name',
+    'Account Number',
+    'IFSC Code',
     'Employee CTC',
     'Overall Working Days',
     'Present Days',
     'Absent Days',
     'Holiday',
     'Paid Leave',
-    'OT Hrs',
+    'OT Total Time',
     'OT Amount',
     'Basic',
     'DA',
@@ -1874,6 +1887,32 @@ Uint8List buildPayrollExcelBytes(
     'Salary Advance / EMI',
     'Total Overall Ded',
     'Net Salary',
+  ];
+
+  const columnAlignments = [
+    'left',   // Employee Name
+    'left',   // Bank Name
+    'center', // Account Number
+    'center', // IFSC Code
+    'right',  // Employee CTC
+    'center', // Overall Working Days
+    'center', // Present Days
+    'center', // Absent Days
+    'center', // Holiday
+    'center', // Paid Leave
+    'center', // OT Total Time
+    'right',  // OT Amount
+    'right',  // Basic
+    'right',  // DA
+    'right',  // Conv
+    'right',  // HRA
+    'right',  // Gross
+    'right',  // ESIC
+    'right',  // PF
+    'right',  // Late Ded
+    'right',  // Salary Advance / EMI
+    'right',  // Total Overall Ded
+    'right',  // Net Salary
   ];
 
   var sumCtc = 0.0;
@@ -1921,8 +1960,17 @@ Uint8List buildPayrollExcelBytes(
     final holidayDays = _number(r, ['paidHolidayDays', 'holidays']);
     final paidLeaveDays =
         _number(r, ['paidLeaveDays', 'paidLeaves', 'paid_leaves']);
-    final otHrs = _number(r, ['overtimeHours', 'overtime_hours']);
-    final otAmt = _number(r, ['overtimeAmount', 'overtime_amount']);
+
+    // Show OT Total Time & OT Amount STRICTLY ONLY for OT-eligible employees
+    final explicitOtFlag = r['otEligible'];
+    final rawOtHrs = _number(r, ['attendanceOtHours', 'overtimeHours', 'overtime_hours']);
+    final rawOtAmt = _number(r, ['attendanceOtAmount', 'overtimeAmount', 'overtime_amount']);
+    final isOtEligible = explicitOtFlag is bool
+        ? explicitOtFlag
+        : (rawOtHrs > 0 || rawOtAmt > 0);
+    final otHrs = isOtEligible ? rawOtHrs : 0.0;
+    final otAmt = isOtEligible ? rawOtAmt : 0.0;
+
     final esi = _number(r, ['esiDeduction', 'esicAmount', 'esic_amount']);
     final pf = _number(r, ['epfDeduction', 'pfAmount', 'pf_amount']);
     final late = _number(r, ['lateAttendanceDeduction', 'late_deduction']);
@@ -1931,6 +1979,12 @@ Uint8List buildPayrollExcelBytes(
     final ded = _number(r, ['totalDeductions', 'total_deductions']);
     final net =
         _number(r, ['netSalary', 'net_salary', 'netTotal', 'net_total']);
+
+    final bankName = _text(r, ['bankName', 'bank_name'], fallback: '—');
+    final accountNumber =
+        _text(r, ['accountNumber', 'account_number', 'bankAccountNumber'], fallback: '—');
+    final ifscCode =
+        _text(r, ['ifscCode', 'ifsc_code'], fallback: '—').toUpperCase();
 
     sumCtc += ctc;
     sumPresent += presentDays;
@@ -1953,14 +2007,17 @@ Uint8List buildPayrollExcelBytes(
 
     rows.add([
       _text(r, ['employeeName', 'employee_name'], fallback: 'Employee'),
+      bankName,
+      accountNumber,
+      ifscCode,
       fmtNum(ctc),
       _fmtDays(workingDays),
       _fmtDays(presentDays),
       _fmtDays(absentDays),
       _fmtDays(holidayDays),
       _fmtDays(paidLeaveDays),
-      fmtNum(otHrs),
-      fmtNum(otAmt),
+      isOtEligible ? fmtOtTime(otHrs) : '—',
+      isOtEligible ? fmtNum(otAmt) : '—',
       fmtNum(basic),
       fmtNum(da),
       fmtNum(conv),
@@ -1978,13 +2035,16 @@ Uint8List buildPayrollExcelBytes(
   if (rows.isNotEmpty) {
     rows.add([
       'TOTAL (${rows.length} Employee${rows.length == 1 ? '' : 's'})',
+      '',
+      '',
+      '',
       fmtNum(sumCtc),
       '',
       _fmtDays(sumPresent),
       _fmtDays(sumAbsent),
       _fmtDays(sumHoliday),
       _fmtDays(sumPaidLeave),
-      fmtNum(sumOtHrs),
+      fmtOtTime(sumOtHrs),
       fmtNum(sumOtAmt),
       fmtNum(sumBasic),
       fmtNum(sumDa),
@@ -2007,5 +2067,7 @@ Uint8List buildPayrollExcelBytes(
         'Generated ${DateFormat('dd/MM/yyyy HH:mm').format(DateTime.now())} · ${records.length} records',
     headers: headers,
     rows: rows,
+    columnAlignments: columnAlignments,
+    boldLastRow: rows.isNotEmpty,
   );
 }

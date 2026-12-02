@@ -4,12 +4,15 @@ import 'package:businz_hrms_mobile/features/payroll/presentation/payroll_screen.
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('buildPayrollExcelBytes produces exact 20 requested columns and TOTAL row', () {
+  test('buildPayrollExcelBytes produces neatly aligned 23-column sheet with Bank Details, OT-eligible-only OT, and TOTAL row', () {
     final bytes = buildPayrollExcelBytes(
       [
         {
           'employeeId': 'VRM-010',
           'employeeName': 'Pavithra Ravi',
+          'bankName': 'HDFC Bank',
+          'accountNumber': '50100123456789',
+          'ifscCode': 'HDFC0001234',
           'monthlyCtc': 35000,
           'department': 'HR',
           'designation': 'HR Manager',
@@ -21,6 +24,9 @@ void main() {
           'paidLeaveDays': 1,
           'lopDays': 3,
           'totalPaidDays': 27,
+          'otEligible': false,
+          'attendanceOtHours': 10.0,
+          'attendanceOtAmount': 900.0,
           'basicSalary': 12708,
           'hra': 11119,
           'da': 6354,
@@ -38,33 +44,39 @@ void main() {
           'status': 'Processed',
         },
         {
-          'employeeId': 'VRM-027',
-          'employeeName': 'Ahilesh K',
-          'monthlyCtc': 18000,
-          'department': 'DEVELOPER',
-          'designation': 'JUNIOR',
+          'employeeId': 'VRM-003',
+          'employeeName': 'Kaleeshwari Perumal',
+          'bankName': 'State Bank of India',
+          'accountNumber': '1233153000006279',
+          'ifscCode': 'SBIN0002063',
+          'monthlyCtc': 15000,
+          'department': 'Production',
+          'designation': 'Machine operator',
           'calendarDays': 30,
           'workingDays': 24,
-          'presentDays': 22.5,
+          'presentDays': 24,
           'paidWeekOffDays': 5,
           'paidHolidayDays': 1,
-          'paidLeaveDays': 1,
-          'lopDays': 0.5,
-          'totalPaidDays': 29.5,
-          'basicSalary': 7080,
-          'hra': 6195,
-          'da': 3540,
-          'conveyance': 885,
+          'paidLeaveDays': 0,
+          'lopDays': 0,
+          'totalPaidDays': 30,
+          'otEligible': true,
+          'attendanceOtHours': 10.5,
+          'attendanceOtAmount': 583.33,
+          'basicSalary': 6000,
+          'hra': 5250,
+          'da': 3000,
+          'conveyance': 750,
           'overtimeHours': 0,
           'overtimeAmount': 0,
-          'grossSalary': 17700,
-          'epfDeduction': 0,
-          'esiDeduction': 0,
+          'grossSalary': 15000,
+          'epfDeduction': 1170,
+          'esiDeduction': 112.5,
           'professionalTax': 0,
           'lateAttendanceDeduction': 0,
           'advanceDeduction': 0,
-          'totalDeductions': 0,
-          'netSalary': 17700,
+          'totalDeductions': 1282.5,
+          'netSalary': 13717.5,
           'status': 'Processed',
         },
       ],
@@ -75,13 +87,16 @@ void main() {
     expect(xml, contains('BUSINZ HRMS — Payroll Register (November 2026)'));
     const expectedHeaders = [
       'Employee Name',
+      'Bank Name',
+      'Account Number',
+      'IFSC Code',
       'Employee CTC',
       'Overall Working Days',
       'Present Days',
       'Absent Days',
       'Holiday',
       'Paid Leave',
-      'OT Hrs',
+      'OT Total Time',
       'OT Amount',
       'Basic',
       'DA',
@@ -101,15 +116,23 @@ void main() {
       expect(idx, greaterThan(lastIdx), reason: 'Header "$h" missing or out of order');
       lastIdx = idx;
     }
-    expect(xml, contains('Pavithra Ravi'));
-    expect(xml, contains('35000.00'));
-    expect(xml, contains('28820.88'));
-    expect(xml, contains('471.00'));
-    expect(xml, contains('Ahilesh K'));
-    expect(xml, contains('18000.00'));
+    // Bank details & formatted numbers
+    expect(xml, contains('HDFC Bank'));
+    expect(xml, contains('50100123456789'));
+    expect(xml, contains('HDFC0001234'));
+    expect(xml, contains('State Bank of India'));
+    expect(xml, contains('1233153000006279'));
+    expect(xml, contains('SBIN0002063'));
+    // OT-eligible employee gets formatted time + amount; non-eligible gets em-dash
+    expect(xml, contains('10h 30m'));
+    expect(xml, contains('583.33'));
+    expect(xml, isNot(contains('900.00')));
+    // Alignment & TOTAL row styling
+    expect(xml, contains('TotalLeft'));
+    expect(xml, contains('TotalRight'));
     expect(xml, contains('TOTAL (2 Employees)'));
-    expect(xml, contains('53000.00'));
-    expect(xml, contains('49470.00'));
-    expect(xml, contains('46520.88'));
+    expect(xml, contains('50,000.00'));
+    expect(xml, contains('46,770.00'));
+    expect(xml, contains('42,538.38'));
   });
 }

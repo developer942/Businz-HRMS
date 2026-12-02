@@ -342,6 +342,8 @@ class FileShareHelper {
     required String subtitle,
     required List<String> headers,
     required List<List<String>> rows,
+    List<String>? columnAlignments,
+    bool boldLastRow = false,
   }) {
     final safeSheet = sheetName
         .replaceAll(RegExp(r'[:\\/?*\[\]]'), ' ')
@@ -349,6 +351,38 @@ class FileShareHelper {
         .padRight(1, 'R');
     final trimmedSheet =
         safeSheet.length > 31 ? safeSheet.substring(0, 31) : safeSheet;
+
+    String alignAttr(String align) {
+      switch (align.toLowerCase()) {
+        case 'center':
+          return 'Center';
+        case 'right':
+          return 'Right';
+        default:
+          return 'Left';
+      }
+    }
+
+    String buildCellStyle(String id, String hAlign,
+        {String? fillColor, bool bold = false, bool isTotal = false}) {
+      final fontColor = isTotal ? '#0F172A' : '#1E293B';
+      final topWeight = isTotal ? '2' : '1';
+      final bottomWeight = isTotal ? '2' : '1';
+      final topColor = isTotal ? '#0E7490' : '#D8E2EC';
+      final bottomColor = isTotal ? '#0E7490' : '#D8E2EC';
+      final sideColor = isTotal ? '#94A3B8' : '#D8E2EC';
+      return '<Style ss:ID="$id">'
+          '<Alignment ss:Horizontal="${alignAttr(hAlign)}" ss:Vertical="Center"/>'
+          '<Font ss:FontName="Calibri" ${bold ? 'ss:Bold="1" ' : ''}ss:Size="10" ss:Color="$fontColor"/>'
+          '${fillColor != null ? '<Interior ss:Color="$fillColor" ss:Pattern="Solid"/>' : ''}'
+          '<Borders>'
+          '<Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="$sideColor"/>'
+          '<Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="$sideColor"/>'
+          '<Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="$topWeight" ss:Color="$topColor"/>'
+          '<Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="$bottomWeight" ss:Color="$bottomColor"/>'
+          '</Borders>'
+          '</Style>';
+    }
 
     final buf = StringBuffer()
       ..writeln('<?xml version="1.0" encoding="UTF-8"?>')
@@ -362,46 +396,51 @@ class FileShareHelper {
       ..writeln('<Styles>')
       ..writeln(
         '<Style ss:ID="Title">'
-        '<Font ss:Bold="1" ss:Size="13" ss:Color="#0E7490"/>'
+        '<Font ss:FontName="Calibri" ss:Bold="1" ss:Size="13" ss:Color="#0E7490"/>'
         '</Style>',
       )
       ..writeln(
         '<Style ss:ID="Sub">'
-        '<Font ss:Size="10" ss:Color="#64748B"/>'
+        '<Font ss:FontName="Calibri" ss:Size="10" ss:Color="#64748B"/>'
         '</Style>',
       )
       ..writeln(
         '<Style ss:ID="Header">'
-        '<Font ss:Bold="1" ss:Size="10" ss:Color="#FFFFFF"/>'
+        '<Alignment ss:Horizontal="Center" ss:Vertical="Center" ss:WrapText="1"/>'
+        '<Font ss:FontName="Calibri" ss:Bold="1" ss:Size="10" ss:Color="#FFFFFF"/>'
         '<Interior ss:Color="#0E7490" ss:Pattern="Solid"/>'
         '<Borders>'
-        '<Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#CBD5E1"/>'
+        '<Border ss:Position="Left" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B5E75"/>'
+        '<Border ss:Position="Right" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B5E75"/>'
+        '<Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#0B5E75"/>'
+        '<Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="2" ss:Color="#0B5E75"/>'
         '</Borders>'
         '</Style>',
       )
-      ..writeln(
-        '<Style ss:ID="Cell">'
-        '<Font ss:Size="10" ss:Color="#1E293B"/>'
-        '<Borders>'
-        '<Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>'
-        '</Borders>'
-        '</Style>',
-      )
-      ..writeln(
-        '<Style ss:ID="CellAlt">'
-        '<Font ss:Size="10" ss:Color="#1E293B"/>'
-        '<Interior ss:Color="#F8FAFC" ss:Pattern="Solid"/>'
-        '<Borders>'
-        '<Border ss:Position="Bottom" ss:LineStyle="Continuous" ss:Weight="1" ss:Color="#E2E8F0"/>'
-        '</Borders>'
-        '</Style>',
-      )
+      ..writeln(buildCellStyle('CellLeft', 'left', fillColor: '#FFFFFF'))
+      ..writeln(buildCellStyle('CellCenter', 'center', fillColor: '#FFFFFF'))
+      ..writeln(buildCellStyle('CellRight', 'right', fillColor: '#FFFFFF'))
+      ..writeln(buildCellStyle('CellAltLeft', 'left', fillColor: '#F8FAFC'))
+      ..writeln(buildCellStyle('CellAltCenter', 'center', fillColor: '#F8FAFC'))
+      ..writeln(buildCellStyle('CellAltRight', 'right', fillColor: '#F8FAFC'))
+      ..writeln(buildCellStyle('TotalLeft', 'left',
+          fillColor: '#ECFEFF', bold: true, isTotal: true))
+      ..writeln(buildCellStyle('TotalCenter', 'center',
+          fillColor: '#ECFEFF', bold: true, isTotal: true))
+      ..writeln(buildCellStyle('TotalRight', 'right',
+          fillColor: '#ECFEFF', bold: true, isTotal: true))
       ..writeln('</Styles>')
       ..writeln('<Worksheet ss:Name="${_xmlEscape(trimmedSheet)}">')
       ..writeln('<Table>');
 
     for (var c = 0; c < headers.length; c++) {
-      final width = c == 1 ? 140 : 100;
+      var maxLen = headers[c].length;
+      for (final r in rows) {
+        if (c < r.length && r[c].length > maxLen) {
+          maxLen = r[c].length;
+        }
+      }
+      final width = ((maxLen + 4) * 6.8).clamp(80, 220).round();
       buf.writeln('<Column ss:AutoFitWidth="1" ss:Width="$width"/>');
     }
 
@@ -420,7 +459,7 @@ class FileShareHelper {
       ..writeln('<Row ss:Height="8"/>');
 
     // Column headers
-    buf.writeln('<Row ss:Height="22">');
+    buf.writeln('<Row ss:Height="26">');
     for (final h in headers) {
       buf.writeln(
         '<Cell ss:StyleID="Header"><Data ss:Type="String">${_xmlEscape(h)}</Data></Cell>',
@@ -428,14 +467,20 @@ class FileShareHelper {
     }
     buf.writeln('</Row>');
 
-    // Data rows
+    // Data rows (with optional styled bold TOTAL last row)
     for (var i = 0; i < rows.length; i++) {
       final row = rows[i];
-      final style = i.isEven ? 'Cell' : 'CellAlt';
-      buf.writeln('<Row ss:Height="20">');
-      for (final cell in row) {
+      final isTotalRow = boldLastRow && i == rows.length - 1;
+      final prefix = isTotalRow ? 'Total' : (i.isEven ? 'Cell' : 'CellAlt');
+      buf.writeln('<Row ss:Height="${isTotalRow ? 24 : 21}">');
+      for (var c = 0; c < row.length; c++) {
+        final cell = row[c];
+        final rawAlign = (columnAlignments != null && c < columnAlignments.length)
+            ? columnAlignments[c]
+            : 'left';
+        final effectiveAlign = cell == '—' ? 'Center' : alignAttr(rawAlign);
         buf.writeln(
-          '<Cell ss:StyleID="$style"><Data ss:Type="String">${_xmlEscape(cell)}</Data></Cell>',
+          '<Cell ss:StyleID="$prefix$effectiveAlign"><Data ss:Type="String">${_xmlEscape(cell)}</Data></Cell>',
         );
       }
       buf.writeln('</Row>');

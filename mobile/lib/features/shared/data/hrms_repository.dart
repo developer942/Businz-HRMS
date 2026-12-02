@@ -1,6 +1,7 @@
 import '../../../core/network/api_client.dart';
 import '../../../core/network/api_exception.dart';
 import '../../../core/utils/employee_filters.dart';
+import '../../../core/utils/overtime_calculator.dart';
 import '../../../core/utils/payroll_calculator.dart';
 
 class HrmsRepository {
@@ -1565,6 +1566,57 @@ class HrmsRepository {
         ? Map<String, dynamic>.from(
             settingsBundle['payroll_settings_config'] as Map)
         : null;
+    final overtimePolicy = settingsBundle['overtime_policy_data'] is Map
+        ? Map<String, dynamic>.from(
+            settingsBundle['overtime_policy_data'] as Map)
+        : null;
+    final departmentOtPolicies =
+        settingsBundle['department_ot_policies_data'] is List
+            ? (settingsBundle['department_ot_policies_data'] as List)
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList(growable: false)
+            : const <Map<String, dynamic>>[];
+    final employeeOtPolicies =
+        settingsBundle['employee_ot_policies_data'] is List
+            ? (settingsBundle['employee_ot_policies_data'] as List)
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList(growable: false)
+            : const <Map<String, dynamic>>[];
+    final settingsOtRequests =
+        settingsBundle['overtime_requests_data'] is List
+            ? (settingsBundle['overtime_requests_data'] as List)
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList(growable: false)
+            : const <Map<String, dynamic>>[];
+
+    final dailyOtEntries = OvertimeCalculator.buildDailyEntries(
+      month: targetMonth,
+      year: targetYear,
+      employees: allEmployees,
+      attendanceRecords: monthAttendance,
+      overtimeRecords: settingsOtRequests,
+      departmentOtPolicies: departmentOtPolicies,
+      employeeOtPolicies: employeeOtPolicies,
+      overtimePolicy: overtimePolicy,
+      payrollConfig: payrollConfig,
+      shifts: shiftCtx.shifts,
+      shiftAssignments: shiftCtx.shiftAssignments,
+    );
+    final otTotalsByEmp = <String, ({double hours, double amount, bool eligible})>{};
+    for (final entry in dailyOtEntries) {
+      if (!entry.showAmount) continue;
+      final k = entry.employeeId.trim().toLowerCase();
+      if (k.isEmpty) continue;
+      final prev = otTotalsByEmp[k];
+      otTotalsByEmp[k] = (
+        hours: ((prev?.hours ?? 0) + entry.otHours),
+        amount: ((prev?.amount ?? 0) + (entry.amount ?? 0)),
+        eligible: true,
+      );
+    }
     final attendancePolicies =
         settingsBundle['master_attendance_policies_data'] is List
             ? (settingsBundle['master_attendance_policies_data'] as List)
@@ -1739,36 +1791,92 @@ class HrmsRepository {
               recMonth == targetMonth && recYear == targetYear;
           final hasWebBreakdown = rec['earningsBreakdown'] is List &&
               (rec['earningsBreakdown'] as List).isNotEmpty;
-          if (hasWebBreakdown) {
-            return PayrollCalculator.reconcileWebRecord(
-              record: rec,
-              employee: emp,
-              monthAttendance: useLiveMonthData ? monthAttendance : const [],
-              approvedLeaves: useLiveMonthData ? allLeaves : const [],
-              holidayDates: holidayDates,
-              month: recMonth,
-              year: recYear,
-              payrollConfig: payrollConfig,
-              attendancePolicies: attendancePolicies,
-              loanRecords: loanList,
-              shifts: shiftCtx.shifts,
-              shiftAssignments: shiftCtx.shiftAssignments,
-            );
+          final computed = hasWebBreakdown
+              ? PayrollCalculator.reconcileWebRecord(
+                  record: rec,
+                  employee: emp,
+                  monthAttendance:
+                      useLiveMonthData ? monthAttendance : const [],
+                  approvedLeaves: useLiveMonthData ? allLeaves : const [],
+                  holidayDates: holidayDates,
+                  month: recMonth,
+                  year: recYear,
+                  payrollConfig: payrollConfig,
+                  attendancePolicies: attendancePolicies,
+                  loanRecords: loanList,
+                  shifts: shiftCtx.shifts,
+                  shiftAssignments: shiftCtx.shiftAssignments,
+                )
+              : PayrollCalculator.recalculateRecord(
+                  record: rec,
+                  employee: emp,
+                  monthAttendance:
+                      useLiveMonthData ? monthAttendance : const [],
+                  approvedLeaves: useLiveMonthData ? allLeaves : const [],
+                  holidayDates: holidayDates,
+                  month: recMonth,
+                  year: recYear,
+                  payrollConfig: payrollConfig,
+                  attendancePolicies: attendancePolicies,
+                  loanRecords: loanList,
+                  shifts: shiftCtx.shifts,
+                  shiftAssignments: shiftCtx.shiftAssignments,
+                );
+
+          final empProfile = emp?['profile_data'] is Map
+              ? Map<String, dynamic>.from(emp!['profile_data'] as Map)
+              : const <String, dynamic>{};
+          final empBank = emp?['bankDetails'] is Map
+              ? Map<String, dynamic>.from(emp!['bankDetails'] as Map)
+              : (empProfile['bankDetails'] is Map
+                  ? Map<String, dynamic>.from(empProfile['bankDetails'] as Map)
+                  : const <String, dynamic>{});
+          String pickBank(List<String> keys) {
+            for (final k in keys) {
+              for (final src in [empBank, emp ?? const {}, empProfile, rec]) {
+                final v = (src[k] ?? '').toString().trim();
+                if (v.isNotEmpty) return v;
+              }
+            }
+            return '';
           }
-          return PayrollCalculator.recalculateRecord(
-            record: rec,
-            employee: emp,
-            monthAttendance: useLiveMonthData ? monthAttendance : const [],
-            approvedLeaves: useLiveMonthData ? allLeaves : const [],
-            holidayDates: holidayDates,
-            month: recMonth,
-            year: recYear,
-            payrollConfig: payrollConfig,
-            attendancePolicies: attendancePolicies,
-            loanRecords: loanList,
-            shifts: shiftCtx.shifts,
-            shiftAssignments: shiftCtx.shiftAssignments,
-          );
+
+          final otElig = emp != null
+              ? OvertimeCalculator.resolveEligibility(
+                  employee: emp,
+                  departmentOtPolicies: departmentOtPolicies,
+                  employeeOtPolicies: employeeOtPolicies,
+                  overtimePolicy: overtimePolicy,
+                  dateIso:
+                      '$recYear-${recMonth.toString().padLeft(2, '0')}-15',
+                )
+              : null;
+          final otSummary = useLiveMonthData ? otTotalsByEmp[code] : null;
+          final isOtEligible =
+              (otElig?.isEligible ?? false) || (otSummary?.eligible ?? false);
+          final recOtHrs =
+              double.tryParse('${computed['overtimeHours'] ?? 0}') ?? 0;
+          final recOtAmt =
+              double.tryParse('${computed['overtimeAmount'] ?? 0}') ?? 0;
+
+          return <String, dynamic>{
+            ...computed,
+            'bankName': pickBank(['bankName', 'bank_name']),
+            'accountNumber': pickBank(
+                ['accountNumber', 'account_number', 'bankAccountNumber']),
+            'ifscCode': pickBank(['ifscCode', 'ifsc_code']).toUpperCase(),
+            'otEligible': isOtEligible,
+            'attendanceOtHours': isOtEligible
+                ? ((recOtHrs > 0 ? recOtHrs : (otSummary?.hours ?? 0)) * 100)
+                        .roundToDouble() /
+                    100
+                : 0.0,
+            'attendanceOtAmount': isOtEligible
+                ? ((recOtAmt > 0 ? recOtAmt : (otSummary?.amount ?? 0)) * 100)
+                        .roundToDouble() /
+                    100
+                : 0.0,
+          };
         })
         .whereType<Map<String, dynamic>>()
         .toList();
