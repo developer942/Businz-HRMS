@@ -9,6 +9,7 @@ import '../../../app/providers.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/file_share_helper.dart';
 import '../../shared/presentation/async_content.dart';
+import '../utils/card_merge_engine.dart';
 
 enum ContactExportFormat { csv, excel }
 
@@ -82,8 +83,18 @@ Uint8List buildContactsExportBytes(
   );
 }
 
+typedef CardImagePickerFn = Future<CardCapturedImage?> Function(
+  ImageSource source,
+  String side,
+);
+
 class ContactsScreen extends ConsumerStatefulWidget {
-  const ContactsScreen({super.key});
+  const ContactsScreen({
+    super.key,
+    this.imagePickerOverride,
+  });
+
+  final CardImagePickerFn? imagePickerOverride;
 
   @override
   ConsumerState<ContactsScreen> createState() => _ContactsScreenState();
@@ -127,8 +138,11 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
     _future = ref.read(hrmsRepositoryProvider).customers();
   }
 
-  void _reload() =>
-      setState(() => _future = ref.read(hrmsRepositoryProvider).customers());
+  void _reload() {
+    setState(() {
+      _future = ref.read(hrmsRepositoryProvider).customers();
+    });
+  }
 
   void _selectSingleDate(String isoDate) {
     setState(() {
@@ -324,17 +338,24 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
     }
   }
 
-  Future<void> _capture(ImageSource source) async {
+  Future<CardCapturedImage?> _pickCardImage(
+    ImageSource source,
+    String side,
+  ) async {
+    if (widget.imagePickerOverride != null) {
+      return widget.imagePickerOverride!(source, side);
+    }
     final image = await ImagePicker().pickImage(
       source: source,
-      imageQuality: 78,
+      imageQuality: 85,
       maxWidth: 1800,
     );
-    if (image == null) return;
+    if (image == null) return null;
     final bytes = await image.readAsBytes();
     if (bytes.length > 5 * 1024 * 1024) {
-      _error('The compressed card image exceeds the 5 MB server limit.');
-      return;
+      throw StateError(
+        'Card ${side == 'back' ? 'Back' : 'Front'} image exceeds the 5 MB server limit.',
+      );
     }
     final lower = image.name.toLowerCase();
     final mime = lower.endsWith('.png')
@@ -342,20 +363,39 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
         : lower.endsWith('.webp')
             ? 'image/webp'
             : 'image/jpeg';
-    final encoded = base64Encode(bytes);
+    return CardCapturedImage.fromBytes(bytes, mime);
+  }
+
+  Future<void> _chooseCapture() async {
+    if (_scanning) return;
     setState(() => _scanning = true);
     try {
-      final extracted =
-          await ref.read(hrmsRepositoryProvider).scanContactCard(encoded, mime);
-      if (!mounted) return;
+      final scanSessionKey =
+          'scan-mob-${DateTime.now().microsecondsSinceEpoch}';
+      final captureOutput = await showModalBottomSheet<_TwoSidedCaptureResult>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        showDragHandle: true,
+        builder: (_) => _TwoSidedCardCaptureSheet(
+          pickImage: _pickCardImage,
+        ),
+      );
+      if (captureOutput == null || !mounted) return;
+
       final savedContact = await showModalBottomSheet<Map<String, dynamic>>(
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
         showDragHandle: true,
         builder: (_) => _ContactReviewForm(
-          extracted: extracted,
-          cardDataUrl: 'data:$mime;base64,$encoded',
+          extracted: captureOutput.extracted,
+          frontImage: captureOutput.frontImage,
+          backImage: captureOutput.backImage,
+          frontExtracted: captureOutput.frontExtracted,
+          backExtracted: captureOutput.backExtracted,
+          pickImage: _pickCardImage,
+          scanIdempotencyKey: scanSessionKey,
         ),
       );
       if (savedContact != null) {
@@ -386,45 +426,9 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
             ),
           );
       }
-    } catch (error) {
-      if (mounted) _error(error.toString());
     } finally {
       if (mounted) setState(() => _scanning = false);
     }
-  }
-
-  Future<void> _chooseCapture() async {
-    final source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (context) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('Scan business card',
-                style: Theme.of(context)
-                    .textTheme
-                    .titleLarge
-                    ?.copyWith(fontWeight: FontWeight.w800)),
-            const SizedBox(height: 14),
-            ListTile(
-              leading: const Icon(Icons.camera_alt_outlined),
-              title: const Text('Use camera'),
-              subtitle: const Text('Capture the card with the native camera'),
-              onTap: () => Navigator.pop(context, ImageSource.camera),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('Choose existing image'),
-              onTap: () => Navigator.pop(context, ImageSource.gallery),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (source != null) await _capture(source);
   }
 
   void _error(String message) => ScaffoldMessenger.of(context).showSnackBar(
@@ -438,13 +442,8 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
       backgroundColor: Colors.transparent,
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _scanning ? null : _chooseCapture,
-        icon: _scanning
-            ? const SizedBox.square(
-                dimension: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.document_scanner_outlined),
-        label: Text(_scanning ? 'Reading card…' : 'Scan card'),
+        icon: const Icon(Icons.document_scanner_outlined),
+        label: const Text('Scan card'),
       ),
       body: FutureBuilder<List<Map<String, dynamic>>>(
         future: _future,
@@ -1261,14 +1260,806 @@ class _ExportFormatTile extends StatelessWidget {
   }
 }
 
-class _ContactReviewForm extends ConsumerStatefulWidget {
-  const _ContactReviewForm({
+class _TwoSidedCaptureResult {
+  const _TwoSidedCaptureResult({
     required this.extracted,
-    required this.cardDataUrl,
+    required this.frontImage,
+    this.backImage,
+    this.frontExtracted,
+    this.backExtracted,
   });
 
   final Map<String, dynamic> extracted;
-  final String cardDataUrl;
+  final CardCapturedImage frontImage;
+  final CardCapturedImage? backImage;
+  final Map<String, dynamic>? frontExtracted;
+  final Map<String, dynamic>? backExtracted;
+}
+
+Widget _renderCardImageSource(String? rawUrl, {BoxFit fit = BoxFit.contain}) {
+  if (rawUrl == null || rawUrl.trim().isEmpty) {
+    return const SizedBox.shrink();
+  }
+  final trimmed = rawUrl.trim();
+  if (trimmed.startsWith('data:image/')) {
+    final commaIdx = trimmed.indexOf(',');
+    if (commaIdx != -1) {
+      try {
+        final bytes = base64Decode(trimmed.substring(commaIdx + 1));
+        return Image.memory(bytes, fit: fit);
+      } catch (_) {
+        return const Center(child: Icon(Icons.broken_image_outlined));
+      }
+    }
+  }
+  return Image.network(
+    trimmed,
+    fit: fit,
+    errorBuilder: (_, __, ___) =>
+        const Center(child: Icon(Icons.broken_image_outlined)),
+  );
+}
+
+Future<void> _showFullCardPreviewDialog(
+  BuildContext context, {
+  String? frontUrl,
+  Uint8List? frontBytes,
+  String? backUrl,
+  Uint8List? backBytes,
+  String initialSide = 'front',
+}) async {
+  var activeSide = initialSide;
+  final hasFront = frontBytes != null || (frontUrl != null && frontUrl.isNotEmpty);
+  final hasBack = backBytes != null || (backUrl != null && backUrl.isNotEmpty);
+  if (!hasFront && !hasBack) return;
+  if (activeSide == 'back' && !hasBack) activeSide = 'front';
+  if (activeSide == 'front' && !hasFront) activeSide = 'back';
+
+  await showDialog<void>(
+    context: context,
+    builder: (dialogCtx) => StatefulBuilder(
+      builder: (ctx, setDialogState) {
+        final showingBack = activeSide == 'back';
+        return Dialog(
+          insetPadding: const EdgeInsets.all(16),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppTokens.radiusDialog),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        showingBack ? 'Card Back Preview' : 'Card Front Preview',
+                        style: Theme.of(ctx)
+                            .textTheme
+                            .titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(dialogCtx),
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                  ],
+                ),
+                if (hasFront && hasBack) ...[
+                  const SizedBox(height: 6),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'front', label: Text('Card Front')),
+                      ButtonSegment(value: 'back', label: Text('Card Back')),
+                    ],
+                    selected: {activeSide},
+                    onSelectionChanged: (sel) =>
+                        setDialogState(() => activeSide = sel.first),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 380),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      color: Theme.of(ctx).colorScheme.surfaceContainerLowest,
+                      child: showingBack
+                          ? (backBytes != null
+                              ? Image.memory(backBytes, fit: BoxFit.contain)
+                              : _renderCardImageSource(backUrl))
+                          : (frontBytes != null
+                              ? Image.memory(frontBytes, fit: BoxFit.contain)
+                              : _renderCardImageSource(frontUrl)),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class _TwoSidedCardCaptureSheet extends ConsumerStatefulWidget {
+  const _TwoSidedCardCaptureSheet({required this.pickImage});
+
+  final CardImagePickerFn pickImage;
+
+  @override
+  ConsumerState<_TwoSidedCardCaptureSheet> createState() =>
+      _TwoSidedCardCaptureSheetState();
+}
+
+class _TwoSidedCardCaptureSheetState
+    extends ConsumerState<_TwoSidedCardCaptureSheet> {
+  CardCapturedImage? _front;
+  CardCapturedImage? _back;
+  Map<String, dynamic>? _frontExtracted;
+  Map<String, dynamic>? _backExtracted;
+  String? _frontError;
+  String? _backError;
+  String? _generalError;
+  bool _extracting = false;
+  String? _retryingSide;
+  int _extractRequestId = 0;
+
+  Future<void> _captureSide(String side, ImageSource source) async {
+    try {
+      final captured = await widget.pickImage(source, side);
+      if (captured == null || !mounted) return;
+      setState(() {
+        // Invalidate any in-flight OCR so stale responses cannot overwrite the new image
+        _extractRequestId += 1;
+        _extracting = false;
+        _retryingSide = null;
+        _generalError = null;
+        if (side == 'front') {
+          _front = captured;
+          _frontExtracted = null;
+          _frontError = null;
+        } else {
+          _back = captured;
+          _backExtracted = null;
+          _backError = null;
+        }
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        final msg = error.toString().replaceFirst('Bad state: ', '');
+        if (side == 'front') {
+          _frontError = msg;
+        } else {
+          _backError = msg;
+        }
+      });
+    }
+  }
+
+  void _removeBack() {
+    setState(() {
+      _extractRequestId += 1;
+      _extracting = false;
+      _retryingSide = null;
+      _back = null;
+      _backExtracted = null;
+      _backError = null;
+      _generalError = null;
+    });
+  }
+
+  Future<void> _extract() async {
+    if (_front == null || _extracting) return;
+    final reqId = ++_extractRequestId;
+    setState(() {
+      _extracting = true;
+      _retryingSide = null;
+      _frontError = null;
+      _backError = null;
+      _generalError = null;
+    });
+
+    try {
+      final response =
+          await ref.read(hrmsRepositoryProvider).scanContactCard(
+                _front!.base64Data,
+                _front!.mimeType,
+                backImageBase64: _back?.base64Data,
+                backMimeType: _back?.mimeType,
+                side: _back != null ? 'both' : 'front',
+              );
+      if (!mounted || reqId != _extractRequestId) return;
+
+      final sideResults = response['sideResults'] is Map
+          ? Map<String, dynamic>.from(response['sideResults'] as Map)
+          : const <String, dynamic>{};
+      final frontSR = sideResults['front'] is Map
+          ? Map<String, dynamic>.from(sideResults['front'] as Map)
+          : null;
+      final backSR = sideResults['back'] is Map
+          ? Map<String, dynamic>.from(sideResults['back'] as Map)
+          : null;
+
+      final fFailed = frontSR != null && frontSR['status'] == 'failed';
+      final bFailed = backSR != null && backSR['status'] == 'failed';
+
+      final fExt = !fFailed
+          ? (frontSR?['extracted'] is Map
+              ? Map<String, dynamic>.from(frontSR!['extracted'] as Map)
+              : (_back == null ? response : null))
+          : null;
+      final bExt = !bFailed && _back != null
+          ? (backSR?['extracted'] is Map
+              ? Map<String, dynamic>.from(backSR!['extracted'] as Map)
+              : null)
+          : null;
+
+      _frontExtracted = fExt;
+      _backExtracted = bExt;
+
+      if (fFailed || bFailed) {
+        setState(() {
+          _extracting = false;
+          _frontError = fFailed
+              ? (frontSR['error']?.toString() ?? 'Card Front failed to extract.')
+              : null;
+          _backError = bFailed
+              ? (backSR['error']?.toString() ?? 'Card Back failed to extract.')
+              : null;
+        });
+        return;
+      }
+
+      Navigator.pop(
+        context,
+        _TwoSidedCaptureResult(
+          extracted: response,
+          frontImage: _front!,
+          backImage: _back,
+          frontExtracted: _frontExtracted,
+          backExtracted: _backExtracted,
+        ),
+      );
+    } catch (error) {
+      if (!mounted || reqId != _extractRequestId) return;
+      setState(() {
+        _extracting = false;
+        _generalError = error.toString();
+      });
+    }
+  }
+
+  Future<void> _retryFailedSide(String side) async {
+    final img = side == 'front' ? _front : _back;
+    if (img == null || _extracting) return;
+    final reqId = ++_extractRequestId;
+    setState(() {
+      _extracting = true;
+      _retryingSide = side;
+      _generalError = null;
+      if (side == 'front') {
+        _frontError = null;
+      } else {
+        _backError = null;
+      }
+    });
+
+    try {
+      final response =
+          await ref.read(hrmsRepositoryProvider).scanContactCard(
+                side == 'front' ? img.base64Data : '',
+                side == 'front' ? img.mimeType : 'image/jpeg',
+                backImageBase64: side == 'back' ? img.base64Data : null,
+                backMimeType: side == 'back' ? img.mimeType : null,
+                side: side,
+              );
+      if (!mounted || reqId != _extractRequestId) return;
+
+      final sideResults = response['sideResults'] is Map
+          ? Map<String, dynamic>.from(response['sideResults'] as Map)
+          : const <String, dynamic>{};
+      final sr = sideResults[side] is Map
+          ? Map<String, dynamic>.from(sideResults[side] as Map)
+          : null;
+      final failed = sr != null && sr['status'] == 'failed';
+
+      if (failed) {
+        setState(() {
+          _extracting = false;
+          _retryingSide = null;
+          final msg = sr['error']?.toString() ?? 'Extraction failed.';
+          if (side == 'front') {
+            _frontError = msg;
+          } else {
+            _backError = msg;
+          }
+        });
+        return;
+      }
+
+      final extractedSide = sr?['extracted'] is Map
+          ? Map<String, dynamic>.from(sr!['extracted'] as Map)
+          : response;
+      if (side == 'front') {
+        _frontExtracted = extractedSide;
+      } else {
+        _backExtracted = extractedSide;
+      }
+
+      final merged = mergeTwoSidedCardMaps(
+        _frontExtracted,
+        _backExtracted,
+        frontAttempted: _front != null,
+        backAttempted: _back != null,
+        frontError: _frontError,
+        backError: _backError,
+      );
+
+      if (_frontError != null || _backError != null) {
+        setState(() {
+          _extracting = false;
+          _retryingSide = null;
+        });
+        return;
+      }
+
+      Navigator.pop(
+        context,
+        _TwoSidedCaptureResult(
+          extracted: merged,
+          frontImage: _front!,
+          backImage: _back,
+          frontExtracted: _frontExtracted,
+          backExtracted: _backExtracted,
+        ),
+      );
+    } catch (error) {
+      if (!mounted || reqId != _extractRequestId) return;
+      setState(() {
+        _extracting = false;
+        _retryingSide = null;
+        if (side == 'front') {
+          _frontError = error.toString();
+        } else {
+          _backError = error.toString();
+        }
+      });
+    }
+  }
+
+  void _continueWithSuccessfulSide(String side) {
+    if (_front == null) return;
+    final merged = mergeTwoSidedCardMaps(
+      side == 'front' ? _frontExtracted : null,
+      side == 'back' ? _backExtracted : null,
+      frontAttempted: side == 'front',
+      backAttempted: side == 'back',
+    );
+    Navigator.pop(
+      context,
+      _TwoSidedCaptureResult(
+        extracted: merged,
+        frontImage: _front!,
+        backImage: _back,
+        frontExtracted: _frontExtracted,
+        backExtracted: _backExtracted,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final hasPartialFrontOnly =
+        _backError != null && _frontError == null && _frontExtracted != null;
+    final hasPartialBackOnly =
+        _frontError != null && _backError == null && _backExtracted != null;
+
+    return FractionallySizedBox(
+      heightFactor: .90,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          4,
+          16,
+          MediaQuery.viewInsetsOf(context).bottom + 24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Scan business card',
+              style: Theme.of(context)
+                  .textTheme
+                  .titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Capture the front of the card, then optionally add the back side to combine both into one contact.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 14),
+
+            // CARD FRONT (Required)
+            _buildSideCard(
+              context: context,
+              side: 'front',
+              title: 'Card Front',
+              badge: 'Required',
+              image: _front,
+              errorText: _frontError,
+              onCamera: () => _captureSide('front', ImageSource.camera),
+              onGallery: () => _captureSide('front', ImageSource.gallery),
+              onEnlarge: _front == null
+                  ? null
+                  : () => _showFullCardPreviewDialog(
+                        context,
+                        frontBytes: _front?.bytes,
+                        backBytes: _back?.bytes,
+                        initialSide: 'front',
+                      ),
+            ),
+            const SizedBox(height: 12),
+
+            // CARD BACK — OPTIONAL
+            _buildSideCard(
+              context: context,
+              side: 'back',
+              title: 'Card Back — Optional',
+              badge: _back == null ? 'Skip if single-sided' : 'Added',
+              image: _back,
+              errorText: _backError,
+              isOptionalEmpty: _back == null,
+              onCamera: () => _captureSide('back', ImageSource.camera),
+              onGallery: () => _captureSide('back', ImageSource.gallery),
+              onRemove: _back == null ? null : _removeBack,
+              onEnlarge: _back == null
+                  ? null
+                  : () => _showFullCardPreviewDialog(
+                        context,
+                        frontBytes: _front?.bytes,
+                        backBytes: _back?.bytes,
+                        initialSide: 'back',
+                      ),
+            ),
+
+            if (_frontError != null || _backError != null || _generalError != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                key: const Key('mobile_partial_failure_banner'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: scheme.errorContainer.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: scheme.error.withValues(alpha: 0.5)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_frontError != null)
+                      Text(
+                        'Card Front failed: $_frontError',
+                        style: TextStyle(
+                          color: scheme.error,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
+                    if (_backError != null)
+                      Text(
+                        'Card Back failed: $_backError',
+                        style: TextStyle(
+                          color: scheme.error,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
+                    if (_generalError != null)
+                      Text(
+                        _generalError!,
+                        style: TextStyle(
+                          color: scheme.error,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13,
+                        ),
+                      ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (_backError != null && _back != null)
+                          FilledButton.tonalIcon(
+                            key: const Key('mobile_retry_back_btn'),
+                            onPressed: _extracting
+                                ? null
+                                : () => _retryFailedSide('back'),
+                            icon: const Icon(Icons.refresh_rounded, size: 16),
+                            label: const Text('Retry Back Side'),
+                          ),
+                        if (_frontError != null && _front != null)
+                          FilledButton.tonalIcon(
+                            key: const Key('mobile_retry_front_btn'),
+                            onPressed: _extracting
+                                ? null
+                                : () => _retryFailedSide('front'),
+                            icon: const Icon(Icons.refresh_rounded, size: 16),
+                            label: const Text('Retry Front Side'),
+                          ),
+                        if (hasPartialFrontOnly)
+                          OutlinedButton(
+                            key: const Key('mobile_continue_front_only_btn'),
+                            onPressed: _extracting
+                                ? null
+                                : () => _continueWithSuccessfulSide('front'),
+                            child: const Text('Continue with Front Only'),
+                          ),
+                        if (hasPartialBackOnly)
+                          OutlinedButton(
+                            key: const Key('mobile_continue_back_only_btn'),
+                            onPressed: _extracting
+                                ? null
+                                : () => _continueWithSuccessfulSide('back'),
+                            child: const Text('Continue with Back Only'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              key: const Key('mobile_extract_contact_details_btn'),
+              onPressed: (_front == null || _extracting) ? null : _extract,
+              icon: _extracting
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.auto_awesome_outlined),
+              label: Text(
+                _extracting
+                    ? (_retryingSide != null
+                        ? 'Retrying Card ${_retryingSide == 'back' ? 'Back' : 'Front'}…'
+                        : (_back != null
+                            ? 'Extracting Front & Back…'
+                            : 'Extracting Contact Details…'))
+                    : (_back != null
+                        ? 'Extract Contact Details (Front & Back)'
+                        : 'Extract Contact Details'),
+              ),
+            ),
+            if (_front != null && _back == null && !_extracting) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Single-sided card? Tap "Extract Contact Details" directly without adding a back side.',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSideCard({
+    required BuildContext context,
+    required String side,
+    required String title,
+    required String badge,
+    required CardCapturedImage? image,
+    required String? errorText,
+    required VoidCallback onCamera,
+    required VoidCallback onGallery,
+    VoidCallback? onRemove,
+    VoidCallback? onEnlarge,
+    bool isOptionalEmpty = false,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      key: Key('mobile_card_${side}_slot'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: errorText != null
+            ? scheme.errorContainer.withValues(alpha: 0.25)
+            : isOptionalEmpty
+                ? scheme.surface
+                : scheme.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
+        border: Border.all(
+          color: errorText != null
+              ? scheme.error
+              : image != null
+                  ? scheme.primary.withValues(alpha: 0.5)
+                  : scheme.outlineVariant,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  title,
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w800),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: image != null
+                      ? scheme.primaryContainer
+                      : scheme.surfaceContainer,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  badge,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: image != null
+                            ? scheme.primary
+                            : scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (image != null) ...[
+            GestureDetector(
+              onTap: onEnlarge,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  height: 120,
+                  color: scheme.surfaceContainer,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Image.memory(
+                        image.bytes,
+                        key: Key('mobile_card_${side}_preview'),
+                        fit: BoxFit.contain,
+                      ),
+                      Positioned(
+                        right: 6,
+                        bottom: 6,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.zoom_in,
+                                  size: 14, color: Colors.white),
+                              SizedBox(width: 4),
+                              Text(
+                                'Preview',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  key: Key('mobile_retake_${side}_btn'),
+                  onPressed: _extracting ? null : onCamera,
+                  icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                  label: const Text('Retake'),
+                ),
+                OutlinedButton.icon(
+                  key: Key('mobile_replace_${side}_btn'),
+                  onPressed: _extracting ? null : onGallery,
+                  icon: const Icon(Icons.photo_library_outlined, size: 16),
+                  label: const Text('Replace'),
+                ),
+                if (onRemove != null)
+                  TextButton.icon(
+                    key: Key('mobile_remove_${side}_btn'),
+                    onPressed: _extracting ? null : onRemove,
+                    style: TextButton.styleFrom(foregroundColor: scheme.error),
+                    icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                    label: const Text('Remove'),
+                  ),
+              ],
+            ),
+          ] else ...[
+            if (side == 'back')
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'Add Back Side if phone, email, or address is printed on the reverse.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    key: Key('mobile_${side}_camera_btn'),
+                    onPressed: _extracting ? null : onCamera,
+                    icon: const Icon(Icons.camera_alt_outlined, size: 17),
+                    label: Text(
+                      side == 'back' ? 'Add Back (Camera)' : 'Use Camera',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    key: Key('mobile_${side}_gallery_btn'),
+                    onPressed: _extracting ? null : onGallery,
+                    icon: const Icon(Icons.photo_library_outlined, size: 17),
+                    label: Text(
+                      side == 'back' ? 'Add Back (Gallery)' : 'Gallery',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ContactReviewForm extends ConsumerStatefulWidget {
+  const _ContactReviewForm({
+    required this.extracted,
+    required this.frontImage,
+    required this.pickImage,
+    required this.scanIdempotencyKey,
+    this.backImage,
+    this.frontExtracted,
+    this.backExtracted,
+  });
+
+  final Map<String, dynamic> extracted;
+  final CardCapturedImage frontImage;
+  final CardCapturedImage? backImage;
+  final Map<String, dynamic>? frontExtracted;
+  final Map<String, dynamic>? backExtracted;
+  final CardImagePickerFn pickImage;
+  final String scanIdempotencyKey;
 
   @override
   ConsumerState<_ContactReviewForm> createState() => _ContactReviewFormState();
@@ -1280,30 +2071,300 @@ class _ContactReviewFormState extends ConsumerState<_ContactReviewForm> {
   late final TextEditingController _company;
   late final TextEditingController _designation;
   late final TextEditingController _phone;
+  late final TextEditingController _altPhone;
   late final TextEditingController _email;
   late final TextEditingController _website;
   late final TextEditingController _address;
+
+  late Map<String, dynamic> _extracted;
+  late CardCapturedImage _frontImage;
+  CardCapturedImage? _backImage;
+  Map<String, dynamic>? _frontExtracted;
+  Map<String, dynamic>? _backExtracted;
+
+  final Set<String> _userEditedFields = <String>{};
+  List<CardFieldConflict> _conflicts = const [];
+  List<String> _detectedPhones = const [];
+  List<String> _detectedEmails = const [];
+  List<String> _additionalAddresses = const [];
+
   String _consent = 'Unknown';
   bool _saving = false;
+  bool _reExtracting = false;
+  int _reExtractReqId = 0;
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    final e = widget.extracted;
+    _extracted = Map<String, dynamic>.from(widget.extracted);
+    _frontImage = widget.frontImage;
+    _backImage = widget.backImage;
+    _frontExtracted = widget.frontExtracted;
+    _backExtracted = widget.backExtracted;
+
+    final phones = _extractList(_extracted, ['phone_numbers', 'phones']);
+    final emails = _extractList(_extracted, ['emails']);
+    _detectedPhones = phones;
+    _detectedEmails = emails;
+    _additionalAddresses = _extractList(_extracted, ['additionalAddresses']);
+
     _name = TextEditingController(
-        text: _value(e, ['customerName', 'person_name', 'name']));
-    _company =
-        TextEditingController(text: _value(e, ['companyName', 'company_name']));
-    _designation =
-        TextEditingController(text: _value(e, ['designation', 'jobTitle']));
+      text: _value(_extracted, ['customerName', 'person_name', 'name']),
+    );
+    _company = TextEditingController(
+      text: _value(_extracted, ['companyName', 'company_name']),
+    );
+    _designation = TextEditingController(
+      text: _value(_extracted, ['designation', 'jobTitle']),
+    );
     _phone = TextEditingController(
-        text: _value(e, ['contactNumber', 'phone', 'phoneNumber'],
-            _firstList(e, ['phone_numbers', 'phones'])));
+      text: _value(
+        _extracted,
+        ['contactNumber', 'phone', 'phoneNumber'],
+        phones.isNotEmpty ? phones.first : '',
+      ),
+    );
+    _altPhone = TextEditingController(
+      text: _value(
+        _extracted,
+        ['alternateContactNumber', 'alternate_contact_number'],
+        phones.length > 1 ? phones[1] : '',
+      ),
+    );
     _email = TextEditingController(
-        text: _value(e, ['email'], _firstList(e, ['emails'])));
-    _website = TextEditingController(text: _value(e, ['website']));
-    _address = TextEditingController(text: _value(e, ['address']));
+      text: _value(
+        _extracted,
+        ['email'],
+        emails.isNotEmpty ? emails.first : '',
+      ),
+    );
+    _website = TextEditingController(text: _value(_extracted, ['website']));
+    _address = TextEditingController(text: _value(_extracted, ['address']));
+
+    _conflicts = extractConflictsWithManualEdits(
+      currentValues: _currentFieldMap(),
+      userEditedFields: _userEditedFields,
+      merged: _extracted,
+    );
+  }
+
+  Map<String, String> _currentFieldMap() => {
+        'customerName': _name.text,
+        'companyName': _company.text,
+        'designation': _designation.text,
+        'website': _website.text,
+        'address': _address.text,
+      };
+
+  List<String> _extractList(Map<String, dynamic> map, List<String> keys) {
+    for (final k in keys) {
+      final v = map[k];
+      if (v is List) {
+        return v
+            .map((e) => e?.toString().trim() ?? '')
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false);
+      }
+    }
+    return const [];
+  }
+
+  void _applyMergedUpdate(
+    Map<String, dynamic> merged, {
+    bool clearUneditedMissing = false,
+  }) {
+    _extracted = merged;
+    _detectedPhones = _extractList(merged, ['phone_numbers', 'phones']);
+    _detectedEmails = _extractList(merged, ['emails']);
+    _additionalAddresses = _extractList(merged, ['additionalAddresses']);
+
+    void applyIfUnedited(
+      String field,
+      TextEditingController ctrl,
+      String nextVal,
+    ) {
+      if (_userEditedFields.contains(field)) return;
+      if (nextVal.isNotEmpty) {
+        ctrl.text = nextVal;
+      } else if (clearUneditedMissing) {
+        ctrl.text = '';
+      }
+    }
+
+    applyIfUnedited(
+      'customerName',
+      _name,
+      _value(merged, ['customerName', 'person_name', 'name']),
+    );
+    applyIfUnedited(
+      'companyName',
+      _company,
+      _value(merged, ['companyName', 'company_name']),
+    );
+    applyIfUnedited(
+      'designation',
+      _designation,
+      _value(merged, ['designation', 'jobTitle']),
+    );
+    applyIfUnedited(
+      'contactNumber',
+      _phone,
+      _value(
+        merged,
+        ['contactNumber', 'phone', 'phoneNumber'],
+        _detectedPhones.isNotEmpty ? _detectedPhones.first : '',
+      ),
+    );
+    applyIfUnedited(
+      'alternateContactNumber',
+      _altPhone,
+      _value(
+        merged,
+        ['alternateContactNumber', 'alternate_contact_number'],
+        _detectedPhones.length > 1 ? _detectedPhones[1] : '',
+      ),
+    );
+    applyIfUnedited(
+      'email',
+      _email,
+      _value(
+        merged,
+        ['email'],
+        _detectedEmails.isNotEmpty ? _detectedEmails.first : '',
+      ),
+    );
+    applyIfUnedited('website', _website, _value(merged, ['website']));
+    applyIfUnedited('address', _address, _value(merged, ['address']));
+
+    _conflicts = extractConflictsWithManualEdits(
+      currentValues: _currentFieldMap(),
+      userEditedFields: _userEditedFields,
+      merged: merged,
+    );
+  }
+
+  Future<void> _updateCardSideDuringReview(
+    String side,
+    ImageSource source,
+  ) async {
+    try {
+      final captured = await widget.pickImage(source, side);
+      if (captured == null || !mounted) return;
+      final reqId = ++_reExtractReqId;
+      setState(() {
+        _reExtracting = true;
+        _error = null;
+        if (side == 'front') {
+          _frontImage = captured;
+        } else {
+          _backImage = captured;
+        }
+      });
+
+      final singleRes =
+          await ref.read(hrmsRepositoryProvider).scanContactCard(
+                side == 'front' ? captured.base64Data : '',
+                side == 'front' ? captured.mimeType : 'image/jpeg',
+                backImageBase64: side == 'back' ? captured.base64Data : null,
+                backMimeType: side == 'back' ? captured.mimeType : null,
+                side: side,
+              );
+      if (!mounted || reqId != _reExtractReqId) return;
+
+      final sideResults = singleRes['sideResults'] is Map
+          ? Map<String, dynamic>.from(singleRes['sideResults'] as Map)
+          : const <String, dynamic>{};
+      final sr = sideResults[side] is Map
+          ? Map<String, dynamic>.from(sideResults[side] as Map)
+          : null;
+      final failed = sr != null && sr['status'] == 'failed';
+      if (failed) {
+        setState(() {
+          _reExtracting = false;
+          _error =
+              'Card ${side == 'back' ? 'Back' : 'Front'} failed: ${sr['error'] ?? 'extraction error'}';
+        });
+        return;
+      }
+
+      final extractedSide = sr?['extracted'] is Map
+          ? Map<String, dynamic>.from(sr!['extracted'] as Map)
+          : singleRes;
+      if (side == 'front') {
+        _frontExtracted = extractedSide;
+      } else {
+        _backExtracted = extractedSide;
+      }
+
+      final merged = mergeTwoSidedCardMaps(
+        _frontExtracted,
+        _backExtracted,
+        frontAttempted: true,
+        backAttempted: _backImage != null,
+      );
+      setState(() {
+        _reExtracting = false;
+        _applyMergedUpdate(merged);
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _reExtracting = false;
+        _error = err.toString();
+      });
+    }
+  }
+
+  void _removeBackDuringReview() {
+    _reExtractReqId += 1;
+    setState(() {
+      _reExtracting = false;
+      _backImage = null;
+      _backExtracted = null;
+      if (_frontExtracted != null) {
+        final frontOnly = mergeTwoSidedCardMaps(
+          _frontExtracted,
+          null,
+          frontAttempted: true,
+          backAttempted: false,
+        );
+        _applyMergedUpdate(frontOnly, clearUneditedMissing: true);
+      }
+    });
+  }
+
+  void _resolveConflict(
+    CardFieldConflict conflict,
+    String chosenValue,
+    String choiceKind,
+  ) {
+    final map = <String, TextEditingController>{
+      'customerName': _name,
+      'companyName': _company,
+      'designation': _designation,
+      'website': _website,
+      'address': _address,
+    };
+    final ctrl = map[conflict.field];
+    if (ctrl != null) {
+      ctrl.text = chosenValue;
+      _userEditedFields.add(conflict.field);
+    }
+    setState(() {
+      if (conflict.field == 'address') {
+        if (choiceKind == 'combined') {
+          _additionalAddresses = const [];
+        } else if (choiceKind == 'front' && conflict.backValue.isNotEmpty) {
+          _additionalAddresses = [conflict.backValue];
+        } else if (choiceKind == 'back' && conflict.frontValue.isNotEmpty) {
+          _additionalAddresses = [conflict.frontValue];
+        }
+      }
+      _conflicts = _conflicts
+          .where((c) => c.field != conflict.field)
+          .toList(growable: false);
+    });
   }
 
   @override
@@ -1313,6 +2374,7 @@ class _ContactReviewFormState extends ConsumerState<_ContactReviewForm> {
       _company,
       _designation,
       _phone,
+      _altPhone,
       _email,
       _website,
       _address,
@@ -1323,6 +2385,7 @@ class _ContactReviewFormState extends ConsumerState<_ContactReviewForm> {
   }
 
   Future<void> _save() async {
+    if (_saving) return;
     if (!(_key.currentState?.validate() ?? false)) return;
     setState(() {
       _saving = true;
@@ -1343,15 +2406,44 @@ class _ContactReviewFormState extends ConsumerState<_ContactReviewForm> {
             : 'an existing contact';
         throw StateError('This phone number already belongs to $existingName.');
       }
-      final payload = {
+
+      final usedKeys = <String>{
+        if (_phone.text.trim().isNotEmpty) canonicalPhoneKey(_phone.text.trim()),
+        if (_altPhone.text.trim().isNotEmpty)
+          canonicalPhoneKey(_altPhone.text.trim()),
+      };
+      final extraPhones = _detectedPhones
+          .where((p) => !usedKeys.contains(canonicalPhoneKey(p)))
+          .toList(growable: false);
+      final primaryEmailLower = _email.text.trim().toLowerCase();
+      final extraEmails = _detectedEmails
+          .where((em) => em.toLowerCase() != primaryEmailLower)
+          .toList(growable: false);
+      final cardSides = <String>[
+        'front',
+        if (_backImage != null) 'back',
+      ];
+
+      final payload = <String, dynamic>{
         'customerName': _name.text.trim(),
         'companyName': _company.text.trim(),
         'designation': _designation.text.trim(),
         'contactNumber': _phone.text.trim(),
+        if (_altPhone.text.trim().isNotEmpty)
+          'alternateContactNumber': _altPhone.text.trim(),
         'email': _email.text.trim(),
         'website': _website.text.trim(),
         'address': _address.text.trim(),
-        'visitingCardUrl': widget.cardDataUrl,
+        'visitingCardUrl': _frontImage.dataUrl,
+        if (_backImage != null) 'visitingCardBackUrl': _backImage!.dataUrl,
+        'additionalContactDetails': {
+          if (extraPhones.isNotEmpty) 'extraPhones': extraPhones,
+          if (extraEmails.isNotEmpty) 'extraEmails': extraEmails,
+          if (_additionalAddresses.isNotEmpty)
+            'additionalAddresses': _additionalAddresses,
+          'cardSidesCaptured': cardSides,
+        },
+        'scanIdempotencyKey': widget.scanIdempotencyKey,
         'consentStatus': _consent,
       };
       final response =
@@ -1370,14 +2462,16 @@ class _ContactReviewFormState extends ConsumerState<_ContactReviewForm> {
 
   @override
   Widget build(BuildContext context) {
-    final needsReview = widget.extracted['review_required_fields'];
+    final scheme = Theme.of(context).colorScheme;
+    final needsReview = _extracted['review_required_fields'];
+
     return FractionallySizedBox(
-      heightFactor: .94,
+      heightFactor: .95,
       child: Padding(
         padding: EdgeInsets.fromLTRB(
-          20,
+          16,
           4,
-          20,
+          16,
           MediaQuery.viewInsetsOf(context).bottom + 24,
         ),
         child: SingleChildScrollView(
@@ -1386,30 +2480,214 @@ class _ContactReviewFormState extends ConsumerState<_ContactReviewForm> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('Review scanned contact',
-                    style: Theme.of(context)
-                        .textTheme
-                        .headlineSmall
-                        ?.copyWith(fontWeight: FontWeight.w800)),
-                const SizedBox(height: 6),
-                const Text(
-                    'OCR can make mistakes. Confirm every field before saving.'),
-                if (needsReview is List && needsReview.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text('Needs review: ${needsReview.join(', ')}',
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                          fontWeight: FontWeight.w600)),
+                Text(
+                  'Review scanned contact',
+                  style: Theme.of(context)
+                      .textTheme
+                      .headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _backImage != null
+                      ? 'Combined from Card Front & Back. Confirm every field before saving.'
+                      : 'OCR can make mistakes. Confirm every field before saving.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+
+                // Compact Front & Back Previews visible during review (tap to enlarge)
+                Row(
+                  children: [
+                    Expanded(
+                      child: _reviewThumb(
+                        context: context,
+                        label: 'Card Front',
+                        image: _frontImage,
+                        onTap: () => _showFullCardPreviewDialog(
+                          context,
+                          frontBytes: _frontImage.bytes,
+                          backBytes: _backImage?.bytes,
+                          initialSide: 'front',
+                        ),
+                        onReplace: () => _updateCardSideDuringReview(
+                            'front', ImageSource.gallery),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _backImage != null
+                          ? _reviewThumb(
+                              context: context,
+                              label: 'Card Back',
+                              image: _backImage!,
+                              onTap: () => _showFullCardPreviewDialog(
+                                context,
+                                frontBytes: _frontImage.bytes,
+                                backBytes: _backImage?.bytes,
+                                initialSide: 'back',
+                              ),
+                              onReplace: () => _updateCardSideDuringReview(
+                                  'back', ImageSource.gallery),
+                              onRemove: _removeBackDuringReview,
+                            )
+                          : OutlinedButton.icon(
+                              key: const Key('mobile_review_add_back_btn'),
+                              onPressed: (_saving || _reExtracting)
+                                  ? null
+                                  : () => _updateCardSideDuringReview(
+                                      'back', ImageSource.gallery),
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(0, 74),
+                              ),
+                              icon: const Icon(Icons.add_a_photo_outlined,
+                                  size: 18),
+                              label: const Text(
+                                'Add Back Side',
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
+
+                if (_reExtracting) ...[
+                  const SizedBox(height: 10),
+                  const LinearProgressIndicator(),
                 ],
-                const SizedBox(height: 18),
-                _field(_name, 'Name', required: true),
-                _field(_company, 'Company'),
-                _field(_designation, 'Designation'),
-                _field(_phone, 'Phone number',
-                    required: true, keyboard: TextInputType.phone),
-                _field(_email, 'Email', keyboard: TextInputType.emailAddress),
-                _field(_website, 'Website', keyboard: TextInputType.url),
-                _field(_address, 'Address', lines: 3),
+
+                if (_conflicts.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    key: const Key('mobile_conflicts_summary'),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFFCD34D)),
+                    ),
+                    child: Text(
+                      '${_conflicts.length} ${_conflicts.length == 1 ? 'conflict' : 'conflicts'} found between Card Front and Card Back (${_conflicts.map((c) => c.label).join(', ')}). Select the correct value below.',
+                      style: const TextStyle(
+                        color: Color(0xFF92400E),
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ] else if (needsReview is List && needsReview.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    'Needs review: ${needsReview.join(', ')}',
+                    style: TextStyle(
+                      color: scheme.error,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 14),
+                _field(_name, 'Name', fieldKey: 'customerName', required: true),
+                _conflictChips('customerName'),
+                _field(_company, 'Company', fieldKey: 'companyName'),
+                _conflictChips('companyName'),
+                _field(_designation, 'Designation', fieldKey: 'designation'),
+                _conflictChips('designation'),
+
+                if (_detectedPhones.length > 1) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: _detectedPhones.map((ph) {
+                        final selected = _phone.text.trim() == ph;
+                        return ChoiceChip(
+                          selected: selected,
+                          label: Text(ph, style: const TextStyle(fontSize: 12)),
+                          onSelected: (_) {
+                            setState(() {
+                              _phone.text = ph;
+                              _userEditedFields.add('contactNumber');
+                              final alt = _detectedPhones.firstWhere(
+                                (p) => p != ph,
+                                orElse: () => '',
+                              );
+                              if (alt.isNotEmpty) {
+                                _altPhone.text = alt;
+                                _userEditedFields.add('alternateContactNumber');
+                              }
+                            });
+                          },
+                        );
+                      }).toList(growable: false),
+                    ),
+                  ),
+                ],
+                _field(
+                  _phone,
+                  'Phone number',
+                  fieldKey: 'contactNumber',
+                  required: true,
+                  keyboard: TextInputType.phone,
+                ),
+                _field(
+                  _altPhone,
+                  'Alternate / Office phone',
+                  fieldKey: 'alternateContactNumber',
+                  keyboard: TextInputType.phone,
+                ),
+
+                if (_detectedEmails.length > 1) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: _detectedEmails.map((em) {
+                        final selected = _email.text.trim().toLowerCase() ==
+                            em.toLowerCase();
+                        return ChoiceChip(
+                          selected: selected,
+                          label: Text(em, style: const TextStyle(fontSize: 12)),
+                          onSelected: (_) {
+                            setState(() {
+                              _email.text = em;
+                              _userEditedFields.add('email');
+                            });
+                          },
+                        );
+                      }).toList(growable: false),
+                    ),
+                  ),
+                ],
+                _field(
+                  _email,
+                  'Email',
+                  fieldKey: 'email',
+                  keyboard: TextInputType.emailAddress,
+                ),
+                _field(
+                  _website,
+                  'Website',
+                  fieldKey: 'website',
+                  keyboard: TextInputType.url,
+                ),
+                _conflictChips('website'),
+                _field(_address, 'Address', fieldKey: 'address', lines: 3),
+                _conflictChips('address'),
+                if (_additionalAddresses.isNotEmpty &&
+                    !_conflicts.any((c) => c.field == 'address')) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Text(
+                      'Additional address (saved): ${_additionalAddresses.join(' | ')}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ],
+
                 DropdownButtonFormField<String>(
                   initialValue: _consent,
                   decoration:
@@ -1423,20 +2701,22 @@ class _ContactReviewFormState extends ConsumerState<_ContactReviewForm> {
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: 12),
-                  Text(_error!,
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.error)),
+                  Text(_error!, style: TextStyle(color: scheme.error)),
                 ],
-                const SizedBox(height: 20),
+                const SizedBox(height: 18),
                 FilledButton.icon(
-                  onPressed: _saving ? null : _save,
+                  key: const Key('mobile_save_contact_btn'),
+                  onPressed: (_saving || _reExtracting) ? null : _save,
                   icon: _saving
                       ? const SizedBox.square(
                           dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
                         )
                       : const Icon(Icons.save_outlined),
-                  label: const Text('Check duplicate & save'),
+                  label: Text(_saving ? 'Saving…' : 'Check duplicate & save'),
                 ),
               ],
             ),
@@ -1446,21 +2726,149 @@ class _ContactReviewFormState extends ConsumerState<_ContactReviewForm> {
     );
   }
 
+  Widget _reviewThumb({
+    required BuildContext context,
+    required String label,
+    required CardCapturedImage image,
+    required VoidCallback onTap,
+    required VoidCallback onReplace,
+    VoidCallback? onRemove,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(6),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  style: Theme.of(context)
+                      .textTheme
+                      .labelSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              InkWell(
+                onTap: (_saving || _reExtracting) ? null : onReplace,
+                child: Icon(Icons.refresh_rounded,
+                    size: 16, color: scheme.primary),
+              ),
+              if (onRemove != null) ...[
+                const SizedBox(width: 6),
+                InkWell(
+                  key: const Key('mobile_review_remove_back_btn'),
+                  onTap: (_saving || _reExtracting) ? null : onRemove,
+                  child: Icon(Icons.close_rounded,
+                      size: 16, color: scheme.error),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 4),
+          GestureDetector(
+            onTap: onTap,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: SizedBox(
+                height: 54,
+                child: Image.memory(image.bytes, fit: BoxFit.contain),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _conflictChips(String field) {
+    final matches = _conflicts.where((c) => c.field == field).toList();
+    if (matches.isEmpty) return const SizedBox.shrink();
+    final c = matches.first;
+    return Container(
+      key: Key('mobile_conflict_$field'),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFFCD34D)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            c.reason,
+            style: const TextStyle(
+              color: Color(0xFF92400E),
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (c.manualValue != null && c.manualValue!.isNotEmpty)
+                ActionChip(
+                  label: Text('Keep mine: ${c.manualValue}',
+                      style: const TextStyle(fontSize: 12)),
+                  onPressed: () =>
+                      _resolveConflict(c, c.manualValue!, 'manual'),
+                ),
+              if (c.frontValue.isNotEmpty)
+                ActionChip(
+                  label: Text('Front: ${c.frontValue}',
+                      style: const TextStyle(fontSize: 12)),
+                  onPressed: () => _resolveConflict(c, c.frontValue, 'front'),
+                ),
+              if (c.backValue.isNotEmpty)
+                ActionChip(
+                  label: Text('Back: ${c.backValue}',
+                      style: const TextStyle(fontSize: 12)),
+                  onPressed: () => _resolveConflict(c, c.backValue, 'back'),
+                ),
+              if (c.combinedValue != null && c.combinedValue!.isNotEmpty)
+                ActionChip(
+                  label: const Text('Combine Both',
+                      style: TextStyle(fontSize: 12)),
+                  onPressed: () =>
+                      _resolveConflict(c, c.combinedValue!, 'combined'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _field(
     TextEditingController controller,
     String label, {
+    required String fieldKey,
     bool required = false,
     TextInputType? keyboard,
     int lines = 1,
   }) =>
       Padding(
-        padding: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.only(bottom: 10),
         child: TextFormField(
+          key: Key('mobile_review_field_$fieldKey'),
           controller: controller,
           enabled: !_saving,
           keyboardType: keyboard,
           minLines: lines,
           maxLines: lines,
+          onChanged: (_) => _userEditedFields.add(fieldKey),
           decoration: InputDecoration(labelText: label),
           validator: required
               ? (value) => value == null || value.trim().isEmpty
@@ -1504,6 +2912,34 @@ class _ContactDetails extends StatelessWidget {
     final email = _value(contact, ['email'], 'No email');
     final website = _value(contact, ['website']);
     final address = _value(contact, ['address'], 'No address');
+    final frontCardUrl =
+        _value(contact, ['visitingCardUrl', 'visiting_card_url']);
+    final backCardUrl =
+        _value(contact, ['visitingCardBackUrl', 'visiting_card_back_url']);
+    final rawAdditional = contact['additionalContactDetails'] ??
+        contact['additional_contact_details'];
+    final additionalMap = rawAdditional is Map
+        ? Map<String, dynamic>.from(rawAdditional)
+        : const <String, dynamic>{};
+    final extraPhones = (additionalMap['extraPhones'] is List)
+        ? (additionalMap['extraPhones'] as List)
+            .map((e) => e.toString())
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false)
+        : const <String>[];
+    final extraEmails = (additionalMap['extraEmails'] is List)
+        ? (additionalMap['extraEmails'] as List)
+            .map((e) => e.toString())
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false)
+        : const <String>[];
+    final extraAddresses = (additionalMap['additionalAddresses'] is List)
+        ? (additionalMap['additionalAddresses'] as List)
+            .map((e) => e.toString())
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false)
+        : const <String>[];
+
     final collectedBy =
         _value(contact, ['collectedByName', 'collected_by_name']);
     final collectedDate =
@@ -1554,6 +2990,85 @@ class _ContactDetails extends StatelessWidget {
               StatusPill(consent),
             ],
           ),
+          if (frontCardUrl.isNotEmpty || backCardUrl.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                if (frontCardUrl.isNotEmpty)
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: () => _showFullCardPreviewDialog(
+                        context,
+                        frontUrl: frontCardUrl,
+                        backUrl: backCardUrl,
+                        initialSide: 'front',
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerLowest,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: scheme.outlineVariant),
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              'Card Front',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 4),
+                            SizedBox(
+                              height: 76,
+                              child: _renderCardImageSource(frontCardUrl),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                if (frontCardUrl.isNotEmpty && backCardUrl.isNotEmpty)
+                  const SizedBox(width: 10),
+                if (backCardUrl.isNotEmpty)
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: () => _showFullCardPreviewDialog(
+                        context,
+                        frontUrl: frontCardUrl,
+                        backUrl: backCardUrl,
+                        initialSide: 'back',
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerLowest,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: scheme.outlineVariant),
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              'Card Back',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .labelSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 4),
+                            SizedBox(
+                              height: 76,
+                              child: _renderCardImageSource(backCardUrl),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 14),
           _info(Icons.business_outlined, company),
           if (designation.isNotEmpty)
@@ -1561,9 +3076,17 @@ class _ContactDetails extends StatelessWidget {
           _info(Icons.phone_outlined, phone),
           if (altPhone.isNotEmpty)
             _info(Icons.phone_forwarded_outlined, 'Alt: $altPhone'),
+          if (extraPhones.isNotEmpty)
+            _info(Icons.dialpad_outlined, 'More phones: ${extraPhones.join(', ')}'),
           _info(Icons.email_outlined, email),
+          if (extraEmails.isNotEmpty)
+            _info(Icons.alternate_email_outlined,
+                'More emails: ${extraEmails.join(', ')}'),
           if (website.isNotEmpty) _info(Icons.language_outlined, website),
           _info(Icons.location_on_outlined, address),
+          if (extraAddresses.isNotEmpty)
+            _info(Icons.location_city_outlined,
+                'Other address: ${extraAddresses.join(' | ')}'),
           if (collectedBy.isNotEmpty || collectedDate.isNotEmpty)
             _info(
               Icons.person_pin_outlined,
@@ -1606,14 +3129,6 @@ class _ContactDetails extends StatelessWidget {
         leading: Icon(icon, size: 20),
         title: Text(text),
       );
-}
-
-String _firstList(Map<String, dynamic> data, List<String> keys) {
-  for (final key in keys) {
-    final value = data[key];
-    if (value is List && value.isNotEmpty) return value.first.toString();
-  }
-  return '';
 }
 
 String _value(Map<String, dynamic> data, List<String> keys,

@@ -6,6 +6,15 @@ export type WhatsAppTemplateCategory = 'MARKETING' | 'UTILITY' | 'AUTHENTICATION
 
 export type WhatsAppTemplateStatus = 'DRAFT' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'PAUSED' | 'DISABLED';
 
+export type CardSide = 'front' | 'back';
+
+export interface AdditionalContactDetails {
+  extraPhones?: string[];
+  extraEmails?: string[];
+  additionalAddresses?: string[];
+  cardSidesCaptured?: CardSide[];
+}
+
 export interface CustomerContactModel {
   id: string;
   companyId: string;
@@ -19,6 +28,9 @@ export interface CustomerContactModel {
   address?: string;
   website?: string;
   visitingCardUrl?: string;
+  visitingCardBackUrl?: string;
+  additionalContactDetails?: AdditionalContactDetails;
+  scanIdempotencyKey?: string;
   collectedById?: string;
   collectedByName: string;
   collectedDate: string;
@@ -102,6 +114,25 @@ export interface CardFieldEvidence {
   reviewReason?: string;
 }
 
+export interface CardFieldConflict {
+  field: 'customerName' | 'companyName' | 'designation' | 'website' | 'address';
+  label: string;
+  frontValue: string;
+  backValue: string;
+  combinedValue?: string;
+  recommendedValue: string;
+  recommendedSource: 'front' | 'back';
+  reason: string;
+}
+
+export interface CardSideExtractionResult {
+  side: CardSide;
+  status: 'success' | 'failed';
+  error?: string;
+  errorCode?: string;
+  extracted?: ExtractedCardDetails;
+}
+
 export interface ExtractedCardDetails {
   person_name?: string | null;
   customerName: string;
@@ -115,6 +146,7 @@ export interface ExtractedCardDetails {
   email: string;
   website?: string | null;
   address?: string | null;
+  additionalAddresses?: string[];
   raw_text: string;
   review_required_fields: string[];
   notes: string;
@@ -135,4 +167,11 @@ export interface ExtractedCardDetails {
   totalFieldsCount?: number;
   extractionEngine?: 'gemini' | 'rule_based' | 'tesseract';
   modelUsed?: string;
+  sidesProcessed?: CardSide[];
+  partialFailure?: boolean;
+  conflicts?: CardFieldConflict[];
+  sideResults?: {
+    front?: CardSideExtractionResult;
+    back?: CardSideExtractionResult;
+  };
 }

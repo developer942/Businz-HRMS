@@ -41,6 +41,14 @@ export const saveCustomerSchema = z.object({
   address: optionalText(1000),
   website,
   visitingCardUrl: z.string().optional().nullable(),
+  visitingCardBackUrl: z.string().optional().nullable(),
+  additionalContactDetails: z.object({
+    extraPhones: z.array(z.string().trim().max(40)).max(10).optional(),
+    extraEmails: z.array(z.string().trim().max(254)).max(10).optional(),
+    additionalAddresses: z.array(z.string().trim().max(1000)).max(5).optional(),
+    cardSidesCaptured: z.array(z.enum(['front', 'back'])).max(2).optional()
+  }).optional().nullable(),
+  scanIdempotencyKey: z.string().trim().max(128).optional().nullable(),
   collectedById: z.string().optional().nullable(),
   collectedByName: z.string().default('Employee'),
   collectedDate: z.string().optional(),
@@ -141,11 +149,32 @@ export function verifyImageMagicBytes(buffer: Buffer, mimeType: AllowedOcrMimeTy
 }
 
 export const ocrScanSchema = z.object({
+  // Backward-compatible primary (front) image fields
   imageBase64: z
     .string()
     .min(16, 'Base64 image is required')
-    .max(MAX_OCR_BASE64_LENGTH, 'Image exceeds maximum allowed size of 5 MB'),
+    .max(MAX_OCR_BASE64_LENGTH, 'Front image exceeds maximum allowed size of 5 MB')
+    .optional(),
   mimeType: z.enum(ALLOWED_OCR_MIME_TYPES).default('image/jpeg'),
+  // Optional explicit front alias
+  frontImageBase64: z
+    .string()
+    .min(16, 'Front base64 image is invalid')
+    .max(MAX_OCR_BASE64_LENGTH, 'Front image exceeds maximum allowed size of 5 MB')
+    .optional(),
+  frontMimeType: z.enum(ALLOWED_OCR_MIME_TYPES).optional(),
+  // Optional back side of business card
+  backImageBase64: z
+    .string()
+    .min(16, 'Back base64 image is invalid')
+    .max(MAX_OCR_BASE64_LENGTH, 'Back image exceeds maximum allowed size of 5 MB')
+    .optional()
+    .nullable(),
+  backMimeType: z.enum(ALLOWED_OCR_MIME_TYPES).default('image/jpeg'),
+  side: z.enum(['front', 'back', 'both']).optional(),
   geminiApiKey: z.string().max(256).optional(),
   ocrModel: z.string().max(100).optional()
-});
+}).refine(
+  data => Boolean(data.imageBase64 || data.frontImageBase64 || data.backImageBase64),
+  { message: 'At least one card image (front or back) is required', path: ['imageBase64'] }
+);

@@ -1,5 +1,7 @@
 import 'package:intl/intl.dart';
 
+import 'amount_in_words.dart';
+
 /// Shared Calendar-Day Payroll Attendance & Salary Proration Calculator.
 ///
 /// Mirrors Web HRMS (`frontend/src/services/attendanceCalculationEngine.ts` +
@@ -1535,6 +1537,439 @@ class PayrollCalculator {
   static String _fmtDays(double value) => value == value.roundToDouble()
       ? '${value.toInt()}'
       : value.toStringAsFixed(1);
+
+  /// Reconciles a Web-processed payroll record (which already carries Web's
+  /// authoritative `earningsBreakdown` / `deductionsBreakdown`) with live
+  /// calendar attendance counters & employee profile metadata — mirroring Web
+  /// `PayrollManagement.tsx` (`getRecordCalendarSummary` + `getPayslipRows`)
+  /// so Mobile Gross Earnings, Deductions, Net Pay, Attendance Summary, and
+  /// PF/ESIC exemption labels match Web 100% down to the paisa.
+  static Map<String, dynamic> reconcileWebRecord({
+    required Map<String, dynamic> record,
+    Map<String, dynamic>? employee,
+    required List<Map<String, dynamic>> monthAttendance,
+    required List<Map<String, dynamic>> approvedLeaves,
+    required Set<String> holidayDates,
+    required int month,
+    required int year,
+    Map<String, dynamic>? payrollConfig,
+    List<Map<String, dynamic>>? attendancePolicies,
+    List<Map<String, dynamic>>? loanRecords,
+    List<Map<String, dynamic>>? shifts,
+    List<Map<String, dynamic>>? shiftAssignments,
+    DateTime? todayOverride,
+  }) {
+    final safeMonth = month.clamp(1, 12);
+    final defaultCalDays = DateTime(year, safeMonth + 1, 0).day;
+
+    // 1. Run live calendar attendance & profile hydration (mirrors Web
+    //    PayrollManagement.tsx:541 `calculateCalendarDayPayrollAttendance`).
+    final live = recalculateRecord(
+      record: record,
+      employee: employee,
+      monthAttendance: monthAttendance,
+      approvedLeaves: approvedLeaves,
+      holidayDates: holidayDates,
+      month: safeMonth,
+      year: year,
+      payrollConfig: payrollConfig,
+      attendancePolicies: attendancePolicies,
+      loanRecords: loanRecords,
+      shifts: shifts,
+      shiftAssignments: shiftAssignments,
+      todayOverride: todayOverride,
+    );
+
+    final hasExplicitCal = record['_hasExplicitCalendarSummary'] == true;
+    final empCode = (record['employeeId'] ??
+            record['employee_id'] ??
+            employee?['employeeId'] ??
+            employee?['employee_id'] ??
+            '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final empUuid = (employee?['id'] ?? record['employeeDbId'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final empName = (record['employeeName'] ?? employee?['name'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+
+    bool hasEmpAttendance = false;
+    for (final att in monthAttendance) {
+      final aId = (att['employee_id'] ?? att['employeeId'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final aName = (att['employee_name'] ?? att['employeeName'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if ((aId.isNotEmpty && (aId == empCode || aId == empUuid)) ||
+          (aName.isNotEmpty && empName.isNotEmpty && aName == empName)) {
+        hasEmpAttendance = true;
+        break;
+      }
+    }
+
+    // Parse "Paid X/Y days" from Web's earningsBreakdown descriptions as fallback
+    // when live attendance rows are unavailable (e.g., restricted employee scope).
+    final rawEarnings = record['earningsBreakdown'] is List
+        ? (record['earningsBreakdown'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    double? descPaidDays;
+    double? descCalDays;
+    final paidRegex = RegExp(r'Paid\s+([\d.]+)/([\d.]+)\s+days', caseSensitive: false);
+    for (final line in rawEarnings) {
+      final m = paidRegex.firstMatch('${line['description'] ?? ''}');
+      if (m != null) {
+        descPaidDays = double.tryParse(m.group(1) ?? '');
+        descCalDays = double.tryParse(m.group(2) ?? '');
+        if (descPaidDays != null && descCalDays != null) break;
+      }
+    }
+
+    double calendarDays;
+    double workingDays;
+    double presentDays;
+    double paidWeekOffDays;
+    double paidHolidayDays;
+    double paidLeaveDays;
+    double lopDays;
+    double totalPaidDays;
+
+    if (hasExplicitCal) {
+      calendarDays = _num(record['calendarDays'] ?? record['calendarDaysInMonth']);
+      if (calendarDays <= 0) calendarDays = defaultCalDays.toDouble();
+      workingDays = _num(record['workingDays'] ?? record['scheduledWorkingDays']);
+      presentDays = _num(record['presentDays']);
+      paidWeekOffDays = _num(record['paidWeekOffDays']);
+      paidHolidayDays = _num(record['paidHolidayDays']);
+      paidLeaveDays = _num(record['paidLeaveDays'] ?? record['paidLeaves']);
+      lopDays = _num(record['lopDays'] ?? record['unpaidLeaves']);
+      totalPaidDays = _num(record['totalPaidDays'] ?? record['paidDays']);
+      if (totalPaidDays <= 0 && calendarDays > 0) {
+        totalPaidDays = (calendarDays - lopDays).clamp(0.0, calendarDays);
+      }
+    } else if (hasEmpAttendance) {
+      calendarDays = _num(live['calendarDays']);
+      if (calendarDays <= 0) calendarDays = defaultCalDays.toDouble();
+      workingDays = _num(live['workingDays']);
+      presentDays = _num(live['presentDays']);
+      paidWeekOffDays = _num(live['paidWeekOffDays']);
+      paidHolidayDays = _num(live['paidHolidayDays']);
+      paidLeaveDays = _num(live['paidLeaveDays']);
+      lopDays = _num(live['lopDays']);
+      totalPaidDays = _num(live['totalPaidDays']);
+    } else {
+      calendarDays = descCalDays ??
+          (_num(record['calendarDays']) > 0
+              ? _num(record['calendarDays'])
+              : defaultCalDays.toDouble());
+      totalPaidDays = descPaidDays ??
+          (_num(record['totalPaidDays'] ?? record['paidDays']) > 0
+              ? _num(record['totalPaidDays'] ?? record['paidDays'])
+              : calendarDays);
+      lopDays = _num(record['lopDays'] ?? record['unpaidLeaves']);
+      if (lopDays == 0 && totalPaidDays < calendarDays) {
+        lopDays = _round2((calendarDays - totalPaidDays).clamp(0.0, calendarDays));
+      }
+      paidWeekOffDays = _num(record['paidWeekOffDays']);
+      paidHolidayDays = _num(record['paidHolidayDays']);
+      paidLeaveDays = _num(record['paidLeaveDays'] ?? record['paidLeaves']);
+      workingDays = _num(record['workingDays']);
+      presentDays = _num(record['presentDays']);
+    }
+
+    // 2. Preserve Web's exact earningsBreakdown rows & sync "Paid X/Y days"
+    //    caption (mirrors PayrollManagement.tsx:575-580).
+    final paidStr = _fmtDays(totalPaidDays);
+    final calStr = _fmtDays(calendarDays);
+    final normalizedEarnings = <Map<String, dynamic>>[];
+    for (final line in rawEarnings) {
+      final name = (line['name'] ?? line['label'] ?? 'Earning').toString().trim();
+      final rawDesc = (line['description'] ?? '').toString().trim();
+      final desc = rawDesc.isNotEmpty
+          ? rawDesc.replaceAll(paidRegex, 'Paid $paidStr/$calStr days')
+          : rawDesc;
+      final amt = _round2(_num(line['amount']));
+      normalizedEarnings.add({
+        ...line,
+        'name': name,
+        'label': name,
+        'description': desc,
+        'amount': amt,
+      });
+    }
+
+    // Reconcile Gross Earnings strictly from earningsBreakdown sum (matches
+    // Web PayrollManagement.tsx:715: `earnings.reduce(...) || toNum(p.grossSalary)`).
+    final earningsSum = _round2(
+      normalizedEarnings.fold<double>(0.0, (s, item) => s + _num(item['amount'])),
+    );
+    final savedGross = _num(record['grossSalary'] ?? record['gross_salary']);
+    final grossSalary = earningsSum > 0 ? earningsSum : _round2(savedGross);
+
+    // Sync component totals from earningsBreakdown so list cards & personal
+    // Salary Summary match the Official Payslip identically.
+    double lineAmountMatching(RegExp pattern, double fallback) {
+      for (final item in normalizedEarnings) {
+        final lbl = (item['name'] ?? '').toString();
+        if (pattern.hasMatch(lbl)) {
+          final v = _num(item['amount']);
+          if (v > 0) return v;
+        }
+      }
+      return fallback;
+    }
+
+    final basicSalary = lineAmountMatching(
+      RegExp(r'\bbasic\b', caseSensitive: false),
+      _num(record['basicSalary'] ?? record['basic_salary']),
+    );
+    final hra = lineAmountMatching(
+      RegExp(r'house\s*rent|\bhra\b', caseSensitive: false),
+      _num(record['hra']),
+    );
+    final da = lineAmountMatching(
+      RegExp(r'dearness|\bda\b', caseSensitive: false),
+      _num(record['da']),
+    );
+    final conveyance = lineAmountMatching(
+      RegExp(r'conveyance|\bconv\b', caseSensitive: false),
+      _num(record['conveyance']),
+    );
+    final otAmount = lineAmountMatching(
+      RegExp(r'overtime|\bot\b', caseSensitive: false),
+      _num(record['overtimeAmount'] ?? record['otVariableAmount']),
+    );
+    final bonus = lineAmountMatching(
+      RegExp(r'^bonus$', caseSensitive: false),
+      _num(record['bonus']),
+    );
+    final attendanceBonus = lineAmountMatching(
+      RegExp(r'attendance\s*bonus', caseSensitive: false),
+      _num(record['attendanceBonus']),
+    );
+
+    // 3. Reconcile Deductions Breakdown & statutory exemption labels strictly
+    //    matching Web PayrollManagement.tsx:668-718.
+    final withPf = live['withPf'] == true;
+    final rawDeds = record['deductionsBreakdown'] is List
+        ? (record['deductionsBreakdown'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+
+    final deds = <Map<String, dynamic>>[];
+    for (final line in rawDeds) {
+      final name =
+          (line['name'] ?? line['label'] ?? 'Deduction').toString().trim();
+      final desc = (line['description'] ?? '').toString().trim();
+      final amt = _round2(_num(line['amount']));
+      deds.add({
+        ...line,
+        'name': name,
+        'label': name,
+        'description': desc,
+        'amount': amt,
+      });
+    }
+
+    final savedPf = _round2(_num(record['pfAmount'] ?? record['epfDeduction']));
+    final savedEsi =
+        _round2(_num(record['esicAmount'] ?? record['esiDeduction']));
+    final savedPt = _round2(_num(record['professionalTax']));
+    final savedLate = _round2(_num(record['lateAttendanceDeduction']));
+    final savedAdv =
+        _round2(_num(record['advanceRecovery'] ?? record['advanceDeduction']));
+    final savedLoan =
+        _round2(_num(record['loanRecovery'] ?? record['loanDeduction']));
+
+    if (deds.isEmpty) {
+      if (savedPf > 0) {
+        deds.add({
+          'name': 'EPF Employee Contribution',
+          'label': 'EPF Employee Contribution',
+          'description': 'As per Payroll Settings PF formula',
+          'amount': savedPf,
+        });
+      }
+      if (savedEsi > 0) {
+        deds.add({
+          'name': 'ESIC Employee Contribution',
+          'label': 'ESIC Employee Contribution',
+          'description': 'As per Payroll Settings ESIC formula',
+          'amount': savedEsi,
+        });
+      }
+      if (savedPt > 0) {
+        deds.add({
+          'name': 'Professional Tax',
+          'label': 'Professional Tax',
+          'description': '',
+          'amount': savedPt,
+        });
+      }
+      if (savedLate > 0) {
+        deds.add({
+          'name': 'Late Attendance Deduction',
+          'label': 'Late Attendance Deduction',
+          'description':
+              (record['latePolicyDetails'] ?? '').toString().trim(),
+          'amount': savedLate,
+        });
+      }
+      if (savedAdv + savedLoan > 0) {
+        deds.add({
+          'name': 'Advance Salary / Loan Recovery',
+          'label': 'Advance Salary / Loan Recovery',
+          'description': '',
+          'amount': _round2(savedAdv + savedLoan),
+        });
+      }
+    }
+
+    final pfRegex = RegExp(r'provident|epf|\berf\b|\bpf\b', caseSensitive: false);
+    final esiRegex = RegExp(r'insurance|esic|\besi\b', caseSensitive: false);
+    final hasPf = deds.any((row) => pfRegex.hasMatch('${row['name']}'));
+    final hasEsi = deds.any((row) => esiRegex.hasMatch('${row['name']}'));
+
+    if (withPf) {
+      if (!hasPf && savedPf > 0) {
+        deds.add({
+          'name': 'EPF Employee Contribution',
+          'label': 'EPF Employee Contribution',
+          'description': 'As per Payroll Settings PF formula',
+          'amount': savedPf,
+        });
+      }
+      if (!hasEsi && savedEsi > 0) {
+        deds.add({
+          'name': 'ESIC Employee Contribution',
+          'label': 'ESIC Employee Contribution',
+          'description': 'As per Payroll Settings ESIC formula',
+          'amount': savedEsi,
+        });
+      }
+    } else {
+      if (!hasPf) {
+        deds.add({
+          'name': 'EPF Employee Contribution',
+          'label': 'EPF Employee Contribution',
+          'description': 'Exempt (Without PF/ESIC Scheme — Employee Profile)',
+          'amount': 0.0,
+        });
+      }
+      if (!hasEsi) {
+        deds.add({
+          'name': 'ESIC Contribution',
+          'label': 'ESIC Contribution',
+          'description': 'Exempt (Without PF/ESIC Scheme — Employee Profile)',
+          'amount': 0.0,
+        });
+      }
+    }
+
+    final seenKeys = <String>{};
+    final uniqueDeds = <Map<String, dynamic>>[];
+    for (final d in deds) {
+      final lbl = (d['name'] ?? '').toString().trim();
+      final k = pfRegex.hasMatch(lbl)
+          ? 'PF_STATUTORY'
+          : esiRegex.hasMatch(lbl)
+              ? 'ESI_STATUTORY'
+              : lbl.toLowerCase();
+      if (seenKeys.add(k)) {
+        uniqueDeds.add(d);
+      }
+    }
+
+    final derivedDeds = _round2(
+      uniqueDeds.fold<double>(0.0, (s, item) => s + _num(item['amount'])),
+    );
+    final savedTotalDed =
+        _round2(_num(record['totalDeductions'] ?? record['total_deductions']));
+    final totalDeductions = derivedDeds > 0
+        ? derivedDeds
+        : (savedTotalDed > 0 ? savedTotalDed : 0.0);
+    final netSalary = _round2(
+      (grossSalary - totalDeductions).clamp(0.0, double.infinity),
+    );
+
+    double dedMatching(RegExp pattern, double fallback) {
+      for (final item in uniqueDeds) {
+        if (pattern.hasMatch('${item['name']}')) {
+          return _num(item['amount']);
+        }
+      }
+      return fallback;
+    }
+
+    return <String, dynamic>{
+      ...live,
+      ...record,
+      if (live['_hasEmbeddedProfile'] == true) '_hasEmbeddedProfile': true,
+      if ('${live['employeeName'] ?? ''}'.trim().isNotEmpty)
+        'employeeName': live['employeeName'],
+      if ('${live['designation'] ?? ''}'.trim().isNotEmpty)
+        'designation': live['designation'],
+      if ('${live['department'] ?? ''}'.trim().isNotEmpty)
+        'department': live['department'],
+      if ('${live['joiningDate'] ?? ''}'.trim().isNotEmpty)
+        'joiningDate': live['joiningDate'],
+      if ('${live['bankName'] ?? ''}'.trim().isNotEmpty)
+        'bankName': live['bankName'],
+      if ('${live['accountNumber'] ?? ''}'.trim().isNotEmpty)
+        'accountNumber': live['accountNumber'],
+      if ('${live['ifscCode'] ?? ''}'.trim().isNotEmpty)
+        'ifscCode': live['ifscCode'],
+      if ('${live['panNumber'] ?? ''}'.trim().isNotEmpty)
+        'panNumber': live['panNumber'],
+      if ('${live['uanNumber'] ?? ''}'.trim().isNotEmpty)
+        'uanNumber': live['uanNumber'],
+      if (_num(live['monthlyCtc']) > 0) 'monthlyCtc': live['monthlyCtc'],
+      if (_num(live['monthlySalary']) > 0)
+        'monthlySalary': live['monthlySalary'],
+      'withPf': withPf,
+      'basicSalary': basicSalary,
+      'hra': hra,
+      'da': da,
+      'conveyance': conveyance,
+      'bonus': bonus,
+      'attendanceBonus': attendanceBonus,
+      'overtimeAmount': otAmount,
+      'grossSalary': grossSalary,
+      'pfAmount': dedMatching(pfRegex, savedPf),
+      'epfDeduction': dedMatching(pfRegex, savedPf),
+      'esicAmount': dedMatching(esiRegex, savedEsi),
+      'esiDeduction': dedMatching(esiRegex, savedEsi),
+      'professionalTax':
+          dedMatching(RegExp(r'professional\s*tax|\bpt\b', caseSensitive: false), savedPt),
+      'lateAttendanceDeduction':
+          dedMatching(RegExp(r'late', caseSensitive: false), savedLate),
+      'totalDeductions': totalDeductions,
+      'netSalary': netSalary,
+      'amountInWords': IndianAmountWords.format(netSalary),
+      'calendarDays': calendarDays,
+      'workingDays': workingDays,
+      'presentDays': presentDays,
+      'paidWeekOffDays': paidWeekOffDays,
+      'paidHolidayDays': paidHolidayDays,
+      'paidLeaveDays': paidLeaveDays,
+      'lopDays': lopDays,
+      'totalPaidDays': totalPaidDays,
+      'earningsBreakdown': normalizedEarnings,
+      'deductionsBreakdown': uniqueDeds,
+    };
+  }
 }
 
 class _LeaveDayInfo {

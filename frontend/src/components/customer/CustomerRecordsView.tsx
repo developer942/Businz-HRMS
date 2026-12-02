@@ -112,7 +112,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
   // Modals
   const [viewCustomer, setViewCustomer] = useState<CustomerContact | null>(null);
   const [editCustomer, setEditCustomer] = useState<CustomerContact | null>(null);
-  const [cardModalUrl, setCardModalUrl] = useState<string | null>(null);
+  const [cardModalImages, setCardModalImages] = useState<{ front?: string; back?: string; activeSide: 'front' | 'back'; customerName?: string } | null>(null);
   const [sendWhatsAppCustomer, setSendWhatsAppCustomer] = useState<CustomerContact | null>(null);
 
   // Edit form state
@@ -394,6 +394,11 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
         contactNumber: editPhone.trim(),
         email: editEmail.trim() || undefined,
         address: editAddress.trim() || undefined,
+        alternateContactNumber: editCustomer.alternateContactNumber,
+        website: editCustomer.website,
+        visitingCardUrl: editCustomer.visitingCardUrl,
+        visitingCardBackUrl: editCustomer.visitingCardBackUrl,
+        additionalContactDetails: editCustomer.additionalContactDetails,
         collectedById: editCustomer.collectedById,
         collectedByName: editCustomer.collectedByName,
         collectedDate: editCustomer.collectedDate,
@@ -719,8 +724,8 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                     {hasDateFilter
                       ? `Date: ${dateFilterLabel} (${totalRecords})`
                       : hasActiveFilter
-                      ? `Filtered Contacts (${totalRecords})`
-                      : `All Contacts (${totalRecords})`}
+                        ? `Filtered Contacts (${totalRecords})`
+                        : `All Contacts (${totalRecords})`}
                   </div>
 
                   <button
@@ -1034,11 +1039,18 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                             <span>Edit</span>
                           </button>
 
-                          {c.visitingCardUrl && (
+                          {(c.visitingCardUrl || c.visitingCardBackUrl) && (
                             <button
                               type="button"
-                              onClick={() => setCardModalUrl(c.visitingCardUrl || null)}
-                              title="View Visiting Card"
+                              onClick={() =>
+                                setCardModalImages({
+                                  front: c.visitingCardUrl || undefined,
+                                  back: c.visitingCardBackUrl || undefined,
+                                  activeSide: c.visitingCardUrl ? 'front' : 'back',
+                                  customerName: c.customerName
+                                })
+                              }
+                              title={c.visitingCardBackUrl ? 'View Visiting Card (Front & Back)' : 'View Visiting Card'}
                               className="customer-row-btn is-card"
                             >
                               <CreditCard size={13} />
@@ -1166,12 +1178,19 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                       <Edit3 size={14} />
                       <span>Edit</span>
                     </button>
-                    {c.visitingCardUrl && (
+                    {(c.visitingCardUrl || c.visitingCardBackUrl) && (
                       <button
                         type="button"
-                        onClick={() => setCardModalUrl(c.visitingCardUrl || null)}
+                        onClick={() =>
+                          setCardModalImages({
+                            front: c.visitingCardUrl || undefined,
+                            back: c.visitingCardBackUrl || undefined,
+                            activeSide: c.visitingCardUrl ? 'front' : 'back',
+                            customerName: c.customerName
+                          })
+                        }
                         className="customer-mobile-action-btn is-card"
-                        title="View Visiting Card"
+                        title={c.visitingCardBackUrl ? 'View Visiting Card (Front & Back)' : 'View Visiting Card'}
                       >
                         <CreditCard size={14} />
                         <span>Card</span>
@@ -1474,6 +1493,77 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                 <span style={{ fontSize: '0.75rem', color: '#64748B', display: 'block', marginBottom: '2px' }}>Full Address</span>
                 <strong style={{ color: '#0F172A', overflowWrap: 'break-word' }}>{viewCustomer.address || '-'}</strong>
               </div>
+              {viewCustomer.additionalContactDetails && (
+                (viewCustomer.additionalContactDetails.extraPhones?.length || 0) > 0 ||
+                (viewCustomer.additionalContactDetails.extraEmails?.length || 0) > 0 ||
+                (viewCustomer.additionalContactDetails.additionalAddresses?.length || 0) > 0
+              ) && (
+                  <div style={{ gridColumn: '1 / -1', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '10px', padding: '10px 12px' }}>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#475569', display: 'block', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                      Additional Card Details
+                    </span>
+                    {(viewCustomer.additionalContactDetails.extraPhones?.length || 0) > 0 && (
+                      <div style={{ fontSize: '0.8rem', color: '#0F172A', marginBottom: '2px' }}>
+                        <strong>More Phones:</strong> {viewCustomer.additionalContactDetails.extraPhones!.join(', ')}
+                      </div>
+                    )}
+                    {(viewCustomer.additionalContactDetails.extraEmails?.length || 0) > 0 && (
+                      <div style={{ fontSize: '0.8rem', color: '#0F172A', marginBottom: '2px' }}>
+                        <strong>More Emails:</strong> {viewCustomer.additionalContactDetails.extraEmails!.join(', ')}
+                      </div>
+                    )}
+                    {(viewCustomer.additionalContactDetails.additionalAddresses?.length || 0) > 0 && (
+                      <div style={{ fontSize: '0.8rem', color: '#0F172A' }}>
+                        <strong>Other Address:</strong> {viewCustomer.additionalContactDetails.additionalAddresses!.join(' | ')}
+                      </div>
+                    )}
+                  </div>
+                )}
+              {(viewCustomer.visitingCardUrl || viewCustomer.visitingCardBackUrl) && (
+                <div style={{ gridColumn: '1 / -1', marginTop: '4px' }}>
+                  <span style={{ fontSize: '0.75rem', color: '#64748B', display: 'block', marginBottom: '6px' }}>
+                    Scanned Business Card{viewCustomer.visitingCardBackUrl ? ' (Front & Back)' : ''}
+                  </span>
+                  <div className="customer-card-sides-grid">
+                    {viewCustomer.visitingCardUrl && (
+                      <div className="customer-card-side-box">
+                        <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#0E7490', marginBottom: '4px' }}>Card Front</span>
+                        <img
+                          src={viewCustomer.visitingCardUrl}
+                          alt="Saved Card Front"
+                          onClick={() =>
+                            setCardModalImages({
+                              front: viewCustomer.visitingCardUrl || undefined,
+                              back: viewCustomer.visitingCardBackUrl || undefined,
+                              activeSide: 'front',
+                              customerName: viewCustomer.customerName
+                            })
+                          }
+                          style={{ width: '100%', maxHeight: '120px', objectFit: 'contain', borderRadius: '8px', cursor: 'zoom-in', backgroundColor: '#FFFFFF' }}
+                        />
+                      </div>
+                    )}
+                    {viewCustomer.visitingCardBackUrl && (
+                      <div className="customer-card-side-box">
+                        <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#0E7490', marginBottom: '4px' }}>Card Back</span>
+                        <img
+                          src={viewCustomer.visitingCardBackUrl}
+                          alt="Saved Card Back"
+                          onClick={() =>
+                            setCardModalImages({
+                              front: viewCustomer.visitingCardUrl || undefined,
+                              back: viewCustomer.visitingCardBackUrl || undefined,
+                              activeSide: 'back',
+                              customerName: viewCustomer.customerName
+                            })
+                          }
+                          style={{ width: '100%', maxHeight: '120px', objectFit: 'contain', borderRadius: '8px', cursor: 'zoom-in', backgroundColor: '#FFFFFF' }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
               <div>
                 <span style={{ fontSize: '0.75rem', color: '#64748B', display: 'block', marginBottom: '2px' }}>Collected By</span>
                 <strong style={{ color: '#0F172A' }}>{viewCustomer.collectedByName}</strong>
@@ -1717,11 +1807,11 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
         </div>
       )}
 
-      {/* Visiting Card Image Preview Modal */}
-      {cardModalUrl && (
+      {/* Visiting Card Image Preview Modal (Front + Back) */}
+      {cardModalImages && (
         <div
           className="modal-overlay"
-          onClick={() => setCardModalUrl(null)}
+          onClick={() => setCardModalImages(null)}
           style={{
             position: 'fixed',
             inset: 0,
@@ -1730,7 +1820,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            zIndex: 20000,
+            zIndex: 20001,
             padding: '16px'
           }}
         >
@@ -1741,39 +1831,77 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
               backgroundColor: '#FFFFFF',
               borderRadius: '20px',
               padding: '20px',
-              maxWidth: '600px',
+              maxWidth: '680px',
               width: '100%',
               position: 'relative',
               boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.2)'
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', gap: '10px', flexWrap: 'wrap' }}>
               <h4 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#1E293B' }}>
-                Visiting Card Preview
+                {cardModalImages.customerName ? `${cardModalImages.customerName} — Visiting Card` : 'Visiting Card Preview'}
               </h4>
-              <button
-                type="button"
-                onClick={() => setCardModalUrl(null)}
-                aria-label="Close card preview"
-                style={{
-                  width: '36px',
-                  height: '36px',
-                  border: '1px solid #E2E8F0',
-                  background: '#F8FAFC',
-                  borderRadius: '10px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: '#64748B'
-                }}
-              >
-                <X size={18} />
-              </button>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                {cardModalImages.front && cardModalImages.back && (
+                  <div style={{ display: 'inline-flex', borderRadius: '10px', backgroundColor: '#F1F5F9', padding: '3px' }}>
+                    <button
+                      type="button"
+                      onClick={() => setCardModalImages(prev => (prev ? { ...prev, activeSide: 'front' } : null))}
+                      style={{
+                        border: 'none',
+                        borderRadius: '8px',
+                        padding: '5px 12px',
+                        fontSize: '0.78rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        backgroundColor: cardModalImages.activeSide === 'front' ? '#0E7490' : 'transparent',
+                        color: cardModalImages.activeSide === 'front' ? '#FFFFFF' : '#475569'
+                      }}
+                    >
+                      Card Front
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCardModalImages(prev => (prev ? { ...prev, activeSide: 'back' } : null))}
+                      style={{
+                        border: 'none',
+                        borderRadius: '8px',
+                        padding: '5px 12px',
+                        fontSize: '0.78rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        backgroundColor: cardModalImages.activeSide === 'back' ? '#0E7490' : 'transparent',
+                        color: cardModalImages.activeSide === 'back' ? '#FFFFFF' : '#475569'
+                      }}
+                    >
+                      Card Back
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCardModalImages(null)}
+                  aria-label="Close card preview"
+                  style={{
+                    width: '36px',
+                    height: '36px',
+                    border: '1px solid #E2E8F0',
+                    background: '#F8FAFC',
+                    borderRadius: '10px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: '#64748B'
+                  }}
+                >
+                  <X size={18} />
+                </button>
+              </div>
             </div>
             <img
-              src={cardModalUrl}
-              alt="Visiting Card"
+              src={cardModalImages.activeSide === 'back' ? (cardModalImages.back || cardModalImages.front) : (cardModalImages.front || cardModalImages.back)}
+              alt={cardModalImages.activeSide === 'back' ? 'Visiting Card Back' : 'Visiting Card Front'}
               style={{ width: '100%', borderRadius: '12px', display: 'block', objectFit: 'contain', maxHeight: '72vh', backgroundColor: '#F8FAFC' }}
             />
           </div>

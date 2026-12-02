@@ -114,6 +114,21 @@ export class CustomerController {
                 return;
             }
             const companyId = req.user?.company_id || req.user?.companyId || 'company-a';
+            // Idempotency guard: repeated Save taps or network retries for the same scan session
+            // return the already-created contact instead of duplicating or failing with a spurious error.
+            const scanIdempotencyKey = parsed.data.scanIdempotencyKey?.trim() || undefined;
+            if (scanIdempotencyKey && !parsed.data.id) {
+                const existingByKey = await customerRepository.findCustomerByScanIdempotencyKey(companyId, scanIdempotencyKey);
+                if (existingByKey) {
+                    res.status(200).json({
+                        success: true,
+                        data: existingByKey,
+                        alreadySaved: true,
+                        message: 'Customer already saved for this scan'
+                    });
+                    return;
+                }
+            }
             // Check for duplicate phone
             const duplicate = await customerRepository.findDuplicateCustomer(companyId, parsed.data.contactNumber, parsed.data.id);
             if (duplicate && !parsed.data.id) {
@@ -143,6 +158,9 @@ export class CustomerController {
                 address: parsed.data.address || undefined,
                 website: parsed.data.website || undefined,
                 visitingCardUrl: parsed.data.visitingCardUrl || undefined,
+                visitingCardBackUrl: parsed.data.visitingCardBackUrl || undefined,
+                additionalContactDetails: parsed.data.additionalContactDetails || undefined,
+                scanIdempotencyKey,
                 notes: parsed.data.notes || undefined,
                 consentTimestamp: parsed.data.consentStatus === 'Opted In' ? (parsed.data.consentTimestamp || new Date().toISOString()) : undefined,
                 consentSource: parsed.data.consentStatus === 'Opted In' ? (parsed.data.consentSource || 'Visiting Card Submission') : undefined,
@@ -197,40 +215,103 @@ export class CustomerController {
             });
         }
     }
-    // 6. OCR Visiting Card Scan
+    // 6. OCR Visiting Card Scan (Backward-compatible Single Front OR Combined Front + Back)
     async scanCardOcr(req, res) {
         try {
             const parsed = ocrScanSchema.safeParse(req.body);
             if (!parsed.success) {
                 res.status(400).json({
                     success: false,
-                    error: { code: 'VALIDATION_ERROR', message: 'Invalid image format or payload' }
+                    error: {
+                        code: 'VALIDATION_ERROR',
+                        message: parsed.error.issues[0]?.message || 'Invalid image format or payload'
+                    }
                 });
                 return;
             }
-            const cleanBase64 = parsed.data.imageBase64.replace(/^data:image\/[a-zA-Z0-9.+]+;base64,/i, '').trim();
-            const imageBuffer = Buffer.from(cleanBase64, 'base64');
-            if (imageBuffer.length === 0 || imageBuffer.length > MAX_OCR_IMAGE_BYTES) {
-                res.status(400).json({
-                    success: false,
-                    error: {
+            const rawFront = parsed.data.imageBase64 || parsed.data.frontImageBase64 || undefined;
+            const frontMime = parsed.data.frontMimeType || parsed.data.mimeType || 'image/jpeg';
+            const rawBack = parsed.data.backImageBase64 || undefined;
+            const backMime = parsed.data.backMimeType || 'image/jpeg';
+            const validateImageSide = (rawBase64, mime, sideLabel) => {
+                const cleanBase64 = rawBase64.replace(/^data:image\/[a-zA-Z0-9.+]+;base64,/i, '').trim();
+                const imageBuffer = Buffer.from(cleanBase64, 'base64');
+                if (imageBuffer.length === 0 || imageBuffer.length > MAX_OCR_IMAGE_BYTES) {
+                    return {
+                        ok: false,
                         code: 'FILE_TOO_LARGE',
-                        message: 'Uploaded image exceeds the maximum allowed size of 5 MB or is empty.'
-                    }
+                        message: `Card ${sideLabel} image exceeds the maximum allowed size of 5 MB or is empty.`
+                    };
+                }
+                if (!verifyImageMagicBytes(imageBuffer, mime)) {
+                    return {
+                        ok: false,
+                        code: 'INVALID_IMAGE_SIGNATURE',
+                        message: `Card ${sideLabel} file content does not match declared image MIME type (JPEG, PNG, or WebP).`
+                    };
+                }
+                return { ok: true, cleanBase64, mimeType: mime };
+            };
+            const frontCheck = rawFront ? validateImageSide(rawFront, frontMime, 'Front') : null;
+            const backCheck = rawBack ? validateImageSide(rawBack, backMime, 'Back') : null;
+            // Single-side request that fails validation -> return 400 directly (preserves existing behavior)
+            if (frontCheck && !frontCheck.ok && !backCheck) {
+                res.status(400).json({
+                    success: false,
+                    error: { code: frontCheck.code, message: frontCheck.message }
                 });
                 return;
             }
-            if (!verifyImageMagicBytes(imageBuffer, parsed.data.mimeType)) {
+            if (backCheck && !backCheck.ok && !frontCheck) {
+                res.status(400).json({
+                    success: false,
+                    error: { code: backCheck.code, message: backCheck.message }
+                });
+                return;
+            }
+            // Two-sided request where BOTH sides fail validation -> return 400 clearly identifying both
+            if (frontCheck && !frontCheck.ok && backCheck && !backCheck.ok) {
                 res.status(400).json({
                     success: false,
                     error: {
-                        code: 'INVALID_IMAGE_SIGNATURE',
-                        message: 'Uploaded file content does not match declared image MIME type (JPEG, PNG, or WebP).'
+                        code: frontCheck.code,
+                        message: `${frontCheck.message} ${backCheck.message}`
                     }
                 });
                 return;
             }
-            const extracted = await ocrService.extractCardDetails(parsed.data.imageBase64, parsed.data.mimeType, parsed.data.geminiApiKey, parsed.data.ocrModel);
+            // Single-sided Front-only fast path (100% backward compatible)
+            if (frontCheck && frontCheck.ok && !backCheck) {
+                const extracted = await ocrService.extractCardDetails(rawFront, frontCheck.mimeType, parsed.data.geminiApiKey, parsed.data.ocrModel);
+                res.status(200).json({
+                    success: true,
+                    data: {
+                        ...extracted,
+                        sidesProcessed: ['front'],
+                        partialFailure: false,
+                        conflicts: [],
+                        sideResults: {
+                            front: {
+                                side: 'front',
+                                status: 'success',
+                                extracted
+                            }
+                        }
+                    }
+                });
+                return;
+            }
+            // Two-sided (or single-side Back retry) extraction with recoverable partial-failure support
+            const extracted = await ocrService.extractTwoSidedCardDetails({
+                front: frontCheck && frontCheck.ok ? { imageBase64: rawFront, mimeType: frontCheck.mimeType } : undefined,
+                back: backCheck && backCheck.ok ? { imageBase64: rawBack, mimeType: backCheck.mimeType } : undefined,
+                preValidationErrors: {
+                    ...(frontCheck && !frontCheck.ok ? { front: { message: frontCheck.message, code: frontCheck.code } } : {}),
+                    ...(backCheck && !backCheck.ok ? { back: { message: backCheck.message, code: backCheck.code } } : {})
+                },
+                apiKey: parsed.data.geminiApiKey,
+                requestedOcrModel: parsed.data.ocrModel
+            });
             res.status(200).json({
                 success: true,
                 data: extracted

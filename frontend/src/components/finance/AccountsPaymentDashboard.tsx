@@ -129,6 +129,7 @@ export const AccountsPaymentDashboard: React.FC = () => {
     payrollRecords = [],
     approveExpense,
     disburseLoan,
+    refreshLoanRecords,
     markPayrollRecordsPaid,
     addNotification,
     employees = [],
@@ -217,6 +218,7 @@ export const AccountsPaymentDashboard: React.FC = () => {
       void fetchPettyCashRequests();
       void fetchFieldAllowancePayments();
       void fetchPayrollAdjustments();
+      void refreshLoanRecords();
     }, 0);
     return () => window.clearTimeout(handle);
   }, []);
@@ -272,10 +274,13 @@ export const AccountsPaymentDashboard: React.FC = () => {
       });
     });
 
-    // 2. Advance Salary Requests (Only Approved or Active/Disbursed)
+    // 2. Advance Salary Requests (Approved pending disbursement, or Active/Disbursed/Closed disbursed records)
     (loanRecords || []).forEach((loan) => {
       const isApproved = loan.status === 'Approved';
-      const isDisbursed = loan.status === 'Active' || loan.status === 'Disbursed';
+      const isDisbursed =
+        loan.status === 'Active' ||
+        loan.status === 'Disbursed' ||
+        (loan.status === 'Closed' && (Number(loan.disbursedAmount || 0) > 0 || Boolean(loan.disbursementDetails)));
       if (!isApproved && !isDisbursed) return;
 
       const approvedAmt = loan.approvedAmount || loan.requestedAmount;
@@ -299,8 +304,8 @@ export const AccountsPaymentDashboard: React.FC = () => {
         department: loan.department || 'Operations',
         approvedAmount: approvedAmt,
         requestedAmount: loan.requestedAmount,
-        approvedDate: loan.ceoApproval?.approvedAt || loan.requestedDate,
-        approvedBy: resolveApproverLabel(loan.ceoApproval?.approvedBy, employees),
+        approvedDate: loan.ceoApproval?.approvedAt || loan.hrApproval?.approvedAt || loan.requestedDate,
+        approvedBy: resolveApproverLabel(loan.ceoApproval?.approvedBy || loan.hrApproval?.approvedBy, employees),
         purpose: loan.purpose || 'Salary Advance Request',
         status: isApproved ? 'PENDING_DISBURSEMENT' : 'DISBURSED',
         employeeProofs,
@@ -832,7 +837,7 @@ export const AccountsPaymentDashboard: React.FC = () => {
         });
       } else if (selectedItem.sourceType === 'ADVANCE') {
         const loan = selectedItem.rawRecord as LoanRecord;
-        disburseLoan(loan.id, {
+        const disbRes = await disburseLoan(loan.id, {
           disbursedDate: paymentDate,
           disbursedAmount: amountPaid,
           paymentMode: paymentMode as any,
@@ -840,6 +845,9 @@ export const AccountsPaymentDashboard: React.FC = () => {
           notes: remarks.trim() || undefined,
           paymentProofUrl: paymentProofPath || undefined,
         });
+        if (disbRes && disbRes.success === false) {
+          throw new Error(disbRes.message || 'Unable to disburse advance salary.');
+        }
       } else if (selectedItem.sourceType === 'PETTY_CASH') {
         const pc = selectedItem.rawRecord as PettyCashRequest;
         await pettyCashService.disburseCash(pc.id, {

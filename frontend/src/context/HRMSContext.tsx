@@ -1,6 +1,14 @@
 import { mapToCanonicalEmploymentType } from '../utils/employmentTypeUtils';
 import { notificationToastManager } from '../utils/notificationToastManager';
 import { notificationService } from '../services/notificationService';
+import {
+  AdvanceSalarySummary,
+  disburseAdvanceSalaryApi,
+  fetchAdvanceSalaryData,
+  recordAdvanceRepaymentApi,
+  reviewAdvanceSalaryApi,
+  submitAdvanceSalaryApi,
+} from '../services/advanceSalaryService';
 import { resolveApproversForRequest } from '../utils/approvalRoutingUtils';
 import React, { createContext, useContext, useState, useEffect, useRef, useMemo, ReactNode } from 'react';
 import {
@@ -1249,6 +1257,10 @@ interface HRMSContextType {
   deleteLoanPolicy: (id: string) => void;
 
   loanRecords: LoanRecord[];
+  loanRecordsLoading: boolean;
+  loanRecordsError: string | null;
+  loanSummary: AdvanceSalarySummary | null;
+  refreshLoanRecords: () => Promise<void>;
   submitLoanRequest: (request: Omit<LoanRecord, 'id' | 'requestedDate' | 'status' | 'outstandingBalance' | 'repaymentSchedule' | 'auditLogs'>) => { success: boolean; message: string; loanId?: string };
   reviewLoanRequest: (id: string, options: {
     action: 'Approve' | 'Reject';
@@ -1259,7 +1271,7 @@ interface HRMSContextType {
     internalHrNotes?: string;
     employeeVisibleNotes?: string;
     rejectionReason?: string;
-  }) => void;
+  }) => Promise<{ success: boolean; message?: string }>;
   disburseLoan: (id: string, details: {
     disbursedDate: string;
     disbursedAmount: number;
@@ -1267,14 +1279,14 @@ interface HRMSContextType {
     transactionRef?: string;
     notes?: string;
     paymentProofUrl?: string;
-  }) => void;
+  }) => Promise<{ success: boolean; message?: string }>;
   recordManualRepayment: (id: string, repayment: {
     amount: number;
     repaymentDate: string;
     paymentMode: 'Cash' | 'Bank Transfer' | 'Cheque' | 'UPI' | 'NEFT' | 'Other';
     referenceNumber?: string;
     notes?: string;
-  }) => void;
+  }) => Promise<{ success: boolean; message?: string }>;
   calculateEmployeeLoanEligibility: (employeeId: string, policyId?: string) => {
     isEligible: boolean;
     ineligibleReason?: string;
@@ -5149,7 +5161,27 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const [loanRecords, setLoanRecords] = useState<LoanRecord[]>([]);
+  const [loanRecordsLoading, setLoanRecordsLoading] = useState<boolean>(false);
+  const [loanRecordsError, setLoanRecordsError] = useState<string | null>(null);
+  const [loanSummary, setLoanSummary] = useState<AdvanceSalarySummary | null>(null);
   const lastLoanRecordMutationAtRef = React.useRef<number>(0);
+
+  const refreshLoanRecords = async (): Promise<void> => {
+    if (!authService.getToken()) return;
+    setLoanRecordsLoading(true);
+    try {
+      const result = await fetchAdvanceSalaryData({ companyId: activeCompanyId });
+      setLoanRecords(result.records);
+      setLoanSummary(result.summary);
+      setLoanRecordsError(null);
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to load Advance Salary records from the server.';
+      setLoanRecordsError(msg);
+      console.error('[HRMSContext] Failed to load Advance Salary records:', msg);
+    } finally {
+      setLoanRecordsLoading(false);
+    }
+  };
 
   // Safe fetch-merge-save for company_settings.loan_records_data so concurrent
   // submissions from Web tabs or Mobile never overwrite each other.
@@ -5496,7 +5528,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       installmentMonths: months,
       monthlyDeduction: monthlyEMI,
       deductionStartMonth,
-      outstandingBalance: requestData.requestedAmount,
+      outstandingBalance: 0,
       repaymentSchedule: schedule,
       auditLogs: [
         {
@@ -5512,11 +5544,24 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     };
 
     lastLoanRecordMutationAtRef.current = Date.now();
-    setLoanRecords(prev => {
-      const updated = [newRecord, ...prev.filter(r => r.id !== newRecord.id)];
-      void persistMergedLoanRecords([newRecord], updated);
-      return updated;
-    });
+    setLoanRecords(prev => [newRecord, ...prev.filter(r => r.id !== newRecord.id)]);
+    void submitAdvanceSalaryApi(
+      {
+        ...newRecord,
+        companyId: activeCompanyId,
+      },
+      { companyId: activeCompanyId, idempotencyKey: loanId }
+    )
+      .then(() => refreshLoanRecords())
+      .catch(err => {
+        const msg = err?.message || 'Unable to save Advance Salary request to the server.';
+        if (err?.status === 404) {
+          void persistMergedLoanRecords([newRecord], [newRecord, ...loanRecords.filter(r => r.id !== newRecord.id)]);
+        } else {
+          setLoanRecords(prev => prev.filter(r => r.id !== newRecord.id));
+          setLoanRecordsError(msg);
+        }
+      });
     const applicantEmp = employees.find(e => e.employeeId === requestData.employeeId || e.id === requestData.employeeId);
     const approvers = resolveApproversForRequest({
       employee: applicantEmp,
@@ -5552,7 +5597,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return { success: true, message: 'Advance Salary / Loan request submitted successfully.', loanId };
   };
 
-  const reviewLoanRequest = (id: string, options: {
+  const reviewLoanRequest = async (id: string, options: {
     action: 'Approve' | 'Reject';
     approvedAmount?: number;
     approvedMonths?: number;
@@ -5561,7 +5606,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     internalHrNotes?: string;
     employeeVisibleNotes?: string;
     rejectionReason?: string;
-  }) => {
+  }): Promise<{ success: boolean; message?: string }> => {
     const isCEOApprover =
       currentUser.role === 'CEO' ||
       currentUser.role === 'Super Admin' ||
@@ -5584,325 +5629,117 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         : (isCEOApprover || isHRApprover);
 
     if (!canApprove) {
+      const msg = approvalRule === 'CEO'
+        ? 'Advance salary requests can be approved or rejected strictly by the CEO only per active policy.'
+        : 'Advance salary requests can be approved or rejected only by authorized HR or CEO.';
       addNotification({
         title: 'Approval Permission Required',
-        message: approvalRule === 'CEO'
-          ? 'Advance salary requests can be approved or rejected strictly by the CEO only per active policy.'
-          : 'Advance salary requests can be approved or rejected only by authorized HR or CEO.',
+        message: msg,
         priority: 'Important',
         category: 'Payroll'
       });
-      return;
+      return { success: false, message: msg };
     }
 
-    const now = new Date();
-    const timestamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    const approverRoleLabel = isCEOApprover ? 'CEO' : 'HR';
-    const approverName = `${currentUser.name} (${approverRoleLabel})`;
-
     lastLoanRecordMutationAtRef.current = Date.now();
-    setLoanRecords(prev => {
-      let modifiedRec: LoanRecord | null = null;
-      const updated = prev.map(rec => {
-        if (rec.id !== id) return rec;
-        const existingLogs = Array.isArray(rec.auditLogs) ? rec.auditLogs : [];
-
-        if (options.action === 'Approve') {
-          const approvedAmt = options.approvedAmount ?? rec.requestedAmount;
-          const isFullOnly = activeLoanPolicy?.repaymentType === 'FULL';
-          const approvedM = isFullOnly ? 1 : Math.max(1, toNum(options.approvedMonths ?? rec.installmentMonths) || 1);
-          const emi = approvedM === 1 ? approvedAmt : (toNum(options.monthlyDeduction) || Math.round(approvedAmt / approvedM));
-          const startOffset = activeLoanPolicy?.deductionStart === 'CURRENT_MONTH' ? 0 : 1;
-          const defaultStartDate = new Date(now.getFullYear(), now.getMonth() + startOffset, 1);
-          const defaultDeductionMonth = defaultStartDate.toLocaleString('en-US', { month: 'short', year: 'numeric' });
-          const startMonth = options.deductionStartMonth || rec.deductionStartMonth || defaultDeductionMonth;
-
-          const parsedStart = new Date(`1 ${startMonth}`);
-          const baseStartDate = !isNaN(parsedStart.getTime()) ? parsedStart : defaultStartDate;
-
-          const schedule: LoanRepaymentInstallment[] = Array.from({ length: approvedM }).map((_, idx) => {
-            const d = new Date(baseStartDate.getFullYear(), baseStartDate.getMonth() + idx, 1);
-            const periodMonth = d.toLocaleString('en-US', { month: 'short', year: 'numeric' });
-            return {
-              installmentNumber: idx + 1,
-              periodMonth,
-              scheduledAmount: idx === approvedM - 1 ? approvedAmt - (emi * (approvedM - 1)) : emi,
-              actualDeducted: 0,
-              remainingBalance: Math.max(0, approvedAmt - (emi * (idx + 1))),
-              status: 'Pending'
-            };
-          });
-
-          const updatedRec: LoanRecord = {
-            ...rec,
-            status: 'Approved',
-            approvedAmount: approvedAmt,
-            approvedMonths: approvedM,
-            monthlyDeduction: emi,
-            outstandingBalance: approvedAmt,
-            deductionStartMonth: startMonth,
-            internalHrNotes: options.internalHrNotes || rec.internalHrNotes,
-            employeeVisibleNotes: options.employeeVisibleNotes || (approvedM === 1
-              ? `Approved for ${formatCurrency(approvedAmt)}. Full amount will be deducted from your ${startMonth} salary.`
-              : `Approved for ${formatCurrency(approvedAmt)} across ${approvedM} months (${formatCurrency(emi)}/mo starting ${startMonth}).`),
-            repaymentSchedule: schedule,
-            ceoApproval: {
-              approvedBy: approverName,
-              approvedAt: timestamp,
-              remarks: options.internalHrNotes,
-              status: 'Approved'
-            },
-            auditLogs: [
-              ...existingLogs,
-              {
-                id: `LOG-${Date.now()}`,
-                loanId: rec.id,
-                action: `Request Approved by ${approverRoleLabel}`,
-                performedBy: approverName,
-                performedByRole: currentUser.role,
-                timestamp,
-                previousValue: `Status: ${rec.status}, Requested: ${formatCurrency(rec.requestedAmount)}`,
-                newValue: `Status: Approved, Sanctioned: ${formatCurrency(approvedAmt)} @ ${formatCurrency(emi)}/mo for ${approvedM} mos. Pending Accounts payment distribution.`
-              }
-            ]
-          };
-
-          // Notify Accounts to distribute payment
-          addNotification({
-            title: `${approverRoleLabel} Approved Advance Salary`,
-            message: `${approverRoleLabel} approved advance salary request for ${rec.employeeName} (${formatCurrency(approvedAmt)}). Ready for payment distribution.`,
-            priority: 'Important',
-            category: 'Payroll',
-            targetRoles: ['ACCOUNTS', 'Finance Manager']
-          });
-
-          // Notify Employee
-          addNotification({
-            title: 'Advance Salary Approved',
-            message: `Your advance salary request for ${formatCurrency(approvedAmt)} has been approved by ${approverRoleLabel} and queued for payment distribution.`,
-            priority: 'Normal',
-            category: 'Payroll',
-            targetEmployeeIds: [rec.employeeId]
-          });
-
-          modifiedRec = updatedRec;
-          return updatedRec;
-        } else {
-          const rejectionReason = options.rejectionReason || 'Request does not meet current organizational loan criteria.';
-          const updatedRec: LoanRecord = {
-            ...rec,
-            status: 'Rejected',
-            rejectionReason,
-            internalHrNotes: options.internalHrNotes,
-            ceoApproval: {
-              approvedBy: approverName,
-              approvedAt: timestamp,
-              remarks: rejectionReason,
-              status: 'Rejected'
-            },
-            auditLogs: [
-              ...existingLogs,
-              {
-                id: `LOG-${Date.now()}`,
-                loanId: rec.id,
-                action: `Request Rejected by ${approverRoleLabel}`,
-                performedBy: approverName,
-                performedByRole: currentUser.role,
-                timestamp,
-                previousValue: `Status: ${rec.status}`,
-                newValue: `Status: Rejected. Reason: ${rejectionReason}`
-              }
-            ]
-          };
-
-          // Notify requesting employee with authorized rejection reason
-          addNotification({
-            title: 'Advance Salary Rejected',
-            message: `Your advance salary request was rejected by ${approverRoleLabel}. Reason: ${rejectionReason}`,
-            priority: 'Important',
-            category: 'Payroll',
-            targetEmployeeIds: [rec.employeeId]
-          });
-
-          modifiedRec = updatedRec;
-          return updatedRec;
-        }
-      });
-      if (modifiedRec) {
-        void persistMergedLoanRecords([modifiedRec], updated);
+    try {
+      const updatedRec = await reviewAdvanceSalaryApi(id, options, { companyId: activeCompanyId });
+      setLoanRecords(prev => prev.map(r => (r.id === id ? updatedRec : r)));
+      await refreshLoanRecords();
+      const approverRoleLabel = isCEOApprover ? 'CEO' : 'HR';
+      if (options.action === 'Approve') {
+        addNotification({
+          title: `${approverRoleLabel} Approved Advance Salary`,
+          message: `${approverRoleLabel} approved advance salary request for ${updatedRec.employeeName} (${formatCurrency(updatedRec.approvedAmount || updatedRec.requestedAmount)}). Ready for payment distribution.`,
+          priority: 'Important',
+          category: 'Payroll',
+          targetRoles: ['ACCOUNTS', 'Finance Manager']
+        });
+        addNotification({
+          title: 'Advance Salary Approved',
+          message: `Your advance salary request for ${formatCurrency(updatedRec.approvedAmount || updatedRec.requestedAmount)} has been approved by ${approverRoleLabel} and queued for payment distribution.`,
+          priority: 'Normal',
+          category: 'Payroll',
+          targetEmployeeIds: [updatedRec.employeeId]
+        });
+      } else {
+        addNotification({
+          title: 'Advance Salary Rejected',
+          message: `Your advance salary request was rejected by ${approverRoleLabel}. Reason: ${updatedRec.rejectionReason || options.rejectionReason || ''}`,
+          priority: 'Important',
+          category: 'Payroll',
+          targetEmployeeIds: [updatedRec.employeeId]
+        });
       }
-      return updated;
-    });
+      return { success: true };
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to update advance salary review.';
+      setLoanRecordsError(msg);
+      return { success: false, message: msg };
+    }
   };
 
-  const disburseLoan = (id: string, details: {
+  const disburseLoan = async (id: string, details: {
     disbursedDate: string;
     disbursedAmount: number;
     paymentMode: 'NEFT' | 'IMPS' | 'Cheque' | 'Cash' | 'Bank Transfer' | 'UPI';
     transactionRef?: string;
     notes?: string;
     paymentProofUrl?: string;
-  }) => {
-    const officer = `${currentUser.name} (${currentUser.role})`;
-
+  }): Promise<{ success: boolean; message?: string }> => {
     lastLoanRecordMutationAtRef.current = Date.now();
-    setLoanRecords(prev => {
-      let disbursedEmpName = '';
-      let disbursedEmpId = '';
-      let modifiedRec: LoanRecord | null = null;
-      const updated = prev.map(rec => {
-        if (rec.id !== id) return rec;
-        const existingLogs = Array.isArray(rec.auditLogs) ? rec.auditLogs : [];
-
-        disbursedEmpName = rec.employeeName;
-        disbursedEmpId = rec.employeeId;
-        const amt = details.disbursedAmount || rec.approvedAmount || rec.requestedAmount;
-        const months = rec.approvedMonths || rec.installmentMonths || 3;
-        const emi = rec.monthlyDeduction || Math.round(amt / months);
-        const nextMonth = new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1);
-        const defaultDeductionMonth = nextMonth.toLocaleString('en-US', { month: 'short', year: 'numeric' });
-        const startMonth = rec.deductionStartMonth || defaultDeductionMonth;
-
-        const schedule: LoanRepaymentInstallment[] = Array.from({ length: months }).map((_, idx) => {
-          return {
-            installmentNumber: idx + 1,
-            periodMonth: `${startMonth} +${idx}`,
-            scheduledAmount: idx === months - 1 ? amt - (emi * (months - 1)) : emi,
-            actualDeducted: 0,
-            remainingBalance: Math.max(0, amt - (emi * (idx + 1))),
-            status: 'Pending'
-          };
-        });
-
-        const nextRec: LoanRecord = {
-          ...rec,
-          status: 'Active' as const,
-          disbursedAmount: amt,
-          outstandingBalance: amt,
-          disbursementDetails: {
-            disbursedAt: details.disbursedDate,
-            disbursedBy: officer,
-            paymentMode: details.paymentMode,
-            transactionRef: details.transactionRef,
-            notes: details.notes,
-            paymentProofUrl: details.paymentProofUrl
-          },
-          repaymentSchedule: schedule,
-          auditLogs: [
-            ...existingLogs,
-            {
-              id: `LOG-${Date.now()}`,
-              loanId: rec.id,
-              action: 'Loan Disbursed by Accounts',
-              performedBy: officer,
-              performedByRole: currentUser.role,
-              timestamp: `${details.disbursedDate} 12:00 PM`,
-              previousValue: 'Status: Approved',
-              newValue: `Status: Active/Disbursed, Disbursed ${formatCurrency(amt)} via ${details.paymentMode} Ref: ${details.transactionRef || 'N/A'}`
-            }
-          ]
-        };
-        modifiedRec = nextRec;
-        return nextRec;
+    try {
+      const updatedRec = await disburseAdvanceSalaryApi(id, details, {
+        companyId: activeCompanyId,
+        idempotencyKey: details.transactionRef || `DISB-${id}`,
       });
-      if (modifiedRec) {
-        void persistMergedLoanRecords([modifiedRec], updated);
-      }
-
-      if (disbursedEmpId) {
-        // Notify employee
+      setLoanRecords(prev => prev.map(r => (r.id === id ? updatedRec : r)));
+      await refreshLoanRecords();
+      if (updatedRec.employeeId) {
         addNotification({
           title: 'Advance Salary Disbursed',
           message: `Your advance salary payment of ${formatCurrency(details.disbursedAmount)} has been disbursed via ${details.paymentMode}.`,
           priority: 'Normal',
           category: 'Payroll',
-          targetEmployeeIds: [disbursedEmpId]
+          targetEmployeeIds: [updatedRec.employeeId]
         });
-        // Notify CEO
         addNotification({
           title: 'Payment Disbursed by Accounts',
-          message: `Advance salary of ${formatCurrency(details.disbursedAmount)} disbursed by Accounts for ${disbursedEmpName}.`,
+          message: `Advance salary of ${formatCurrency(details.disbursedAmount)} disbursed by Accounts for ${updatedRec.employeeName}.`,
           priority: 'Normal',
           category: 'Payroll',
           targetRoles: ['CEO', 'Super Admin']
         });
       }
-
-      return updated;
-    });
+      return { success: true };
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to disburse advance salary.';
+      setLoanRecordsError(msg);
+      return { success: false, message: msg };
+    }
   };
 
-  const recordManualRepayment = (id: string, repayment: {
+  const recordManualRepayment = async (id: string, repayment: {
     amount: number;
     repaymentDate: string;
     paymentMode: 'Cash' | 'Bank Transfer' | 'Cheque' | 'UPI' | 'NEFT' | 'Other';
     referenceNumber?: string;
     notes?: string;
-  }) => {
-    const recorder = `${currentUser.name} (${currentUser.role})`;
-
+  }): Promise<{ success: boolean; message?: string }> => {
     lastLoanRecordMutationAtRef.current = Date.now();
-    setLoanRecords(prev => {
-      let modifiedRec: LoanRecord | null = null;
-      const updated = prev.map(rec => {
-        if (rec.id !== id) return rec;
-        const existingSchedule = Array.isArray(rec.repaymentSchedule) ? rec.repaymentSchedule : [];
-        const existingLogs = Array.isArray(rec.auditLogs) ? rec.auditLogs : [];
-
-        const newBalance = Math.max(0, toNum(rec.outstandingBalance) - repayment.amount);
-        const isClosed = newBalance === 0;
-
-        const manualEntry: LoanManualRepayment = {
-          id: `PAY-MAN-${Date.now()}`,
-          loanId: rec.id,
-          amount: repayment.amount,
-          repaymentDate: repayment.repaymentDate,
-          paymentMode: repayment.paymentMode,
-          referenceNumber: repayment.referenceNumber,
-          recordedBy: recorder,
-          notes: repayment.notes
-        };
-
-        const updatedSchedule = existingSchedule.map(inst => {
-          if (inst.status === 'Pending' && inst.actualDeducted < inst.scheduledAmount) {
-            return {
-              ...inst,
-              actualDeducted: inst.scheduledAmount,
-              status: 'Deducted' as const,
-              deductedAt: repayment.repaymentDate
-            };
-          }
-          return inst;
-        });
-
-        const nextRec: LoanRecord = {
-          ...rec,
-          outstandingBalance: newBalance,
-          status: isClosed ? 'Closed' as const : rec.status,
-          manualRepayments: [...(rec.manualRepayments || []), manualEntry],
-          repaymentSchedule: updatedSchedule,
-          auditLogs: [
-            ...existingLogs,
-            {
-              id: `LOG-${Date.now()}`,
-              loanId: rec.id,
-              action: isClosed ? 'Loan Closed (Manual Repayment)' : 'Manual Repayment Added',
-              performedBy: recorder,
-              performedByRole: currentUser.role,
-              timestamp: `${repayment.repaymentDate} 04:00 PM`,
-              previousValue: `Outstanding: ${formatCurrency(rec.outstandingBalance)}`,
-              newValue: `Outstanding: ${formatCurrency(newBalance)} (Paid ${formatCurrency(repayment.amount)} via ${repayment.paymentMode})`
-            }
-          ]
-        };
-        modifiedRec = nextRec;
-        return nextRec;
+    try {
+      const updatedRec = await recordAdvanceRepaymentApi(id, repayment, {
+        companyId: activeCompanyId,
+        idempotencyKey: repayment.referenceNumber || `REP-${id}-${repayment.repaymentDate}-${repayment.amount}`,
       });
-      if (modifiedRec) {
-        void persistMergedLoanRecords([modifiedRec], updated);
-      }
-      return updated;
-    });
+      setLoanRecords(prev => prev.map(r => (r.id === id ? updatedRec : r)));
+      await refreshLoanRecords();
+      return { success: true };
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to record repayment.';
+      setLoanRecordsError(msg);
+      return { success: false, message: msg };
+    }
   };
 
   const updateCompanyInfo = async (info: Partial<CompanyInfo>): Promise<CompanyInfo> => {
@@ -11826,68 +11663,87 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }));
 
     // Update active loans with payroll EMI deductions
-    const batchPeriod = `${currentMonthInfo.monthShort} ${batchYear}`;
-    const batchId = `PAY-${batchYear}-${batchMonthPad}`;
-    const modifiedLoans: LoanRecord[] = [];
-    setLoanRecords(prev => {
-      const next = prev.map(loan => {
-        if ((loan.status === 'Active' || loan.status === 'Disbursed') && toNum(loan.outstandingBalance) > 0) {
-          const schedule = Array.isArray(loan.repaymentSchedule) ? loan.repaymentSchedule : [];
-          const existingLogs = Array.isArray(loan.auditLogs) ? loan.auditLogs : [];
-          // Unique Deduplication Check: Ensure not already deducted in this batch for this period
-          const alreadyDeducted = schedule.some(s => s.payrollBatchId === batchId && s.status === 'Deducted');
-          if (alreadyDeducted) return loan;
+    if (backendRecords && backendRecords.length > 0) {
+      // Backend payroll engine already applied idempotent payroll recoveries in PostgreSQL
+      void refreshLoanRecords();
+    } else {
+      const batchPeriod = `${currentMonthInfo.monthShort} ${batchYear}`;
+      const batchId = `PAY-${batchYear}-${batchMonthPad}`;
+      const batchYm = batchYear * 12 + batchMonthNum;
+      const parsePeriodYm = (label?: string): number | null => {
+        if (!label) return null;
+        const m = String(label).trim().match(/^([A-Za-z]{3,9})\s+(\d{4})$/);
+        if (!m) return null;
+        const mn = resolveMonthNumber(m[1]);
+        const yr = Number(m[2]);
+        if (!mn || !Number.isFinite(yr)) return null;
+        return yr * 12 + mn;
+      };
+      const modifiedLoans: LoanRecord[] = [];
+      setLoanRecords(prev => {
+        const next = prev.map(loan => {
+          if ((loan.status === 'Active' || loan.status === 'Disbursed') && toNum(loan.outstandingBalance) > 0) {
+            const startYm = parsePeriodYm(loan.deductionStartMonth);
+            if (startYm !== null && batchYm < startYm) {
+              return loan;
+            }
+            const schedule = Array.isArray(loan.repaymentSchedule) ? loan.repaymentSchedule : [];
+            const existingLogs = Array.isArray(loan.auditLogs) ? loan.auditLogs : [];
+            // Unique Deduplication Check: Ensure not already deducted in this batch for this period
+            const alreadyDeducted = schedule.some(s => s.payrollBatchId === batchId && s.status === 'Deducted');
+            if (alreadyDeducted) return loan;
 
-          // Find next pending installment
-          const nextInstIdx = schedule.findIndex(s => s.status === 'Pending');
-          if (nextInstIdx !== -1) {
-            const inst = schedule[nextInstIdx];
-            const scheduledEmi = toNum(inst.scheduledAmount || loan.monthlyDeduction);
-            const currentBal = toNum(loan.outstandingBalance);
-            const actualDeduct = Math.min(scheduledEmi, currentBal);
-            const newBal = Math.max(0, currentBal - actualDeduct);
-            const isClosed = newBal === 0;
+            // Find next pending installment
+            const nextInstIdx = schedule.findIndex(s => s.status === 'Pending');
+            if (nextInstIdx !== -1) {
+              const inst = schedule[nextInstIdx];
+              const scheduledEmi = toNum(inst.scheduledAmount || loan.monthlyDeduction);
+              const currentBal = toNum(loan.outstandingBalance);
+              const actualDeduct = Math.min(scheduledEmi, currentBal);
+              const newBal = Math.max(0, currentBal - actualDeduct);
+              const isClosed = newBal === 0;
 
-            const updatedSchedule = [...schedule];
-            updatedSchedule[nextInstIdx] = {
-              ...inst,
-              actualDeducted: actualDeduct,
-              remainingBalance: newBal,
-              status: 'Deducted',
-              deductedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
-              payrollBatchId: batchId
-            };
+              const updatedSchedule = [...schedule];
+              updatedSchedule[nextInstIdx] = {
+                ...inst,
+                actualDeducted: actualDeduct,
+                remainingBalance: newBal,
+                status: 'Deducted',
+                deductedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+                payrollBatchId: batchId
+              };
 
-            const updatedLoan: LoanRecord = {
-              ...loan,
-              outstandingBalance: newBal,
-              status: isClosed ? ('Closed' as LoanRequestStatus) : loan.status,
-              repaymentSchedule: updatedSchedule,
-              auditLogs: [
-                ...existingLogs,
-                {
-                  id: `LOG-${Date.now()}-${loan.id}`,
-                  loanId: loan.id,
-                  action: isClosed ? 'Loan Closed (Payroll Repaid)' : 'Payroll Salary Deduction',
-                  performedBy: 'Payroll Engine',
-                  performedByRole: 'System',
-                  timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
-                  previousValue: `Outstanding: ${formatCurrency(currentBal)}`,
-                  newValue: `Outstanding: ${formatCurrency(newBal)} (Deducted ${formatCurrency(actualDeduct)} in ${batchPeriod} Batch)`
-                }
-              ]
-            };
-            modifiedLoans.push(updatedLoan);
-            return updatedLoan;
+              const updatedLoan: LoanRecord = {
+                ...loan,
+                outstandingBalance: newBal,
+                status: isClosed ? ('Closed' as LoanRequestStatus) : loan.status,
+                repaymentSchedule: updatedSchedule,
+                auditLogs: [
+                  ...existingLogs,
+                  {
+                    id: `LOG-${Date.now()}-${loan.id}`,
+                    loanId: loan.id,
+                    action: isClosed ? 'Loan Closed (Payroll Repaid)' : 'Payroll Salary Deduction',
+                    performedBy: 'Payroll Engine',
+                    performedByRole: 'System',
+                    timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
+                    previousValue: `Outstanding: ${formatCurrency(currentBal)}`,
+                    newValue: `Outstanding: ${formatCurrency(newBal)} (Deducted ${formatCurrency(actualDeduct)} in ${batchPeriod} Batch)`
+                  }
+                ]
+              };
+              modifiedLoans.push(updatedLoan);
+              return updatedLoan;
+            }
           }
+          return loan;
+        });
+        if (modifiedLoans.length > 0) {
+          void persistMergedLoanRecords(modifiedLoans, next);
         }
-        return loan;
+        return next;
       });
-      if (modifiedLoans.length > 0) {
-        void persistMergedLoanRecords(modifiedLoans, next);
-      }
-      return next;
-    });
+    }
 
     setPayrollRecords(prev => {
       const otherMonths = prev.filter(
@@ -14623,51 +14479,65 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
         }
       }
 
-      if (
-        Date.now() - lastLoanRecordMutationAtRef.current >= 12000 &&
-        hasSetting('loan_records_data') &&
-        Array.isArray(settings.loan_records_data)
-      ) {
-        // Normalize records safely without EVER auto-deleting or overwriting DB records
-        // during background sync (prevents transient empty employee fetches or name formatting
-        // differences from wiping submitted advance salary requests).
-        const empLookup = new Map<string, any>();
-        if (Array.isArray(rawEmployees)) {
-          rawEmployees.forEach((e: any) => {
-            if (e.id) empLookup.set(String(e.id).trim().toLowerCase(), e);
-            if (e.employee_id) empLookup.set(String(e.employee_id).trim().toLowerCase(), e);
-          });
-        }
-        const normalizedLoans: LoanRecord[] = settings.loan_records_data
-          .filter((r: any) => r && typeof r === 'object' && (r.id || r.employeeId || r.employee_id))
-          .map((r: any) => {
-            const rawEmpId = String(r.employeeId || r.employee_id || '').trim();
-            const emp = empLookup.get(rawEmpId.toLowerCase());
-            const canonicalEmpId = emp?.employee_id || rawEmpId;
-            const canonicalEmpName =
-              r.employeeName ||
-              (emp ? `${emp.first_name || ''} ${emp.last_name || ''}`.trim() : '') ||
-              canonicalEmpId;
-            return {
-              ...r,
-              id: String(r.id || `ADV-${Date.now()}`),
-              employeeId: canonicalEmpId,
-              employeeName: canonicalEmpName,
-              department: r.department || emp?.departments?.name || 'General',
-              designation: r.designation || emp?.designation || 'Staff',
-              requestType: r.requestType || 'Advance Salary',
-              requestedAmount: toNum(r.requestedAmount),
-              installmentMonths: Math.max(1, toNum(r.installmentMonths) || 1),
-              monthlyDeduction: toNum(r.monthlyDeduction) || Math.round(toNum(r.requestedAmount) / Math.max(1, toNum(r.installmentMonths) || 1)),
-              outstandingBalance: r.outstandingBalance !== undefined ? toNum(r.outstandingBalance) : toNum(r.approvedAmount ?? r.requestedAmount),
-              requestedDate: r.requestedDate || new Date().toISOString().slice(0, 10),
-              status: r.status || 'Pending',
-              repaymentSchedule: Array.isArray(r.repaymentSchedule) ? r.repaymentSchedule : [],
-              auditLogs: Array.isArray(r.auditLogs) ? r.auditLogs : [],
-            } as LoanRecord;
-          });
-        if (hasSliceChanged('loan_records', normalizedLoans)) {
-          setLoanRecords(normalizedLoans);
+      if (Date.now() - lastLoanRecordMutationAtRef.current >= 12000) {
+        try {
+          const authoritativeLoans = await fetchAdvanceSalaryData({ companyId: activeCompanyId });
+          if (hasSliceChanged('loan_records', authoritativeLoans.records)) {
+            setLoanRecords(authoritativeLoans.records);
+          }
+          setLoanSummary(authoritativeLoans.summary);
+          setLoanRecordsError(null);
+        } catch (err: any) {
+          const msg = err?.message || 'Unable to load Advance Salary records.';
+          // Only fall back to legacy company_settings when the new endpoint returns 404 (not deployed yet)
+          if (msg.includes('HTTP 404') && hasSetting('loan_records_data') && Array.isArray(settings.loan_records_data)) {
+            const empLookup = new Map<string, any>();
+            if (Array.isArray(rawEmployees)) {
+              rawEmployees.forEach((e: any) => {
+                if (e.id) empLookup.set(String(e.id).trim().toLowerCase(), e);
+                if (e.employee_id) empLookup.set(String(e.employee_id).trim().toLowerCase(), e);
+              });
+            }
+            const normalizedLoans: LoanRecord[] = settings.loan_records_data
+              .filter((r: any) => r && typeof r === 'object' && (r.id || r.employeeId || r.employee_id))
+              .map((r: any) => {
+                const rawEmpId = String(r.employeeId || r.employee_id || '').trim();
+                const emp = empLookup.get(rawEmpId.toLowerCase());
+                const canonicalEmpId = emp?.employee_id || rawEmpId;
+                const canonicalEmpName =
+                  r.employeeName ||
+                  (emp ? `${emp.first_name || ''} ${emp.last_name || ''}`.trim() : '') ||
+                  canonicalEmpId;
+                const status = r.status || 'Pending';
+                const isDisbursed = status === 'Active' || status === 'Disbursed' || status === 'Closed';
+                return {
+                  ...r,
+                  id: String(r.id || `ADV-${Date.now()}`),
+                  employeeId: canonicalEmpId,
+                  employeeName: canonicalEmpName,
+                  department: r.department || emp?.departments?.name || 'General',
+                  designation: r.designation || emp?.designation || 'Staff',
+                  requestType: r.requestType || 'Advance Salary',
+                  requestedAmount: toNum(r.requestedAmount),
+                  installmentMonths: Math.max(1, toNum(r.installmentMonths) || 1),
+                  monthlyDeduction: toNum(r.monthlyDeduction) || Math.round(toNum(r.requestedAmount) / Math.max(1, toNum(r.installmentMonths) || 1)),
+                  outstandingBalance: isDisbursed
+                    ? (r.outstandingBalance !== undefined ? toNum(r.outstandingBalance) : toNum(r.disbursedAmount ?? r.approvedAmount ?? r.requestedAmount))
+                    : 0,
+                  requestedDate: r.requestedDate || new Date().toISOString().slice(0, 10),
+                  status,
+                  repaymentSchedule: Array.isArray(r.repaymentSchedule) ? r.repaymentSchedule : [],
+                  auditLogs: Array.isArray(r.auditLogs) ? r.auditLogs : [],
+                } as LoanRecord;
+              });
+            if (hasSliceChanged('loan_records', normalizedLoans)) {
+              setLoanRecords(normalizedLoans);
+            }
+            setLoanRecordsError(null);
+          } else {
+            // Do NOT silently mask real API errors as empty 0-record results
+            setLoanRecordsError(msg);
+          }
         }
       }
 
@@ -15750,6 +15620,10 @@ return (
     updateLoanPolicy,
     deleteLoanPolicy,
     loanRecords,
+    loanRecordsLoading,
+    loanRecordsError,
+    loanSummary,
+    refreshLoanRecords,
     submitLoanRequest,
     reviewLoanRequest,
     disburseLoan,

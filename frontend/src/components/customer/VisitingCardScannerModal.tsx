@@ -42,6 +42,7 @@ interface VisitingCardScannerModalProps {
   initialMode?: 'camera' | 'upload';
   existingImage?: string | null;
   initialStep?: ScanStep;
+  sideLabel?: string;
 }
 
 type ScanStep = 'capture' | 'crop' | 'preview';
@@ -52,7 +53,8 @@ export const VisitingCardScannerModal: React.FC<VisitingCardScannerModalProps> =
   onScanComplete,
   initialMode = 'camera',
   existingImage,
-  initialStep = 'capture'
+  initialStep = 'capture',
+  sideLabel
 }) => {
   const [step, setStep] = useState<ScanStep>(initialStep);
   const [captureTab, setCaptureTab] = useState<'camera' | 'upload'>(initialMode);
@@ -931,7 +933,7 @@ export const VisitingCardScannerModal: React.FC<VisitingCardScannerModalProps> =
                   textShadow: '0 1px 3px rgba(0, 0, 0, 0.4)'
                 }}
               >
-                Scan Visiting Card
+                {sideLabel ? `Scan ${sideLabel}` : 'Scan Visiting Card'}
               </span>
 
               {!isMobile && videoDevices.length > 1 && (
@@ -1977,7 +1979,7 @@ export const VisitingCardScannerModal: React.FC<VisitingCardScannerModalProps> =
                   }}
                 >
                   <Check size={16} />
-                  <span>Use Card</span>
+                  <span>{sideLabel ? `Use ${sideLabel}` : 'Use Card'}</span>
                 </button>
               </>
             )}

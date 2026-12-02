@@ -318,7 +318,12 @@ class _PaymentDisbursementScreenState
     for (final row in results[5] as List<Map<String, dynamic>>) {
       final status = (row['status'] ?? '').toString().trim().toLowerCase();
       final isPending = status == 'approved';
-      final isDone = status == 'disbursed' || status == 'active';
+      final disbursedAmt =
+          double.tryParse('${row['disbursedAmount'] ?? 0}') ?? 0;
+      final isDone = status == 'disbursed' ||
+          status == 'active' ||
+          (status == 'closed' &&
+              (disbursedAmt > 0 || row['disbursementDetails'] is Map));
       if (!isPending && !isDone) continue;
       final amt = double.tryParse(
               '${row['approvedAmount'] ?? row['requestedAmount'] ?? 0}') ??
@@ -344,7 +349,9 @@ class _PaymentDisbursementScreenState
         amount: amt,
         dateLabel: formatDisplayDate(row['requestedDate']?.toString()),
         pending: isPending,
-        statusLabel: isPending ? 'Pending Payout' : 'Disbursed',
+        statusLabel: isPending
+            ? 'Pending Payout'
+            : (status == 'closed' ? 'Disbursed (Repaid)' : 'Disbursed'),
         proofs: proofs,
       ));
     }

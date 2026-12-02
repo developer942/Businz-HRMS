@@ -21,6 +21,7 @@ import { departmentRouter } from './departmentRoutes.js';
 import { dataGatewayRouter } from './dataGatewayRoutes.js';
 import { fieldAllowanceRouter } from './fieldAllowanceRoutes.js';
 import { notificationRouter } from './notificationRoutes.js';
+import { advanceSalaryRouter } from './advanceSalaryRoutes.js';
 export const apiRouter = Router();
 // Health check available at /health and /api/v1/health
 apiRouter.use(healthRouter);
@@ -48,4 +49,5 @@ apiRouter.use('/petty-cash', pettyCashRouter);
 apiRouter.use('/data-gateway', dataGatewayRouter);
 apiRouter.use('/field-allowance', fieldAllowanceRouter);
 apiRouter.use('/notifications', notificationRouter);
+apiRouter.use('/advance-salary', advanceSalaryRouter);
 //# sourceMappingURL=index.js.map

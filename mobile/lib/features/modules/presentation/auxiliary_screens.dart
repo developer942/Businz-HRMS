@@ -28,30 +28,406 @@ class AdvanceSalaryScreen extends ConsumerStatefulWidget {
 }
 
 class _AdvanceSalaryScreenState extends ConsumerState<AdvanceSalaryScreen> {
-  late Future<List<Map<String, dynamic>>> _future;
+  Future<Map<String, dynamic>>? _future;
   String _statusFilter = 'All';
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _searchQuery = '';
 
   @override
-  void initState() {
-    super.initState();
-    _future = _load();
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
-  Future<List<Map<String, dynamic>>> _load() async {
+  Future<Map<String, dynamic>> _load() async {
+    final user = ref.read(authControllerProvider).value ??
+        await ref.read(authControllerProvider.future);
+    if (user == null) {
+      return const {'records': <Map<String, dynamic>>[], 'summary': <String, dynamic>{}};
+    }
+    final bundle = await ref.read(hrmsRepositoryProvider).advanceSalaryBundle();
+    final rawList = bundle['records'] is List
+        ? (bundle['records'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+
+    final scopedRows = (user.isCeo || user.isHr || user.isAccounts)
+        ? rawList
+        : rawList
+            .where((r) =>
+                user.matchesIdentity(r['employeeId']) ||
+                user.matchesIdentity(r['employee_id']) ||
+                (r['employeeName']?.toString().trim().toLowerCase() ==
+                    user.name.trim().toLowerCase()))
+            .toList(growable: false);
+
+    final rawSummary = bundle['summary'] is Map
+        ? Map<String, dynamic>.from(bundle['summary'] as Map)
+        : <String, dynamic>{};
+
+    // If employee-scoped and summary came back for a larger scope, recompute
+    // exact matching summary over scopedRows using identical backend rules.
+    final bool useServerSummary =
+        (user.isCeo || user.isHr || user.isAccounts) && rawSummary.isNotEmpty;
+    final summary = useServerSummary ? rawSummary : _summarize(scopedRows);
+
+    return {
+      'records': scopedRows,
+      'summary': summary,
+    };
+  }
+
+  static double _numVal(dynamic v) {
+    if (v is num) return v.toDouble();
+    return double.tryParse('${v ?? 0}') ?? 0;
+  }
+
+  static Map<String, dynamic> _summarize(List<Map<String, dynamic>> rows) {
+    var pending = 0;
+    var approvedPending = 0;
+    var active = 0;
+    var closed = 0;
+    var rejected = 0;
+    var outstanding = 0.0;
+    var monthlyRun = 0.0;
+
+    for (final r in rows) {
+      final st = (r['status'] ?? '').toString().trim().toLowerCase();
+      final outBal = _numVal(r['outstandingBalance']);
+      final emi = _numVal(r['monthlyDeduction']);
+      if (st == 'pending' || st == 'under review' || st == 'under_review') {
+        pending++;
+      } else if (st == 'approved') {
+        approvedPending++;
+      } else if ((st == 'active' || st == 'disbursed') && outBal > 0) {
+        active++;
+        outstanding += outBal;
+        monthlyRun += emi < outBal ? emi : outBal;
+      } else if (st == 'closed') {
+        closed++;
+      } else if (st == 'rejected') {
+        rejected++;
+      }
+    }
+
+    return {
+      'totalRecords': rows.length,
+      'pendingReviewsCount': pending,
+      'approvedPendingDisbursementCount': approvedPending,
+      'activeLoanAccountsCount': active,
+      'closedCount': closed,
+      'rejectedCount': rejected,
+      'totalOutstandingBalance': double.parse(outstanding.toStringAsFixed(2)),
+      'monthlyPayrollDeductionRun': double.parse(monthlyRun.toStringAsFixed(2)),
+    };
+  }
+
+  void _reload() {
+    setState(() {
+      _future = _load();
+    });
+  }
+
+  Future<void> _openDisburseSheet(Map<String, dynamic> row) async {
     final user = ref.read(authControllerProvider).value;
-    if (user == null) return const [];
-    final rows = await ref.read(hrmsRepositoryProvider).loanRecords();
-    if (user.isCeo || user.isHr || user.isAccounts) return rows;
-    return rows
-        .where((r) =>
-            user.matchesIdentity(r['employeeId']) ||
-            user.matchesIdentity(r['employee_id']) ||
-            (r['employeeName']?.toString().trim().toLowerCase() ==
-                user.name.trim().toLowerCase()))
-        .toList(growable: false);
+    if (user == null) return;
+    final id = row['id']?.toString() ?? '';
+    final approvedAmt =
+        _numVal(row['approvedAmount'] ?? row['requestedAmount']);
+    final amountCtrl = TextEditingController(text: approvedAmt.toStringAsFixed(0));
+    final refCtrl = TextEditingController();
+    final notesCtrl = TextEditingController();
+    var mode = 'NEFT';
+    var submitting = false;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setModalState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            8,
+            20,
+            MediaQuery.viewInsetsOf(context).bottom + 24,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('Disburse Advance Salary',
+                    style: Theme.of(context).textTheme.titleLarge),
+                const SizedBox(height: 6),
+                Text(
+                  '${row['employeeName'] ?? 'Employee'} · $id · Approved ${formatInr(approvedAmt)}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: amountCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Disbursed Amount (\u20B9)',
+                    prefixIcon: Icon(Icons.currency_rupee_rounded),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: mode,
+                  decoration: const InputDecoration(labelText: 'Payment Mode'),
+                  items: const ['NEFT', 'IMPS', 'Bank Transfer', 'UPI', 'Cheque', 'Cash']
+                      .map((m) => DropdownMenuItem(value: m, child: Text(m)))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setModalState(() => mode = v);
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: refCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Transaction Reference / UTR',
+                    prefixIcon: Icon(Icons.receipt_long_outlined),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: notesCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(labelText: 'Remarks (Optional)'),
+                ),
+                const SizedBox(height: 18),
+                FilledButton(
+                  onPressed: submitting
+                      ? null
+                      : () async {
+                          final amt = double.tryParse(amountCtrl.text.trim()) ?? 0;
+                          if (amt <= 0 || amt > approvedAmt) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                    'Enter a valid amount up to ${formatInr(approvedAmt)}.'),
+                              ),
+                            );
+                            return;
+                          }
+                          if (mode != 'Cash' && refCtrl.text.trim().isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content: Text(
+                                      'Transaction reference / UTR is required for non-cash disbursement.')),
+                            );
+                            return;
+                          }
+                          setModalState(() => submitting = true);
+                          try {
+                            await ref
+                                .read(hrmsRepositoryProvider)
+                                .disburseLoanRequest(
+                                  id: id,
+                                  amount: amt,
+                                  paymentMode: mode,
+                                  transactionRef: refCtrl.text.trim().isNotEmpty
+                                      ? refCtrl.text.trim()
+                                      : 'CASH-${DateTime.now().millisecondsSinceEpoch}',
+                                  disbursedBy: user.name,
+                                  notes: notesCtrl.text.trim(),
+                                );
+                            if (!context.mounted) return;
+                            Navigator.pop(context);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content: Text(
+                                      'Advance salary disbursed successfully.')),
+                            );
+                            _reload();
+                          } catch (err) {
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(err.toString()),
+                                backgroundColor:
+                                    Theme.of(context).colorScheme.error,
+                              ),
+                            );
+                          } finally {
+                            if (context.mounted) {
+                              setModalState(() => submitting = false);
+                            }
+                          }
+                        },
+                  child: Text(submitting ? 'Disbursing…' : 'Confirm Disbursement'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    amountCtrl.dispose();
+    refCtrl.dispose();
+    notesCtrl.dispose();
   }
 
-  void _reload() => setState(() => _future = _load());
+  void _openDetailSheet(Map<String, dynamic> row) {
+    final schedule = row['repaymentSchedule'] is List
+        ? (row['repaymentSchedule'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final disb = row['disbursementDetails'] is Map
+        ? Map<String, dynamic>.from(row['disbursementDetails'] as Map)
+        : null;
+    final reqAmt = _numVal(row['requestedAmount']);
+    final appAmt = _numVal(row['approvedAmount']);
+    final disbAmt = _numVal(row['disbursedAmount']);
+    final outBal = _numVal(row['outstandingBalance']);
+    final emi = _numVal(row['monthlyDeduction']);
+    final status = (row['status'] ?? 'Pending').toString();
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (context) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.72,
+        maxChildSize: 0.92,
+        builder: (context, scrollCtrl) => ListView(
+          controller: scrollCtrl,
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        (row['employeeName'] ?? 'Employee').toString(),
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleLarge
+                            ?.copyWith(fontWeight: FontWeight.w800),
+                      ),
+                      Text(
+                        '${row['employeeId'] ?? ''} · ${row['id'] ?? ''} · ${row['department'] ?? ''}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                StatusPill(status),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              children: [
+                _metricChip('Requested', formatInr(reqAmt)),
+                if (appAmt > 0) _metricChip('Approved', formatInr(appAmt)),
+                if (disbAmt > 0) _metricChip('Disbursed', formatInr(disbAmt)),
+                _metricChip('Outstanding', formatInr(outBal)),
+                _metricChip('Monthly EMI', formatInr(emi)),
+                if ((row['deductionStartMonth'] ?? '').toString().isNotEmpty)
+                  _metricChip('Start Month', row['deductionStartMonth'].toString()),
+              ],
+            ),
+            if (disb != null) ...[
+              const SizedBox(height: 16),
+              Text('Disbursement Details',
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 6),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Mode: ${disb['paymentMode'] ?? 'Bank Transfer'}'),
+                      if ((disb['transactionRef'] ?? '').toString().isNotEmpty)
+                        Text('Reference: ${disb['transactionRef']}'),
+                      if ((disb['disbursedAt'] ?? '').toString().isNotEmpty)
+                        Text('Date: ${formatDisplayDate(disb['disbursedAt']?.toString())}'),
+                      if ((disb['disbursedBy'] ?? '').toString().isNotEmpty)
+                        Text('Disbursed By: ${disb['disbursedBy']}'),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            if (schedule.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Text('Repayment Schedule (${schedule.length} Installments)',
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 6),
+              ...schedule.map((inst) {
+                final instStatus = (inst['status'] ?? 'Pending').toString();
+                final schedAmt = _numVal(inst['scheduledAmount']);
+                final dedAmt = _numVal(inst['actualDeducted']);
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 6),
+                  child: ListTile(
+                    dense: true,
+                    title: Text(
+                      '#${inst['installmentNumber'] ?? ''} · ${inst['periodMonth'] ?? ''}',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Text(
+                      dedAmt > 0
+                          ? 'Scheduled ${formatInr(schedAmt)} · Deducted ${formatInr(dedAmt)}'
+                          : 'Scheduled ${formatInr(schedAmt)}',
+                    ),
+                    trailing: StatusPill(instStatus),
+                  ),
+                );
+              }),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _metricChip(String label, String value) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF7F9FC),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFE7ECF3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(label,
+              style: const TextStyle(
+                  fontSize: 11,
+                  color: Color(0xFF64748B),
+                  fontWeight: FontWeight.w600)),
+          Text(value,
+              style: const TextStyle(
+                  fontSize: 13,
+                  color: Color(0xFF1E293B),
+                  fontWeight: FontWeight.w800)),
+        ],
+      ),
+    );
+  }
 
   Future<void> _openApplySheet() async {
     final user = ref.read(authControllerProvider).value;
@@ -183,7 +559,8 @@ class _AdvanceSalaryScreenState extends ConsumerState<AdvanceSalaryScreen> {
                               'installmentMonths': months,
                               'monthlyDeduction': emi,
                               'deductionStartMonth': deductionStartMonth,
-                              'outstandingBalance': amt,
+                              'outstandingBalance': 0,
+                              'disbursedAmount': 0,
                               'purpose': purposeCtrl.text.trim(),
                               'neededByDate': todayStr,
                               'requestedDate': todayStr,
@@ -244,6 +621,7 @@ class _AdvanceSalaryScreenState extends ConsumerState<AdvanceSalaryScreen> {
     if (user == null) {
       return const Center(child: CircularProgressIndicator());
     }
+    final activeFuture = _future ??= _load();
     return Scaffold(
       floatingActionButton: user.isCeo
           ? null
@@ -252,8 +630,8 @@ class _AdvanceSalaryScreenState extends ConsumerState<AdvanceSalaryScreen> {
               icon: const Icon(Icons.add_rounded),
               label: const Text('Apply Advance'),
             ),
-      body: FutureBuilder<List<Map<String, dynamic>>>(
-        future: _future,
+      body: FutureBuilder<Map<String, dynamic>>(
+        future: activeFuture,
         builder: (context, snapshot) {
           if (snapshot.connectionState != ConnectionState.done) {
             return const AppSkeletonList(itemCount: 4, height: 96);
@@ -261,22 +639,58 @@ class _AdvanceSalaryScreenState extends ConsumerState<AdvanceSalaryScreen> {
           if (snapshot.hasError) {
             return AppErrorView(error: snapshot.error!, onRetry: _reload);
           }
-          final all = snapshot.data ?? const [];
-          final filtered = _statusFilter == 'All'
-              ? all
-              : all.where((r) {
-                  final st = (r['status'] ?? '').toString().trim().toLowerCase();
-                  if (_statusFilter == 'Disbursed') {
-                    return st == 'disbursed' || st == 'active';
-                  }
-                  return st == _statusFilter.toLowerCase();
-                }).toList(growable: false);
+          final data = snapshot.data ?? const <String, dynamic>{};
+          final all = data['records'] is List<Map<String, dynamic>>
+              ? data['records'] as List<Map<String, dynamic>>
+              : const <Map<String, dynamic>>[];
+          final summary = data['summary'] is Map<String, dynamic>
+              ? data['summary'] as Map<String, dynamic>
+              : _summarize(all);
 
-          final totalOutstanding = all.fold<double>(
-            0,
-            (s, r) =>
-                s + (double.tryParse('${r['outstandingBalance'] ?? 0}') ?? 0),
-          );
+          final query = _searchQuery.trim().toLowerCase();
+          final filtered = all.where((r) {
+            final st = (r['status'] ?? '').toString().trim().toLowerCase();
+            final outBal = _numVal(r['outstandingBalance']);
+            if (_statusFilter == 'Pending' &&
+                st != 'pending' &&
+                st != 'under review' &&
+                st != 'under_review') {
+              return false;
+            }
+            if (_statusFilter == 'Approved' && st != 'approved') {
+              return false;
+            }
+            if (_statusFilter == 'Active' &&
+                !((st == 'active' || st == 'disbursed') && outBal > 0)) {
+              return false;
+            }
+            if (_statusFilter == 'Closed' && st != 'closed') {
+              return false;
+            }
+            if (_statusFilter == 'Rejected' && st != 'rejected') {
+              return false;
+            }
+            if (query.isNotEmpty) {
+              final haystack = [
+                r['employeeName'],
+                r['employeeId'],
+                r['id'],
+                r['department'],
+                r['purpose'],
+                r['requestType'],
+              ].map((e) => (e ?? '').toString().toLowerCase()).join(' ');
+              if (!haystack.contains(query)) return false;
+            }
+            return true;
+          }).toList(growable: false);
+
+          final pendingReviews =
+              (summary['pendingReviewsCount'] as num?)?.toInt() ?? 0;
+          final activeLoans =
+              (summary['activeLoanAccountsCount'] as num?)?.toInt() ?? 0;
+          final totalOutstanding = _numVal(summary['totalOutstandingBalance']);
+          final monthlyDeductionRun =
+              _numVal(summary['monthlyPayrollDeductionRun']);
 
           return RefreshIndicator(
             onRefresh: () async {
@@ -291,12 +705,25 @@ class _AdvanceSalaryScreenState extends ConsumerState<AdvanceSalaryScreen> {
                   children: [
                     Expanded(
                       child: CompactKpiCard(
-                        label: 'Requests',
-                        value: '${all.length}',
-                        icon: Icons.receipt_outlined,
+                        label: 'Pending Reviews',
+                        value: '$pendingReviews',
+                        icon: Icons.pending_actions_rounded,
+                        accentColor: AppTokens.warning,
                       ),
                     ),
                     const SizedBox(width: 10),
+                    Expanded(
+                      child: CompactKpiCard(
+                        label: 'Active Loans',
+                        value: '$activeLoans',
+                        icon: Icons.account_balance_wallet_outlined,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
                     Expanded(
                       child: CompactKpiCard(
                         label: 'Outstanding',
@@ -305,24 +732,58 @@ class _AdvanceSalaryScreenState extends ConsumerState<AdvanceSalaryScreen> {
                         accentColor: AppTokens.warning,
                       ),
                     ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: CompactKpiCard(
+                        label: 'Monthly Deduction',
+                        value: formatInr(monthlyDeductionRun),
+                        icon: Icons.calendar_month_outlined,
+                        accentColor: AppTokens.success,
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 12),
+                TextField(
+                  controller: _searchCtrl,
+                  onChanged: (v) => setState(() => _searchQuery = v),
+                  decoration: InputDecoration(
+                    hintText: 'Search employee, ID, purpose...',
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: _searchQuery.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.close_rounded),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() => _searchQuery = '');
+                            },
+                          )
+                        : null,
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
-                    children:
-                        ['All', 'Pending', 'Approved', 'Disbursed', 'Rejected']
-                            .map((st) => Padding(
-                                  padding: const EdgeInsets.only(right: 8),
-                                  child: FilterChip(
-                                    selected: _statusFilter == st,
-                                    label: Text(st),
-                                    onSelected: (_) =>
-                                        setState(() => _statusFilter = st),
-                                  ),
-                                ))
-                            .toList(),
+                    children: [
+                      'All',
+                      'Pending',
+                      'Approved',
+                      'Active',
+                      'Closed',
+                      'Rejected',
+                    ]
+                        .map((st) => Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: FilterChip(
+                                selected: _statusFilter == st,
+                                label: Text(st),
+                                onSelected: (_) =>
+                                    setState(() => _statusFilter = st),
+                              ),
+                            ))
+                        .toList(),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -340,145 +801,205 @@ class _AdvanceSalaryScreenState extends ConsumerState<AdvanceSalaryScreen> {
                   ...filtered.map((row) {
                     final id = row['id']?.toString() ?? '';
                     final name = (row['employeeName'] ?? 'Employee').toString();
+                    final empId = (row['employeeId'] ?? '').toString();
+                    final dept = (row['department'] ?? '').toString();
                     final status = (row['status'] ?? 'Pending').toString();
-                    final reqAmt =
-                        double.tryParse('${row['requestedAmount'] ?? 0}') ?? 0;
-                    final emi =
-                        double.tryParse('${row['monthlyDeduction'] ?? 0}') ?? 0;
-                    final months = row['installmentMonths'] ?? 1;
+                    final lowerSt = status.trim().toLowerCase();
+                    final reqAmt = _numVal(row['requestedAmount']);
+                    final appAmt = _numVal(row['approvedAmount']);
+                    final outBal = _numVal(row['outstandingBalance']);
+                    final emi = _numVal(row['monthlyDeduction']);
+                    final months =
+                        row['approvedMonths'] ?? row['installmentMonths'] ?? 1;
                     final purpose = (row['purpose'] ?? '').toString();
-                    final isPending = status.toLowerCase() == 'pending';
+                    final startMonth =
+                        (row['deductionStartMonth'] ?? '').toString();
+                    final isPending = lowerSt == 'pending' ||
+                        lowerSt == 'under review' ||
+                        lowerSt == 'under_review';
+                    final isApprovedPendingDisb = lowerSt == 'approved';
+                    final isActiveDisbursed =
+                        (lowerSt == 'active' || lowerSt == 'disbursed') &&
+                            outBal > 0;
+                    final isApplicantHr =
+                        dept.toLowerCase().contains('hr') ||
+                            dept.toLowerCase().contains('human resource') ||
+                            (row['designation'] ?? '')
+                                .toString()
+                                .toLowerCase()
+                                .contains('hr');
+                    final canReviewThis =
+                        user.isCeo || (user.isHr && !isApplicantHr);
 
                     return Card(
                       margin: const EdgeInsets.only(bottom: 10),
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(name,
-                                          style: const TextStyle(
-                                              fontWeight: FontWeight.w800,
-                                              fontSize: 15)),
-                                      Text(
-                                        '${row['requestType'] ?? 'Advance Salary'} · $months mo EMI (${formatInr(emi)}/mo)',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                Column(
-                                  crossAxisAlignment: CrossAxisAlignment.end,
-                                  children: [
-                                    Text(
-                                      formatInr(reqAmt),
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w800,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .primary,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    StatusPill(status),
-                                  ],
-                                ),
-                              ],
-                            ),
-                            if (purpose.isNotEmpty) ...[
-                              const SizedBox(height: 8),
-                              Text(purpose,
-                                  style: Theme.of(context).textTheme.bodySmall),
-                            ],
-                            if (isPending && (user.isCeo || user.isHr)) ...[
-                              const SizedBox(height: 12),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => _openDetailSheet(row),
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
                               Row(
                                 children: [
                                   Expanded(
-                                    child: OutlinedButton(
-                                      onPressed: () async {
-                                        try {
-                                          await ref
-                                              .read(hrmsRepositoryProvider)
-                                              .reviewLoanRequest(
-                                                id: id,
-                                                status: 'Rejected',
-                                                reviewedBy: user.name,
-                                              );
-                                          if (!context.mounted) return;
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            const SnackBar(
-                                                content: Text(
-                                                    'Advance salary request rejected.')),
-                                          );
-                                          _reload();
-                                        } catch (err) {
-                                          if (!context.mounted) return;
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            SnackBar(
-                                              content: Text(err.toString()),
-                                              backgroundColor: Theme.of(context)
-                                                  .colorScheme
-                                                  .error,
-                                            ),
-                                          );
-                                        }
-                                      },
-                                      child: const Text('Reject'),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(name,
+                                            style: const TextStyle(
+                                                fontWeight: FontWeight.w800,
+                                                fontSize: 15)),
+                                        Text(
+                                          '${empId.isNotEmpty ? '$empId · ' : ''}${dept.isNotEmpty ? '$dept · ' : ''}${row['requestType'] ?? 'Advance Salary'}',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall,
+                                        ),
+                                        Text(
+                                          '$months mo EMI (${formatInr(emi)}/mo)${startMonth.isNotEmpty ? ' · Starts $startMonth' : ''}',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall,
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: FilledButton(
-                                      onPressed: () async {
-                                        try {
-                                          await ref
-                                              .read(hrmsRepositoryProvider)
-                                              .reviewLoanRequest(
-                                                id: id,
-                                                status: 'Approved',
-                                                reviewedBy: user.name,
-                                                approvedAmount: reqAmt,
-                                              );
-                                          if (!context.mounted) return;
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            const SnackBar(
-                                                content: Text(
-                                                    'Advance salary request approved.')),
-                                          );
-                                          _reload();
-                                        } catch (err) {
-                                          if (!context.mounted) return;
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            SnackBar(
-                                              content: Text(err.toString()),
-                                              backgroundColor: Theme.of(context)
-                                                  .colorScheme
-                                                  .error,
-                                            ),
-                                          );
-                                        }
-                                      },
-                                      child: const Text('Approve'),
-                                    ),
+                                  Column(
+                                    crossAxisAlignment: CrossAxisAlignment.end,
+                                    children: [
+                                      Text(
+                                        formatInr(
+                                            appAmt > 0 ? appAmt : reqAmt),
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .primary,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      StatusPill(isApprovedPendingDisb
+                                          ? 'Approved (Pending Disb.)'
+                                          : status),
+                                    ],
                                   ),
                                 ],
                               ),
+                              if (isActiveDisbursed) ...[
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Outstanding Balance: ${formatInr(outBal)}',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTokens.warning,
+                                  ),
+                                ),
+                              ],
+                              if (purpose.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(purpose,
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall),
+                              ],
+                              if (isPending && canReviewThis) ...[
+                                const SizedBox(height: 12),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: OutlinedButton(
+                                        onPressed: () async {
+                                          try {
+                                            await ref
+                                                .read(hrmsRepositoryProvider)
+                                                .reviewLoanRequest(
+                                                  id: id,
+                                                  status: 'Rejected',
+                                                  reviewedBy: user.name,
+                                                );
+                                            if (!context.mounted) return;
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              const SnackBar(
+                                                  content: Text(
+                                                      'Advance salary request rejected.')),
+                                            );
+                                            _reload();
+                                          } catch (err) {
+                                            if (!context.mounted) return;
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              SnackBar(
+                                                content: Text(err.toString()),
+                                                backgroundColor:
+                                                    Theme.of(context)
+                                                        .colorScheme
+                                                        .error,
+                                              ),
+                                            );
+                                          }
+                                        },
+                                        child: const Text('Reject'),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: FilledButton(
+                                        onPressed: () async {
+                                          try {
+                                            await ref
+                                                .read(hrmsRepositoryProvider)
+                                                .reviewLoanRequest(
+                                                  id: id,
+                                                  status: 'Approved',
+                                                  reviewedBy: user.name,
+                                                  approvedAmount: reqAmt,
+                                                );
+                                            if (!context.mounted) return;
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              const SnackBar(
+                                                  content: Text(
+                                                      'Advance salary request approved.')),
+                                            );
+                                            _reload();
+                                          } catch (err) {
+                                            if (!context.mounted) return;
+                                            ScaffoldMessenger.of(context)
+                                                .showSnackBar(
+                                              SnackBar(
+                                                content: Text(err.toString()),
+                                                backgroundColor:
+                                                    Theme.of(context)
+                                                        .colorScheme
+                                                        .error,
+                                              ),
+                                            );
+                                          }
+                                        },
+                                        child: const Text('Approve'),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                              if (isApprovedPendingDisb && user.isAccounts) ...[
+                                const SizedBox(height: 12),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: FilledButton.icon(
+                                    onPressed: () => _openDisburseSheet(row),
+                                    icon: const Icon(Icons.payments_outlined,
+                                        size: 18),
+                                    label: const Text('Disburse Amount'),
+                                  ),
+                                ),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
                       ),
                     );

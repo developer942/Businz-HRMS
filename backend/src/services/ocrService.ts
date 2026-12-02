@@ -1,6 +1,7 @@
 import { ExtractedCardDetails } from '../types/customer.js';
 import { getEffectiveKey, getEffectiveOcrModel } from '../controllers/aiController.js';
 import { validateExtractedCardData } from '../utils/cardValidator.js';
+import { mergeTwoSidedCardResults } from '../utils/cardMergeEngine.js';
 
 type GeminiAttemptError = Error & { status?: number; type?: string };
 
@@ -303,6 +304,83 @@ export class OcrService {
       address: null,
       notes: 'No Gemini key found. Please configure Gemini API key in Settings -> Integrations.'
     }, 'rule_based');
+  }
+
+  /**
+   * Two-Sided Visiting Card OCR Extraction:
+   * Extracts Card Front and optional Card Back independently in parallel, detects single-side
+   * failures without losing the other side, and merges both sides deterministically into ONE
+   * contact review payload with explicit conflict metadata.
+   */
+  async extractTwoSidedCardDetails(params: {
+    front?: { imageBase64: string; mimeType: string };
+    back?: { imageBase64: string; mimeType: string };
+    preValidationErrors?: {
+      front?: { message: string; code: string };
+      back?: { message: string; code: string };
+    };
+    apiKey?: string;
+    requestedOcrModel?: string;
+  }): Promise<ExtractedCardDetails> {
+    const frontAttempted = Boolean(params.front || params.preValidationErrors?.front);
+    const backAttempted = Boolean(params.back || params.preValidationErrors?.back);
+
+    const isUnavailableFallback = (res: ExtractedCardDetails): boolean => {
+      const hasAnyField = Boolean(
+        res.customerName || res.companyName || res.designation ||
+        res.contactNumber || res.alternateContactNumber ||
+        res.email || res.website || res.address || res.raw_text?.trim()
+      );
+      return !hasAnyField && res.extractionEngine === 'rule_based' && Boolean(res.notes);
+    };
+
+    const runSide = async (
+      side: { imageBase64: string; mimeType: string } | undefined,
+      preErr: { message: string; code: string } | undefined
+    ): Promise<{ extracted: ExtractedCardDetails | null; error?: string; errorCode?: string }> => {
+      if (preErr) {
+        return { extracted: null, error: preErr.message, errorCode: preErr.code };
+      }
+      if (!side) {
+        return { extracted: null };
+      }
+      try {
+        const res = await this.extractCardDetails(
+          side.imageBase64,
+          side.mimeType,
+          params.apiKey,
+          params.requestedOcrModel
+        );
+        if (isUnavailableFallback(res)) {
+          return {
+            extracted: null,
+            error: res.notes || 'OCR extraction failed for this side.',
+            errorCode: 'OCR_SIDE_FAILED'
+          };
+        }
+        return { extracted: res };
+      } catch (err: any) {
+        return {
+          extracted: null,
+          error: err?.message || 'OCR extraction failed for this side.',
+          errorCode: 'OCR_SIDE_FAILED'
+        };
+      }
+    };
+
+    const [frontOutcome, backOutcome] = await Promise.all([
+      runSide(params.front, params.preValidationErrors?.front),
+      runSide(params.back, params.preValidationErrors?.back)
+    ]);
+
+    return mergeTwoSidedCardResults(frontOutcome.extracted, backOutcome.extracted, {
+      frontAttempted,
+      backAttempted,
+      frontError: frontOutcome.error,
+      frontErrorCode: frontOutcome.errorCode,
+      backError: backOutcome.error,
+      backErrorCode: backOutcome.errorCode
+    });
   }
 }
 

@@ -37,7 +37,8 @@ import {
   SlidersHorizontal,
   Wallet,
   Maximize2,
-  Minimize2
+  Minimize2,
+  RefreshCw
 } from 'lucide-react';
 import { toNum, formatCurrency } from '../../utils/numbers';
 import { downloadElementAsPDF, downloadCSV, downloadExcel, downloadPDF, ExportColumn } from '../../utils/exportUtils';
@@ -65,6 +66,10 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
     currentUser, 
     employees, 
     loanRecords, 
+    loanRecordsLoading,
+    loanRecordsError,
+    loanSummary,
+    refreshLoanRecords,
     loanPolicies, 
     activeLoanPolicy, 
     calculateEmployeeLoanEligibility, 
@@ -73,6 +78,11 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
     disburseLoan, 
     recordManualRepayment 
   } = useHRMS();
+
+  // Always load fresh authoritative Advance Salary records from backend on mount
+  useEffect(() => {
+    void refreshLoanRecords();
+  }, []);
 
   // Define Accounts Department users: Finance Manager or Accounts/Finance department/designation
   const isAccountsUser = 
@@ -309,18 +319,30 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
     setTimeout(() => setFeedbackBanner(null), 5000);
   };
 
+  // Department options merged from both active directory and historical loan records
+  const availableDepartments = useMemo(() => {
+    const deptSet = new Set<string>();
+    employees.forEach(e => {
+      if (e.department && String(e.department).trim()) deptSet.add(String(e.department).trim());
+    });
+    loanRecords.forEach(r => {
+      if (r.department && String(r.department).trim()) deptSet.add(String(r.department).trim());
+    });
+    return Array.from(deptSet).sort((a, b) => a.localeCompare(b));
+  }, [employees, loanRecords]);
+
   // Filtered Records for Admin Table
   const filteredRecords = useMemo(() => {
     return loanRecords.filter(record => {
       // Tab filter
-      if (adminTab === 'pending' && record.status !== 'Pending') return false;
+      if (adminTab === 'pending' && record.status !== 'Pending' && record.status !== 'Under Review') return false;
       if (adminTab === 'approved' && record.status !== 'Approved') return false;
-      if (adminTab === 'active' && record.status !== 'Active' && record.status !== 'Disbursed') return false;
+      if (adminTab === 'active' && !((record.status === 'Active' || record.status === 'Disbursed') && toNum(record.outstandingBalance) > 0)) return false;
       if (adminTab === 'rejected' && record.status !== 'Rejected') return false;
       if (adminTab === 'closed' && record.status !== 'Closed') return false;
 
-      // Department filter
-      if (departmentFilter !== 'ALL' && record.department !== departmentFilter) return false;
+      // Department filter (case-insensitive)
+      if (departmentFilter !== 'ALL' && String(record.department || '').trim().toLowerCase() !== departmentFilter.trim().toLowerCase()) return false;
 
       // Type filter
       if (typeFilter !== 'ALL') {
@@ -331,23 +353,34 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
         }
       }
 
-      // Search query
+      // Search query (null-safe)
       if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchesName = record.employeeName.toLowerCase().includes(q);
-        const matchesId = record.employeeId.toLowerCase().includes(q);
-        const matchesReqId = record.id.toLowerCase().includes(q);
-        const matchesPurpose = record.purpose.toLowerCase().includes(q);
-        if (!matchesName && !matchesId && !matchesReqId && !matchesPurpose) return false;
+        const q = searchQuery.trim().toLowerCase();
+        const matchesName = String(record.employeeName || '').toLowerCase().includes(q);
+        const matchesId = String(record.employeeId || '').toLowerCase().includes(q);
+        const matchesReqId = String(record.id || '').toLowerCase().includes(q);
+        const matchesPurpose = String(record.purpose || '').toLowerCase().includes(q);
+        const matchesDept = String(record.department || '').toLowerCase().includes(q);
+        if (!matchesName && !matchesId && !matchesReqId && !matchesPurpose && !matchesDept) return false;
       }
 
       return true;
     });
   }, [loanRecords, adminTab, departmentFilter, typeFilter, searchQuery]);
 
-  // Admin KPI metrics
+  // Admin KPI metrics (prefer authoritative backend summary when available)
   const adminKPIs = useMemo(() => {
-    const totalPending = loanRecords.filter(r => r.status === 'Pending').length;
+    if (loanSummary) {
+      return {
+        totalPending: toNum(loanSummary.pendingReviewsCount),
+        totalActiveCount: toNum(loanSummary.activeLoanAccountsCount),
+        totalOutstanding: toNum(loanSummary.totalOutstandingBalance),
+        thisMonthDeductions: toNum(loanSummary.monthlyPayrollDeductionRun),
+        closedCount: toNum(loanSummary.closedCount)
+      };
+    }
+
+    const totalPending = loanRecords.filter(r => r.status === 'Pending' || r.status === 'Under Review').length;
     const activeList = loanRecords.filter(r => (r.status === 'Active' || r.status === 'Disbursed') && toNum(r.outstandingBalance) > 0);
     const totalActiveCount = activeList.length;
     const totalOutstanding = activeList.reduce((sum, r) => sum + toNum(r.outstandingBalance), 0);
@@ -361,7 +394,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
       thisMonthDeductions,
       closedCount
     };
-  }, [loanRecords]);
+  }, [loanRecords, loanSummary]);
 
   // Display all filtered records directly
   const paginatedRecords = filteredRecords;
@@ -584,7 +617,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
     });
   };
 
-  const handleReviewSubmit = (e: React.FormEvent) => {
+  const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reviewModalRecord) return;
     // Approval / rejection is strictly HR & CEO only (Accounts only disburse)
@@ -597,7 +630,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
       return;
     }
 
-    reviewLoanRequest(reviewModalRecord.id, {
+    const res = await reviewLoanRequest(reviewModalRecord.id, {
       action: reviewFormData.action,
       approvedAmount: reviewFormData.action === 'Approve' ? reviewFormData.approvedAmount : undefined,
       approvedMonths: reviewFormData.action === 'Approve' ? reviewFormData.approvedMonths : undefined,
@@ -607,6 +640,11 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
       employeeVisibleNotes: reviewFormData.employeeVisibleNotes,
       rejectionReason: reviewFormData.action === 'Reject' ? reviewFormData.rejectionReason : undefined
     });
+
+    if (res && res.success === false) {
+      showFeedback('error', res.message || 'Unable to save review decision. Please try again.');
+      return;
+    }
 
     showFeedback('success', `Request ${reviewModalRecord.id} successfully ${reviewFormData.action === 'Approve' ? 'Approved' : 'Rejected'}!`);
     setReviewModalRecord(null);
@@ -624,7 +662,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
     });
   };
 
-  const handleDisbursementSubmit = (e: React.FormEvent) => {
+  const handleDisbursementSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!disbursementModalRecord) return;
     // Money hand-over is done strictly by the Accounts team after HR/CEO approval
@@ -633,13 +671,18 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
       return;
     }
 
-    disburseLoan(disbursementModalRecord.id, {
+    const res = await disburseLoan(disbursementModalRecord.id, {
       disbursedDate: disbursementFormData.disbursedDate,
       disbursedAmount: disbursementFormData.disbursedAmount,
       paymentMode: disbursementFormData.paymentMode,
       transactionRef: disbursementFormData.transactionRef,
       notes: disbursementFormData.notes
     });
+
+    if (res && res.success === false) {
+      showFeedback('error', res.message || 'Unable to disburse advance salary. Please try again.');
+      return;
+    }
 
     showFeedback('success', `Loan ${disbursementModalRecord.id} disbursed successfully! Monthly deductions will commence as scheduled.`);
     setDisbursementModalRecord(null);
@@ -657,17 +700,22 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
     });
   };
 
-  const handleManualRepaymentSubmit = (e: React.FormEvent) => {
+  const handleManualRepaymentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualRepaymentModalRecord) return;
 
-    recordManualRepayment(manualRepaymentModalRecord.id, {
+    const res = await recordManualRepayment(manualRepaymentModalRecord.id, {
       amount: Number(manualRepaymentFormData.amount),
       repaymentDate: manualRepaymentFormData.repaymentDate,
       paymentMode: manualRepaymentFormData.paymentMode,
       referenceNumber: manualRepaymentFormData.referenceNumber,
       notes: manualRepaymentFormData.notes
     });
+
+    if (res && res.success === false) {
+      showFeedback('error', res.message || 'Unable to record repayment. Please try again.');
+      return;
+    }
 
     showFeedback('success', `Manual repayment of ${formatCurrency(manualRepaymentFormData.amount)} recorded successfully!`);
     setManualRepaymentModalRecord(null);
@@ -773,6 +821,28 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
         </div>
 
         <div className="header-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0, marginTop: '2px' }}>
+          {/* Refresh authoritative Advance Salary data */}
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => void refreshLoanRecords()}
+            disabled={loanRecordsLoading}
+            title="Refresh Advance Salary Records"
+            aria-label="Refresh Advance Salary Records"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: '10px',
+              width: '38px',
+              height: '38px',
+              padding: 0,
+              cursor: loanRecordsLoading ? 'wait' : 'pointer'
+            }}
+          >
+            <RefreshCw size={16} className={loanRecordsLoading ? 'animate-spin' : ''} />
+          </button>
+
           {/* Export Report Dropdown (Excel, PDF, CSV) */}
           {!isViewingAsEmployee && (
             <ExportDropdown 
@@ -812,6 +882,51 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
           )}
         </div>
       </div>
+
+      {/* Authoritative API Load Error Banner — Never mask server errors as 0 records */}
+      {loanRecordsError && (
+        <div
+          role="alert"
+          data-testid="advance-salary-error-banner"
+          style={{
+            padding: '14px 18px',
+            borderRadius: '12px',
+            backgroundColor: '#FEF2F2',
+            border: '1px solid #FECACA',
+            color: '#991B1B',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            flexWrap: 'wrap'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.86rem', fontWeight: 600 }}>
+            <AlertCircle size={18} style={{ flexShrink: 0 }} />
+            <span>Failed to load advance salary records: {loanRecordsError}</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => void refreshLoanRecords()}
+            disabled={loanRecordsLoading}
+            style={{
+              borderRadius: '8px',
+              padding: '6px 12px',
+              fontSize: '0.78rem',
+              fontWeight: 700,
+              borderColor: '#FCA5A5',
+              color: '#991B1B',
+              backgroundColor: '#FFFFFF',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px'
+            }}
+          >
+            <RefreshCw size={13} /> Retry
+          </button>
+        </div>
+      )}
 
       {/* ========================================================
           1. EMPLOYEE SELF-SERVICE VIEW
@@ -975,7 +1090,25 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                   </tr>
                 </thead>
                 <tbody>
-                  {myLoans.length === 0 ? (
+                  {loanRecordsLoading && myLoans.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} style={{ textAlign: 'center', padding: '40px', color: 'var(--color-text-secondary)' }}>
+                        <RefreshCw size={28} color="#0E7490" className="animate-spin" style={{ margin: '0 auto 10px' }} />
+                        <div style={{ fontWeight: 700, fontSize: '0.92rem', color: '#1E293B' }}>Loading Advance Salary Records...</div>
+                      </td>
+                    </tr>
+                  ) : loanRecordsError && myLoans.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} style={{ textAlign: 'center', padding: '40px', color: '#991B1B' }}>
+                        <AlertCircle size={34} color="#DC2626" style={{ margin: '0 auto 10px' }} />
+                        <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>Unable to Load Advance Salary Records</div>
+                        <p style={{ fontSize: '0.8rem', margin: '4px 0 12px' }}>{loanRecordsError}</p>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => void refreshLoanRecords()} style={{ borderRadius: '8px' }}>
+                          <RefreshCw size={13} /> Retry
+                        </button>
+                      </td>
+                    </tr>
+                  ) : myLoans.length === 0 ? (
                     <tr>
                       <td colSpan={10} style={{ textAlign: 'center', padding: '40px', color: 'var(--color-text-secondary)' }}>
                         <Wallet size={36} color="#94A3B8" style={{ margin: '0 auto 12px' }} />
@@ -1031,7 +1164,21 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
 
             {/* Mobile Cards View */}
             <div className="advance-salary-mobile-cards" style={{ padding: '12px' }}>
-              {myLoans.length === 0 ? (
+              {loanRecordsLoading && myLoans.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '36px 16px', background: '#FFFFFF', borderRadius: '14px', border: '1px solid #E2E8F0' }}>
+                  <RefreshCw size={28} color="#0E7490" className="animate-spin" style={{ margin: '0 auto 10px' }} />
+                  <div style={{ fontWeight: 750, fontSize: '0.92rem', color: '#1E293B' }}>Loading Advance Salary Records...</div>
+                </div>
+              ) : loanRecordsError && myLoans.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '36px 16px', background: '#FEF2F2', borderRadius: '14px', border: '1px solid #FECACA', color: '#991B1B' }}>
+                  <AlertCircle size={32} color="#DC2626" style={{ margin: '0 auto 10px' }} />
+                  <div style={{ fontWeight: 750, fontSize: '0.92rem' }}>Unable to Load Advance Salary Records</div>
+                  <p style={{ fontSize: '0.78rem', margin: '4px 0 14px' }}>{loanRecordsError}</p>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => void refreshLoanRecords()} style={{ borderRadius: '10px', padding: '8px 16px', fontWeight: 700 }}>
+                    <RefreshCw size={14} /> Retry
+                  </button>
+                </div>
+              ) : myLoans.length === 0 ? (
                 <div style={{ textAlign: 'center', padding: '36px 16px', background: '#FFFFFF', borderRadius: '14px', border: '1px solid #E2E8F0' }}>
                   <Wallet size={36} color="#94A3B8" style={{ margin: '0 auto 10px' }} />
                   <div style={{ fontWeight: 750, fontSize: '0.92rem', color: '#1E293B' }}>No Advance Salary Requests Found</div>
@@ -1388,7 +1535,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                     }}
                   >
                     <option value="ALL">All Departments</option>
-                    {Array.from(new Set(employees.map(e => e.department))).map(d => (
+                    {availableDepartments.map(d => (
                       <option key={d} value={d}>{d}</option>
                     ))}
                   </select>
@@ -1475,7 +1622,30 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                   </tr>
                 </thead>
                 <tbody>
-                  {paginatedRecords.length === 0 ? (
+                  {loanRecordsLoading && paginatedRecords.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} style={{ textAlign: 'center', padding: '48px 24px', color: 'var(--color-text-secondary)' }}>
+                        <RefreshCw size={28} color="#0E7490" className="animate-spin" style={{ margin: '0 auto 10px' }} />
+                        <div style={{ fontWeight: 700, fontSize: '0.95rem', color: '#1E293B' }}>Loading advance salary records...</div>
+                      </td>
+                    </tr>
+                  ) : loanRecordsError && paginatedRecords.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} style={{ textAlign: 'center', padding: '48px 24px', color: '#991B1B' }}>
+                        <AlertCircle size={36} color="#DC2626" style={{ margin: '0 auto 10px' }} />
+                        <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>Unable to load advance salary records</div>
+                        <p style={{ fontSize: '0.8rem', margin: '4px 0 12px', color: '#991B1B' }}>{loanRecordsError}</p>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => void refreshLoanRecords()}
+                          style={{ borderRadius: '8px', padding: '6px 14px', fontWeight: 700 }}
+                        >
+                          <RefreshCw size={13} /> Retry
+                        </button>
+                      </td>
+                    </tr>
+                  ) : paginatedRecords.length === 0 ? (
                     <tr>
                       <td colSpan={10} style={{ textAlign: 'center', padding: '48px 24px', color: 'var(--color-text-secondary)' }}>
                         <Banknote size={36} color="#94A3B8" style={{ margin: '0 auto 10px' }} />
@@ -1567,7 +1737,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                           </td>
                           <td>
                             <span className="status-pill" style={{ backgroundColor: '#F1F5F9', color: '#334155' }}>
-                              {loanRecords.filter(r => r.employeeId === record.employeeId && (r.status === 'Active' || r.status === 'Disbursed')).length} Active
+                              {loanRecords.filter(r => r.employeeId === record.employeeId && (r.status === 'Active' || r.status === 'Disbursed') && toNum(r.outstandingBalance) > 0).length} Active
                             </span>
                           </td>
                           <td style={{ fontSize: '0.78rem', color: '#64748B', whiteSpace: 'nowrap' }}>
@@ -1577,7 +1747,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                           <td style={{ textAlign: 'right' }}>
                             <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '6px' }}>
                               {/* Pending Review & Accept Action - Strictly HR and CEO only */}
-                              {record.status === 'Pending' && (
+                              {(record.status === 'Pending' || record.status === 'Under Review') && (
                                 isApprovalAuthority ? (
                                   <button 
                                     type="button" 
@@ -1682,7 +1852,26 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
 
             {/* Mobile Cards View for Admin */}
             <div className="advance-salary-mobile-cards" style={{ padding: '12px' }}>
-              {paginatedRecords.length === 0 ? (
+              {loanRecordsLoading && paginatedRecords.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '36px 16px', background: '#FFFFFF', borderRadius: '14px', border: '1px solid #E2E8F0' }}>
+                  <RefreshCw size={28} color="#0E7490" className="animate-spin" style={{ margin: '0 auto 10px' }} />
+                  <div style={{ fontWeight: 750, fontSize: '0.92rem', color: '#1E293B' }}>Loading advance salary records...</div>
+                </div>
+              ) : loanRecordsError && paginatedRecords.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '36px 16px', background: '#FEF2F2', borderRadius: '14px', border: '1px solid #FECACA', color: '#991B1B' }}>
+                  <AlertCircle size={32} color="#DC2626" style={{ margin: '0 auto 10px' }} />
+                  <div style={{ fontWeight: 750, fontSize: '0.92rem' }}>Unable to load advance salary records</div>
+                  <p style={{ fontSize: '0.78rem', margin: '4px 0 14px' }}>{loanRecordsError}</p>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void refreshLoanRecords()}
+                    style={{ borderRadius: '10px', padding: '8px 16px', fontWeight: 700 }}
+                  >
+                    <RefreshCw size={14} /> Retry
+                  </button>
+                </div>
+              ) : paginatedRecords.length === 0 ? (
                 <div style={{ textAlign: 'center', padding: '36px 16px', background: '#FFFFFF', borderRadius: '14px', border: '1px solid #E2E8F0' }}>
                   <Banknote size={36} color="#94A3B8" style={{ margin: '0 auto 10px' }} />
                   <div style={{ fontWeight: 750, fontSize: '0.92rem', color: '#1E293B' }}>No Loan Requests Found</div>
@@ -1766,7 +1955,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                       </div>
 
                       <div className="mobile-advance-card-actions">
-                        {record.status === 'Pending' && isApprovalAuthority && (
+                        {(record.status === 'Pending' || record.status === 'Under Review') && isApprovalAuthority && (
                           <button 
                             type="button" 
                             className="btn btn-primary btn-sm"

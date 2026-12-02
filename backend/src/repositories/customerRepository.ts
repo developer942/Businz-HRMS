@@ -1,11 +1,11 @@
 import { getSupabaseAdmin, isRealSupabaseConfigured } from '../config/supabase.js';
-import { 
-  CustomerContactModel, 
-  CustomerConsentRecordModel, 
-  WhatsAppTemplateModel, 
+import {
+  CustomerContactModel,
+  CustomerConsentRecordModel,
+  WhatsAppTemplateModel,
   WhatsAppMessageModel,
   WhatsAppConsentStatus,
-  WhatsAppMessageStatus 
+  WhatsAppMessageStatus
 } from '../types/customer.js';
 
 // In-memory fallback buffers for offline / demo mode
@@ -115,11 +115,39 @@ export class CustomerRepository {
     }
 
     const match = inMemoryCustomers.find(
-      c => c.companyId === companyId && 
-           c.id !== excludeId &&
-           (this.normalizePhoneNumber(c.contactNumber) === normalized || c.contactNumber === phone)
+      c => c.companyId === companyId &&
+        c.id !== excludeId &&
+        (this.normalizePhoneNumber(c.contactNumber) === normalized || c.contactNumber === phone)
     );
     return match || null;
+  }
+
+  // 2b. Find previously saved customer by scan_idempotency_key (prevents duplicate records on repeated Save taps/retries)
+  async findCustomerByScanIdempotencyKey(companyId: string, scanIdempotencyKey: string): Promise<CustomerContactModel | null> {
+    const cleanKey = scanIdempotencyKey.trim();
+    if (!cleanKey) return null;
+
+    if (isRealSupabaseConfigured()) {
+      try {
+        const supabase = getSupabaseAdmin();
+        const { data, error } = await supabase
+          .from('customer_contacts')
+          .select('*')
+          .eq('company_id', companyId)
+          .eq('scan_idempotency_key', cleanKey)
+          .limit(1)
+          .maybeSingle();
+        if (!error && data) return this.mapContactRow(data);
+      } catch (err) {
+        // Older database without migration 044 applied yet — fall through safely
+        console.warn('Idempotency key lookup fallback:', err);
+      }
+    }
+
+    const memMatch = inMemoryCustomers.find(
+      c => c.companyId === companyId && c.scanIdempotencyKey === cleanKey
+    );
+    return memMatch || null;
   }
 
   // 3. Save or Update Customer Contact
@@ -131,29 +159,46 @@ export class CustomerRepository {
       // Update existing
       if (isRealSupabaseConfigured()) {
         const supabase = getSupabaseAdmin();
-        const { data: updated, error } = await supabase
+        const baseUpdate: Record<string, any> = {
+          customer_name: data.customerName,
+          company_name: data.companyName,
+          designation: data.designation,
+          contact_number: data.contactNumber,
+          alternate_contact_number: data.alternateContactNumber,
+          email: data.email,
+          address: data.address,
+          website: data.website,
+          visiting_card_url: data.visitingCardUrl,
+          consent_status: data.consentStatus,
+          consent_timestamp: data.consentTimestamp,
+          consent_source: data.consentSource,
+          consent_purpose: data.consentPurpose,
+          notes: data.notes,
+          updated_at: now
+        };
+        const extendedUpdate: Record<string, any> = {
+          ...baseUpdate,
+          ...(data.visitingCardBackUrl !== undefined ? { visiting_card_back_url: data.visitingCardBackUrl } : {}),
+          ...(data.additionalContactDetails !== undefined ? { additional_contact_details: data.additionalContactDetails } : {})
+        };
+
+        let { data: updated, error } = await supabase
           .from('customer_contacts')
-          .update({
-              customer_name: data.customerName,
-              company_name: data.companyName,
-              designation: data.designation,
-              contact_number: data.contactNumber,
-              alternate_contact_number: data.alternateContactNumber,
-              email: data.email,
-              address: data.address,
-              website: data.website,
-              visiting_card_url: data.visitingCardUrl,
-              consent_status: data.consentStatus,
-              consent_timestamp: data.consentTimestamp,
-              consent_source: data.consentSource,
-              consent_purpose: data.consentPurpose,
-              notes: data.notes,
-              updated_at: now
-          })
+          .update(extendedUpdate)
           .eq('id', data.id)
           .eq('company_id', companyId)
           .select()
           .single();
+
+        if (error && /visiting_card_back_url|additional_contact_details|schema cache/i.test(error.message || '')) {
+          ({ data: updated, error } = await supabase
+            .from('customer_contacts')
+            .update(baseUpdate)
+            .eq('id', data.id)
+            .eq('company_id', companyId)
+            .select()
+            .single());
+        }
 
         if (error || !updated) throw new Error(`Customer update failed: ${error?.message || 'record not found in company scope'}`);
         return this.mapContactRow(updated);
@@ -182,6 +227,9 @@ export class CustomerRepository {
       address: data.address,
       website: data.website,
       visitingCardUrl: data.visitingCardUrl,
+      visitingCardBackUrl: data.visitingCardBackUrl,
+      additionalContactDetails: data.additionalContactDetails,
+      scanIdempotencyKey: data.scanIdempotencyKey,
       collectedById: data.collectedById,
       collectedByName: data.collectedByName,
       collectedDate: data.collectedDate || now,
@@ -197,31 +245,53 @@ export class CustomerRepository {
 
     if (isRealSupabaseConfigured()) {
       const supabase = getSupabaseAdmin();
-      const { data: inserted, error } = await supabase
+      const baseInsert: Record<string, any> = {
+        company_id: newRecord.companyId,
+        customer_id: newRecord.customerId,
+        customer_name: newRecord.customerName,
+        company_name: newRecord.companyName,
+        designation: newRecord.designation,
+        contact_number: newRecord.contactNumber,
+        alternate_contact_number: newRecord.alternateContactNumber,
+        email: newRecord.email,
+        address: newRecord.address,
+        website: newRecord.website,
+        visiting_card_url: newRecord.visitingCardUrl,
+        collected_by_id: newRecord.collectedById,
+        collected_by_name: newRecord.collectedByName,
+        collected_date: newRecord.collectedDate,
+        consent_status: newRecord.consentStatus,
+        consent_timestamp: newRecord.consentTimestamp,
+        consent_source: newRecord.consentSource,
+        consent_purpose: newRecord.consentPurpose,
+        notes: newRecord.notes
+      };
+      const extendedInsert: Record<string, any> = {
+        ...baseInsert,
+        visiting_card_back_url: newRecord.visitingCardBackUrl,
+        additional_contact_details: newRecord.additionalContactDetails || {},
+        scan_idempotency_key: newRecord.scanIdempotencyKey
+      };
+
+      let { data: inserted, error } = await supabase
         .from('customer_contacts')
-        .insert({
-            company_id: newRecord.companyId,
-            customer_id: newRecord.customerId,
-            customer_name: newRecord.customerName,
-            company_name: newRecord.companyName,
-            designation: newRecord.designation,
-            contact_number: newRecord.contactNumber,
-            alternate_contact_number: newRecord.alternateContactNumber,
-            email: newRecord.email,
-            address: newRecord.address,
-            website: newRecord.website,
-            visiting_card_url: newRecord.visitingCardUrl,
-            collected_by_id: newRecord.collectedById,
-            collected_by_name: newRecord.collectedByName,
-            collected_date: newRecord.collectedDate,
-            consent_status: newRecord.consentStatus,
-            consent_timestamp: newRecord.consentTimestamp,
-            consent_source: newRecord.consentSource,
-            consent_purpose: newRecord.consentPurpose,
-            notes: newRecord.notes
-        })
+        .insert(extendedInsert)
         .select()
         .single();
+
+      // Handle concurrent double-tap hitting unique scan_idempotency_key index cleanly
+      if (error && newRecord.scanIdempotencyKey && /uq_customer_contacts_scan_idem|duplicate key/i.test(error.message || '')) {
+        const raced = await this.findCustomerByScanIdempotencyKey(companyId, newRecord.scanIdempotencyKey);
+        if (raced) return raced;
+      }
+
+      if (error && /visiting_card_back_url|additional_contact_details|scan_idempotency_key|schema cache/i.test(error.message || '')) {
+        ({ data: inserted, error } = await supabase
+          .from('customer_contacts')
+          .insert(baseInsert)
+          .select()
+          .single());
+      }
 
       if (error || !inserted) throw new Error(`Customer persistence failed: ${error?.message || 'empty database response'}`);
       return this.mapContactRow(inserted);
@@ -350,7 +420,7 @@ export class CustomerRepository {
     let filtered = inMemoryCustomers.filter(c => c.companyId === companyId);
     if (search && search.trim()) {
       const q = search.toLowerCase().trim();
-      filtered = filtered.filter(c => 
+      filtered = filtered.filter(c =>
         c.customerName.toLowerCase().includes(q) ||
         (c.companyName && c.companyName.toLowerCase().includes(q)) ||
         c.contactNumber.includes(q) ||
@@ -598,8 +668,8 @@ export class CustomerRepository {
 
   // 10. Update WhatsApp Delivery Status via Webhook
   async updateMessageStatusByProviderId(
-    providerMessageId: string, 
-    status: WhatsAppMessageStatus, 
+    providerMessageId: string,
+    status: WhatsAppMessageStatus,
     timestamp?: string,
     errorInfo?: { code?: string; message?: string }
   ): Promise<boolean> {
@@ -761,6 +831,11 @@ export class CustomerRepository {
       address: row.address,
       website: row.website,
       visitingCardUrl: row.visiting_card_url,
+      visitingCardBackUrl: row.visiting_card_back_url || undefined,
+      additionalContactDetails: row.additional_contact_details && Object.keys(row.additional_contact_details).length > 0
+        ? row.additional_contact_details
+        : undefined,
+      scanIdempotencyKey: row.scan_idempotency_key || undefined,
       collectedById: row.collected_by_id,
       collectedByName: row.collected_by_name,
       collectedDate: row.collected_date,

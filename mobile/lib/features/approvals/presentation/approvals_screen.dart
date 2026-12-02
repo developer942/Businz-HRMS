@@ -101,6 +101,8 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
         (results[4] as List<Map<String, dynamic>>).where((row) {
       final status = (row['status'] ?? '').toString().trim().toLowerCase();
       return status == 'pending' ||
+          status == 'under review' ||
+          status == 'under_review' ||
           status == 'pending approval' ||
           status == 'pending_approval';
     }).toList(growable: false);
@@ -115,7 +117,11 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
     );
   }
 
-  void _reload() => setState(() => _future = _load());
+  void _reload() {
+    setState(() {
+      _future = _load();
+    });
+  }
 
   String _resolveName(
     Map<String, dynamic> row,

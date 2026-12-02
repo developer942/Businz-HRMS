@@ -23,6 +23,7 @@ import { shiftRepository } from '../repositories/shiftRepository.js';
 import { employeeRepository } from '../repositories/employeeRepository.js';
 import { settingsRepository } from '../repositories/settingsRepository.js';
 import { payrollRepository } from '../repositories/payrollRepository.js';
+import { advanceSalaryService } from './advanceSalaryService.js';
 import { overtimeRepository } from '../repositories/overtimeRepository.js';
 import { attendanceRepository } from '../repositories/attendanceRepository.js';
 import { leaveRepository } from '../repositories/leaveRepository.js';
@@ -309,6 +310,23 @@ export class PayrollService {
     const explicitOtHours = isCeo ? 0 : (input.overtime_hours ?? 0);
     const explicitOtRate = isCeo ? 0 : (input.overtime_rate ?? 0);
 
+    // Authoritative Advance Salary / Employee Loan scheduled recovery (strictly disbursed Active loans due for this period)
+    let resolvedAdvanceRecovery = input.advance_recovery ?? 0;
+    let resolvedLoanRecovery = input.loan_recovery ?? 0;
+    if (!isCeo && input.advance_recovery === undefined && input.loan_recovery === undefined) {
+      const scheduled = await advanceSalaryService
+        .getScheduledPayrollRecoveryForEmployee({
+          employeeId: employee.employeeId,
+          employeeUuid: employee.id,
+          companyId,
+          month: input.payroll_month,
+          year: input.payroll_year,
+        })
+        .catch(() => ({ advanceRecovery: 0, loanRecovery: 0, totalRecovery: 0, items: [] }));
+      resolvedAdvanceRecovery = scheduled.advanceRecovery;
+      resolvedLoanRecovery = scheduled.loanRecovery;
+    }
+
     return computeFullPayroll({
       employeeId: employee.employeeId,
       monthlySalary: structure.monthlySalary,
@@ -358,8 +376,8 @@ export class PayrollService {
         otherEarnings: input.other_earnings ?? 0,
       },
       deductions: {
-        advanceRecovery: input.advance_recovery ?? 0,
-        loanRecovery: input.loan_recovery ?? 0,
+        advanceRecovery: resolvedAdvanceRecovery,
+        loanRecovery: resolvedLoanRecovery,
         otherDeductions: input.other_deductions ?? 0,
       },
       configuredComponents: payrollConfig?.components || [],
@@ -564,6 +582,22 @@ export class PayrollService {
           overtimeHours: 0,
           overtimeAmount: 0,
         },
+        deductions: await (async () => {
+          const scheduled = await advanceSalaryService
+            .getScheduledPayrollRecoveryForEmployee({
+              employeeId: emp.employeeId,
+              employeeUuid: emp.id,
+              companyId,
+              month: run.payrollMonth,
+              year: run.payrollYear,
+            })
+            .catch(() => ({ advanceRecovery: 0, loanRecovery: 0, totalRecovery: 0, items: [] }));
+          return {
+            advanceRecovery: scheduled.advanceRecovery,
+            loanRecovery: scheduled.loanRecovery,
+            otherDeductions: 0,
+          };
+        })(),
         configuredComponents: compCtx.payrollConfig?.components || [],
         employeeContext: {
           id: emp.id,
@@ -587,6 +621,27 @@ export class PayrollService {
     }
 
     const savedRun = await payrollRepository.saveProcessedRun(runId, processedRecords, processorName, options);
+
+    // Atomically & idempotently persist due advance/loan recoveries into advance_salary_repayments
+    // (unique on advance_id + payroll_period -> zero duplicate deductions on retries or recalculations)
+    const batchKey = `PAY-${run.payrollYear}-${String(run.payrollMonth).padStart(2, '0')}`;
+    for (const rec of processedRecords) {
+      const totalLoanDed = Number(rec.advanceRecovery || 0) + Number(rec.loanRecovery || 0);
+      if (totalLoanDed <= 0) continue;
+      await advanceSalaryService
+        .applyPayrollRecoveryForEmployee({
+          employeeId: rec.employeeId,
+          companyId: 'company-a',
+          month: run.payrollMonth,
+          year: run.payrollYear,
+          payrollBatchId: batchKey,
+          recordedBy: processorName || 'Payroll Engine',
+          maxDeductibleAmount: totalLoanDed,
+        })
+        .catch((err) => {
+          console.warn('[PayrollService] Advance salary recovery sync warning:', (err as Error)?.message || err);
+        });
+    }
 
     if (options?.allowRecalculateProcessed) {
       try {

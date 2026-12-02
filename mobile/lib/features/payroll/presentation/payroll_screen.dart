@@ -49,7 +49,11 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
     return excludeCeoEmployees(rows);
   }
 
-  void _reload() => setState(() => _future = _load());
+  void _reload() {
+    setState(() {
+      _future = _load();
+    });
+  }
 
   Future<void> _choosePeriod() async {
     var month = _month;
@@ -855,7 +859,7 @@ class _PayslipView extends StatelessWidget {
       return rawBreakdown
           .whereType<Map>()
           .map((m) => _SlipLineItem(
-                name: (m['name'] ?? 'Earning').toString(),
+                name: (m['name'] ?? m['label'] ?? 'Earning').toString(),
                 description: (m['description'] ?? '').toString(),
                 amount: double.tryParse('${m['amount'] ?? 0}') ?? 0,
               ))
@@ -888,13 +892,19 @@ class _PayslipView extends StatelessWidget {
     if (rawBreakdown is List && rawBreakdown.isNotEmpty) {
       for (final raw in rawBreakdown.whereType<Map>()) {
         items.add(_SlipLineItem(
-          name: (raw['name'] ?? 'Deduction').toString(),
+          name: (raw['name'] ?? raw['label'] ?? 'Deduction').toString(),
           description: (raw['description'] ?? '').toString(),
           amount: double.tryParse('${raw['amount'] ?? 0}') ?? 0,
         ));
       }
     }
     final d = _map(data['deductions']);
+    final payroll = _map(data['payroll']);
+    final employee = _map(data['employee']);
+    final dynamic rawWithPf = payroll['withPf'] ?? employee['withPf'];
+    final pfRegex = RegExp(r'provident|epf|\berf\b|\bpf\b', caseSensitive: false);
+    final esiRegex = RegExp(r'insurance|esic|\besi\b', caseSensitive: false);
+
     bool hasAny(List<String> needles) => items.any((i) {
           final lower = i.name.toLowerCase();
           return needles.any(lower.contains);
@@ -906,25 +916,50 @@ class _PayslipView extends StatelessWidget {
       }
     }
 
-    const pfNeedles = ['pf', 'provident', 'erf'];
-    const esiNeedles = ['esi', 'state insurance'];
+    final pfAmt = _number(d, ['pf', 'epfDeduction']);
+    final esiAmt = _number(d, ['esic', 'esiDeduction']);
+    final hasPf = items.any((i) => pfRegex.hasMatch(i.name));
+    final hasEsi = items.any((i) => esiRegex.hasMatch(i.name));
 
-    addMissing('EPF Employee Contribution', ['pf', 'epfDeduction'], pfNeedles);
-    addMissing('ESIC Contribution', ['esic', 'esiDeduction'], esiNeedles);
-    if (!hasAny(pfNeedles)) {
-      items.add(const _SlipLineItem(
-        name: 'EPF Employee Contribution',
-        description: 'Exempt (< 6 Months)',
-        amount: 0,
-      ));
+    // Mirror Web PayrollManagement.tsx:686-700 strictly:
+    // - WITH_PF: add EPF/ESIC only when amount > 0.
+    // - WITHOUT_PF (`withPf == false`): display explicit zero-amount exemption
+    //   lines with "Exempt (Without PF/ESIC Scheme — Employee Profile)".
+    final isWithoutPf = rawWithPf == false ||
+        (rawWithPf == null && pfAmt == 0 && esiAmt == 0 && !hasPf && !hasEsi);
+
+    if (!isWithoutPf) {
+      if (!hasPf && pfAmt > 0) {
+        items.add(_SlipLineItem(
+          name: 'EPF Employee Contribution',
+          description: 'As per Payroll Settings PF formula',
+          amount: pfAmt,
+        ));
+      }
+      if (!hasEsi && esiAmt > 0) {
+        items.add(_SlipLineItem(
+          name: 'ESIC Employee Contribution',
+          description: 'As per Payroll Settings ESIC formula',
+          amount: esiAmt,
+        ));
+      }
+    } else {
+      if (!hasPf) {
+        items.add(const _SlipLineItem(
+          name: 'EPF Employee Contribution',
+          description: 'Exempt (Without PF/ESIC Scheme — Employee Profile)',
+          amount: 0,
+        ));
+      }
+      if (!hasEsi) {
+        items.add(const _SlipLineItem(
+          name: 'ESIC Contribution',
+          description: 'Exempt (Without PF/ESIC Scheme — Employee Profile)',
+          amount: 0,
+        ));
+      }
     }
-    if (!hasAny(esiNeedles)) {
-      items.add(const _SlipLineItem(
-        name: 'ESIC Contribution',
-        description: 'Exempt (< 6 Months)',
-        amount: 0,
-      ));
-    }
+
     addMissing(
       'Professional Tax',
       ['professionalTax'],
@@ -941,7 +976,41 @@ class _PayslipView extends StatelessWidget {
       const ['advance', 'loan'],
     );
     addMissing('Other Deductions', ['otherDeductions'], const ['other']);
-    return items;
+
+    // Deduplicate statutory PF / ESIC lines matching Web PayrollManagement.tsx:702-713
+    final seen = <String>{};
+    final unique = <_SlipLineItem>[];
+    for (final item in items) {
+      final key = pfRegex.hasMatch(item.name)
+          ? 'PF_STATUTORY'
+          : esiRegex.hasMatch(item.name)
+              ? 'ESI_STATUTORY'
+              : item.name.trim().toLowerCase();
+      if (seen.add(key)) {
+        unique.add(item);
+      }
+    }
+    return unique;
+  }
+
+  ({double gross, double deductions, double net}) _reconciledTotals(
+    List<_SlipLineItem> earningLines,
+    List<_SlipLineItem> deductionLines,
+  ) {
+    final earnings = _map(data['earnings']);
+    final deductions = _map(data['deductions']);
+    final sumEarnings = earningLines.fold<double>(0.0, (s, l) => s + l.amount);
+    final rawGross = _number(earnings, ['grossSalary', 'gross_salary']);
+    final gross = ((sumEarnings > 0 ? sumEarnings : rawGross) * 100).round() / 100;
+
+    final sumDeds = deductionLines.fold<double>(0.0, (s, l) => s + l.amount);
+    final rawDeds =
+        _number(deductions, ['totalDeductions', 'total_deductions']);
+    final totalDed =
+        ((sumDeds > 0 ? sumDeds : rawDeds) * 100).round() / 100;
+
+    final net = (((gross - totalDed).clamp(0.0, double.infinity)) * 100).round() / 100;
+    return (gross: gross, deductions: totalDed, net: net);
   }
 
   @override
@@ -950,8 +1019,6 @@ class _PayslipView extends StatelessWidget {
     final company = _map(data['company']);
     final employee = _map(data['employee']);
     final payroll = _map(data['payroll']);
-    final earnings = _map(data['earnings']);
-    final deductions = _map(data['deductions']);
 
     final fullName = _text(employee, ['fullName'],
         fallback: [employee['firstName'], employee['lastName']]
@@ -970,12 +1037,12 @@ class _PayslipView extends StatelessWidget {
     final lopDays = _number(payroll, ['lopDays']);
     final totalPaidDays = _number(payroll, ['totalPaidDays', 'paidDays']);
     final monthlyCtc = _number(employee, ['monthlyCtc', 'monthlySalary']);
-    final grossEarnings = _number(earnings, ['grossSalary', 'gross_salary']);
-    final totalDeductions =
-        _number(deductions, ['totalDeductions', 'total_deductions']);
-    final netSalary = _number(data, ['netSalary', 'net_salary']);
     final earningLines = _buildEarningsLines();
     final deductionLines = _buildDeductionsLines();
+    final totals = _reconciledTotals(earningLines, deductionLines);
+    final grossEarnings = totals.gross;
+    final totalDeductions = totals.deductions;
+    final netSalary = totals.net;
 
     final legalName = _text(company, ['legalName', 'companyName'],
         fallback: 'VRM STRUCTURES INDIA PRIVATE LIMITED');
@@ -1159,11 +1226,7 @@ class _PayslipView extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      _text(
-                        data,
-                        ['amountInWords', 'amount_in_words'],
-                        fallback: IndianAmountWords.format(netSalary),
-                      ),
+                      IndianAmountWords.format(netSalary),
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
@@ -1210,10 +1273,9 @@ class _PayslipView extends StatelessWidget {
     final company = _map(data['company']);
     final employee = _map(data['employee']);
     final payroll = _map(data['payroll']);
-    final earnings = _map(data['earnings']);
-    final deductions = _map(data['deductions']);
     final earningLines = _buildEarningsLines();
     final deductionLines = _buildDeductionsLines();
+    final totals = _reconciledTotals(earningLines, deductionLines);
 
     final employeeName = _text(employee, ['fullName'],
         fallback: [employee['firstName'], employee['lastName']]
@@ -1337,7 +1399,7 @@ class _PayslipView extends StatelessWidget {
               'Earnings',
               earningLines,
               'Gross Earnings',
-              _number(earnings, ['grossSalary', 'gross_salary']),
+              totals.gross,
             ),
           ),
           pw.SizedBox(width: 16),
@@ -1346,7 +1408,7 @@ class _PayslipView extends StatelessWidget {
               'Deductions',
               deductionLines,
               'Total Deductions',
-              _number(deductions, ['totalDeductions', 'total_deductions']),
+              totals.deductions,
             ),
           ),
         ]),
@@ -1367,12 +1429,7 @@ class _PayslipView extends StatelessWidget {
                             fontSize: 13, fontWeight: pw.FontWeight.bold)),
                     pw.SizedBox(height: 2),
                     pw.Text(
-                      _text(
-                        data,
-                        ['amountInWords', 'amount_in_words'],
-                        fallback: IndianAmountWords.format(
-                            _number(data, ['netSalary', 'net_salary'])),
-                      ),
+                      IndianAmountWords.format(totals.net),
                       style: const pw.TextStyle(
                           fontSize: 8.5, color: PdfColors.grey700),
                     ),
@@ -1380,7 +1437,7 @@ class _PayslipView extends StatelessWidget {
                 ),
               ),
               pw.SizedBox(width: 10),
-              pw.Text(_pdfMoney(_number(data, ['netSalary', 'net_salary'])),
+              pw.Text(_pdfMoney(totals.net),
                   style: const pw.TextStyle(
                     fontSize: 15,
                     fontWeight: pw.FontWeight.bold,
@@ -1448,7 +1505,10 @@ class _PayslipView extends StatelessWidget {
                         pw.Text(row.name,
                             style: const pw.TextStyle(fontSize: 9.5)),
                         if (row.description.isNotEmpty)
-                          pw.Text(row.description,
+                          pw.Text(
+                              row.description
+                                  .replaceAll('₹', 'INR ')
+                                  .replaceAll('—', '-'),
                               style: const pw.TextStyle(
                                   fontSize: 7.5, color: PdfColors.grey700)),
                       ],

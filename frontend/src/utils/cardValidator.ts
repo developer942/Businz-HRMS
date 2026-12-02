@@ -362,7 +362,9 @@ export function validateExtractedCardData(
 ): ValidatedCardResult {
   const ev = rawResult.evidence || {};
 
-  const rawName = rawResult.customerName !== undefined ? rawResult.customerName : rawResult.customer_name;
+  const rawName = rawResult.customerName !== undefined
+    ? rawResult.customerName
+    : (rawResult.person_name !== undefined ? rawResult.person_name : rawResult.customer_name);
   const rawCompany = rawResult.companyName !== undefined ? rawResult.companyName : rawResult.company_name;
   const rawDesig = rawResult.designation !== undefined ? rawResult.designation : rawResult.job_title;
   const rawPhone = rawResult.contactNumber !== undefined ? rawResult.contactNumber : (rawResult.contact_number || rawResult.phone);
