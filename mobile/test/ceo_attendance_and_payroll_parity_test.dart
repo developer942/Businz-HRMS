@@ -283,11 +283,18 @@ void main() {
       );
 
       final records = await repo.payrollRecords(month: 11, year: 2026);
-      // ONLY active VRM-044 in relational payroll_records survives (VRM-040 Inactive excluded, VRM-045 not in relational excluded!)
-      expect(records.length, 1);
-      expect(records.first['employeeId'], 'VRM-044');
+      // Both active employees survive: VRM-044 (in relational payroll_records) AND
+      // VRM-045 Mumtazsulthana A (active in employees + present in payroll_records_data,
+      // even if her relational payroll_records row was missing), while Inactive VRM-040
+      // and CEO VRM-001 remain strictly excluded.
+      expect(records.length, 2);
+      final ids = records.map((r) => r['employeeId']).toSet();
+      expect(ids, containsAll(<String>['VRM-044', 'VRM-045']));
+      expect(ids, isNot(contains('VRM-040')));
+      expect(ids, isNot(contains('VRM-001')));
+      final vrm044 = records.firstWhere((r) => r['employeeId'] == 'VRM-044');
       // Paid Leave on 2026-11-24 from leave_requests_data is merged -> paidLeaveDays == 1!
-      expect(records.first['paidLeaveDays'], 1.0);
+      expect(vrm044['paidLeaveDays'], 1.0);
     });
 
     test(

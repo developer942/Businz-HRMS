@@ -1639,13 +1639,16 @@ class HrmsRepository {
 
     List<Map<String, dynamic>> rawSourceRecords;
     if (gatewayRecords.isNotEmpty) {
-      rawSourceRecords = gatewayRecords.map((gr) {
+      final seenGatewayKeys = <String>{};
+      final mergedGateway = gatewayRecords.map((gr) {
         final code = (gr['employeeId'] ?? gr['employee_id'] ?? '')
             .toString()
             .trim()
             .toUpperCase();
         final gp = _parsePayrollPeriod(gr);
-        final saved = settingsByKey['${code}_${gp.year}_${gp.month}'];
+        final key = '${code}_${gp.year}_${gp.month}';
+        if (code.isNotEmpty) seenGatewayKeys.add(key);
+        final saved = settingsByKey[key];
         if (saved == null) return gr;
         final grName = (gr['employeeName'] ?? '').toString().trim();
         final savedName = (saved['employeeName'] ?? '').toString().trim();
@@ -1659,7 +1662,16 @@ class HrmsRepository {
               : (savedName.isNotEmpty ? savedName : grName),
           'status': higherStatus(gr['status'], saved['status']),
         };
-      }).toList(growable: false);
+      }).toList();
+      // Include active-employee payroll records saved in company_settings.payroll_records_data
+      // whose relational payroll_records row is missing (e.g. mid-month joiner VRM-045).
+      // Inactive, archived, and CEO rows are strictly excluded below via empById & isCeoEmployeeRecord.
+      for (final entry in settingsByKey.entries) {
+        if (!seenGatewayKeys.contains(entry.key)) {
+          mergedGateway.add(entry.value);
+        }
+      }
+      rawSourceRecords = mergedGateway;
     } else if (settingsRecords.isNotEmpty) {
       rawSourceRecords = settingsRecords;
     } else {

@@ -728,50 +728,31 @@ export const PayrollManagement: React.FC = () => {
     };
   };
 
-  // Export Handlers (Excel, PDF, CSV) — uses exact verified payslip values without altering payroll calculations
+  // Export Handlers (Excel, PDF, CSV) — exact 20-column payroll register using verified payslip values
   const getPayrollExportData = (includeTotalsRow: boolean = false) => {
     const round2 = (v: number) => Math.round((toNum(v) + Number.EPSILON) * 100) / 100;
-    const dynamicColumns = activeEarnings.length > 0
-      ? activeEarnings.map(comp => ({
-        key: comp.code.toLowerCase(),
-        label: `${comp.name}${comp.calculationMethod === 'PERCENTAGE' ? ` (${comp.defaultValue}%)` : ''}`,
-        comp
-      }))
-      : [
-        { key: 'basicSalary', label: 'Basic Salary', comp: null },
-        { key: 'allowances', label: 'Allowances', comp: null }
-      ];
 
     const columns = [
-      { key: 'employeeId', label: 'Employee ID' },
       { key: 'employeeName', label: 'Employee Name' },
-      { key: 'department', label: 'Department' },
-      { key: 'designation', label: 'Designation' },
-      { key: 'joiningDate', label: 'Date of Joining' },
-      { key: 'bankAccount', label: 'Bank Account' },
-      { key: 'panNumber', label: 'PAN' },
-      { key: 'payrollPeriod', label: 'Payroll Month' },
       { key: 'employeeCtc', label: 'Employee CTC' },
-      { key: 'calendarDays', label: 'Calendar Days' },
-      { key: 'workingDays', label: 'Working Days' },
+      { key: 'overallWorkingDays', label: 'Overall Working Days' },
       { key: 'presentDays', label: 'Present Days' },
-      { key: 'paidWeekOffDays', label: 'Paid Week Off' },
-      { key: 'paidHolidayDays', label: 'Paid Holiday' },
-      { key: 'paidLeaveDays', label: 'Paid Leave' },
-      { key: 'lopDays', label: 'LOP Days' },
-      { key: 'totalPaidDays', label: 'Total Paid Days' },
-      ...dynamicColumns.map(d => ({ key: d.key, label: d.label })),
-      { key: 'overtimeHours', label: 'Approved OT Hours' },
-      { key: 'overtimeAmount', label: 'Approved OT Amount' },
-      { key: 'grossSalary', label: 'Gross Earnings' },
-      { key: 'epfDeduction', label: 'EPF' },
-      { key: 'esiDeduction', label: 'ESIC' },
-      { key: 'professionalTax', label: 'PT' },
-      { key: 'lateAttendanceDeduction', label: 'Late Deduction' },
-      { key: 'advanceDeduction', label: 'Advance / Loan EMI' },
-      { key: 'totalDeductions', label: 'Total Deductions' },
-      { key: 'netSalary', label: 'Net Pay' },
-      { key: 'status', label: 'Status' }
+      { key: 'absentDays', label: 'Absent Days' },
+      { key: 'holiday', label: 'Holiday' },
+      { key: 'paidLeave', label: 'Paid Leave' },
+      { key: 'otHrs', label: 'OT Hrs' },
+      { key: 'otAmount', label: 'OT Amount' },
+      { key: 'basic', label: 'Basic' },
+      { key: 'da', label: 'DA' },
+      { key: 'conv', label: 'Conv' },
+      { key: 'hra', label: 'HRA' },
+      { key: 'gross', label: 'Gross' },
+      { key: 'esic', label: 'ESIC' },
+      { key: 'pf', label: 'PF' },
+      { key: 'lateDed', label: 'Late Ded' },
+      { key: 'salaryAdvanceEmi', label: 'Salary Advance / EMI' },
+      { key: 'totalOverallDed', label: 'Total Overall Ded' },
+      { key: 'netSalary', label: 'Net Salary' }
     ];
 
     const data = visibleRecords.map(p => {
@@ -782,14 +763,28 @@ export const PayrollManagement: React.FC = () => {
       const monthlyCtc = toNum(emp?.salaryDetails?.monthlyCtc || (emp as any)?.monthlyCtc)
         || (toNum(emp?.basicSalary) > 0 ? Math.round(toNum(emp?.basicSalary) / 0.4) : 0);
 
+      const findEarning = (pattern: RegExp, compCodes: string[], fallbackVal: number) => {
+        const line = payslip.earnings.find(e => pattern.test(e.label));
+        if (line) return round2(line.amount);
+        const comp = activeEarnings.find(
+          c => compCodes.includes((c.code || '').trim().toUpperCase()) || pattern.test(c.name || '')
+        );
+        if (comp) return round2(getComponentValue(comp, p, emp));
+        return round2(fallbackVal);
+      };
+
       const findDeduction = (pattern: RegExp, fallbackVal: number) => {
         const line = payslip.deductions.find(d => pattern.test(d.label));
         return line ? round2(line.amount) : round2(fallbackVal);
       };
 
-      const epfVal = findDeduction(/provident|epf|\berf\b|\bpf\b/i, toNum(p.epfDeduction || 0));
+      const basicVal = findEarning(/basic/i, ['BASIC'], toNum(p.basicSalary));
+      const daVal = findEarning(/dearness|\bda\b/i, ['DA'], toNum(p.da ?? 0));
+      const convVal = findEarning(/conveyance|\bconv\b/i, ['CONV', 'CONVEYANCE'], toNum(p.conveyance ?? 0));
+      const hraVal = findEarning(/house\s*rent|\bhra\b/i, ['HRA'], toNum(p.hra ?? 0));
+
       const esiVal = findDeduction(/insurance|esic|\besi\b/i, toNum(p.esiDeduction || 0));
-      const ptVal = findDeduction(/professional\s*tax|\bpt\b/i, toNum(p.professionalTax || 0));
+      const pfVal = findDeduction(/provident|epf|\berf\b|\bpf\b/i, toNum(p.epfDeduction || 0));
       const lateVal = findDeduction(/late/i, toNum(p.lateAttendanceDeduction || 0));
       const advVal = findDeduction(/advance|loan/i, toNum(p.advanceDeduction || 0));
 
@@ -798,93 +793,54 @@ export const PayrollManagement: React.FC = () => {
           ? p.employeeName.trim()
           : (emp ? `${emp.firstName || ''} ${emp.lastName || ''}`.trim() : '') || p.employeeId;
 
-      const rowData: Record<string, any> = {
-        employeeId: p.employeeId,
+      return {
         employeeName: resolvedEmployeeName,
-        department: resolveDepartmentName(p.department, emp),
-        designation: p.designation || emp?.designation || '',
-        joiningDate: emp?.joiningDate || emp?.dateOfJoining ? formatDateDDMMYYYY(emp?.joiningDate || emp?.dateOfJoining) : '',
-        bankAccount: emp?.bankDetails?.accountNumber || (emp as any)?.bankAccountNumber || '',
-        panNumber: emp?.salaryDetails?.panNumber || (emp as any)?.panNumber || '',
-        payrollPeriod: `${p.month || activeMonthName} ${p.year || activeYear}`,
         employeeCtc: round2(monthlyCtc),
-        calendarDays: cal.calendarDays,
-        workingDays: cal.workingDays,
+        overallWorkingDays: cal.workingDays,
         presentDays: cal.presentDays,
-        paidWeekOffDays: cal.paidWeekOffDays,
-        paidHolidayDays: cal.paidHolidayDays,
-        paidLeaveDays: cal.paidLeaveDays,
-        lopDays: cal.lopDays,
-        totalPaidDays: cal.totalPaidDays,
-        overtimeHours: round2(ot.hours),
-        overtimeAmount: round2(ot.amount),
-        grossSalary: round2(payslip.grossEarnings),
-        epfDeduction: epfVal,
-        esiDeduction: esiVal,
-        professionalTax: ptVal,
-        lateAttendanceDeduction: lateVal,
-        advanceDeduction: advVal,
-        totalDeductions: round2(payslip.totalDeductions),
-        netSalary: round2(payslip.netPay),
-        status: p.status
+        absentDays: cal.lopDays,
+        holiday: cal.paidHolidayDays,
+        paidLeave: cal.paidLeaveDays,
+        otHrs: round2(ot.hours),
+        otAmount: round2(ot.amount),
+        basic: basicVal,
+        da: daVal,
+        conv: convVal,
+        hra: hraVal,
+        gross: round2(payslip.grossEarnings),
+        esic: esiVal,
+        pf: pfVal,
+        lateDed: lateVal,
+        salaryAdvanceEmi: advVal,
+        totalOverallDed: round2(payslip.totalDeductions),
+        netSalary: round2(payslip.netPay)
       };
-
-      if (activeEarnings.length > 0) {
-        dynamicColumns.forEach(d => {
-          if (d.comp) {
-            const compCode = (d.comp.code || '').trim().toLowerCase();
-            const compName = (d.comp.name || '').trim().toLowerCase();
-            const matchedLine = payslip.earnings.find(e => {
-              const lbl = e.label.trim().toLowerCase();
-              return lbl === compName || lbl.includes(compName) || (compCode && (lbl === compCode || lbl.includes(`(${compCode})`)));
-            });
-            rowData[d.key] = matchedLine ? round2(matchedLine.amount) : round2(getComponentValue(d.comp, p, emp));
-          }
-        });
-      } else {
-        rowData.basicSalary = round2(toNum(p.basicSalary));
-        rowData.allowances = round2(toNum(p.allowances));
-      }
-
-      return rowData;
     });
 
     if (includeTotalsRow && data.length > 0) {
-      const sumKey = (k: string) => round2(data.reduce((acc, r) => acc + toNum(r[k]), 0));
-      const totalsRow: Record<string, any> = {
-        employeeId: 'TOTAL',
-        employeeName: `${data.length} Employee${data.length === 1 ? '' : 's'}`,
-        department: '',
-        designation: '',
-        joiningDate: '',
-        bankAccount: '',
-        panNumber: '',
-        payrollPeriod: `${activeMonthName} ${activeYear}`,
+      const sumKey = (k: keyof (typeof data)[number]) => round2(data.reduce((acc, r) => acc + toNum(r[k]), 0));
+      data.push({
+        employeeName: `TOTAL (${data.length} Employee${data.length === 1 ? '' : 's'})`,
         employeeCtc: sumKey('employeeCtc'),
-        calendarDays: '',
-        workingDays: '',
+        overallWorkingDays: '' as any,
         presentDays: sumKey('presentDays'),
-        paidWeekOffDays: sumKey('paidWeekOffDays'),
-        paidHolidayDays: sumKey('paidHolidayDays'),
-        paidLeaveDays: sumKey('paidLeaveDays'),
-        lopDays: sumKey('lopDays'),
-        totalPaidDays: sumKey('totalPaidDays'),
-        overtimeHours: sumKey('overtimeHours'),
-        overtimeAmount: sumKey('overtimeAmount'),
-        grossSalary: sumKey('grossSalary'),
-        epfDeduction: sumKey('epfDeduction'),
-        esiDeduction: sumKey('esiDeduction'),
-        professionalTax: sumKey('professionalTax'),
-        lateAttendanceDeduction: sumKey('lateAttendanceDeduction'),
-        advanceDeduction: sumKey('advanceDeduction'),
-        totalDeductions: sumKey('totalDeductions'),
-        netSalary: sumKey('netSalary'),
-        status: ''
-      };
-      dynamicColumns.forEach(d => {
-        totalsRow[d.key] = sumKey(d.key);
+        absentDays: sumKey('absentDays'),
+        holiday: sumKey('holiday'),
+        paidLeave: sumKey('paidLeave'),
+        otHrs: sumKey('otHrs'),
+        otAmount: sumKey('otAmount'),
+        basic: sumKey('basic'),
+        da: sumKey('da'),
+        conv: sumKey('conv'),
+        hra: sumKey('hra'),
+        gross: sumKey('gross'),
+        esic: sumKey('esic'),
+        pf: sumKey('pf'),
+        lateDed: sumKey('lateDed'),
+        salaryAdvanceEmi: sumKey('salaryAdvanceEmi'),
+        totalOverallDed: sumKey('totalOverallDed'),
+        netSalary: sumKey('netSalary')
       });
-      data.push(totalsRow);
     }
 
     return { columns, data };

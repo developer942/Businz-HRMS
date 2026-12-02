@@ -808,11 +808,10 @@ export class PayrollRepository {
         console.warn('[PayrollRepository] company_settings payroll_records_data read warning:', err);
       }
 
-      // Mirror Web HRMSContext.tsx:14190-14288:
+      // Mirror Web HRMSContext.tsx:
       // 1. Read relational public.payroll_records (joined to SQL-Active employees) FIRST,
       //    overlaying rich saved settings metadata for matching active employees.
       const merged = new Map<string, FullPayrollCalculationResult>();
-      const relationalMonths = new Set<string>();
       try {
         const [hasPayrollYear, hasSalaryStructureId, hasPayrollAttendance] = await Promise.all([
           hasDatabaseColumn('payroll_records', 'payroll_year'),
@@ -847,7 +846,6 @@ export class PayrollRepository {
           const code = (mapped.employeeId || '').toUpperCase();
           if (!isAllowedActiveEmployee(code, row)) continue;
           const periodKey = `${mapped.payrollYear}_${mapped.payrollMonth}`;
-          relationalMonths.add(periodKey);
           const key = `${code}_${periodKey}`;
           const savedOverlay = settingsByKey.get(key);
           if (!merged.has(key)) {
@@ -886,10 +884,12 @@ export class PayrollRepository {
         console.warn('[PayrollRepository] relational payroll_records read warning:', err);
       }
 
-      // 2. Fallback to company_settings.payroll_records_data ONLY for months with no relational rows
+      // 2. Include any active employee present in company_settings.payroll_records_data
+      //    whose relational payroll_records row is missing (e.g. mid-month joiner or
+      //    half-day decimal upsert failure prior to Migration 046).
+      //    Inactive, archived, and CEO records were already excluded when building settingsByKey.
       for (const [key, rec] of settingsByKey.entries()) {
-        const periodKey = `${rec.payrollYear}_${rec.payrollMonth}`;
-        if (!relationalMonths.has(periodKey) && !merged.has(key)) {
+        if (!merged.has(key)) {
           merged.set(key, rec);
         }
       }

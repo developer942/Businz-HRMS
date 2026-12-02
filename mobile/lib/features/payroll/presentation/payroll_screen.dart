@@ -1846,53 +1846,50 @@ String _pdfMoney(double value) =>
         .format(value);
 
 /// Builds an Excel-compatible SpreadsheetML workbook for the displayed payroll
-/// records (with a TOTAL summary row) without altering any payslip math.
+/// records with the exact 20 requested payroll columns (plus a TOTAL summary row)
+/// without altering any payslip math.
 Uint8List buildPayrollExcelBytes(
   List<Map<String, dynamic>> records,
   String period,
 ) {
   String fmtNum(double v) => v.toStringAsFixed(2);
   const headers = [
-    'Employee ID',
     'Employee Name',
-    'Department',
-    'Designation',
-    'Payroll Month',
-    'Calendar Days',
-    'Working Days',
+    'Employee CTC',
+    'Overall Working Days',
     'Present Days',
-    'Paid Week Off',
-    'Paid Holiday',
+    'Absent Days',
+    'Holiday',
     'Paid Leave',
-    'LOP Days',
-    'Total Paid Days',
-    'Basic Salary',
-    'HRA',
+    'OT Hrs',
+    'OT Amount',
+    'Basic',
     'DA',
-    'Conveyance',
-    'Approved OT Hours',
-    'Approved OT Amount',
-    'Gross Earnings',
-    'EPF',
+    'Conv',
+    'HRA',
+    'Gross',
     'ESIC',
-    'PT',
-    'Late Deduction',
-    'Advance / Loan EMI',
-    'Total Deductions',
-    'Net Pay',
-    'Status',
+    'PF',
+    'Late Ded',
+    'Salary Advance / EMI',
+    'Total Overall Ded',
+    'Net Salary',
   ];
 
-  var sumBasic = 0.0;
-  var sumHra = 0.0;
-  var sumDa = 0.0;
-  var sumConv = 0.0;
+  var sumCtc = 0.0;
+  var sumPresent = 0.0;
+  var sumAbsent = 0.0;
+  var sumHoliday = 0.0;
+  var sumPaidLeave = 0.0;
   var sumOtHrs = 0.0;
   var sumOtAmt = 0.0;
+  var sumBasic = 0.0;
+  var sumDa = 0.0;
+  var sumConv = 0.0;
+  var sumHra = 0.0;
   var sumGross = 0.0;
-  var sumEpf = 0.0;
   var sumEsi = 0.0;
-  var sumPt = 0.0;
+  var sumPf = 0.0;
   var sumLate = 0.0;
   var sumAdv = 0.0;
   var sumDed = 0.0;
@@ -1901,15 +1898,33 @@ Uint8List buildPayrollExcelBytes(
   final rows = <List<String>>[];
   for (final r in records) {
     final basic = _number(r, ['basicSalary', 'basic_salary', 'basic']);
-    final hra = _number(r, ['hra']);
     final da = _number(r, ['da']);
     final conv = _number(r, ['conveyance']);
+    final hra = _number(r, ['hra']);
+    final gross = _number(r, ['grossSalary', 'gross_salary']);
+    final explicitCtc = _number(r, [
+      'monthlyCtc',
+      'monthly_ctc',
+      'employeeCtc',
+      'employee_ctc',
+      'monthlySalary',
+      'ctc',
+    ]);
+    final ctc = explicitCtc > 0
+        ? explicitCtc
+        : (basic > 0 ? (basic / 0.4).roundToDouble() : gross);
+
+    final workingDays =
+        _number(r, ['workingDays', 'scheduledWorkingDays', 'working_days']);
+    final presentDays = _number(r, ['presentDays', 'present_days']);
+    final absentDays = _number(r, ['lopDays', 'unpaidLeaves', 'absentDays']);
+    final holidayDays = _number(r, ['paidHolidayDays', 'holidays']);
+    final paidLeaveDays =
+        _number(r, ['paidLeaveDays', 'paidLeaves', 'paid_leaves']);
     final otHrs = _number(r, ['overtimeHours', 'overtime_hours']);
     final otAmt = _number(r, ['overtimeAmount', 'overtime_amount']);
-    final gross = _number(r, ['grossSalary', 'gross_salary']);
-    final epf = _number(r, ['epfDeduction', 'pfAmount', 'pf_amount']);
     final esi = _number(r, ['esiDeduction', 'esicAmount', 'esic_amount']);
-    final pt = _number(r, ['professionalTax', 'professional_tax']);
+    final pf = _number(r, ['epfDeduction', 'pfAmount', 'pf_amount']);
     final late = _number(r, ['lateAttendanceDeduction', 'late_deduction']);
     final adv =
         _number(r, ['advanceDeduction', 'advanceRecovery', 'loanRecovery']);
@@ -1917,83 +1932,71 @@ Uint8List buildPayrollExcelBytes(
     final net =
         _number(r, ['netSalary', 'net_salary', 'netTotal', 'net_total']);
 
-    sumBasic += basic;
-    sumHra += hra;
-    sumDa += da;
-    sumConv += conv;
+    sumCtc += ctc;
+    sumPresent += presentDays;
+    sumAbsent += absentDays;
+    sumHoliday += holidayDays;
+    sumPaidLeave += paidLeaveDays;
     sumOtHrs += otHrs;
     sumOtAmt += otAmt;
+    sumBasic += basic;
+    sumDa += da;
+    sumConv += conv;
+    sumHra += hra;
     sumGross += gross;
-    sumEpf += epf;
     sumEsi += esi;
-    sumPt += pt;
+    sumPf += pf;
     sumLate += late;
     sumAdv += adv;
     sumDed += ded;
     sumNet += net;
 
     rows.add([
-      _text(r, ['employeeId', 'employee_id']),
       _text(r, ['employeeName', 'employee_name'], fallback: 'Employee'),
-      _text(r, ['department']),
-      _text(r, ['designation']),
-      period,
-      _fmtDays(_number(r, ['calendarDays', 'calendarDaysInMonth'])),
-      _fmtDays(_number(r, ['workingDays'])),
-      _fmtDays(_number(r, ['presentDays'])),
-      _fmtDays(_number(r, ['paidWeekOffDays'])),
-      _fmtDays(_number(r, ['paidHolidayDays'])),
-      _fmtDays(_number(r, ['paidLeaveDays', 'paidLeaves'])),
-      _fmtDays(_number(r, ['lopDays', 'unpaidLeaves'])),
-      _fmtDays(_number(r, ['totalPaidDays', 'paidDays'])),
-      fmtNum(basic),
-      fmtNum(hra),
-      fmtNum(da),
-      fmtNum(conv),
+      fmtNum(ctc),
+      _fmtDays(workingDays),
+      _fmtDays(presentDays),
+      _fmtDays(absentDays),
+      _fmtDays(holidayDays),
+      _fmtDays(paidLeaveDays),
       fmtNum(otHrs),
       fmtNum(otAmt),
+      fmtNum(basic),
+      fmtNum(da),
+      fmtNum(conv),
+      fmtNum(hra),
       fmtNum(gross),
-      fmtNum(epf),
       fmtNum(esi),
-      fmtNum(pt),
+      fmtNum(pf),
       fmtNum(late),
       fmtNum(adv),
       fmtNum(ded),
       fmtNum(net),
-      _text(r, ['status'], fallback: 'Processed'),
     ]);
   }
 
   if (rows.isNotEmpty) {
     rows.add([
-      'TOTAL',
-      '${rows.length} Employee${rows.length == 1 ? '' : 's'}',
+      'TOTAL (${rows.length} Employee${rows.length == 1 ? '' : 's'})',
+      fmtNum(sumCtc),
       '',
-      '',
-      period,
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      fmtNum(sumBasic),
-      fmtNum(sumHra),
-      fmtNum(sumDa),
-      fmtNum(sumConv),
+      _fmtDays(sumPresent),
+      _fmtDays(sumAbsent),
+      _fmtDays(sumHoliday),
+      _fmtDays(sumPaidLeave),
       fmtNum(sumOtHrs),
       fmtNum(sumOtAmt),
+      fmtNum(sumBasic),
+      fmtNum(sumDa),
+      fmtNum(sumConv),
+      fmtNum(sumHra),
       fmtNum(sumGross),
-      fmtNum(sumEpf),
       fmtNum(sumEsi),
-      fmtNum(sumPt),
+      fmtNum(sumPf),
       fmtNum(sumLate),
       fmtNum(sumAdv),
       fmtNum(sumDed),
       fmtNum(sumNet),
-      '',
     ]);
   }
 

@@ -14905,15 +14905,28 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
                 epfDeduction: saved?.epfDeduction || 0,
                 esiDeduction: saved?.esiDeduction || 0,
                 professionalTax: saved?.professionalTax || 0,
-                workingDays: Number(p.working_days) || saved?.workingDays || 30,
-                presentDays: Number(p.present_days) || saved?.presentDays || 30,
-                paidLeaves: Number(p.paid_leaves) || saved?.paidLeaves || 0,
-                unpaidLeaves: Number(p.unpaid_leaves) || saved?.unpaidLeaves || 0,
+                workingDays: saved?.workingDays ?? (p.working_days !== undefined && p.working_days !== null ? Number(p.working_days) : 30),
+                presentDays: saved?.presentDays ?? (p.present_days !== undefined && p.present_days !== null ? Number(p.present_days) : 0),
+                paidLeaves: saved?.paidLeaves ?? (p.paid_leaves !== undefined && p.paid_leaves !== null ? Number(p.paid_leaves) : 0),
+                unpaidLeaves: saved?.unpaidLeaves ?? (p.unpaid_leaves !== undefined && p.unpaid_leaves !== null ? Number(p.unpaid_leaves) : 0),
                 paidDays: saved?.paidDays,
+                totalPaidDays: saved?.totalPaidDays,
+                calendarDays: saved?.calendarDays,
+                calendarDaysInMonth: saved?.calendarDaysInMonth,
+                eligibleDays: saved?.eligibleDays,
+                scheduledWorkingDays: saved?.scheduledWorkingDays,
+                paidWeekOffDays: saved?.paidWeekOffDays,
+                paidHolidayDays: saved?.paidHolidayDays,
+                paidLeaveDays: saved?.paidLeaveDays,
                 lopDays: saved?.lopDays,
+                overtimeHours: saved?.overtimeHours ?? (p.overtime_hours !== undefined && p.overtime_hours !== null ? Number(p.overtime_hours) : 0),
+                overtimeAmount: saved?.overtimeAmount ?? (p.ot_variable_amount !== undefined && p.ot_variable_amount !== null ? Number(p.ot_variable_amount) : 0),
+                overtimeRate: saved?.overtimeRate ?? (p.overtime_rate !== undefined && p.overtime_rate !== null ? Number(p.overtime_rate) : 0),
+                lateAttendanceDeduction: saved?.lateAttendanceDeduction ?? (p.late_attendance_deduction !== undefined && p.late_attendance_deduction !== null ? Number(p.late_attendance_deduction) : 0),
                 totalDeductions: saved?.totalDeductions,
                 earningsBreakdown: saved?.earningsBreakdown || [],
                 deductionsBreakdown: saved?.deductionsBreakdown || [],
+                internalDetails: saved?.internalDetails,
                 netSalary: Number(p.net_salary) || saved?.netSalary || 0,
                 status: p.status || saved?.status || 'Processed',
               };
@@ -14921,7 +14934,7 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
 
             const dedupedMap = new Map<string, PayrollRecord>();
             for (const rec of mappedRecords) {
-              const key = `${rec.employeeId}_${rec.month}_${rec.year}`;
+              const key = `${String(rec.employeeId || '').trim().toLowerCase()}_${String(rec.month || '').trim().toLowerCase()}_${Number(rec.year) || 2026}`;
               if (!dedupedMap.has(key)) {
                 dedupedMap.set(key, rec);
               } else {
@@ -14929,6 +14942,15 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
                 if ((Number(rec.netSalary) > 0 && Number(existing.netSalary) === 0) || String(rec.id) > String(existing.id)) {
                   dedupedMap.set(key, rec);
                 }
+              }
+            }
+            // Merge any saved payroll_records_data rows missing from relational payroll_records
+            // (e.g. active employees such as VRM-045 whose SQL insert failed before decimal day migration)
+            for (const savedRec of savedPayrollRows) {
+              if (!savedRec || !savedRec.employeeId || !savedRec.month) continue;
+              const key = `${String(savedRec.employeeId).trim().toLowerCase()}_${String(savedRec.month).trim().toLowerCase()}_${Number(savedRec.year) || 2026}`;
+              if (!dedupedMap.has(key)) {
+                dedupedMap.set(key, savedRec);
               }
             }
             const dedupedPayroll = Array.from(dedupedMap.values());

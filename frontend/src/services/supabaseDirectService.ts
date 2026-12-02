@@ -2204,29 +2204,55 @@ export const supabaseDirect = {
       else if (rawStatus.includes('verif')) normStatus = 'Verified';
       else if (rawStatus.includes('draft') || rawStatus.includes('pend') || rawStatus.includes('hold')) normStatus = 'Pending';
 
+      const toFiniteNumber = (val: unknown, fallback: number): number => {
+        if (val === undefined || val === null || val === '') return fallback;
+        const n = Number(val);
+        return Number.isFinite(n) ? n : fallback;
+      };
+
       const payload = {
         employee_id: employeeUuid,
         payroll_month: record.payroll_month,
-        basic_salary: Number(record.basic_salary) || 0,
-        allowances: Number(record.allowances) || 0,
-        bonus: Number(record.bonus) || 0,
-        tax_deduction: Number(record.tax_deduction) || 0,
-        leave_deduction: Number(record.leave_deduction) || 0,
-        working_days: Number(record.working_days) || 30,
-        present_days: Number(record.present_days) || 30,
-        paid_leaves: Number(record.paid_leaves) || 0,
-        unpaid_leaves: Number(record.unpaid_leaves) || 0,
-        net_salary: Number(record.net_salary) || 0,
+        basic_salary: toFiniteNumber(record.basic_salary, 0),
+        allowances: toFiniteNumber(record.allowances, 0),
+        bonus: toFiniteNumber(record.bonus, 0),
+        tax_deduction: toFiniteNumber(record.tax_deduction, 0),
+        leave_deduction: toFiniteNumber(record.leave_deduction, 0),
+        working_days: toFiniteNumber(record.working_days, 0),
+        present_days: toFiniteNumber(record.present_days, 0),
+        paid_leaves: toFiniteNumber(record.paid_leaves, 0),
+        unpaid_leaves: toFiniteNumber(record.unpaid_leaves, 0),
+        net_salary: toFiniteNumber(record.net_salary, 0),
         status: normStatus,
       };
 
-      const res = await fetch(`${DATABASE_REST_URL}/rest/v1/payroll_records?on_conflict=employee_id,payroll_month`, {
+      let res = await fetch(`${DATABASE_REST_URL}/rest/v1/payroll_records?on_conflict=employee_id,payroll_month`, {
         method: 'POST',
         headers: { ...getHeaders(), 'Prefer': 'resolution=merge-duplicates,return=representation' },
         body: JSON.stringify(payload),
       });
 
-      if (!res.ok) return { success: false, error: await res.text() };
+      if (!res.ok) {
+        const errText = await res.text();
+        // Graceful fallback if an unmigrated database still defines day columns as INTEGER
+        if (/invalid input syntax for type integer/i.test(errText)) {
+          console.warn('[DatabaseRest] Retrying payroll_records upsert with integer-rounded days:', errText);
+          res = await fetch(`${DATABASE_REST_URL}/rest/v1/payroll_records?on_conflict=employee_id,payroll_month`, {
+            method: 'POST',
+            headers: { ...getHeaders(), 'Prefer': 'resolution=merge-duplicates,return=representation' },
+            body: JSON.stringify({
+              ...payload,
+              working_days: Math.round(payload.working_days),
+              present_days: Math.round(payload.present_days),
+              paid_leaves: Math.round(payload.paid_leaves),
+              unpaid_leaves: Math.round(payload.unpaid_leaves),
+            }),
+          });
+          if (!res.ok) return { success: false, error: await res.text() };
+        } else {
+          return { success: false, error: errText };
+        }
+      }
       const data = await res.json();
       return { success: true, data: Array.isArray(data) ? data[0] : data };
     } catch (err: any) {

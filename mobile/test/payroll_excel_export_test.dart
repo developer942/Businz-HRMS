@@ -4,12 +4,13 @@ import 'package:businz_hrms_mobile/features/payroll/presentation/payroll_screen.
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('buildPayrollExcelBytes produces valid Excel SpreadsheetML with Late Deduction and TOTAL row', () {
+  test('buildPayrollExcelBytes produces exact 20 requested columns and TOTAL row', () {
     final bytes = buildPayrollExcelBytes(
       [
         {
           'employeeId': 'VRM-010',
           'employeeName': 'Pavithra Ravi',
+          'monthlyCtc': 35000,
           'department': 'HR',
           'designation': 'HR Manager',
           'calendarDays': 30,
@@ -39,6 +40,7 @@ void main() {
         {
           'employeeId': 'VRM-027',
           'employeeName': 'Ahilesh K',
+          'monthlyCtc': 18000,
           'department': 'DEVELOPER',
           'designation': 'JUNIOR',
           'calendarDays': 30,
@@ -71,12 +73,42 @@ void main() {
 
     final xml = utf8.decode(bytes);
     expect(xml, contains('BUSINZ HRMS — Payroll Register (November 2026)'));
-    expect(xml, contains('Late Deduction'));
+    const expectedHeaders = [
+      'Employee Name',
+      'Employee CTC',
+      'Overall Working Days',
+      'Present Days',
+      'Absent Days',
+      'Holiday',
+      'Paid Leave',
+      'OT Hrs',
+      'OT Amount',
+      'Basic',
+      'DA',
+      'Conv',
+      'HRA',
+      'Gross',
+      'ESIC',
+      'PF',
+      'Late Ded',
+      'Salary Advance / EMI',
+      'Total Overall Ded',
+      'Net Salary',
+    ];
+    var lastIdx = -1;
+    for (final h in expectedHeaders) {
+      final idx = xml.indexOf('<Data ss:Type="String">$h</Data>');
+      expect(idx, greaterThan(lastIdx), reason: 'Header "$h" missing or out of order');
+      lastIdx = idx;
+    }
     expect(xml, contains('Pavithra Ravi'));
+    expect(xml, contains('35000.00'));
     expect(xml, contains('28820.88'));
     expect(xml, contains('471.00'));
     expect(xml, contains('Ahilesh K'));
-    expect(xml, contains('TOTAL'));
+    expect(xml, contains('18000.00'));
+    expect(xml, contains('TOTAL (2 Employees)'));
+    expect(xml, contains('53000.00'));
     expect(xml, contains('49470.00'));
     expect(xml, contains('46520.88'));
   });

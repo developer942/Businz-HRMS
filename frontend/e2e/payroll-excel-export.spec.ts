@@ -291,41 +291,66 @@ test('Payroll Management downloads complete Excel (.xlsx) workbook with Late Ded
   expect(buf[1]).toBe(0x4b);
 
   const wb = XLSX.read(buf, { type: 'buffer' });
-  const rows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[wb.SheetNames[0]]);
+  const sheet = wb.Sheets[wb.SheetNames[0]];
+  const headerMatrix = XLSX.utils.sheet_to_json<string[]>(sheet, { header: 1 });
+  expect(headerMatrix[0]).toEqual([
+    'Employee Name',
+    'Employee CTC',
+    'Overall Working Days',
+    'Present Days',
+    'Absent Days',
+    'Holiday',
+    'Paid Leave',
+    'OT Hrs',
+    'OT Amount',
+    'Basic',
+    'DA',
+    'Conv',
+    'HRA',
+    'Gross',
+    'ESIC',
+    'PF',
+    'Late Ded',
+    'Salary Advance / EMI',
+    'Total Overall Ded',
+    'Net Salary',
+  ]);
+
+  const rows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet);
   expect(rows).toHaveLength(3); // 2 employees + 1 TOTAL row
 
-  const pavithra = rows.find((r) => r['Employee ID'] === 'VRM-010');
+  const pavithra = rows.find((r) => r['Employee Name'] === 'Pavithra Ravi');
   expect(pavithra, `Downloaded rows: ${JSON.stringify(rows, null, 2)}`).toBeDefined();
-  expect(pavithra!['Employee Name']).toBe('Pavithra Ravi');
-  expect(pavithra!['Department']).toBe('HR');
-  expect(pavithra!['Designation']).toBe('HR Manager');
-  expect(pavithra!['Bank Account']).toBe('123456789');
-  expect(pavithra!['PAN']).toBe('DXRPP2414N');
   expect(pavithra!['Employee CTC']).toBe(35000);
-  expect(Number(pavithra!['Gross Earnings'])).toBeGreaterThan(0);
-  expect(pavithra!).toHaveProperty('Late Deduction');
-  expect(pavithra!).toHaveProperty('Advance / Loan EMI');
-  expect(Math.round((Number(pavithra!['Gross Earnings']) - Number(pavithra!['Total Deductions'])) * 100) / 100)
-    .toBe(Math.round(Number(pavithra!['Net Pay']) * 100) / 100);
+  expect(Number(pavithra!['Basic'])).toBeGreaterThan(0);
+  expect(Number(pavithra!['DA'])).toBeGreaterThan(0);
+  expect(Number(pavithra!['Conv'])).toBeGreaterThan(0);
+  expect(Number(pavithra!['HRA'])).toBeGreaterThan(0);
+  expect(Number(pavithra!['Gross'])).toBeGreaterThan(0);
+  expect(pavithra!).toHaveProperty('ESIC');
+  expect(pavithra!).toHaveProperty('PF');
+  expect(pavithra!).toHaveProperty('Late Ded');
+  expect(pavithra!).toHaveProperty('Salary Advance / EMI');
+  expect(Math.round((Number(pavithra!['Gross']) - Number(pavithra!['Total Overall Ded'])) * 100) / 100)
+    .toBe(Math.round(Number(pavithra!['Net Salary']) * 100) / 100);
 
-  const ahilesh = rows.find((r) => r['Employee ID'] === 'VRM-027');
+  const ahilesh = rows.find((r) => r['Employee Name'] === 'Ahilesh K');
   expect(ahilesh).toBeDefined();
-  expect(ahilesh!['Employee Name']).toBe('Ahilesh K');
-  expect(ahilesh!['Bank Account']).toBe('1233153000006279');
-  expect(ahilesh!['PAN']).toBe('OZIPK5680M');
-  expect(Number(ahilesh!['Gross Earnings'])).toBeGreaterThan(0);
-  expect(Math.round((Number(ahilesh!['Gross Earnings']) - Number(ahilesh!['Total Deductions'])) * 100) / 100)
-    .toBe(Math.round(Number(ahilesh!['Net Pay']) * 100) / 100);
+  expect(ahilesh!['Employee CTC']).toBe(18000);
+  expect(Number(ahilesh!['Gross'])).toBeGreaterThan(0);
+  expect(Math.round((Number(ahilesh!['Gross']) - Number(ahilesh!['Total Overall Ded'])) * 100) / 100)
+    .toBe(Math.round(Number(ahilesh!['Net Salary']) * 100) / 100);
 
-  const totalRow = rows.find((r) => r['Employee ID'] === 'TOTAL');
+  const totalRow = rows.find((r) => String(r['Employee Name'] || '').startsWith('TOTAL'));
   expect(totalRow).toBeDefined();
-  expect(totalRow!['Employee Name']).toBe('2 Employees');
-  expect(Math.round((Number(pavithra!['Gross Earnings']) + Number(ahilesh!['Gross Earnings'])) * 100) / 100)
-    .toBe(Math.round(Number(totalRow!['Gross Earnings']) * 100) / 100);
-  expect(Math.round((Number(pavithra!['Total Deductions']) + Number(ahilesh!['Total Deductions'])) * 100) / 100)
-    .toBe(Math.round(Number(totalRow!['Total Deductions']) * 100) / 100);
-  expect(Math.round((Number(pavithra!['Net Pay']) + Number(ahilesh!['Net Pay'])) * 100) / 100)
-    .toBe(Math.round(Number(totalRow!['Net Pay']) * 100) / 100);
+  expect(totalRow!['Employee Name']).toBe('TOTAL (2 Employees)');
+  expect(totalRow!['Employee CTC']).toBe(53000);
+  expect(Math.round((Number(pavithra!['Gross']) + Number(ahilesh!['Gross'])) * 100) / 100)
+    .toBe(Math.round(Number(totalRow!['Gross']) * 100) / 100);
+  expect(Math.round((Number(pavithra!['Total Overall Ded']) + Number(ahilesh!['Total Overall Ded'])) * 100) / 100)
+    .toBe(Math.round(Number(totalRow!['Total Overall Ded']) * 100) / 100);
+  expect(Math.round((Number(pavithra!['Net Salary']) + Number(ahilesh!['Net Salary'])) * 100) / 100)
+    .toBe(Math.round(Number(totalRow!['Net Salary']) * 100) / 100);
 
   expect(pageErrors).toEqual([]);
 });
