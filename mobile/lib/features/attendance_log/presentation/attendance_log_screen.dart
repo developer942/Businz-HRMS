@@ -1323,13 +1323,17 @@ class _AttendancePhoto extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bytes = _decodePhoto(value);
+    final bytes = decodeAttendancePhotoBytes(value);
     if (bytes != null) {
       return Image.memory(
         bytes,
         height: height,
         width: double.infinity,
         fit: fit,
+        errorBuilder: (_, __, ___) => SizedBox(
+          height: height ?? 140,
+          child: const Center(child: Text('Attendance photo unavailable.')),
+        ),
       );
     }
     if (value.startsWith('https://') || value.startsWith('http://')) {
@@ -1349,17 +1353,23 @@ class _AttendancePhoto extends StatelessWidget {
       child: const Center(child: Text('Unsupported photo format.')),
     );
   }
+}
 
-  static Uint8List? _decodePhoto(String value) {
-    try {
-      final encoded = value.startsWith('data:')
-          ? value.substring(value.indexOf(',') + 1)
-          : value;
-      if (encoded.length < 40) return null;
-      return base64Decode(encoded);
-    } catch (_) {
-      return null;
-    }
+/// Decodes either a `data:image/...;base64,...` data URI or a legacy raw base64
+/// image payload into raw bytes for `Image.memory`.
+Uint8List? decodeAttendancePhotoBytes(String value) {
+  try {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return null;
+    final commaIdx = trimmed.indexOf(',');
+    final encoded = (trimmed.startsWith('data:') && commaIdx != -1
+            ? trimmed.substring(commaIdx + 1)
+            : trimmed)
+        .replaceAll(RegExp(r'\s+'), '');
+    if (encoded.length < 40) return null;
+    return base64Decode(encoded);
+  } catch (_) {
+    return null;
   }
 }
 

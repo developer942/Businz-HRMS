@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
@@ -12,6 +13,36 @@ import '../../../core/theme/app_tokens.dart';
 import '../../auth/application/auth_controller.dart';
 import '../../tracking/application/duty_tracking_controller.dart';
 import '../application/attendance_permissions.dart';
+
+/// Encodes captured camera image bytes into a browser- & API-compatible
+/// `data:image/<mime>;base64,...` data URI so face attendance photos render
+/// consistently on both Web and Mobile Attendance Logs.
+String formatFacePhotoDataUri(Uint8List bytes) {
+  var mime = 'image/jpeg';
+  if (bytes.length >= 4 &&
+      bytes[0] == 0x89 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x4E &&
+      bytes[3] == 0x47) {
+    mime = 'image/png';
+  } else if (bytes.length >= 12 &&
+      bytes[0] == 0x52 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46 &&
+      bytes[3] == 0x46 &&
+      bytes[8] == 0x57 &&
+      bytes[9] == 0x45 &&
+      bytes[10] == 0x42 &&
+      bytes[11] == 0x50) {
+    mime = 'image/webp';
+  } else if (bytes.length >= 3 &&
+      bytes[0] == 0x47 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46) {
+    mime = 'image/gif';
+  }
+  return 'data:$mime;base64,${base64Encode(bytes)}';
+}
 
 /// Direct full-screen Front Camera Face Attendance screen.
 /// When [autoPunch] is true (default), tapping Face Attendance checks Camera
@@ -287,7 +318,7 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
       if (mounted) setState(() => _statusStep = 'Capturing photo…');
       final file = await controller.takePicture();
       final bytes = await file.readAsBytes();
-      final photoBase64 = base64Encode(bytes);
+      final photoBase64 = formatFacePhotoDataUri(bytes);
 
       if (!widget.autoPunch) {
         if (mounted) Navigator.pop(context, photoBase64);

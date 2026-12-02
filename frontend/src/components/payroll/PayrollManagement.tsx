@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
-import { CreditCard, IndianRupee, CheckCircle2, FileText, Download, X, Edit3, ShieldAlert, ShieldCheck, Printer, RefreshCw, Eye, Search, Send } from 'lucide-react';
+import { CreditCard, IndianRupee, CheckCircle2, FileText, FileSpreadsheet, Download, X, Edit3, ShieldAlert, ShieldCheck, Printer, RefreshCw, Eye, Search, Send } from 'lucide-react';
 import { PayrollRecord, Employee } from '../../types/hrms';
 import { isOwnerOrCEO } from '../../data/hrmsInitialData';
 import { SalaryComponentConfig } from '../../types/settings';
@@ -70,6 +70,7 @@ export const PayrollManagement: React.FC = () => {
   const [previewRecord, setPreviewRecord] = useState<PayrollRecord | null>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState<boolean>(false);
   const [isDownloadingWord, setIsDownloadingWord] = useState<boolean>(false);
+  const [isExportingExcel, setIsExportingExcel] = useState<boolean>(false);
 
   // Multi-row selection state
   const [selectedPayslipIds, setSelectedPayslipIds] = useState<string[]>([]);
@@ -727,8 +728,9 @@ export const PayrollManagement: React.FC = () => {
     };
   };
 
-  // Export Handlers (Excel, PDF, CSV)
-  const getPayrollExportData = () => {
+  // Export Handlers (Excel, PDF, CSV) — uses exact verified payslip values without altering payroll calculations
+  const getPayrollExportData = (includeTotalsRow: boolean = false) => {
+    const round2 = (v: number) => Math.round((toNum(v) + Number.EPSILON) * 100) / 100;
     const dynamicColumns = activeEarnings.length > 0
       ? activeEarnings.map(comp => ({
         key: comp.code.toLowerCase(),
@@ -744,6 +746,12 @@ export const PayrollManagement: React.FC = () => {
       { key: 'employeeId', label: 'Employee ID' },
       { key: 'employeeName', label: 'Employee Name' },
       { key: 'department', label: 'Department' },
+      { key: 'designation', label: 'Designation' },
+      { key: 'joiningDate', label: 'Date of Joining' },
+      { key: 'bankAccount', label: 'Bank Account' },
+      { key: 'panNumber', label: 'PAN' },
+      { key: 'payrollPeriod', label: 'Payroll Month' },
+      { key: 'employeeCtc', label: 'Employee CTC' },
       { key: 'calendarDays', label: 'Calendar Days' },
       { key: 'workingDays', label: 'Working Days' },
       { key: 'presentDays', label: 'Present Days' },
@@ -755,26 +763,51 @@ export const PayrollManagement: React.FC = () => {
       ...dynamicColumns.map(d => ({ key: d.key, label: d.label })),
       { key: 'overtimeHours', label: 'Approved OT Hours' },
       { key: 'overtimeAmount', label: 'Approved OT Amount' },
-      { key: 'grossSalary', label: 'Gross Salary' },
-      { key: 'epfDeduction', label: 'EPF (12%)' },
-      { key: 'esiDeduction', label: 'ESIC (0.75%)' },
+      { key: 'grossSalary', label: 'Gross Earnings' },
+      { key: 'epfDeduction', label: 'EPF' },
+      { key: 'esiDeduction', label: 'ESIC' },
       { key: 'professionalTax', label: 'PT' },
+      { key: 'lateAttendanceDeduction', label: 'Late Deduction' },
       { key: 'advanceDeduction', label: 'Advance / Loan EMI' },
-      { key: 'totalDeductions', label: 'Deductions' },
+      { key: 'totalDeductions', label: 'Total Deductions' },
       { key: 'netSalary', label: 'Net Pay' },
       { key: 'status', label: 'Status' }
     ];
 
     const data = visibleRecords.map(p => {
-      const emp = employees.find(e => e.employeeId === p.employeeId || e.id === p.employeeId);
+      const emp = getEmployeeForPayroll(p);
       const ot = getEmployeeApprovedOt(p);
-      const cal = getRecordCalendarSummary(p);
-      const grossVal = toNum(p.grossSalary) || (toNum(p.basicSalary) + toNum(p.allowances) + ot.amount);
-      const dedVal = toNum(p.totalDeductions) || (toNum(p.epfDeduction || 0) + toNum(p.esiDeduction || 0) + toNum(p.professionalTax || 0) + toNum(p.advanceDeduction || 0));
+      const payslip = getPayslipRows(p);
+      const cal = payslip.calSummary;
+      const monthlyCtc = toNum(emp?.salaryDetails?.monthlyCtc || (emp as any)?.monthlyCtc)
+        || (toNum(emp?.basicSalary) > 0 ? Math.round(toNum(emp?.basicSalary) / 0.4) : 0);
+
+      const findDeduction = (pattern: RegExp, fallbackVal: number) => {
+        const line = payslip.deductions.find(d => pattern.test(d.label));
+        return line ? round2(line.amount) : round2(fallbackVal);
+      };
+
+      const epfVal = findDeduction(/provident|epf|\berf\b|\bpf\b/i, toNum(p.epfDeduction || 0));
+      const esiVal = findDeduction(/insurance|esic|\besi\b/i, toNum(p.esiDeduction || 0));
+      const ptVal = findDeduction(/professional\s*tax|\bpt\b/i, toNum(p.professionalTax || 0));
+      const lateVal = findDeduction(/late/i, toNum(p.lateAttendanceDeduction || 0));
+      const advVal = findDeduction(/advance|loan/i, toNum(p.advanceDeduction || 0));
+
+      const resolvedEmployeeName =
+        (p.employeeName && p.employeeName.trim() && p.employeeName.trim().toLowerCase() !== 'staff')
+          ? p.employeeName.trim()
+          : (emp ? `${emp.firstName || ''} ${emp.lastName || ''}`.trim() : '') || p.employeeId;
+
       const rowData: Record<string, any> = {
         employeeId: p.employeeId,
-        employeeName: p.employeeName,
+        employeeName: resolvedEmployeeName,
         department: resolveDepartmentName(p.department, emp),
+        designation: p.designation || emp?.designation || '',
+        joiningDate: emp?.joiningDate || emp?.dateOfJoining ? formatDateDDMMYYYY(emp?.joiningDate || emp?.dateOfJoining) : '',
+        bankAccount: emp?.bankDetails?.accountNumber || (emp as any)?.bankAccountNumber || '',
+        panNumber: emp?.salaryDetails?.panNumber || (emp as any)?.panNumber || '',
+        payrollPeriod: `${p.month || activeMonthName} ${p.year || activeYear}`,
+        employeeCtc: round2(monthlyCtc),
         calendarDays: cal.calendarDays,
         workingDays: cal.workingDays,
         presentDays: cal.presentDays,
@@ -783,48 +816,105 @@ export const PayrollManagement: React.FC = () => {
         paidLeaveDays: cal.paidLeaveDays,
         lopDays: cal.lopDays,
         totalPaidDays: cal.totalPaidDays,
-        overtimeHours: ot.hours,
-        overtimeAmount: ot.amount,
-        grossSalary: grossVal,
-        advanceDeduction: toNum(p.advanceDeduction || 0),
-        epfDeduction: toNum(p.epfDeduction || 0),
-        esiDeduction: toNum(p.esiDeduction || 0),
-        professionalTax: toNum(p.professionalTax || 0),
-        totalDeductions: dedVal,
-        netSalary: toNum(p.netSalary),
+        overtimeHours: round2(ot.hours),
+        overtimeAmount: round2(ot.amount),
+        grossSalary: round2(payslip.grossEarnings),
+        epfDeduction: epfVal,
+        esiDeduction: esiVal,
+        professionalTax: ptVal,
+        lateAttendanceDeduction: lateVal,
+        advanceDeduction: advVal,
+        totalDeductions: round2(payslip.totalDeductions),
+        netSalary: round2(payslip.netPay),
         status: p.status
       };
 
       if (activeEarnings.length > 0) {
         dynamicColumns.forEach(d => {
           if (d.comp) {
-            rowData[d.key] = getComponentValue(d.comp, p, emp);
+            const compCode = (d.comp.code || '').trim().toLowerCase();
+            const compName = (d.comp.name || '').trim().toLowerCase();
+            const matchedLine = payslip.earnings.find(e => {
+              const lbl = e.label.trim().toLowerCase();
+              return lbl === compName || lbl.includes(compName) || (compCode && (lbl === compCode || lbl.includes(`(${compCode})`)));
+            });
+            rowData[d.key] = matchedLine ? round2(matchedLine.amount) : round2(getComponentValue(d.comp, p, emp));
           }
         });
       } else {
-        rowData.basicSalary = toNum(p.basicSalary);
-        rowData.allowances = toNum(p.allowances);
+        rowData.basicSalary = round2(toNum(p.basicSalary));
+        rowData.allowances = round2(toNum(p.allowances));
       }
 
       return rowData;
     });
 
+    if (includeTotalsRow && data.length > 0) {
+      const sumKey = (k: string) => round2(data.reduce((acc, r) => acc + toNum(r[k]), 0));
+      const totalsRow: Record<string, any> = {
+        employeeId: 'TOTAL',
+        employeeName: `${data.length} Employee${data.length === 1 ? '' : 's'}`,
+        department: '',
+        designation: '',
+        joiningDate: '',
+        bankAccount: '',
+        panNumber: '',
+        payrollPeriod: `${activeMonthName} ${activeYear}`,
+        employeeCtc: sumKey('employeeCtc'),
+        calendarDays: '',
+        workingDays: '',
+        presentDays: sumKey('presentDays'),
+        paidWeekOffDays: sumKey('paidWeekOffDays'),
+        paidHolidayDays: sumKey('paidHolidayDays'),
+        paidLeaveDays: sumKey('paidLeaveDays'),
+        lopDays: sumKey('lopDays'),
+        totalPaidDays: sumKey('totalPaidDays'),
+        overtimeHours: sumKey('overtimeHours'),
+        overtimeAmount: sumKey('overtimeAmount'),
+        grossSalary: sumKey('grossSalary'),
+        epfDeduction: sumKey('epfDeduction'),
+        esiDeduction: sumKey('esiDeduction'),
+        professionalTax: sumKey('professionalTax'),
+        lateAttendanceDeduction: sumKey('lateAttendanceDeduction'),
+        advanceDeduction: sumKey('advanceDeduction'),
+        totalDeductions: sumKey('totalDeductions'),
+        netSalary: sumKey('netSalary'),
+        status: ''
+      };
+      dynamicColumns.forEach(d => {
+        totalsRow[d.key] = sumKey(d.key);
+      });
+      data.push(totalsRow);
+    }
+
     return { columns, data };
   };
 
+  const buildPayrollExportFileBase = () =>
+    `Payroll_Register_${String(activeMonthName).replace(/\s+/g, '_')}_${activeYear}`;
+
   const handleExportCSV = () => {
-    const { columns, data } = getPayrollExportData();
-    downloadCSV(data, `Payroll_Register_${new Date().toISOString().slice(0, 10)}`, columns);
+    const { columns, data } = getPayrollExportData(false);
+    downloadCSV(data, buildPayrollExportFileBase(), columns);
   };
 
-  const handleExportExcel = () => {
-    const { columns, data } = getPayrollExportData();
-    downloadExcel(data, `Payroll_Register_${new Date().toISOString().slice(0, 10)}`, columns);
+  const handleExportExcel = async () => {
+    if (isExportingExcel) return;
+    setIsExportingExcel(true);
+    try {
+      const { columns, data } = getPayrollExportData(true);
+      const totalRowNumber = data.length + 1; // Row 1 is header; last data row is TOTAL
+      await downloadExcel(data, buildPayrollExportFileBase(), columns, {
+        boldRows: data.length > 0 ? [1, totalRowNumber] : [1]
+      });
+    } finally {
+      setIsExportingExcel(false);
+    }
   };
 
   const handleExportPDF = () => {
-    const { columns, data } = getPayrollExportData();
-    downloadPDF(data, 'Monthly Processed Payroll Register', `Payroll_Register_${new Date().toISOString().slice(0, 10)}`, columns);
+    const { columns, data } = getPayrollExportData(false);
+    downloadPDF(data, `Monthly Processed Payroll Register (${activeMonthName} ${activeYear})`, buildPayrollExportFileBase(), columns);
   };
 
   return (
@@ -838,6 +928,28 @@ export const PayrollManagement: React.FC = () => {
         </div>
 
         <div className="header-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            data-testid="payroll-download-excel-btn"
+            disabled={visibleRecords.length === 0 || isExportingExcel}
+            onClick={() => void handleExportExcel()}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '7px',
+              borderColor: '#16A34A',
+              color: '#15803D',
+              backgroundColor: '#F0FDF4',
+              fontWeight: 700,
+              opacity: visibleRecords.length === 0 || isExportingExcel ? 0.55 : 1,
+              cursor: visibleRecords.length === 0 || isExportingExcel ? 'not-allowed' : 'pointer'
+            }}
+            title={`Download ${activeMonthName} ${activeYear} Payroll Register as Excel (.xlsx)`}
+          >
+            <FileSpreadsheet size={16} />
+            {isExportingExcel ? 'Downloading Excel...' : 'Download Excel'}
+          </button>
           {canProcessPayroll && (
             <>
               <button className="btn btn-primary" onClick={() => processPayrollBatch(activeMonthName, activeYear)}>
@@ -1034,11 +1146,37 @@ export const PayrollManagement: React.FC = () => {
               </div>
             )}
 
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={visibleRecords.length === 0 || isExportingExcel}
+              onClick={() => void handleExportExcel()}
+              style={{
+                height: '36px',
+                padding: '0 12px',
+                borderRadius: '10px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                borderColor: '#16A34A',
+                color: '#15803D',
+                backgroundColor: '#F0FDF4',
+                fontSize: '0.82rem',
+                fontWeight: 700,
+                opacity: visibleRecords.length === 0 || isExportingExcel ? 0.55 : 1,
+                cursor: visibleRecords.length === 0 || isExportingExcel ? 'not-allowed' : 'pointer'
+              }}
+              title={`Download ${activeMonthName} ${activeYear} Payroll Register (.xlsx)`}
+            >
+              <FileSpreadsheet size={15} /> Excel
+            </button>
+
             {canViewAllPayroll && (
               <ExportDropdown
                 onExportExcel={handleExportExcel}
                 onExportPDF={handleExportPDF}
                 onExportCSV={handleExportCSV}
+                disabled={visibleRecords.length === 0}
               />
             )}
           </div>

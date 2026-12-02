@@ -411,7 +411,8 @@ export function downloadCSV(
  */
 export async function buildStyledExcelBuffer(
   data: Record<string, any>[],
-  columns?: ExportColumn[]
+  columns?: ExportColumn[],
+  styleOptions?: XlsxBoldStyleOptions
 ): Promise<Uint8Array> {
   const XLSX = await loadXlsx();
   const cols = columns && columns.length > 0
@@ -421,20 +422,21 @@ export async function buildStyledExcelBuffer(
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Report');
   const rawBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-  return applyBoldStylesToXlsxBuffer(rawBuffer, { boldRows: [1] });
+  return applyBoldStylesToXlsxBuffer(rawBuffer, styleOptions || { boldRows: [1] });
 }
 
 export async function downloadExcel(
   data: Record<string, any>[],
   filename: string,
-  columns?: ExportColumn[]
+  columns?: ExportColumn[],
+  styleOptions?: XlsxBoldStyleOptions
 ): Promise<void> {
   if (!data || data.length === 0) {
     alert('No data available to export.');
     return;
   }
 
-  const styledBuffer = await buildStyledExcelBuffer(data, columns);
+  const styledBuffer = await buildStyledExcelBuffer(data, columns, styleOptions);
   const cleanFilename = filename.replace(/\.(xlsx?|xls)$/i, '') + '.xlsx';
 
   const blob = new Blob([styledBuffer as unknown as BlobPart], {

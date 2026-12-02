@@ -1,4 +1,4 @@
-import { attendanceRepository, AttendancePunchError } from '../repositories/attendanceRepository.js';
+import { attendanceRepository, AttendancePunchError, normalizeAttendancePhotoDataUri } from '../repositories/attendanceRepository.js';
 import { auditRepository } from '../repositories/auditRepository.js';
 import { punchSchema, verifyFaceSchema, gpsDiagnosticSchema, attendanceCorrectionSchema } from '../validators/attendanceValidators.js';
 import { settingsRepository } from '../repositories/settingsRepository.js';
@@ -282,7 +282,8 @@ export const recordPunch = async (req, res, next) => {
         }
         const isFaceRequired = !isAuthorizedNonGpsPunch &&
             (methodPolicy.facePhotoRequired || requestedMethodLower.includes('face'));
-        const facePhoto = validated.photoBase64 || validated.photoUrl;
+        const rawFacePhoto = validated.photoBase64 || validated.photoUrl;
+        const facePhoto = normalizeAttendancePhotoDataUri(rawFacePhoto);
         if (isFaceRequired) {
             if (!facePhoto || facePhoto.trim().length < 50) {
                 res.status(422).json({

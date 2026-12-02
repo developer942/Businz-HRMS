@@ -11,6 +11,38 @@ import { evaluateBackendShiftAttendance, calculateShiftDateTimes, toTimezoneWall
 import { assertAttendanceTransition } from '../services/attendanceStateMachine.js';
 import { loadActiveLatePoliciesFromDb, resolveEffectiveLatePolicyForEmployee, countEmployeeMonthlyLateOccurrences, evaluateCheckInPunctualityAndPenalty, } from '../services/latePolicyService.js';
 import { isCeoOrOwnerEmployee } from '../services/calculationEngine.js';
+export function normalizeAttendancePhotoDataUri(raw) {
+    if (!raw || typeof raw !== 'string')
+        return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed)
+        return undefined;
+    if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(trimmed) ||
+        /^https?:\/\//i.test(trimmed) ||
+        /^\/(uploads|api|assets|images|static)\//i.test(trimmed)) {
+        return trimmed;
+    }
+    const compact = trimmed.replace(/\s+/g, '');
+    if (compact.length < 40)
+        return trimmed;
+    let mime = null;
+    if (compact.startsWith('/9j/')) {
+        mime = 'image/jpeg';
+    }
+    else if (compact.startsWith('iVBORw0KGgo')) {
+        mime = 'image/png';
+    }
+    else if (compact.startsWith('UklGR')) {
+        mime = 'image/webp';
+    }
+    else if (compact.startsWith('R0lGOD')) {
+        mime = 'image/gif';
+    }
+    else if (/^[A-Za-z0-9+/]+={0,2}$/.test(compact) && compact.length >= 100) {
+        mime = 'image/jpeg';
+    }
+    return mime ? `data:${mime};base64,${compact}` : trimmed;
+}
 export class AttendancePunchError extends Error {
     statusCode;
     code;
@@ -255,8 +287,8 @@ export class AttendanceRepository {
             gpsStatus,
             trackingGapsCount,
             notes: row.notes || undefined,
-            checkInPhoto: row.check_in_photo || undefined,
-            checkOutPhoto: row.check_out_photo || undefined,
+            checkInPhoto: normalizeAttendancePhotoDataUri(row.check_in_photo),
+            checkOutPhoto: normalizeAttendancePhotoDataUri(row.check_out_photo),
             createdAt: row.created_at
                 ? row.created_at instanceof Date
                     ? row.created_at.toISOString()
@@ -753,8 +785,9 @@ export class AttendanceRepository {
         const wallClockNow = toTimezoneWallClockDate(serverInstant, timeZone);
         const calendarTodayStr = toDateStr(wallClockNow);
         const idempotencyKey = params.idempotencyKey?.trim();
-        const newPhotoFingerprint = params.photoBase64
-            ? createHash('sha256').update(params.photoBase64).digest('hex')
+        const normalizedPhotoBase64 = normalizeAttendancePhotoDataUri(params.photoBase64);
+        const newPhotoFingerprint = normalizedPhotoBase64
+            ? createHash('sha256').update(normalizedPhotoBase64).digest('hex')
             : undefined;
         const serverGeocodedAddress = isGenericPlaceholderLocation(params.locationAddress)
             ? await reverseGeocodeOnServer(params.locationLat, params.locationLng)
@@ -856,8 +889,9 @@ export class AttendanceRepository {
          LIMIT 1
          FOR UPDATE`, [employee.id, targetShiftDate]);
             const currentRow = currentResult.rows[0] || null;
-            const checkInPhotoFingerprint = currentRow?.check_in_photo
-                ? createHash('sha256').update(String(currentRow.check_in_photo)).digest('hex')
+            const existingCheckInPhoto = normalizeAttendancePhotoDataUri(currentRow?.check_in_photo);
+            const checkInPhotoFingerprint = existingCheckInPhoto
+                ? createHash('sha256').update(existingCheckInPhoto).digest('hex')
                 : undefined;
             // 5. Validate state transition (prevents duplicate IN, prevents OUT before IN, enforces 1-hour lock & fresh photo on OUT)
             assertAttendanceTransition({
@@ -975,7 +1009,7 @@ export class AttendanceRepository {
                         params.locationLat ?? null,
                         params.locationLng ?? null,
                         resolvedInAddress,
-                        params.photoBase64 || null,
+                        normalizedPhotoBase64 || null,
                         finalNotes,
                     ]);
                     savedRow = inserted.rows[0];
@@ -1011,7 +1045,7 @@ export class AttendanceRepository {
                         params.locationLat ?? null,
                         params.locationLng ?? null,
                         resolvedInAddress,
-                        params.photoBase64 || null,
+                        normalizedPhotoBase64 || null,
                         finalNotes,
                     ]);
                     savedRow = updated.rows[0];
@@ -1306,7 +1340,7 @@ export class AttendanceRepository {
                     currentRow.id,
                     serverInstant.toISOString(),
                     workingHours,
-                    params.photoBase64 || null,
+                    normalizedPhotoBase64 || null,
                     earlyCheckoutMinutes,
                     calculatedOtHours,
                     params.locationLat ?? null,

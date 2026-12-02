@@ -1,4 +1,5 @@
 import { mapToCanonicalEmploymentType } from '../utils/employmentTypeUtils';
+import { normalizeImageDataUri } from '../utils/imageUtils';
 import { notificationToastManager } from '../utils/notificationToastManager';
 import { notificationService } from '../services/notificationService';
 import {
@@ -8377,8 +8378,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             ? (location?.address || copy[existingIdx].checkOutLocation || copy[existingIdx].location?.address)
             : copy[existingIdx].checkOutLocation,
           workingHours: wantsCheckOut ? workedHours : (copy[existingIdx].workingHours || 0),
-          checkInPhoto: wantsCheckIn ? (photoUrl || copy[existingIdx].checkInPhoto) : copy[existingIdx].checkInPhoto,
-          checkOutPhoto: wantsCheckOut ? (photoUrl || copy[existingIdx].checkOutPhoto) : copy[existingIdx].checkOutPhoto
+          checkInPhoto: wantsCheckIn ? (normalizeImageDataUri(photoUrl) || copy[existingIdx].checkInPhoto) : copy[existingIdx].checkInPhoto,
+          checkOutPhoto: wantsCheckOut ? (normalizeImageDataUri(photoUrl) || copy[existingIdx].checkOutPhoto) : copy[existingIdx].checkOutPhoto
         };
         copy[existingIdx] = updatedRecord;
 
@@ -8389,10 +8390,11 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             late_status: finalLateStatus,
             method,
           };
+          const normalizedPhotoUrl = normalizeImageDataUri(photoUrl);
           if (wantsCheckOut) {
             updatePayload.check_out = now.toISOString();
             updatePayload.working_hours = workedHours;
-            if (photoUrl) updatePayload.check_out_photo = photoUrl;
+            if (normalizedPhotoUrl) updatePayload.check_out_photo = normalizedPhotoUrl;
             if (location?.lat) {
               updatePayload.check_out_lat = location.lat;
               updatePayload.check_out_lng = location.lng;
@@ -8401,7 +8403,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             updatePayload.check_in = now.toISOString();
             updatePayload.check_out = null;
             updatePayload.working_hours = 0;
-            if (photoUrl) updatePayload.check_in_photo = photoUrl;
+            if (normalizedPhotoUrl) updatePayload.check_in_photo = normalizedPhotoUrl;
             if (location?.lat) {
               updatePayload.location_lat = location.lat;
               updatePayload.location_lng = location.lng;
@@ -8438,7 +8440,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           checkInLocation: location?.address || 'HQ Office',
           faceVerified: method === 'Face Recognition',
           method,
-          checkInPhoto: photoUrl
+          checkInPhoto: normalizeImageDataUri(photoUrl)
         };
 
         // Persist new attendance record to central database
@@ -8447,7 +8449,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             employee_id: targetEmpDbId,
             date: today,
             check_in: now.toISOString(),
-            check_in_photo: photoUrl || undefined,
+            check_in_photo: normalizeImageDataUri(photoUrl) || undefined,
             working_hours: 0,
             status: calculatedStatus,
             late_status: calculatedLateStatus,
@@ -14116,8 +14118,8 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
           gpsStatus: a.gpsStatus || undefined,
           trackingGapsCount: typeof a.trackingGapsCount === 'number' ? a.trackingGapsCount : undefined,
           faceVerified: a.face_verified ?? false,
-          checkInPhoto: a.check_in_photo || undefined,
-          checkOutPhoto: a.check_out_photo || undefined,
+          checkInPhoto: normalizeImageDataUri(a.check_in_photo),
+          checkOutPhoto: normalizeImageDataUri(a.check_out_photo),
         };
       });
 

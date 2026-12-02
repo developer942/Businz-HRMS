@@ -58,6 +58,7 @@ import {
 } from '../../services/attendanceCalculationEngine';
 import { isOwnerOrCEO, isAttendanceExemptEmployee } from '../../data/hrmsInitialData';
 import { formatCurrency } from '../../utils/numbers';
+import { normalizeImageDataUri } from '../../utils/imageUtils';
 import type { FaceLog } from '../../types/hrms';
 import {
   submitVerifiedFacePunch,
@@ -658,8 +659,8 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
               shiftDate: srvRec.shiftDate || srvRec.date || todayStr,
               checkIn: formattedIn,
               checkOut: formattedOut,
-              checkInPhoto: srvRec.checkInPhoto,
-              checkOutPhoto: srvRec.checkOutPhoto,
+              checkInPhoto: normalizeImageDataUri(srvRec.checkInPhoto),
+              checkOutPhoto: normalizeImageDataUri(srvRec.checkOutPhoto),
               workingHours: Number(srvRec.workingHours || 0),
               status: (srvRec.status || 'Present') as any,
               lateStatus: (srvRec.lateStatus || 'On Time') as any,
@@ -2232,8 +2233,8 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         shiftDate: serverRecord.shiftDate || serverRecord.date || todayStr,
         checkIn: resolvedCheckIn,
         checkOut: resolvedCheckOut,
-        checkInPhoto: serverRecord.checkInPhoto || (type === 'Check-In' ? capturedPhotoUrl : todayAttendance?.checkInPhoto),
-        checkOutPhoto: serverRecord.checkOutPhoto || (type === 'Check-Out' ? capturedPhotoUrl : todayAttendance?.checkOutPhoto),
+        checkInPhoto: normalizeImageDataUri(serverRecord.checkInPhoto || (type === 'Check-In' ? capturedPhotoUrl : todayAttendance?.checkInPhoto)),
+        checkOutPhoto: normalizeImageDataUri(serverRecord.checkOutPhoto || (type === 'Check-Out' ? capturedPhotoUrl : todayAttendance?.checkOutPhoto)),
         workingHours: serverRecord.workingHours,
         status: (serverRecord.status || 'Present') as any,
         lateStatus: (serverRecord.lateStatus || 'On Time') as any,
@@ -2811,8 +2812,8 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       rows.forEach(r => {
         if (r?.id && (r.check_in_photo || r.check_out_photo)) {
           nextMap[r.id] = {
-            checkInPhoto: r.check_in_photo || undefined,
-            checkOutPhoto: r.check_out_photo || undefined,
+            checkInPhoto: normalizeImageDataUri(r.check_in_photo),
+            checkOutPhoto: normalizeImageDataUri(r.check_out_photo),
           };
         }
       });
@@ -2827,10 +2828,10 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
   const getRecordPhoto = (record: any, type: 'Check-In' | 'Check-Out'): string | null => {
     const cachedPhoto = record?.id ? monthPhotosMap[record.id] : undefined;
     if (type === 'Check-In' && (record.checkInPhoto || cachedPhoto?.checkInPhoto)) {
-      return record.checkInPhoto || cachedPhoto?.checkInPhoto || null;
+      return normalizeImageDataUri(record.checkInPhoto || cachedPhoto?.checkInPhoto) || null;
     }
     if (type === 'Check-Out' && (record.checkOutPhoto || cachedPhoto?.checkOutPhoto)) {
-      return record.checkOutPhoto || cachedPhoto?.checkOutPhoto || null;
+      return normalizeImageDataUri(record.checkOutPhoto || cachedPhoto?.checkOutPhoto) || null;
     }
 
     const recDate = normalizeToYYYYMMDD(record.date || record.shiftDate);
@@ -2845,7 +2846,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       return matchEmp && logDate === recDate && l.type === type && l.photoUrl;
     });
 
-    if (matchedLog?.photoUrl) return matchedLog.photoUrl;
+    if (matchedLog?.photoUrl) return normalizeImageDataUri(matchedLog.photoUrl) || null;
     return null;
   };
 
@@ -3002,16 +3003,16 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
 
   // Today live photos for logged-in user
   const myTodayCheckInPhoto = useMemo(() => {
-    if (myTodayAttendance?.checkInPhoto) return myTodayAttendance.checkInPhoto;
+    if (myTodayAttendance?.checkInPhoto) return normalizeImageDataUri(myTodayAttendance.checkInPhoto) || null;
     const inLog = myTodayFaceLogs.find(l => l.type === 'Check-In' && l.photoUrl);
-    if (inLog?.photoUrl) return inLog.photoUrl;
+    if (inLog?.photoUrl) return normalizeImageDataUri(inLog.photoUrl) || null;
     return null;
   }, [myTodayAttendance, myTodayFaceLogs]);
 
   const myTodayCheckOutPhoto = useMemo(() => {
-    if (myTodayAttendance?.checkOutPhoto) return myTodayAttendance.checkOutPhoto;
+    if (myTodayAttendance?.checkOutPhoto) return normalizeImageDataUri(myTodayAttendance.checkOutPhoto) || null;
     const outLog = myTodayFaceLogs.find(l => l.type === 'Check-Out' && l.photoUrl);
-    if (outLog?.photoUrl) return outLog.photoUrl;
+    if (outLog?.photoUrl) return normalizeImageDataUri(outLog.photoUrl) || null;
     return null;
   }, [myTodayAttendance, myTodayFaceLogs]);
 

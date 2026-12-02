@@ -2,6 +2,7 @@
 // Keeps database connectivity available even if the main Node.js API is offline.
 
 import { validateRequestReason } from '../utils/requestValidation';
+import { normalizeImageDataUri } from '../utils/imageUtils';
 
 const resolveDatabaseRestBaseUrl = (): string => {
   const env = (import.meta as any).env || {};
@@ -1420,7 +1421,12 @@ export const supabaseDirect = {
       );
       if (!res.ok) return [];
       const rows = await res.json();
-      return Array.isArray(rows) ? rows : [];
+      if (!Array.isArray(rows)) return [];
+      return rows.map((row: any) => ({
+        ...row,
+        check_in_photo: normalizeImageDataUri(row?.check_in_photo) || null,
+        check_out_photo: normalizeImageDataUri(row?.check_out_photo) || null,
+      }));
     } catch {
       return [];
     }
@@ -1479,8 +1485,8 @@ export const supabaseDirect = {
         location_address: record.location_address || 'Plant HQ',
         shift_id: (record.shift_id && record.shift_id.length === 36) ? record.shift_id : null,
         shift_date: record.shift_date || record.date,
-        check_in_photo: record.check_in_photo || null,
-        check_out_photo: record.check_out_photo || null,
+        check_in_photo: normalizeImageDataUri(record.check_in_photo) || null,
+        check_out_photo: normalizeImageDataUri(record.check_out_photo) || null,
       };
 
       const res = await fetch(`${DATABASE_REST_URL}/rest/v1/attendance_records`, {
@@ -1560,8 +1566,8 @@ export const supabaseDirect = {
       if (record.check_in !== undefined) payload.check_in = record.check_in;
       if (record.check_out !== undefined) payload.check_out = record.check_out;
       if (record.working_hours !== undefined) payload.working_hours = record.working_hours;
-      if (record.check_in_photo !== undefined) payload.check_in_photo = record.check_in_photo;
-      if (record.check_out_photo !== undefined) payload.check_out_photo = record.check_out_photo;
+      if (record.check_in_photo !== undefined) payload.check_in_photo = normalizeImageDataUri(record.check_in_photo) || null;
+      if (record.check_out_photo !== undefined) payload.check_out_photo = normalizeImageDataUri(record.check_out_photo) || null;
 
       // 1. Try to PATCH existing record by employee_id + (date OR shift_date)
       const patchRes = await fetch(

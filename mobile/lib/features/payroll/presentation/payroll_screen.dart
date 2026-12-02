@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -9,6 +11,7 @@ import '../../../app/providers.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/amount_in_words.dart';
 import '../../../core/utils/employee_filters.dart';
+import '../../../core/utils/file_share_helper.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../../core/widgets/businz_design_system.dart';
 import '../../auth/application/auth_controller.dart';
@@ -26,6 +29,7 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
   late int _year;
   String _search = '';
   String _statusFilter = 'All';
+  bool _exportingExcel = false;
   late Future<List<Map<String, dynamic>>> _future;
 
   @override
@@ -163,6 +167,46 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _exportExcel(
+    List<Map<String, dynamic>> records,
+    String period,
+  ) async {
+    if (_exportingExcel) return;
+    if (records.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No payroll records available to export.')),
+      );
+      return;
+    }
+    setState(() => _exportingExcel = true);
+    try {
+      final bytes = buildPayrollExcelBytes(records, period);
+      final safePeriod = period.replaceAll(RegExp(r'\s+'), '_');
+      final fileName = 'Payroll_Register_$safePeriod.xls';
+      await FileShareHelper.saveToDownloads(
+        fileName: fileName,
+        bytes: bytes,
+        mimeType: 'application/vnd.ms-excel',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Excel downloaded: $fileName')),
+        );
+      }
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Unable to export Excel: $err'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exportingExcel = false);
+    }
   }
 
   Future<void> _markPaid(Map<String, dynamic> record) async {
@@ -605,6 +649,36 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
                             accentColor: AppTokens.cobaltAccent,
                           ),
                         ],
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: _exportingExcel
+                              ? null
+                              : () => _exportExcel(records, period),
+                          icon: Icon(
+                            _exportingExcel
+                                ? Icons.hourglass_top_rounded
+                                : Icons.table_view_rounded,
+                            size: 18,
+                            color: const Color(0xFF15803D),
+                          ),
+                          label: Text(
+                            _exportingExcel
+                                ? 'Downloading Excel…'
+                                : 'Download Payroll Excel ($period)',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF15803D),
+                            ),
+                          ),
+                          style: OutlinedButton.styleFrom(
+                            backgroundColor: const Color(0xFFF0FDF4),
+                            side: const BorderSide(color: Color(0xFF16A34A)),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                        ),
                       ),
                       const SizedBox(height: 14),
                     ],
@@ -1770,3 +1844,165 @@ String _money(double value) =>
 String _pdfMoney(double value) =>
     NumberFormat.currency(locale: 'en_IN', symbol: 'INR ', decimalDigits: 2)
         .format(value);
+
+/// Builds an Excel-compatible SpreadsheetML workbook for the displayed payroll
+/// records (with a TOTAL summary row) without altering any payslip math.
+Uint8List buildPayrollExcelBytes(
+  List<Map<String, dynamic>> records,
+  String period,
+) {
+  String fmtNum(double v) => v.toStringAsFixed(2);
+  const headers = [
+    'Employee ID',
+    'Employee Name',
+    'Department',
+    'Designation',
+    'Payroll Month',
+    'Calendar Days',
+    'Working Days',
+    'Present Days',
+    'Paid Week Off',
+    'Paid Holiday',
+    'Paid Leave',
+    'LOP Days',
+    'Total Paid Days',
+    'Basic Salary',
+    'HRA',
+    'DA',
+    'Conveyance',
+    'Approved OT Hours',
+    'Approved OT Amount',
+    'Gross Earnings',
+    'EPF',
+    'ESIC',
+    'PT',
+    'Late Deduction',
+    'Advance / Loan EMI',
+    'Total Deductions',
+    'Net Pay',
+    'Status',
+  ];
+
+  var sumBasic = 0.0;
+  var sumHra = 0.0;
+  var sumDa = 0.0;
+  var sumConv = 0.0;
+  var sumOtHrs = 0.0;
+  var sumOtAmt = 0.0;
+  var sumGross = 0.0;
+  var sumEpf = 0.0;
+  var sumEsi = 0.0;
+  var sumPt = 0.0;
+  var sumLate = 0.0;
+  var sumAdv = 0.0;
+  var sumDed = 0.0;
+  var sumNet = 0.0;
+
+  final rows = <List<String>>[];
+  for (final r in records) {
+    final basic = _number(r, ['basicSalary', 'basic_salary', 'basic']);
+    final hra = _number(r, ['hra']);
+    final da = _number(r, ['da']);
+    final conv = _number(r, ['conveyance']);
+    final otHrs = _number(r, ['overtimeHours', 'overtime_hours']);
+    final otAmt = _number(r, ['overtimeAmount', 'overtime_amount']);
+    final gross = _number(r, ['grossSalary', 'gross_salary']);
+    final epf = _number(r, ['epfDeduction', 'pfAmount', 'pf_amount']);
+    final esi = _number(r, ['esiDeduction', 'esicAmount', 'esic_amount']);
+    final pt = _number(r, ['professionalTax', 'professional_tax']);
+    final late = _number(r, ['lateAttendanceDeduction', 'late_deduction']);
+    final adv =
+        _number(r, ['advanceDeduction', 'advanceRecovery', 'loanRecovery']);
+    final ded = _number(r, ['totalDeductions', 'total_deductions']);
+    final net =
+        _number(r, ['netSalary', 'net_salary', 'netTotal', 'net_total']);
+
+    sumBasic += basic;
+    sumHra += hra;
+    sumDa += da;
+    sumConv += conv;
+    sumOtHrs += otHrs;
+    sumOtAmt += otAmt;
+    sumGross += gross;
+    sumEpf += epf;
+    sumEsi += esi;
+    sumPt += pt;
+    sumLate += late;
+    sumAdv += adv;
+    sumDed += ded;
+    sumNet += net;
+
+    rows.add([
+      _text(r, ['employeeId', 'employee_id']),
+      _text(r, ['employeeName', 'employee_name'], fallback: 'Employee'),
+      _text(r, ['department']),
+      _text(r, ['designation']),
+      period,
+      _fmtDays(_number(r, ['calendarDays', 'calendarDaysInMonth'])),
+      _fmtDays(_number(r, ['workingDays'])),
+      _fmtDays(_number(r, ['presentDays'])),
+      _fmtDays(_number(r, ['paidWeekOffDays'])),
+      _fmtDays(_number(r, ['paidHolidayDays'])),
+      _fmtDays(_number(r, ['paidLeaveDays', 'paidLeaves'])),
+      _fmtDays(_number(r, ['lopDays', 'unpaidLeaves'])),
+      _fmtDays(_number(r, ['totalPaidDays', 'paidDays'])),
+      fmtNum(basic),
+      fmtNum(hra),
+      fmtNum(da),
+      fmtNum(conv),
+      fmtNum(otHrs),
+      fmtNum(otAmt),
+      fmtNum(gross),
+      fmtNum(epf),
+      fmtNum(esi),
+      fmtNum(pt),
+      fmtNum(late),
+      fmtNum(adv),
+      fmtNum(ded),
+      fmtNum(net),
+      _text(r, ['status'], fallback: 'Processed'),
+    ]);
+  }
+
+  if (rows.isNotEmpty) {
+    rows.add([
+      'TOTAL',
+      '${rows.length} Employee${rows.length == 1 ? '' : 's'}',
+      '',
+      '',
+      period,
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      fmtNum(sumBasic),
+      fmtNum(sumHra),
+      fmtNum(sumDa),
+      fmtNum(sumConv),
+      fmtNum(sumOtHrs),
+      fmtNum(sumOtAmt),
+      fmtNum(sumGross),
+      fmtNum(sumEpf),
+      fmtNum(sumEsi),
+      fmtNum(sumPt),
+      fmtNum(sumLate),
+      fmtNum(sumAdv),
+      fmtNum(sumDed),
+      fmtNum(sumNet),
+      '',
+    ]);
+  }
+
+  return FileShareHelper.buildExcelSpreadsheetXml(
+    sheetName: 'Payroll $period',
+    title: 'BUSINZ HRMS — Payroll Register ($period)',
+    subtitle:
+        'Generated ${DateFormat('dd/MM/yyyy HH:mm').format(DateTime.now())} · ${records.length} records',
+    headers: headers,
+    rows: rows,
+  );
+}
