@@ -17,7 +17,11 @@ import { applyBoldStylesToXlsxBuffer } from './exportUtils';
 import { normalizeToYYYYMMDD } from './dateUtils';
 
 const loadXlsx = async () => await import('xlsx');
-import { calculateEnterpriseOvertimeRateAndAmount } from '../services/attendanceCalculationEngine';
+import {
+  calculateEnterpriseOvertimeRateAndAmount,
+  resolveEmployeeOtEligibility,
+  calculateDailyOvertimeFromWorkedMinutes
+} from '../services/attendanceCalculationEngine';
 import { resolveEffectiveLatePolicy, isCheckInLate } from '../services/policyEngine';
 import { isShiftEnded } from '../services/shiftAttendanceEngine';
 
@@ -506,16 +510,31 @@ export async function buildPagarBookMusterRollExcelData(
             totalAbsent += 0.5;
           }
 
-          // OT hours strictly calculated ONLY after standard shift working hours (e.g. 9 hrs = 540 mins)
-          if (whMins > standardShiftMins) {
-            dayOtMins = whMins - standardShiftMins;
-            otStr = minutesToHHMM(dayOtMins);
-            totalOTMinutes += dayOtMins;
+          // Daily OT strictly evaluated via canonical OT policy rule (applicable departments, effective date, paid working hours, OT eligible after, nearest 30m midpoint-down rounding)
+          const dayOtElig = resolveEmployeeOtEligibility(
+            emp,
+            options?.departmentOtPolicies || [],
+            options?.employeeOtPolicies || [],
+            options?.overtimePolicy || undefined,
+            dStr
+          );
+          if (dayOtElig.isEligible) {
+            const dailyOt = calculateDailyOvertimeFromWorkedMinutes({
+              workedMinutes: whMins,
+              paidWorkingMinutes: dayOtElig.paidWorkingMinutes,
+              eligibilityMinutes: dayOtElig.otEligibleAfterMinutes,
+              roundToNearest30Minutes: dayOtElig.roundOtToNearest30Mins,
+            });
+            if (dailyOt.otMinutes > 0) {
+              dayOtMins = dailyOt.otMinutes;
+              otStr = minutesToHHMM(dayOtMins);
+              totalOTMinutes += dayOtMins;
+            }
           }
         }
 
-        // Also check if explicit approvedOtHours / overtimeHours / otHours is recorded on rec
-        const explicitOtHrs = Number(rec.approvedOtHours ?? rec.overtimeHours ?? rec.otHours ?? 0);
+        // Also check if explicit approvedOtHours is recorded on rec
+        const explicitOtHrs = Number(rec.approvedOtHours ?? 0);
         if (dayOtMins <= 0 && explicitOtHrs > 0 && state !== 'A' && state !== 'H' && state !== 'WO') {
           dayOtMins = Math.round(explicitOtHrs * 60);
           otStr = minutesToHHMM(dayOtMins);
@@ -539,6 +558,7 @@ export async function buildPagarBookMusterRollExcelData(
           const otCalc = calculateEnterpriseOvertimeRateAndAmount({
             employee: emp,
             approvedOtHours: otHoursDecimal,
+            approvedOtMinutes: dayOtMins,
             dateStr: dStr,
             payrollConfig: options?.payrollSettingsConfig,
             overtimePolicy: options?.overtimePolicy,

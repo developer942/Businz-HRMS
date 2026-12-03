@@ -71,8 +71,21 @@ test('Attendance Reports > Overtime Hours shows Punch In and Punch Out times in 
     },
   ];
 
+  const mockCompanySettings = [
+    {
+      setting_key: 'department_ot_policies_data',
+      setting_val: [
+        { id: 'DOT-PROD', department: 'Production', otAllowed: true, standardShiftHours: 9, effectiveFrom: '2026-01-01' },
+      ],
+    },
+  ];
+
   await page.route('**/api/v1/**', async (route) => {
     const url = route.request().url();
+    if (url.includes('/company_settings')) {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(mockCompanySettings) });
+      return;
+    }
     if (url.includes('/api/v1/employees')) {
       await route.fulfill({
         status: 200,
@@ -98,6 +111,10 @@ test('Attendance Reports > Overtime Hours shows Punch In and Punch Out times in 
 
   const handleDataRoute = async (route: any) => {
     const url = route.request().url();
+    if (url.includes('/company_settings')) {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(mockCompanySettings) });
+      return;
+    }
     if (url.includes('/employees')) {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(mockEmployees) });
       return;

@@ -63,16 +63,29 @@ export const OvertimeManagementModule: React.FC<OvertimeManagementModuleProps> =
     overrideMultiplier?: OvertimeMultiplierType
   ) => {
     const emp = employees.find(e => e.employeeId === req.employeeId || e.id === req.employeeId);
+    const isApprovedReq =
+      req.status === 'Approved' || (req.status as string) === 'Partially Approved' || req.status === 'Paid';
     const hrs =
       overrideHours !== undefined
         ? overrideHours
-        : (req.status === 'Approved' || (req.status as string) === 'Partially Approved' || req.status === 'Paid'
+        : (isApprovedReq
             ? (req.approvedOtHours || 0)
             : ((req as any).requestedOtHours ?? req.otHours ?? 0));
+    const exactOtMinutes =
+      overrideHours !== undefined
+        ? Math.max(0, Math.round(overrideHours * 60))
+        : isApprovedReq
+        ? (typeof req.approvedOtMinutes === 'number' && req.approvedOtMinutes >= 0
+            ? Math.round(req.approvedOtMinutes)
+            : Math.max(0, Math.round(hrs * 60)))
+        : (typeof req.otMinutes === 'number' && req.otMinutes >= 0
+            ? Math.round(req.otMinutes)
+            : Math.max(0, Math.round(hrs * 60)));
     const mult = overrideMultiplier || (req as any).multiplier || req.rateType || overtimePolicy?.defaultMultiplier || '2x Salary';
     const calc = calculateEnterpriseOvertimeRateAndAmount({
       employee: emp || { employeeId: req.employeeId, department: req.department },
       approvedOtHours: hrs,
+      approvedOtMinutes: exactOtMinutes,
       dateStr: req.date,
       overtimePolicy,
       departmentOtPolicies,

@@ -1,6 +1,7 @@
 import { Decimal } from 'decimal.js';
 import { isComponentEligible, validateComponentEligibility } from './componentEligibilityEngine.js';
-import { formatHoursAndMinutes } from './shiftAttendanceEngine.js';
+import { formatHoursAndMinutes, roundOtMinutesToNearest30MidpointDown, resolvePolicyDailyOtConfig, calculateDailyOvertimeFromWorkedMinutes, } from './shiftAttendanceEngine.js';
+export { roundOtMinutesToNearest30MidpointDown, resolvePolicyDailyOtConfig, calculateDailyOvertimeFromWorkedMinutes, };
 import { evaluateMonthlyLatePolicyForPayroll } from './latePolicyService.js';
 import { amountToIndianWords } from '../utils/amountInWords.js';
 // Configure Decimal precision for financial calculations
@@ -1163,8 +1164,8 @@ export function computeDepartmentAwareOvertime(params) {
         fixedDivisorDays: params.fallbackDivisorDays || calendarDays,
     });
     const effectiveDailyHours = Number(matchedEmpPolicy?.customShiftHours) ||
-        Number(matchedDeptPolicy?.standardShiftHours) ||
         Number(globalPolicy?.defaultDailyPaidHours) ||
+        Number(matchedDeptPolicy?.standardShiftHours) ||
         9;
     const effectiveMultiplier = parseOtMultiplierValue(matchedEmpPolicy?.customMultiplier ??
         matchedDeptPolicy?.defaultMultiplier ??
@@ -1236,8 +1237,9 @@ export function computeDepartmentAwareOvertime(params) {
         const st = String(ot.status || '').trim().toLowerCase();
         if (!['approved', 'accepted', 'partially approved'].includes(st))
             continue;
-        const rawDuration = ot.minutes !== undefined
-            ? { minutes: ot.minutes }
+        const explicitMins = ot.approvedOtMinutes ?? ot.approved_ot_minutes ?? ot.otMinutes ?? ot.ot_minutes ?? ot.minutes;
+        const rawDuration = explicitMins !== undefined && explicitMins !== null && Number(explicitMins) > 0
+            ? { minutes: Number(explicitMins) }
             : (ot.approvedOtHours !== undefined && Number(ot.approvedOtHours) > 0
                 ? ot.approvedOtHours
                 : (ot.hours ?? ot.otHours ?? 0));
@@ -1255,8 +1257,11 @@ export function computeDepartmentAwareOvertime(params) {
         const otStatus = String(att.otApprovalStatus || att.ot_status || '').trim().toLowerCase();
         if (otStatus !== 'approved' && otStatus !== 'accepted')
             continue;
-        const attHrs = att.approvedOtHours ?? att.approved_ot_hours ?? att.overtimeHours ?? att.calculatedOtHours ?? att.calculated_ot_hours ?? 0;
-        addQualifyingEntry(`att-${att.id || workDate}`, workDate, attHrs);
+        const attMins = att.approvedOtMinutes ?? att.approved_ot_minutes ?? att.otMinutes ?? att.ot_minutes;
+        const attDuration = attMins !== undefined && attMins !== null && Number(attMins) > 0
+            ? { minutes: Number(attMins) }
+            : (att.approvedOtHours ?? att.approved_ot_hours ?? att.overtimeHours ?? att.calculatedOtHours ?? att.calculated_ot_hours ?? 0);
+        addQualifyingEntry(`att-${att.id || workDate}`, workDate, attDuration);
     }
     const totalHoursDec = totalMinutes.dividedBy(60);
     const payableAmount = rawAmountTotal.greaterThan(0)

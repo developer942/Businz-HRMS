@@ -42,6 +42,9 @@ import {
   resolveEmployeeDepartmentForDate,
   isPolicyEffectiveOnDate,
   resolveEmployeeOtEligibility,
+  roundOtMinutesToNearest30MidpointDown,
+  resolvePolicyDailyOtConfig,
+  calculateDailyOvertimeFromWorkedMinutes,
   calculateEnterpriseOvertimeRateAndAmount,
   identifyEligibleOvertimeFromAttendance,
   buildEmployeeMonthlyAttendanceOtReport,
@@ -67,6 +70,9 @@ export {
   resolveEmployeeDepartmentForDate,
   isPolicyEffectiveOnDate,
   resolveEmployeeOtEligibility,
+  roundOtMinutesToNearest30MidpointDown,
+  resolvePolicyDailyOtConfig,
+  calculateDailyOvertimeFromWorkedMinutes,
   calculateEnterpriseOvertimeRateAndAmount,
   identifyEligibleOvertimeFromAttendance,
   buildEmployeeMonthlyAttendanceOtReport,
@@ -1987,12 +1993,14 @@ export const calculateEmployeePayroll = (
   );
 
   let approvedOtHours = 0;
+  let approvedOtMinutesTotal = 0;
   let overtimeAmount = 0;
   const matchedRequestIds: string[] = [];
   const seenOtDates = new Set<string>();
 
   if (!isCeoEmployee && overtimeOptions?.directOvertimeHours !== undefined && overtimeOptions.directOvertimeHours > 0) {
     approvedOtHours = toNum(overtimeOptions.directOvertimeHours);
+    approvedOtMinutesTotal = Math.round(approvedOtHours * 60);
     if (overtimeOptions.directOvertimeAmount !== undefined && overtimeOptions.directOvertimeAmount >= 0) {
       overtimeAmount = Math.round(toNum(overtimeOptions.directOvertimeAmount));
     } else {
@@ -2045,21 +2053,25 @@ export const calculateEmployeePayroll = (
         overtimeOptions?.overtimePolicy,
         req.date
       );
-      // Respect department/employee OT eligibility on requests
+      // Respect department/employee OT eligibility & effective date on requests
       if (!dateEligibility.allowed) {
         return;
       }
 
+      const explicitMins = toNum((req as any).approvedOtMinutes ?? (req as any).otMinutes ?? 0);
       const hrs = toNum(req.approvedOtHours > 0 ? req.approvedOtHours : req.otHours);
-      if (hrs <= 0) return;
+      const effectiveMins = explicitMins > 0 ? Math.round(explicitMins) : Math.round(hrs * 60);
+      if (effectiveMins <= 0 && hrs <= 0) return;
 
       seenOtDates.add(dateKey);
       matchedRequestIds.push(req.id);
-      approvedOtHours += hrs;
+      approvedOtMinutesTotal += effectiveMins;
+      approvedOtHours += effectiveMins > 0 ? effectiveMins / 60 : hrs;
 
       const itemCalc = calculateEnterpriseOvertimeRateAndAmount({
         employee,
         approvedOtHours: hrs,
+        approvedOtMinutes: effectiveMins > 0 ? effectiveMins : undefined,
         month,
         year: targetYearNum,
         payrollConfig,
@@ -2085,8 +2097,10 @@ export const calculateEmployeePayroll = (
       const dateKey = `${employee.employeeId}::${String(att.date).trim()}`;
       if (seenOtDates.has(dateKey)) return;
 
-      const hrs = toNum(att.overtimeHours);
-      if (hrs <= 0 || att.otApprovalStatus !== 'Approved') return;
+      const explicitAttMins = toNum((att as any).approvedOtMinutes ?? (att as any).otMinutes ?? 0);
+      const hrs = toNum(att.approvedOtHours ?? att.overtimeHours);
+      const effectiveMins = explicitAttMins > 0 ? Math.round(explicitAttMins) : Math.round(hrs * 60);
+      if ((effectiveMins <= 0 && hrs <= 0) || att.otApprovalStatus !== 'Approved') return;
 
       const dateEligibility = resolveEmployeeOtEligibility(
         employee,
@@ -2098,10 +2112,12 @@ export const calculateEmployeePayroll = (
       if (!dateEligibility.allowed) return;
 
       seenOtDates.add(dateKey);
-      approvedOtHours += hrs;
+      approvedOtMinutesTotal += effectiveMins;
+      approvedOtHours += effectiveMins > 0 ? effectiveMins / 60 : hrs;
       const attCalc = calculateEnterpriseOvertimeRateAndAmount({
         employee,
         approvedOtHours: hrs,
+        approvedOtMinutes: effectiveMins > 0 ? effectiveMins : undefined,
         month,
         year: targetYearNum,
         payrollConfig,
@@ -2114,7 +2130,10 @@ export const calculateEmployeePayroll = (
     });
   }
 
-  approvedOtHours = Math.round((approvedOtHours + Number.EPSILON) * 100) / 100;
+  approvedOtHours =
+    approvedOtMinutesTotal > 0
+      ? Math.round(((approvedOtMinutesTotal / 60) + Number.EPSILON) * 100) / 100
+      : Math.round((approvedOtHours + Number.EPSILON) * 100) / 100;
   overtimeAmount = Math.round((overtimeAmount + Number.EPSILON) * 100) / 100;
 
   const summaryOtCalc = calculateEnterpriseOvertimeRateAndAmount({

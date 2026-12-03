@@ -93,6 +93,8 @@ export interface OvertimeRequest {
 
   // Backward-compatible & convenience aliases
   otHours?: number;
+  otMinutes?: number;
+  approvedOtMinutes?: number;
   otAmount?: number;
   rateType?: OtRateType | OvertimeMultiplierType | string;
   remarks?: string;
@@ -169,6 +171,8 @@ export interface OvertimePolicy {
   divisorMode?: OtSalaryDivisorMode;
   customDivisorDays?: number;
   defaultDailyPaidHours?: number;
+  otEligibleAfterMinutes?: number;  // e.g. 570 for 9h 30m (strictly greater required to qualify)
+  roundOtToNearest30Mins?: boolean; // OFF = exact minutes; ON = nearest 30 mins with exact midpoint rounded down
   defaultMultiplier?: OvertimeMultiplierType;
   rateType?: OtRateType | OvertimeMultiplierType | string;
   effectiveFrom?: string;
@@ -191,6 +195,8 @@ export interface DepartmentOtPolicy {
   approvalRequired: boolean;
   calculationMethod?: 'Actual Extra Hours' | 'Shift End Based' | 'Approved OT Only' | 'Manual OT Only';
   standardShiftHours?: number;        // e.g. 9 hrs
+  otEligibleAfterMinutes?: number;    // e.g. 570 for 9h 30m
+  roundOtToNearest30Mins?: boolean;   // OFF = exact mins; ON = nearest 30 mins (midpoint down)
   otHourlyRate?: number;              // optional custom fixed rate
   wageBase?: OtWageBaseMode;          // 'FIXED_HOURLY' | 'BASIC' | 'GROSS' | 'CTC'
   divisorMode?: OtSalaryDivisorMode;

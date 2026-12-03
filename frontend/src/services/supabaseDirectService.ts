@@ -1438,6 +1438,7 @@ export const supabaseDirect = {
     check_in?: string | null;
     check_out?: string | null;
     working_hours?: number;
+    ot_hours?: number;
     status?: string;
     late_status?: string;
     method?: string;
@@ -1529,6 +1530,7 @@ export const supabaseDirect = {
     check_in?: string | null;
     check_out?: string | null;
     working_hours?: number;
+    ot_hours?: number;
     status?: string;
     late_status?: string;
     method?: string;
@@ -1566,6 +1568,7 @@ export const supabaseDirect = {
       if (record.check_in !== undefined) payload.check_in = record.check_in;
       if (record.check_out !== undefined) payload.check_out = record.check_out;
       if (record.working_hours !== undefined) payload.working_hours = record.working_hours;
+      if (record.ot_hours !== undefined) payload.ot_hours = record.ot_hours;
       if (record.check_in_photo !== undefined) payload.check_in_photo = normalizeImageDataUri(record.check_in_photo) || null;
       if (record.check_out_photo !== undefined) payload.check_out_photo = normalizeImageDataUri(record.check_out_photo) || null;
 

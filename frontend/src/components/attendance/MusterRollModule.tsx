@@ -37,7 +37,7 @@ import { downloadPagarBookMusterRollExcel, resolveEmployeeStandardShiftHours } f
 import { normalizeToYYYYMMDD, formatDateDDMMYYYY, formatTimeDisplay, formatHoursAndMinutes } from '../../utils/dateUtils';
 import { toNum } from '../../utils/numbers';
 import { isShiftEnded, resolveEmployeeAssignedShift } from '../../services/shiftAttendanceEngine';
-import { resolveOvernightAttendanceSession } from '../../services/attendanceCalculationEngine';
+import { resolveOvernightAttendanceSession, resolveEmployeeOtEligibility } from '../../services/attendanceCalculationEngine';
 import { resolveEffectiveLatePolicy } from '../../services/policyEngine';
 import {
   getEmployeeLeaveTypeBalances,
@@ -1194,10 +1194,21 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
     let resolvedSession: ReturnType<typeof resolveOvernightAttendanceSession> | null = null;
 
     if (!isNonWorking && !isMu && cleanCheckIn && cleanCheckOut) {
+      const musterOtElig = resolveEmployeeOtEligibility(
+        emp,
+        departmentOtPolicies,
+        employeeOtPolicies,
+        overtimePolicy,
+        dateStr
+      );
       resolvedSession = resolveOvernightAttendanceSession({
         attendanceDate: dateStr,
         checkIn: cleanCheckIn,
         checkOut: cleanCheckOut,
+        otThresholdHours: musterOtElig.paidWorkingMinutes / 60,
+        otEligibleAfterMinutes: musterOtElig.otEligibleAfterMinutes,
+        roundToNearest30Minutes: musterOtElig.roundOtToNearest30Mins,
+        otEligible: musterOtElig.isEligible,
         allowAutoRollSameDateIsoCheckOut: true,
       });
       if (!resolvedSession.isValid) {

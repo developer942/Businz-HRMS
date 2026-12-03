@@ -16,6 +16,7 @@ import {
   resolveOvernightAttendanceSession,
   parseTimeOrIsoInTimezone,
 } from '../services/shiftAttendanceEngine.js';
+import { loadBackendOvertimePolicyContext } from '../services/overtimePolicyService.js';
 import {
   loadActiveLatePoliciesFromDb,
   resolveEffectiveLatePolicyForEmployee,
@@ -820,14 +821,35 @@ export const correctAttendance = async (req: Request, res: Response, next: NextF
       computedHours = 0;
       otHours = 0;
     } else if (rawCheckIn && rawCheckOut) {
+      const shiftForOt = await shiftRepository
+        .resolveEmployeeShift(emp as any, validated.date, companyId)
+        .catch(() => null);
+      const fallbackPaidHours =
+        shiftForOt && Number(shiftForOt.workingHours) > 0 ? Number(shiftForOt.workingHours) : 9;
+      const otPolicyCtx = await loadBackendOvertimePolicyContext(
+        { query },
+        emp as any,
+        validated.date,
+        fallbackPaidHours
+      );
+      const effectiveBreakMinutes =
+        validated.breakDurationMinutes !== undefined
+          ? Math.max(0, Math.round(Number(validated.breakDurationMinutes) || 0))
+          : Math.max(0, Math.round(Number(shiftForOt?.breakDurationMins ?? 0) || 0));
+
       const session = resolveOvernightAttendanceSession({
         attendanceDate: validated.date,
         checkIn: rawCheckIn,
         checkOut: rawCheckOut,
-        unpaidBreakMinutes: validated.breakDurationMinutes || 0,
-        deductBreakAlways: (validated.breakDurationMinutes || 0) > 0,
+        unpaidBreakMinutes: effectiveBreakMinutes,
+        deductBreakAlways: validated.breakDurationMinutes !== undefined && effectiveBreakMinutes > 0,
         allowAutoRollSameDateIsoCheckOut: true,
-        otEligible: validated.otHours !== undefined && validated.otHours > 0,
+        otThresholdHours: otPolicyCtx.paidWorkingHours,
+        otEligibleAfterMinutes: otPolicyCtx.eligibilityMinutes,
+        roundToNearest30Minutes: otPolicyCtx.roundToNearest30Minutes,
+        otEligible: otPolicyCtx.eligible,
+        enforceDailyOtCap: otPolicyCtx.enforceDailyOtCap,
+        maxDailyOtHours: otPolicyCtx.maxDailyOtHours,
       });
 
       if (!session.isValid) {
@@ -848,6 +870,8 @@ export const correctAttendance = async (req: Request, res: Response, next: NextF
       }
       if (validated.otHours !== undefined) {
         otHours = validated.otHours;
+      } else {
+        otHours = session.otHours;
       }
     } else {
       if (rawCheckIn) {

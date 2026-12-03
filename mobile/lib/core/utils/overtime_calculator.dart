@@ -2,6 +2,30 @@ import 'package:intl/intl.dart';
 
 import 'employee_filters.dart';
 
+class DailyOtCalculationResult {
+  const DailyOtCalculationResult({
+    required this.workedMinutes,
+    required this.paidWorkingMinutes,
+    required this.eligibilityMinutes,
+    required this.roundToNearest30Minutes,
+    required this.qualifies,
+    required this.rawOtMinutes,
+    required this.otMinutes,
+    required this.otHours,
+    required this.exactOtHours,
+  });
+
+  final int workedMinutes;
+  final int paidWorkingMinutes;
+  final int eligibilityMinutes;
+  final bool roundToNearest30Minutes;
+  final bool qualifies;
+  final int rawOtMinutes;
+  final int otMinutes;
+  final double otHours;
+  final double exactOtHours;
+}
+
 /// Resolved Overtime Policy eligibility mirroring Web
 /// `frontend/src/services/attendanceCalculationEngine.ts` (`resolveEmployeeOtEligibility`).
 class OvertimeEligibility {
@@ -15,6 +39,9 @@ class OvertimeEligibility {
     required this.defaultMultiplier,
     required this.otHourlyRate,
     required this.standardShiftHours,
+    required this.paidWorkingMinutes,
+    required this.otEligibleAfterMinutes,
+    required this.roundOtToNearest30Mins,
     required this.maxDailyOt,
     required this.maxMonthlyOt,
   });
@@ -28,6 +55,9 @@ class OvertimeEligibility {
   final String defaultMultiplier;
   final double otHourlyRate;
   final double standardShiftHours;
+  final int paidWorkingMinutes;
+  final int otEligibleAfterMinutes;
+  final bool roundOtToNearest30Mins;
   final double maxDailyOt;
   final double maxMonthlyOt;
 }
@@ -98,6 +128,52 @@ class DailyOvertimeEntry {
 
 class OvertimeCalculator {
   const OvertimeCalculator._();
+
+  /// Mirrors Web/Backend `roundOtMinutesToNearest30MidpointDown`:
+  /// Rounds to nearest 30 minutes with exact midpoint (15m) rounded DOWN.
+  static int roundOtMinutesToNearest30MidpointDown(int rawOtMinutes) {
+    final mins = rawOtMinutes < 0 ? 0 : rawOtMinutes;
+    if (mins == 0) return 0;
+    final rem = mins % 30;
+    final lower = mins - rem;
+    return rem <= 15 ? lower : lower + 30;
+  }
+
+  /// Mirrors Web/Backend `calculateDailyOvertimeFromWorkedMinutes`:
+  /// - If workedMinutes <= eligibilityMinutes -> rawOtMinutes = 0.
+  /// - If workedMinutes > eligibilityMinutes -> rawOtMinutes = workedMinutes - paidWorkingMinutes.
+  /// - Rounding switch applied once after eligibility check (midpoint rounds down).
+  static DailyOtCalculationResult calculateDailyOvertimeFromWorkedMinutes({
+    required int workedMinutes,
+    required int paidWorkingMinutes,
+    int? eligibilityMinutes,
+    bool roundToNearest30Minutes = false,
+    bool otEligible = true,
+  }) {
+    final safeWorked = workedMinutes < 0 ? 0 : workedMinutes;
+    final safePaid = paidWorkingMinutes > 0 ? paidWorkingMinutes : 540;
+    final safeElig = (eligibilityMinutes != null && eligibilityMinutes > safePaid)
+        ? eligibilityMinutes
+        : safePaid;
+
+    final qualifies = otEligible && safeWorked > safeElig;
+    final rawOt = qualifies ? (safeWorked - safePaid) : 0;
+    final finalOt = (qualifies && rawOt > 0 && roundToNearest30Minutes)
+        ? roundOtMinutesToNearest30MidpointDown(rawOt)
+        : rawOt;
+    final exactHrs = finalOt / 60.0;
+    return DailyOtCalculationResult(
+      workedMinutes: safeWorked,
+      paidWorkingMinutes: safePaid,
+      eligibilityMinutes: safeElig,
+      roundToNearest30Minutes: roundToNearest30Minutes,
+      qualifies: qualifies,
+      rawOtMinutes: rawOt,
+      otMinutes: finalOt,
+      otHours: _round2(exactHrs),
+      exactOtHours: exactHrs,
+    );
+  }
 
   /// Mirrors Web `isDefaultOtEligibleDepartment` (`attendanceCalculationEngine.ts:105`).
   /// Only FLOOR, Dispatch Loading, and Production Floor are eligible by default;
@@ -198,10 +274,29 @@ class OvertimeCalculator {
                 : '1x Salary');
 
     final baseShiftHours = _firstPositive([
+      empPolicy?['customShiftHours'],
       overtimePolicy?['defaultDailyPaidHours'],
       deptPolicy?['standardShiftHours'],
       9.0,
     ]);
+    final paidWorkingMinutes = (baseShiftHours * 60).round().clamp(1, 1440);
+    final rawEligMins = _num(
+      empPolicy?['otEligibleAfterMinutes'] ??
+          overtimePolicy?['otEligibleAfterMinutes'] ??
+          overtimePolicy?['otEligibilityMinutes'] ??
+          deptPolicy?['otEligibleAfterMinutes'] ??
+          deptPolicy?['otEligibilityMinutes'],
+    );
+    final otEligibleAfterMinutes =
+        rawEligMins > 0 && rawEligMins.round() >= paidWorkingMinutes
+            ? rawEligMins.round()
+            : paidWorkingMinutes;
+    final roundOtToNearest30Mins = _parseBool(
+      overtimePolicy?['roundOtToNearest30Mins'] ??
+          overtimePolicy?['roundToNearest30Minutes'] ??
+          deptPolicy?['roundOtToNearest30Mins'],
+      false,
+    );
     final baseHourlyRate = _firstPositive([
       empPolicy?['customHourlyRate'],
       deptPolicy?['otHourlyRate'],
@@ -243,6 +338,9 @@ class OvertimeCalculator {
           defaultMultiplier: baseMultiplier,
           otHourlyRate: baseHourlyRate,
           standardShiftHours: baseShiftHours,
+          paidWorkingMinutes: paidWorkingMinutes,
+          otEligibleAfterMinutes: otEligibleAfterMinutes,
+          roundOtToNearest30Mins: roundOtToNearest30Mins,
           maxDailyOt: maxD,
           maxMonthlyOt: maxM,
         );
@@ -314,6 +412,22 @@ class OvertimeCalculator {
       );
     }
 
+    // 3b. Respect master policy enabled toggle & effective date range
+    if (overtimePolicy != null && !_parseBool(overtimePolicy['enabled'], true)) {
+      return out(
+        false,
+        'Blocked',
+        'Company Overtime Policy is currently disabled',
+      );
+    }
+    if (overtimePolicy != null && !_isPolicyEffectiveOnDate(overtimePolicy, dateIso)) {
+      return out(
+        false,
+        'Blocked',
+        'Overtime Policy is not effective on this date',
+      );
+    }
+
     // 4. Department OT Policy
     if (deptPolicy != null) {
       final defaultForDept = isDefaultOtEligibleDepartment(resolvedDept);
@@ -357,6 +471,7 @@ class OvertimeCalculator {
     required Map<String, dynamic> employee,
     required OvertimeEligibility eligibility,
     required double otHours,
+    int? otMinutes,
     required int month,
     required int year,
     Map<String, dynamic>? payrollConfig,
@@ -367,7 +482,9 @@ class OvertimeCalculator {
   }) {
     final safeMonth = month.clamp(1, 12);
     final calDays = DateTime(year, safeMonth + 1, 0).day;
-    final safeHours = otHours > 0 ? otHours : 0.0;
+    final safeHours = otMinutes != null
+        ? (otMinutes > 0 ? otMinutes / 60.0 : 0.0)
+        : (otHours > 0 ? otHours : 0.0);
 
     final divisor = _resolveDivisor(
       calendarDays: calDays,
@@ -856,31 +973,49 @@ class OvertimeCalculator {
       final isDateEligible = dateEligibility.isEligible && masterOtEnabled;
       if (!isDateEligible) continue;
 
-      final stdShiftHours = resolveShiftHours(
-        emp: emp,
-        dateEligibility: dateEligibility,
-        att: rec,
-      );
+      final paidWorkingMins = dateEligibility.paidWorkingMinutes > 0
+          ? dateEligibility.paidWorkingMinutes
+          : (resolveShiftHours(
+                emp: emp,
+                dateEligibility: dateEligibility,
+                att: rec,
+              ) *
+              60)
+              .round();
       final workHrs = rec != null ? resolveWorkingHours(rec) : 0.0;
+      final workedMinutes = (workHrs * 60).round();
 
       double otHrs = 0.0;
+      int? otMinutes;
       String status = 'Logged';
       String? rateTypeOverride;
       double? hourlyRateOverride;
       double? explicitOtAmount;
 
       if (otReq != null) {
+        final reqMins = _num(
+          otReq['approvedOtMinutes'] ??
+              otReq['approved_ot_minutes'] ??
+              otReq['otMinutes'] ??
+              otReq['ot_minutes'],
+        ).round();
         final reqApproved = _num(
           otReq['approvedOtHours'] ?? otReq['approved_ot_hours'],
         );
-        otHrs = reqApproved > 0
-            ? reqApproved
-            : _firstPositive([
-                otReq['otHours'],
-                otReq['ot_hours'],
-                otReq['hours'],
-                otReq['requestedOtHours'],
-              ]);
+        if (reqMins > 0) {
+          otMinutes = reqMins;
+          otHrs = _round2(reqMins / 60.0);
+        } else {
+          otHrs = reqApproved > 0
+              ? reqApproved
+              : _firstPositive([
+                  otReq['otHours'],
+                  otReq['ot_hours'],
+                  otReq['hours'],
+                  otReq['requestedOtHours'],
+                ]);
+          otMinutes = (otHrs * 60).round();
+        }
         status = (otReq['status'] ?? 'Approved').toString().trim();
         final rt =
             (otReq['rateType'] ?? otReq['multiplier'] ?? '').toString().trim();
@@ -906,20 +1041,20 @@ class OvertimeCalculator {
         if (!isRejected) {
           final approvedExplicit =
               _num(rec['approvedOtHours'] ?? rec['approved_ot_hours']);
-          final explicitApprovedHrs = approvedExplicit > 0
-              ? approvedExplicit
-              : _firstPositive([
-                  rec['otHours'],
-                  rec['ot_hours'],
-                  rec['overtimeHours'],
-                  rec['overtime_hours'],
-                  rec['calculatedOtHours'],
-                  rec['calculated_ot_hours'],
-                ]);
-          final autoExcessHrs = workHrs > stdShiftHours
-              ? _round2(workHrs - stdShiftHours)
-              : 0.0;
-          otHrs = explicitApprovedHrs > 0 ? explicitApprovedHrs : autoExcessHrs;
+          final dailyOt = calculateDailyOvertimeFromWorkedMinutes(
+            workedMinutes: workedMinutes,
+            paidWorkingMinutes: paidWorkingMins,
+            eligibilityMinutes: dateEligibility.otEligibleAfterMinutes,
+            roundToNearest30Minutes: dateEligibility.roundOtToNearest30Mins,
+            otEligible: true,
+          );
+          if (approvedExplicit > 0) {
+            otHrs = approvedExplicit;
+            otMinutes = (approvedExplicit * 60).round();
+          } else {
+            otHrs = dailyOt.otHours;
+            otMinutes = dailyOt.otMinutes;
+          }
           status = recOtStatus.isNotEmpty
               ? recOtStatus
               : (recOtApprovalStatus.isNotEmpty
@@ -929,12 +1064,13 @@ class OvertimeCalculator {
       }
 
       otHrs = _round2(otHrs);
-      if (otHrs <= 0) continue;
+      if ((otMinutes ?? 0) <= 0 && otHrs <= 0) continue;
 
       final calc = calculateAmount(
         employee: emp,
         eligibility: dateEligibility,
         otHours: otHrs,
+        otMinutes: otMinutes,
         month: safeMonth,
         year: year,
         payrollConfig: payrollConfig,

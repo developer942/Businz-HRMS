@@ -28,6 +28,8 @@ export const INITIAL_OVERTIME_POLICY: OvertimePolicy = {
   wageBase: 'GROSS',
   divisorMode: 'CALENDAR_DAYS',
   defaultDailyPaidHours: 9,
+  otEligibleAfterMinutes: 570, // 9h 30m: employee must work strictly > 9h 30m to qualify
+  roundOtToNearest30Mins: false, // OFF keeps exact minutes; ON rounds to nearest 30 mins (exact midpoint down)
   defaultMultiplier: '2x Salary',
   effectiveFrom: '2026-01-01',
   version: 1,

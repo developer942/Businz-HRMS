@@ -52,6 +52,7 @@ import {
   buildEmployeeMonthlyAttendanceCalendar,
   resolveOvernightAttendanceSession,
   resolveEmployeeOtEligibility,
+  calculateDailyOvertimeFromWorkedMinutes,
   formatDurationHoursAndMinutes,
   formatHoursAndMinutes,
   formatRecordWorkingAndOtDurations
@@ -3167,22 +3168,38 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       overtimePolicy,
       recDate
     );
-    const stdShiftHours = Number(elig?.standardShiftHours || overtimePolicy?.defaultDailyPaidHours || 9) || 9;
-    const workHrs = getRecordResolvedWorkingHours(rec);
-    const explicitOt =
+    const recDurations = formatRecordWorkingAndOtDurations(rec, { overtimePolicy });
+    const workedMins = recDurations.workingMinutes > 0
+      ? recDurations.workingMinutes
+      : Math.round(getRecordResolvedWorkingHours(rec) * 60);
+
+    const explicitOtMins =
       matchedOtReq
-        ? Number(matchedOtReq.approvedOtHours || (matchedOtReq as any).otHours || matchedOtReq.requestedOtHours || 0)
+        ? (typeof matchedOtReq.approvedOtMinutes === 'number' && matchedOtReq.approvedOtMinutes > 0
+            ? Math.round(matchedOtReq.approvedOtMinutes)
+            : Math.round(Number(matchedOtReq.approvedOtHours || (matchedOtReq as any).otHours || matchedOtReq.requestedOtHours || 0) * 60))
         : (rec?.approvedOtHours !== undefined && Number(rec.approvedOtHours) > 0
-          ? Number(rec.approvedOtHours)
+          ? Math.round(Number(rec.approvedOtHours) * 60)
           : 0);
-    const autoExcessOt = workHrs > stdShiftHours ? Math.round((workHrs - stdShiftHours + Number.EPSILON) * 100) / 100 : 0;
-    const otHrs = explicitOt > 0 ? explicitOt : autoExcessOt;
-    if (otHrs <= 0) return { otHrs: 0, otAmount: 0 };
+
+    const autoDailyOt = elig.isEligible
+      ? calculateDailyOvertimeFromWorkedMinutes({
+          workedMinutes: workedMins,
+          paidWorkingMinutes: elig.paidWorkingMinutes,
+          eligibilityMinutes: elig.otEligibleAfterMinutes,
+          roundToNearest30Minutes: elig.roundOtToNearest30Mins,
+        })
+      : { otMinutes: 0, otHours: 0 };
+
+    const otMinutes = explicitOtMins > 0 ? explicitOtMins : autoDailyOt.otMinutes;
+    const otHrs = Math.round(((otMinutes / 60) + Number.EPSILON) * 100) / 100;
+    if (otMinutes <= 0) return { otHrs: 0, otAmount: 0 };
 
     const [yStr, mStr] = (selectedMonth || '').split('-');
     const calc = calculateEnterpriseOvertimeRateAndAmount({
       employee: empMatch as any,
       approvedOtHours: otHrs,
+      approvedOtMinutes: otMinutes,
       month: Number(mStr) || undefined,
       year: Number(yStr) || undefined,
       dateStr: recDate,
@@ -3192,7 +3209,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       employeeOtPolicies,
     });
     return {
-      otHrs: Math.round((otHrs + Number.EPSILON) * 100) / 100,
+      otHrs,
       otAmount: calc.overtimeAmount
     };
   };
@@ -3664,7 +3681,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
             const hasOut = Boolean(rec.checkOut && rec.checkOut !== '--:--' && String(rec.checkOut).trim() !== '');
             const checkInDisplay = hasIn ? formatAttendanceTime(rec.checkIn) : '—';
             const checkOutDisplay = hasOut ? formatAttendanceTime(rec.checkOut) : (hasIn ? 'In Progress' : '—');
-            const recDurations = formatRecordWorkingAndOtDurations(rec);
+            const recDurations = formatRecordWorkingAndOtDurations(rec, { overtimePolicy });
             const workHrsDisplay = recDurations.workingMinutes > 0 ? recDurations.workingDuration : (hasIn && !hasOut ? 'In Progress' : '—');
             const dailyOt = getRecordDailyOt(rec);
 

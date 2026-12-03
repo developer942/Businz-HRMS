@@ -2292,6 +2292,153 @@ export function isPolicyEffectiveOnDate(
  * 3. Effective-dated Department-level policy (with historical department lookup on attendanceDate)
  * 4. Default company rule: FLOOR and Dispatch Loading eligible; other departments restricted unless enabled.
  */
+export interface DailyOtPolicyRule {
+  paidWorkingMinutes: number;
+  eligibilityMinutes: number;
+  roundToNearest30Minutes: boolean;
+}
+
+export interface DailyOtCalculationResult {
+  workedMinutes: number;
+  paidWorkingMinutes: number;
+  eligibilityMinutes: number;
+  roundToNearest30Minutes: boolean;
+  qualifies: boolean;
+  rawOtMinutes: number;
+  otMinutes: number;
+  otHours: number;
+  exactOtHours: number;
+  formattedOtDuration: string;
+}
+
+/**
+ * Rounds daily OT minutes to the nearest 30-minute increment with exact midpoints
+ * (15 minutes) rounded DOWN.
+ * Examples:
+ * - 31m -> 30m
+ * - 2h 32m (152m) -> 2h 30m (150m)
+ * - 2h 45m (165m, exact midpoint) -> 2h 30m (150m)
+ * - 2h 46m (166m) -> 3h 00m (180m)
+ * - 2h 59m (179m) -> 3h 00m (180m)
+ */
+export function roundOtMinutesToNearest30MidpointDown(rawOtMinutes: number): number {
+  const mins = Math.max(0, Math.round(Number(rawOtMinutes) || 0));
+  if (mins <= 0) return 0;
+  const remainder = mins % 30;
+  const lowerMultiple = mins - remainder;
+  return remainder <= 15 ? lowerMultiple : lowerMultiple + 30;
+}
+
+/**
+ * Resolves the saved policy's Paid Working Hours / Day, OT Eligible After threshold,
+ * and 30-minute rounding switch into exact integer minutes.
+ */
+export function resolvePolicyDailyOtConfig(params?: {
+  overtimePolicy?: Partial<OvertimePolicy> | Record<string, any> | null;
+  deptPolicy?: Partial<DepartmentOtPolicy> | Record<string, any> | null;
+  empPolicy?: Partial<EmployeeOtPolicy> | Record<string, any> | null;
+  fallbackPaidHours?: number;
+}): DailyOtPolicyRule {
+  const otPol = (params?.overtimePolicy || null) as Record<string, any> | null;
+  const deptPol = (params?.deptPolicy || null) as Record<string, any> | null;
+  const empPol = (params?.empPolicy || null) as Record<string, any> | null;
+
+  const paidHoursCandidates = [
+    Number(empPol?.customShiftHours),
+    Number(otPol?.defaultDailyPaidHours),
+    Number(deptPol?.standardShiftHours),
+    Number(params?.fallbackPaidHours),
+    9,
+  ];
+  const paidHours = paidHoursCandidates.find(v => Number.isFinite(v) && v > 0) || 9;
+  const paidWorkingMinutes = Math.max(1, Math.round(paidHours * 60));
+
+  const rawEligMins =
+    empPol?.otEligibleAfterMinutes ??
+    otPol?.otEligibleAfterMinutes ??
+    otPol?.otEligibilityMinutes ??
+    deptPol?.otEligibleAfterMinutes ??
+    deptPol?.otEligibilityMinutes;
+  const parsedEligMins =
+    rawEligMins !== undefined &&
+    rawEligMins !== null &&
+    Number.isFinite(Number(rawEligMins)) &&
+    Number(rawEligMins) > 0
+      ? Math.round(Number(rawEligMins))
+      : paidWorkingMinutes;
+
+  const eligibilityMinutes = Math.max(paidWorkingMinutes, parsedEligMins);
+  const rawRound =
+    otPol?.roundOtToNearest30Mins ??
+    otPol?.roundToNearest30Minutes ??
+    deptPol?.roundOtToNearest30Mins ??
+    false;
+
+  return {
+    paidWorkingMinutes,
+    eligibilityMinutes,
+    roundToNearest30Minutes: Boolean(rawRound),
+  };
+}
+
+/**
+ * Canonical Daily Overtime Rule (single source of truth across Web, Backend & Mobile):
+ * - Uses total worked minutes after existing break rules.
+ * - If workedMinutes <= eligibilityMinutes -> rawOtMinutes = 0.
+ * - If workedMinutes > eligibilityMinutes -> rawOtMinutes = workedMinutes - paidWorkingMinutes.
+ * - Rounding switch applied once after eligibility check:
+ *   OFF = exact minutes; ON = nearest 30 minutes with exact midpoint rounded down.
+ */
+export function calculateDailyOvertimeFromWorkedMinutes(params: {
+  workedMinutes: number;
+  paidWorkingMinutes: number;
+  eligibilityMinutes?: number;
+  roundToNearest30Minutes?: boolean;
+  otEligible?: boolean;
+  enforceDailyOtCap?: boolean;
+  maxDailyOtHours?: number;
+}): DailyOtCalculationResult {
+  const workedMinutes = Math.max(0, Math.round(Number(params.workedMinutes) || 0));
+  const paidWorkingMinutes = Math.max(1, Math.round(Number(params.paidWorkingMinutes) || 540));
+  const eligibilityMinutes =
+    params.eligibilityMinutes !== undefined &&
+    params.eligibilityMinutes !== null &&
+    Number.isFinite(Number(params.eligibilityMinutes)) &&
+    Number(params.eligibilityMinutes) > 0
+      ? Math.max(paidWorkingMinutes, Math.round(Number(params.eligibilityMinutes)))
+      : paidWorkingMinutes;
+  const roundToNearest30Minutes = Boolean(params.roundToNearest30Minutes);
+  const otEligible = params.otEligible !== false;
+
+  const qualifies = otEligible && workedMinutes > eligibilityMinutes;
+  const rawOtMinutes = qualifies ? Math.max(0, workedMinutes - paidWorkingMinutes) : 0;
+
+  let otMinutes = rawOtMinutes;
+  if (qualifies && rawOtMinutes > 0 && roundToNearest30Minutes) {
+    otMinutes = roundOtMinutesToNearest30MidpointDown(rawOtMinutes);
+  }
+  if (otMinutes > 0 && params.enforceDailyOtCap && params.maxDailyOtHours && params.maxDailyOtHours > 0) {
+    const capMinutes = Math.round(params.maxDailyOtHours * 60);
+    otMinutes = Math.min(otMinutes, capMinutes);
+  }
+
+  const exactOtHours = otMinutes / 60;
+  const otHours = Math.round((exactOtHours + Number.EPSILON) * 100) / 100;
+
+  return {
+    workedMinutes,
+    paidWorkingMinutes,
+    eligibilityMinutes,
+    roundToNearest30Minutes,
+    qualifies,
+    rawOtMinutes,
+    otMinutes,
+    otHours,
+    exactOtHours,
+    formattedOtDuration: formatDurationHoursAndMinutes(otMinutes),
+  };
+}
+
 export interface ResolvedOtEligibilityResult {
   isEligible: boolean;
   allowed: boolean;
@@ -2301,6 +2448,9 @@ export interface ResolvedOtEligibilityResult {
   maxMonthlyOt: number;
   minOtDurationMinutes: number;
   standardShiftHours: number;
+  paidWorkingMinutes: number;
+  otEligibleAfterMinutes: number;
+  roundOtToNearest30Mins: boolean;
   otHourlyRate: number;
   wageBase: OtWageBaseMode;
   divisorMode: OtSalaryDivisorMode;
@@ -2461,7 +2611,13 @@ export function resolveEmployeeOtEligibility(
     resolvedOtPolicy?.defaultMultiplier ||
     (resolvedOtPolicy?.regularMultiplier === 2 ? '2x Salary' : resolvedOtPolicy?.regularMultiplier === 1.5 ? '1.5x Salary' : '1x Salary');
 
-  const baseShiftHours = (empPolicy as any)?.customShiftHours || deptPolicy?.standardShiftHours || resolvedOtPolicy?.defaultDailyPaidHours || 9;
+  const dailyPolicyConfig = resolvePolicyDailyOtConfig({
+    overtimePolicy: resolvedOtPolicy,
+    deptPolicy,
+    empPolicy,
+    fallbackPaidHours: 9,
+  });
+  const baseShiftHours = dailyPolicyConfig.paidWorkingMinutes / 60;
   const baseHourlyRate = empPolicy?.customHourlyRate ?? deptPolicy?.otHourlyRate ?? resolvedOtPolicy?.fixedRatePerHour ?? 100;
   const baseWageBase: OtWageBaseMode = empPolicy?.customWageBase || deptPolicy?.wageBase || resolvedOtPolicy?.wageBase || 'FIXED_HOURLY';
   const baseDivisorMode: OtSalaryDivisorMode =
@@ -2486,6 +2642,9 @@ export function resolveEmployeeOtEligibility(
     maxMonthlyOt: maxM,
     minOtDurationMinutes: baseMinMins,
     standardShiftHours: baseShiftHours,
+    paidWorkingMinutes: dailyPolicyConfig.paidWorkingMinutes,
+    otEligibleAfterMinutes: dailyPolicyConfig.eligibilityMinutes,
+    roundOtToNearest30Mins: dailyPolicyConfig.roundToNearest30Minutes,
     otHourlyRate: baseHourlyRate,
     wageBase: baseWageBase,
     divisorMode: baseDivisorMode,
@@ -2543,6 +2702,20 @@ export function resolveEmployeeOtEligibility(
       empPolicy.maxOtDaily || empPolicy.customDailyMaxOt || 4,
       empPolicy.maxOtMonthly || empPolicy.customMonthlyMaxOt || 60,
       'Individual Exception'
+    );
+  }
+
+  // 3b. Respect master policy enabled switch & effective date range
+  if (resolvedOtPolicy && resolvedOtPolicy.enabled === false) {
+    return makeOut(false, 'Company Overtime Policy is currently disabled', 0, 0, 'Blocked');
+  }
+  if (resolvedOtPolicy && attendanceDate && !isPolicyEffectiveOnDate(resolvedOtPolicy, attendanceDate)) {
+    return makeOut(
+      false,
+      `Overtime Policy is not effective on ${String(attendanceDate).slice(0, 10)}`,
+      0,
+      0,
+      'Blocked'
     );
   }
 
@@ -2710,19 +2883,41 @@ export function calculateAttendanceHoursAndStatus(params: {
     ? (shiftEndTimelineMins - checkoutTimelineMins)
     : 0;
 
-  // Potential OT calculation
+  // Potential OT calculation (uses canonical saved policy rule)
   let potentialOtHours = 0;
   if (!isInvalidOvernightSpan && isOtEligible && otPolicy?.enabled !== false) {
-    // OT Hours = Actual Eligible Working Hours - Required Working Hours
-    const rawOtHours = Math.max(0, workedHours - reqHours);
-    const minOtDurationMins = otPolicy?.minimumOtDurationMinutes ?? 30;
-    const minOtHours = minOtDurationMins / 60;
+    const dailyConfig = resolvePolicyDailyOtConfig({
+      overtimePolicy: otPolicy,
+      fallbackPaidHours: reqHours,
+    });
+    const hasExplicitElig =
+      otPolicy?.otEligibleAfterMinutes !== undefined &&
+      otPolicy?.otEligibleAfterMinutes !== null &&
+      Number(otPolicy.otEligibleAfterMinutes) > 0;
+    const enforceCap = Boolean((otPolicy as any)?.enforceDailyOtCap);
+    const maxDaily = otPolicy?.maximumDailyOtHours;
 
-    if (rawOtHours >= minOtHours) {
-      const enforceCap = Boolean((otPolicy as any)?.enforceDailyOtCap);
-      const maxDaily = otPolicy?.maximumDailyOtHours;
-      potentialOtHours = (enforceCap && maxDaily && maxDaily > 0) ? Math.min(rawOtHours, maxDaily) : rawOtHours;
-      potentialOtHours = Math.round(potentialOtHours * 100) / 100;
+    if (hasExplicitElig || otPolicy?.roundOtToNearest30Mins !== undefined) {
+      const dailyOt = calculateDailyOvertimeFromWorkedMinutes({
+        workedMinutes: netMins,
+        paidWorkingMinutes: dailyConfig.paidWorkingMinutes,
+        eligibilityMinutes: dailyConfig.eligibilityMinutes,
+        roundToNearest30Minutes: dailyConfig.roundToNearest30Minutes,
+        otEligible: true,
+        enforceDailyOtCap: enforceCap,
+        maxDailyOtHours: maxDaily,
+      });
+      potentialOtHours = dailyOt.otHours;
+    } else {
+      const rawOtMins = Math.max(0, netMins - dailyConfig.paidWorkingMinutes);
+      const minOtDurationMins = otPolicy?.minimumOtDurationMinutes ?? 30;
+      if (rawOtMins >= minOtDurationMins) {
+        const cappedMins =
+          enforceCap && maxDaily && maxDaily > 0
+            ? Math.min(rawOtMins, Math.round(maxDaily * 60))
+            : rawOtMins;
+        potentialOtHours = Math.round((cappedMins / 60 + Number.EPSILON) * 100) / 100;
+      }
     }
   }
 
@@ -2828,6 +3023,7 @@ export function calculateEnterpriseOvertimeRateAndAmount(params: {
   employee?: Employee | { id?: string; employeeId?: string; department?: string; basicSalary?: number; grossSalary?: number; monthlyCtc?: number; salaryDetails?: any; departmentHistory?: any[]; statutoryOtEntitled?: boolean } | null;
   approvedOtHours?: number;
   approvedHours?: number;
+  approvedOtMinutes?: number;
   wageBaseMode?: OtWageBaseMode;
   basicSalary?: number;
   grossSalary?: number;
@@ -2903,10 +3099,14 @@ export function calculateEnterpriseOvertimeRateAndAmount(params: {
   const isCeoEmp = Boolean(emp && isOwnerOrCEO(emp as any));
   const safeOtHours = isCeoEmp
     ? 0
-    : Math.max(
-        0,
-        Number(params.approvedOtHours ?? params.approvedHours ?? 0) || 0
-      );
+    : params.approvedOtMinutes !== undefined &&
+        params.approvedOtMinutes !== null &&
+        Number.isFinite(Number(params.approvedOtMinutes))
+      ? Math.max(0, Number(params.approvedOtMinutes)) / 60
+      : Math.max(
+          0,
+          Number(params.approvedOtHours ?? params.approvedHours ?? 0) || 0
+        );
 
   const wageBaseMode: OtWageBaseMode =
     params.wageBaseMode ||
@@ -3109,9 +3309,14 @@ export function identifyEligibleOvertimeFromAttendance(params: {
       }
     );
 
-    const shiftHours = elig.standardShiftHours || overtimePolicy?.defaultDailyPaidHours || 9;
+    const paidWorkingMinutes = elig.paidWorkingMinutes || Math.round((overtimePolicy?.defaultDailyPaidHours || 9) * 60);
+    const eligibilityMinutes = elig.otEligibleAfterMinutes || paidWorkingMinutes;
+    const roundToNearest30Minutes = Boolean(elig.roundOtToNearest30Mins);
+    const shiftHours = paidWorkingMinutes / 60;
+
+    let workedMinutes = 0;
     let workedHours = Number(att.workingHours ?? att.workHours) || 0;
-    if (workedHours <= 0 && att.checkIn && att.checkOut) {
+    if (att.checkIn && att.checkOut) {
       const breakMins = Number((att as any).breakMinutes ?? (att as any).breakDurationMinutes ?? 0);
       const session = resolveOvernightAttendanceSession({
         attendanceDate: String(att.shiftDate || att.date),
@@ -3120,31 +3325,71 @@ export function identifyEligibleOvertimeFromAttendance(params: {
         unpaidBreakMinutes: breakMins,
         deductBreakAlways: false,
         otThresholdHours: shiftHours,
+        otEligibleAfterMinutes: eligibilityMinutes,
+        roundToNearest30Minutes,
         allowAutoRollSameDateIsoCheckOut: true,
       });
-      workedHours = session.isValid ? session.workingHours : 0;
+      if (session.isValid) {
+        workedMinutes = session.netWorkedMinutes;
+        workedHours = session.workingHours;
+      }
+    }
+    if (workedMinutes <= 0 && workedHours > 0) {
+      workedMinutes = Math.round((workedHours + Number.EPSILON) * 60);
     } else if (workedHours < 0) {
       workedHours = 0;
     }
 
     const isHolidayOrWeekOff = att.status === 'Holiday' || att.status === 'Week Off' || Boolean((att as any).isHoliday) || Boolean((att as any).isWeeklyOff);
-    if (isHolidayOrWeekOff && workedHours <= 0 && !att.calculatedOtHours && !att.otHours) {
+    if (isHolidayOrWeekOff && workedMinutes <= 0 && !att.calculatedOtHours && !att.otHours) {
       continue;
     }
 
-    const rawExtraHours = Math.max(
-      0,
-      isHolidayOrWeekOff
-        ? workedHours
-        : Math.round((workedHours - shiftHours) * 100) / 100,
-      Number(att.calculatedOtHours) || 0,
-      Number(att.otHours) || 0
-    );
+    const enforceCap = Boolean((overtimePolicy as any)?.enforceDailyOtCap || (elig as any)?.enforceDailyOtCap);
+    const maxCapVal = Number(elig.maxDailyOt || overtimePolicy?.maximumDailyOtHours || 0);
 
-    const minOtHours = (elig.minOtDurationMinutes || overtimePolicy?.minimumOtDurationMinutes || 30) / 60;
-    if (rawExtraHours < minOtHours) {
+    let dailyOtMinutes = 0;
+    let rawOtMinutes = 0;
+
+    if (isHolidayOrWeekOff) {
+      rawOtMinutes = workedMinutes;
+      dailyOtMinutes = roundToNearest30Minutes
+        ? roundOtMinutesToNearest30MidpointDown(rawOtMinutes)
+        : rawOtMinutes;
+      if (enforceCap && maxCapVal > 0) {
+        dailyOtMinutes = Math.min(dailyOtMinutes, Math.round(maxCapVal * 60));
+      }
+    } else {
+      const hasExplicitEligOrRound =
+        overtimePolicy?.otEligibleAfterMinutes !== undefined ||
+        overtimePolicy?.roundOtToNearest30Mins !== undefined;
+      const dailyOt = calculateDailyOvertimeFromWorkedMinutes({
+        workedMinutes,
+        paidWorkingMinutes,
+        eligibilityMinutes,
+        roundToNearest30Minutes,
+        otEligible: true,
+        enforceDailyOtCap: enforceCap,
+        maxDailyOtHours: maxCapVal,
+      });
+      rawOtMinutes = dailyOt.rawOtMinutes;
+      dailyOtMinutes = dailyOt.otMinutes;
+
+      // Legacy fallback only when policy has neither otEligibleAfterMinutes nor explicit rounding configured
+      if (!hasExplicitEligOrRound) {
+        const minOtMins = elig.minOtDurationMinutes || overtimePolicy?.minimumOtDurationMinutes || 30;
+        if (rawOtMinutes < minOtMins) {
+          dailyOtMinutes = 0;
+        }
+      }
+    }
+
+    if (dailyOtMinutes <= 0) {
       continue;
     }
+
+    const rawExtraHours = Math.round((rawOtMinutes / 60 + Number.EPSILON) * 100) / 100;
+    const cappedExtraHours = Math.round((dailyOtMinutes / 60 + Number.EPSILON) * 100) / 100;
 
     // Check duplicate in existingOvertimeRequests
     const normDate = String(att.date).slice(0, 10);
@@ -3166,15 +3411,12 @@ export function identifyEligibleOvertimeFromAttendance(params: {
         employeeName: att.employeeName || (emp ? `${emp.firstName || ''} ${emp.lastName || ''}`.trim() : att.employeeId),
         department: elig.resolvedDepartment,
         date: normDate,
-        extraHours: rawExtraHours,
+        extraHours: cappedExtraHours,
         reason: elig.reason
       });
       continue;
     }
 
-    const enforceCap = Boolean((overtimePolicy as any)?.enforceDailyOtCap || (elig as any)?.enforceDailyOtCap);
-    const maxCapVal = Number(elig.maxDailyOt || overtimePolicy?.maximumDailyOtHours || 0);
-    const cappedExtraHours = (enforceCap && maxCapVal > 0) ? Math.min(rawExtraHours, maxCapVal) : rawExtraHours;
     const [attYearStr, attMonthStr] = normDate.split('-');
     const attYear = Number(attYearStr) || openYearNum;
     const attMonthNum = Number(attMonthStr) || 8;
@@ -3192,6 +3434,7 @@ export function identifyEligibleOvertimeFromAttendance(params: {
 
     const rateCalc = calculateEnterpriseOvertimeRateAndAmount({
       approvedOtHours: cappedExtraHours,
+      approvedOtMinutes: dailyOtMinutes,
       wageBaseMode: elig.wageBase,
       basicSalary,
       grossSalary,
@@ -3221,8 +3464,10 @@ export function identifyEligibleOvertimeFromAttendance(params: {
       approvedOtHours: 0,
       approvedHours: 0,
       otHours: cappedExtraHours,
+      otMinutes: dailyOtMinutes,
+      approvedOtMinutes: 0,
       otAmount: rateCalc.overtimeAmount,
-      reason: `Eligible overtime identified from attendance (${workedHours}h worked vs ${shiftHours}h standard shift)`,
+      reason: `Eligible overtime identified from attendance (${formatDurationHoursAndMinutes(workedMinutes)} worked vs ${formatDurationHoursAndMinutes(paidWorkingMinutes)} paid / ${formatDurationHoursAndMinutes(eligibilityMinutes)} eligibility)`,
       workDescription: rateCalc.formulaDescription,
       status: 'Pending Approval',
       source: 'Attendance Auto-Identified',
@@ -3732,13 +3977,17 @@ export function buildEmployeeMonthlyAttendanceOtReport(params: {
       anyDayOtEligible = true;
     }
 
-    const stdShiftHours =
-      Number((assignedShift as any)?.workingHours) > 0
-        ? Number((assignedShift as any).workingHours)
-        : (dateEligibility.standardShiftHours || baseEligibility.standardShiftHours || 9);
+    const paidWorkingMinutes =
+      dateEligibility.paidWorkingMinutes ||
+      baseEligibility.paidWorkingMinutes ||
+      Math.round((Number((assignedShift as any)?.workingHours) || 9) * 60);
+    const eligibilityMinutes = dateEligibility.otEligibleAfterMinutes || paidWorkingMinutes;
+    const roundToNearest30Minutes = Boolean(dateEligibility.roundOtToNearest30Mins);
+    const stdShiftHours = paidWorkingMinutes / 60;
 
+    let workedMinutes = 0;
     let rawWorkHrs = Number(rec?.workingHours ?? (rec as any)?.workHours ?? 0);
-    if (rawWorkHrs <= 0 && rec?.checkIn && rec?.checkOut) {
+    if (rec?.checkIn && rec?.checkOut) {
       const breakMins = Number((rec as any)?.breakDurationMinutes ?? (rec as any)?.breakMinutes ?? 0);
       const session = resolveOvernightAttendanceSession({
         attendanceDate: dateKey,
@@ -3747,9 +3996,17 @@ export function buildEmployeeMonthlyAttendanceOtReport(params: {
         unpaidBreakMinutes: breakMins,
         deductBreakAlways: breakMins > 0,
         otThresholdHours: stdShiftHours,
+        otEligibleAfterMinutes: eligibilityMinutes,
+        roundToNearest30Minutes,
         allowAutoRollSameDateIsoCheckOut: true,
       });
-      rawWorkHrs = session.isValid ? session.workingHours : 0;
+      if (session.isValid) {
+        workedMinutes = session.netWorkedMinutes;
+        rawWorkHrs = session.workingHours;
+      }
+    }
+    if (workedMinutes <= 0 && rawWorkHrs > 0) {
+      workedMinutes = Math.round((rawWorkHrs + Number.EPSILON) * 60);
     } else if (rawWorkHrs < 0) {
       rawWorkHrs = 0;
     }
@@ -3762,15 +4019,18 @@ export function buildEmployeeMonthlyAttendanceOtReport(params: {
 
     if (isDateEligible) {
       if (otReq) {
+        const reqMins = Number((otReq as any).approvedOtMinutes ?? (otReq as any).otMinutes ?? 0);
         otHrs = Number(
           (otReq.approvedOtHours !== undefined && otReq.approvedOtHours > 0)
             ? otReq.approvedOtHours
-            : ((otReq as any).otHours ?? otReq.requestedOtHours ?? 0)
+            : (reqMins > 0 ? Math.round((reqMins / 60 + Number.EPSILON) * 100) / 100 : ((otReq as any).otHours ?? otReq.requestedOtHours ?? 0))
         ) || 0;
-        if (otHrs > 0) {
+        const effectiveOtMins = reqMins > 0 ? reqMins : Math.round(otHrs * 60);
+        if (effectiveOtMins > 0) {
           const itemCalc = calculateEnterpriseOvertimeRateAndAmount({
             employee,
             approvedOtHours: otHrs,
+            approvedOtMinutes: effectiveOtMins,
             month,
             year,
             payrollConfig,
@@ -3791,17 +4051,30 @@ export function buildEmployeeMonthlyAttendanceOtReport(params: {
         const explicitApprovedHrs =
           rec.approvedOtHours !== undefined && Number(rec.approvedOtHours) > 0
             ? Number(rec.approvedOtHours)
-            : Number((rec as any).otHours || rec.overtimeHours || rec.calculatedOtHours || 0);
-        const autoExcessHrs =
-          workHrs > stdShiftHours
-            ? Math.round((workHrs - stdShiftHours + Number.EPSILON) * 100) / 100
             : 0;
-        const recApprovedHrs = explicitApprovedHrs > 0 ? explicitApprovedHrs : autoExcessHrs;
-        if (recApprovedHrs > 0) {
+        const dailyOt = calculateDailyOvertimeFromWorkedMinutes({
+          workedMinutes,
+          paidWorkingMinutes,
+          eligibilityMinutes,
+          roundToNearest30Minutes,
+          otEligible: true,
+          enforceDailyOtCap: Boolean((overtimePolicy as any)?.enforceDailyOtCap),
+          maxDailyOtHours: dateEligibility.maxDailyOt || overtimePolicy?.maximumDailyOtHours,
+        });
+        const recApprovedMins =
+          explicitApprovedHrs > 0
+            ? Math.round(explicitApprovedHrs * 60)
+            : dailyOt.otMinutes;
+        const recApprovedHrs =
+          explicitApprovedHrs > 0
+            ? explicitApprovedHrs
+            : dailyOt.otHours;
+        if (recApprovedMins > 0) {
           otHrs = recApprovedHrs;
           const attCalc = calculateEnterpriseOvertimeRateAndAmount({
             employee,
             approvedOtHours: otHrs,
+            approvedOtMinutes: recApprovedMins,
             month,
             year,
             payrollConfig,
@@ -4083,6 +4356,8 @@ export function resolveOvernightAttendanceSession(params: {
   unpaidBreakMinutes?: number;
   deductBreakAlways?: boolean;
   otThresholdHours?: number;
+  otEligibleAfterMinutes?: number;
+  roundToNearest30Minutes?: boolean;
   otEligible?: boolean;
   minOtDurationMinutes?: number;
   maxDailyOtHours?: number;
@@ -4222,7 +4497,15 @@ export function resolveOvernightAttendanceSession(params: {
     params.otThresholdHours !== undefined && Number(params.otThresholdHours) > 0
       ? Number(params.otThresholdHours)
       : 9;
-  const thresholdMinutes = Math.round(thresholdHours * 60);
+  const paidWorkingMinutes = Math.round(thresholdHours * 60);
+  const hasExplicitEligibilityThreshold =
+    params.otEligibleAfterMinutes !== undefined &&
+    params.otEligibleAfterMinutes !== null &&
+    Number.isFinite(Number(params.otEligibleAfterMinutes)) &&
+    Number(params.otEligibleAfterMinutes) > 0;
+  const eligibilityMinutes = hasExplicitEligibilityThreshold
+    ? Math.max(paidWorkingMinutes, Math.round(Number(params.otEligibleAfterMinutes)))
+    : paidWorkingMinutes;
   const otEligible = params.otEligible !== false;
   const minOtDurationMinutes =
     params.minOtDurationMinutes !== undefined && Number(params.minOtDurationMinutes) >= 0
@@ -4230,8 +4513,23 @@ export function resolveOvernightAttendanceSession(params: {
       : 0;
 
   let otMinutes = 0;
-  if (otEligible && netWorkedMinutes > thresholdMinutes) {
-    const rawOtMinutes = netWorkedMinutes - thresholdMinutes;
+  if (hasExplicitEligibilityThreshold || params.roundToNearest30Minutes !== undefined) {
+    const dailyOt = calculateDailyOvertimeFromWorkedMinutes({
+      workedMinutes: netWorkedMinutes,
+      paidWorkingMinutes,
+      eligibilityMinutes,
+      roundToNearest30Minutes: Boolean(params.roundToNearest30Minutes),
+      otEligible,
+      enforceDailyOtCap: params.enforceDailyOtCap,
+      maxDailyOtHours: params.maxDailyOtHours,
+    });
+    otMinutes = dailyOt.otMinutes;
+    if (!params.roundToNearest30Minutes && otMinutes > 0 && params.otRoundingMinutes && params.otRoundingMinutes > 1) {
+      const r = Math.round(params.otRoundingMinutes);
+      otMinutes = Math.floor(otMinutes / r) * r;
+    }
+  } else if (otEligible && netWorkedMinutes > paidWorkingMinutes) {
+    const rawOtMinutes = netWorkedMinutes - paidWorkingMinutes;
     if (rawOtMinutes >= minOtDurationMinutes) {
       otMinutes = rawOtMinutes;
       if (params.otRoundingMinutes && params.otRoundingMinutes > 1) {
@@ -4330,6 +4628,10 @@ export function formatRecordWorkingAndOtDurations(
   if (hasIn && hasOut) {
     const attendanceDate = normalizeCalendarDateStr(rec.shiftDate || rec.date || new Date());
     const breakMins = Number(rec.breakDurationMinutes ?? rec.breakMinutes ?? 0);
+    const dailyConfig = resolvePolicyDailyOtConfig({
+      overtimePolicy: options?.overtimePolicy,
+      fallbackPaidHours: Number(options?.assignedShift?.workingHours ?? options?.assignedShift?.requiredWorkingHours) || 9,
+    });
     const session = resolveOvernightAttendanceSession({
       attendanceDate,
       checkIn: rec.checkIn,
@@ -4337,6 +4639,9 @@ export function formatRecordWorkingAndOtDurations(
       checkOutDate: rec.checkOutDate || null,
       unpaidBreakMinutes: breakMins,
       deductBreakAlways: breakMins > 0,
+      otThresholdHours: dailyConfig.paidWorkingMinutes / 60,
+      otEligibleAfterMinutes: dailyConfig.eligibilityMinutes,
+      roundToNearest30Minutes: dailyConfig.roundToNearest30Minutes,
       allowAutoRollSameDateIsoCheckOut: true,
       timeZone: options?.timeZone || DEFAULT_COMPANY_TIMEZONE,
     });

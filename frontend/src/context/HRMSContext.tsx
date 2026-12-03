@@ -223,7 +223,8 @@ import {
   getCalendarDaysInMonth,
   resolvePayrollSalaryDivisor,
   calculateCalendarDayPayrollAttendance,
-  resolveOvernightAttendanceSession
+  resolveOvernightAttendanceSession,
+  calculateDailyOvertimeFromWorkedMinutes
 } from '../services/attendanceCalculationEngine';
 import {
   evaluateShiftAttendance,
@@ -2229,6 +2230,21 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     let computedWorkingHours = existingRec.workingHours;
     const breakMins = params.breakDurationMinutes ?? existingRec.breakDurationMinutes ?? 0;
     const shiftStandardHours = Number((matchedShift as any)?.workingHours) > 0 ? Number((matchedShift as any).workingHours) : 9.0;
+    const targetEmpForCorrection = employees.find(
+      e => e.employeeId === existingRec.employeeId || e.id === existingRec.employeeId
+    );
+    const correctionDateIso = String(existingRec.shiftDate || existingRec.date || '').split('T')[0];
+    const otEligForCorrection = resolveEmployeeOtEligibility(
+      targetEmpForCorrection || {
+        id: existingRec.employeeId,
+        employeeId: existingRec.employeeId,
+        department: existingRec.department,
+      },
+      departmentOtPolicies,
+      employeeOtPolicies,
+      overtimePolicy,
+      correctionDateIso
+    );
     let resolvedSessionForCorrection: ReturnType<typeof resolveOvernightAttendanceSession> | null = null;
 
     if (params.status === 'Absent' || params.status === 'Holiday' || params.status === 'Week Off') {
@@ -2239,12 +2255,15 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       computedWorkingHours = (params.leaveDuration === 'First Half' || params.leaveDuration === 'Second Half') ? 4.0 : 0;
     } else if (effectiveCheckIn && effectiveCheckOut) {
       resolvedSessionForCorrection = resolveOvernightAttendanceSession({
-        attendanceDate: String(existingRec.shiftDate || existingRec.date || ''),
+        attendanceDate: correctionDateIso,
         checkIn: effectiveCheckIn,
         checkOut: effectiveCheckOut,
         unpaidBreakMinutes: breakMins,
         deductBreakAlways: breakMins > 0,
-        otThresholdHours: shiftStandardHours,
+        otThresholdHours: otEligForCorrection.paidWorkingMinutes / 60,
+        otEligibleAfterMinutes: otEligForCorrection.otEligibleAfterMinutes,
+        roundToNearest30Minutes: otEligForCorrection.roundOtToNearest30Mins,
+        otEligible: otEligForCorrection.isEligible,
       });
       if (!resolvedSessionForCorrection.isValid) {
         return {
@@ -2320,7 +2339,14 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
     const calculatedOtHours = resolvedSessionForCorrection
       ? resolvedSessionForCorrection.otHours
-      : (computedWorkingHours > shiftStandardHours ? Math.round((computedWorkingHours - shiftStandardHours + Number.EPSILON) * 100) / 100 : 0);
+      : (otEligForCorrection.isEligible
+          ? calculateDailyOvertimeFromWorkedMinutes({
+              workedMinutes: Math.round(computedWorkingHours * 60),
+              paidWorkingMinutes: otEligForCorrection.paidWorkingMinutes,
+              eligibilityMinutes: otEligForCorrection.otEligibleAfterMinutes,
+              roundToNearest30Minutes: otEligForCorrection.roundOtToNearest30Mins,
+            }).otHours
+          : 0);
     const finalOtStatus = params.otStatus ?? existingRec.otStatus ?? 'Pending';
     const approvedOt = params.approvedOtHours !== undefined
       ? params.approvedOtHours
@@ -2527,7 +2553,16 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === "object") {
-          return { ...INITIAL_OVERTIME_POLICY, ...parsed };
+          const parsedPaidHrs = Number(parsed.defaultDailyPaidHours) || INITIAL_OVERTIME_POLICY.defaultDailyPaidHours || 9;
+          return {
+            ...INITIAL_OVERTIME_POLICY,
+            ...parsed,
+            otEligibleAfterMinutes:
+              parsed.otEligibleAfterMinutes !== undefined && parsed.otEligibleAfterMinutes !== null
+                ? Number(parsed.otEligibleAfterMinutes)
+                : Math.round(parsedPaidHrs * 60),
+            roundOtToNearest30Mins: Boolean(parsed.roundOtToNearest30Mins),
+          };
         }
       }
     } catch { }
@@ -2707,10 +2742,11 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     };
 
     const otElig = resolveEmployeeOtEligibility(
-      empId,
-      currentUser.department || 'Engineering',
+      { id: empId, employeeId: empId, department: currentUser.department || 'Engineering' },
       departmentOtPolicies,
-      employeeOtPolicies
+      employeeOtPolicies,
+      overtimePolicy,
+      targetShiftDate
     );
 
     let rejectedMessage = '';
@@ -2758,6 +2794,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           lateStatus: calc.lateStatus,
           lateDurationMinutes: calc.lateMinutes,
           earlyCheckoutMinutes: calc.earlyCheckoutMinutes,
+          otHours: calc.potentialOtHours,
           calculatedOtHours: calc.potentialOtHours,
           method
         };
@@ -2939,10 +2976,11 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     };
 
     const otEligibility = resolveEmployeeOtEligibility(
-      target.employeeId,
-      target.department,
+      { id: target.employeeId, employeeId: target.employeeId, department: target.department },
       departmentOtPolicies,
-      employeeOtPolicies
+      employeeOtPolicies,
+      overtimePolicy,
+      target.date
     );
 
     const calc = calculateAttendanceHoursAndStatus({
@@ -3018,7 +3056,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       attendanceDate: String(target.date || '').split('T')[0],
       checkIn: targetCheckIn,
       checkOut: targetCheckOut,
-      otThresholdHours: shiftModel.requiredWorkingHours || 9.0,
+      unpaidBreakMinutes: shiftModel.breakDurationMinutes || 0,
+      otThresholdHours: otEligibility.paidWorkingMinutes / 60,
+      otEligibleAfterMinutes: otEligibility.otEligibleAfterMinutes,
+      roundToNearest30Minutes: otEligibility.roundOtToNearest30Mins,
       otEligible: otEligibility.isEligible,
     });
     supabaseDirect.upsertAttendanceRecord({
@@ -3027,6 +3068,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       check_in: missedPunchSession.checkInIso || (targetCheckIn ? localDateTimeToIso(target.date, targetCheckIn) : null),
       check_out: missedPunchSession.checkOutIso || (targetCheckOut ? localDateTimeToIso(target.date, targetCheckOut) : null),
       working_hours: calc.workedHours || 0,
+      ot_hours: calc.potentialOtHours || 0,
       status: calc.status,
       late_status: calc.lateStatus,
       method: 'Manual Override',
@@ -3147,10 +3189,11 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     };
 
     const otEligibility = resolveEmployeeOtEligibility(
-      target.employeeId,
-      target.department,
+      { id: target.employeeId, employeeId: target.employeeId, department: target.department },
       departmentOtPolicies,
-      employeeOtPolicies
+      employeeOtPolicies,
+      overtimePolicy,
+      target.date
     );
 
     const calc = calculateAttendanceHoursAndStatus({
@@ -3226,7 +3269,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       attendanceDate: String(target.date || '').split('T')[0],
       checkIn: adjustedCheckIn,
       checkOut: adjustedCheckOut,
-      otThresholdHours: shiftModel.requiredWorkingHours || 9.0,
+      unpaidBreakMinutes: shiftModel.breakDurationMinutes || 0,
+      otThresholdHours: otEligibility.paidWorkingMinutes / 60,
+      otEligibleAfterMinutes: otEligibility.otEligibleAfterMinutes,
+      roundToNearest30Minutes: otEligibility.roundOtToNearest30Mins,
       otEligible: otEligibility.isEligible,
     });
     supabaseDirect.upsertAttendanceRecord({
@@ -3235,6 +3281,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       check_in: adjustedMissedPunchSession.checkInIso || (adjustedCheckIn ? localDateTimeToIso(target.date, adjustedCheckIn) : null),
       check_out: adjustedMissedPunchSession.checkOutIso || (adjustedCheckOut ? localDateTimeToIso(target.date, adjustedCheckOut) : null),
       working_hours: calc.workedHours || 0,
+      ot_hours: calc.potentialOtHours || 0,
       status: calc.status,
       late_status: calc.lateStatus,
       method: 'Manual Override',
@@ -3321,12 +3368,17 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     const requestedHrs = toNum((req as any).requestedOtHours ?? req.otHours);
+    const requestedOtMins =
+      toNum((req as any).otMinutes) > 0
+        ? Math.round(toNum((req as any).otMinutes))
+        : Math.round(requestedHrs * 60);
     const isLockedMonth = isDateInLockedPayrollMonth(req.employeeId, req.date);
     const currentMonthInfo = getMonthInfo();
     const calc = empObj
       ? calculateEnterpriseOvertimeRateAndAmount({
         employee: empObj,
         approvedOtHours: requestedHrs,
+        approvedOtMinutes: requestedOtMins,
         month: Number(String(req.date).split('-')[1]) || currentMonthInfo.monthIndex + 1,
         year: Number(String(req.date).split('-')[0]) || currentMonthInfo.year,
         payrollConfig: payrollSettingsConfig,
@@ -3343,7 +3395,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       ...req,
       id: `OTR-${Date.now().toString().slice(-4)}`,
       otHours: requestedHrs,
+      otMinutes: requestedOtMins,
       approvedOtHours: 0,
+      approvedOtMinutes: 0,
       hourlyRate: calc?.hourlyRate || req.hourlyRate || otElig.otHourlyRate || 100,
       otAmount: calc?.overtimeAmount || req.otAmount || 0,
       rateType: req.rateType || (req as any).multiplier || '1x Salary',
@@ -3439,6 +3493,13 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const dateYearNum = Number(String(target.date).split('-')[0]) || currentMonthInfo.year;
     const isLockedMonth = isDateInLockedPayrollMonth(target.employeeId, target.date);
 
+    const exactApprovedOtMinutes =
+      typeof target.otMinutes === 'number' &&
+      target.otMinutes >= 0 &&
+      Math.abs(approvedHours - toNum(target.otHours)) < 0.006
+        ? Math.round(target.otMinutes)
+        : Math.max(0, Math.round(approvedHours * 60));
+
     let rate = target.hourlyRate > 0 ? target.hourlyRate : (otElig.otHourlyRate || 100);
     let newCalculatedAmount = 0;
     let calcMeta: ReturnType<typeof calculateEnterpriseOvertimeRateAndAmount> | null = null;
@@ -3447,6 +3508,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       calcMeta = calculateEnterpriseOvertimeRateAndAmount({
         employee: targetEmpObj,
         approvedOtHours: approvedHours,
+        approvedOtMinutes: exactApprovedOtMinutes,
         month: dateMonthNum,
         year: dateYearNum,
         payrollConfig: payrollSettingsConfig,
@@ -3461,7 +3523,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       newCalculatedAmount = calcMeta.overtimeAmount;
     } else {
       const factor = activeMultiplier === '2x Salary' ? 2 : activeMultiplier === '1.5x Salary' ? 1.5 : 1;
-      newCalculatedAmount = Math.round(approvedHours * rate * factor);
+      newCalculatedAmount = Math.round((exactApprovedOtMinutes / 60) * rate * factor);
     }
 
     const prevApprovedHours = (target.status === 'Approved' || (target.status as string) === 'Partially Approved')
@@ -3476,7 +3538,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setOvertimeRequests(prev => prev.map(r => r.id === id ? {
       ...r,
       otHours: toNum(r.otHours || (r as any).requestedOtHours || approvedHours),
+      otMinutes: typeof r.otMinutes === 'number' ? r.otMinutes : Math.round(toNum(r.otHours || approvedHours) * 60),
       approvedOtHours: approvedHours,
+      approvedOtMinutes: exactApprovedOtMinutes,
       rateType: activeMultiplier,
       hourlyRate: rate,
       otAmount: newCalculatedAmount,
@@ -3709,9 +3773,11 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const dateYearNum = Number(String(entry.date).split('-')[0]) || currentMonthInfo.year;
     const isLockedMonth = isDateInLockedPayrollMonth(canonicalEmpId, entry.date);
 
+    const manualOtMins = Math.max(0, Math.round(entry.hours * 60));
     const calcMeta = calculateEnterpriseOvertimeRateAndAmount({
       employee: emp,
       approvedOtHours: entry.hours,
+      approvedOtMinutes: manualOtMins,
       month: dateMonthNum,
       year: dateYearNum,
       payrollConfig: payrollSettingsConfig,
@@ -3736,7 +3802,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       shiftEndTime: '06:00 PM',
       actualCheckOut: 'Manual Addition',
       otHours: entry.hours,
+      otMinutes: manualOtMins,
       approvedOtHours: entry.hours,
+      approvedOtMinutes: manualOtMins,
       rateType: (entry.multiplier || '1x Salary') as OvertimeRequest['rateType'],
       hourlyRate: effectiveRate,
       otAmount: calculatedAmount,
@@ -3928,6 +3996,13 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const fullName = `${emp.firstName} ${emp.lastName}`.trim();
     const canonicalEmployeeId = emp.employeeId || emp.id;
     const breakMins = entry.breakDurationMinutes ?? 0;
+    const manualOtElig = resolveEmployeeOtEligibility(
+      emp,
+      departmentOtPolicies,
+      employeeOtPolicies,
+      overtimePolicy,
+      entry.date
+    );
     let manualSession: ReturnType<typeof resolveOvernightAttendanceSession> | null = null;
     if (entry.checkIn && entry.checkOut) {
       manualSession = resolveOvernightAttendanceSession({
@@ -3936,6 +4011,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         checkOut: entry.checkOut,
         unpaidBreakMinutes: breakMins,
         deductBreakAlways: breakMins > 0,
+        otThresholdHours: manualOtElig.paidWorkingMinutes / 60,
+        otEligibleAfterMinutes: manualOtElig.otEligibleAfterMinutes,
+        roundToNearest30Minutes: manualOtElig.roundOtToNearest30Mins,
+        otEligible: manualOtElig.isEligible,
       });
       if (!manualSession.isValid && manualSession.errorCode === 'INVALID_REVERSED_TIMESTAMPS') {
         return {
@@ -14063,7 +14142,7 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
         const checkInTimeVal = dbTimestampToLocalHHMM(a.check_in);
         const checkOutTimeVal = dbTimestampToLocalHHMM(a.check_out);
         let safeWorkingHours = Number(a.working_hours ?? 0);
-        let safeCalculatedOtHours = Number(a.calculated_ot_hours ?? 0);
+        let safeCalculatedOtHours = Number(a.calculated_ot_hours ?? a.ot_hours ?? 0);
         if (safeWorkingHours <= 0 && a.check_in && a.check_out) {
           const resolvedDbSession = resolveOvernightAttendanceSession({
             attendanceDate: recShiftDate || recDate,
@@ -14090,6 +14169,7 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
           checkIn: checkInTimeVal,
           checkOut: checkOutTimeVal,
           workingHours: safeWorkingHours,
+          otHours: a.ot_hours !== undefined && a.ot_hours !== null ? Number(a.ot_hours) : (safeCalculatedOtHours > 0 ? safeCalculatedOtHours : undefined),
           calculatedOtHours: safeCalculatedOtHours > 0 ? safeCalculatedOtHours : undefined,
           status: approvedWfh ? 'Work From Home' : (a.status || 'Present'),
           wfhSource: approvedWfh ? 'Approved WFH Request' : undefined,
@@ -14425,6 +14505,12 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
       if (hasSetting('overtime_policy_data') && settings.overtime_policy_data && typeof settings.overtime_policy_data === 'object') {
         const rawOtPol = settings.overtime_policy_data;
         const isLegacyV1 = Number(rawOtPol.version || 1) < 2;
+        const resolvedPaidHrs = Number(rawOtPol.defaultDailyPaidHours) || 9;
+        const preservedEligAfterMins =
+          rawOtPol.otEligibleAfterMinutes !== undefined && rawOtPol.otEligibleAfterMinutes !== null
+            ? Number(rawOtPol.otEligibleAfterMinutes)
+            : Math.round(resolvedPaidHrs * 60);
+        const preservedRound30 = Boolean(rawOtPol.roundOtToNearest30Mins);
         const upgradedOtPol: OvertimePolicy = isLegacyV1
           ? {
             ...INITIAL_OVERTIME_POLICY,
@@ -14433,11 +14519,19 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
             divisorMode: rawOtPol.divisorMode && rawOtPol.divisorMode !== 'COMPANY_DIVISOR' ? rawOtPol.divisorMode : 'CALENDAR_DAYS',
             rateMethod: 'Daily Salary Based',
             fixedRatePerHour: 0,
-            defaultDailyPaidHours: Number(rawOtPol.defaultDailyPaidHours) || 9,
+            defaultDailyPaidHours: resolvedPaidHrs,
+            otEligibleAfterMinutes: preservedEligAfterMins,
+            roundOtToNearest30Mins: preservedRound30,
             defaultMultiplier: rawOtPol.defaultMultiplier || '2x Salary',
             version: 2,
           }
-          : { ...INITIAL_OVERTIME_POLICY, ...rawOtPol };
+          : {
+            ...INITIAL_OVERTIME_POLICY,
+            ...rawOtPol,
+            defaultDailyPaidHours: resolvedPaidHrs,
+            otEligibleAfterMinutes: preservedEligAfterMins,
+            roundOtToNearest30Mins: preservedRound30,
+          };
         if (hasSliceChanged('overtime_policy', upgradedOtPol)) {
           setOvertimePolicy(upgradedOtPol);
           try { localStorage.setItem('vrm_hrms_overtime_policy_persistent', JSON.stringify(upgradedOtPol)); } catch { }

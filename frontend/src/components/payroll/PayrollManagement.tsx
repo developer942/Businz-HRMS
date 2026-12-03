@@ -209,42 +209,53 @@ export const PayrollManagement: React.FC = () => {
     const targetPayrollMonthLabel = `${p.month || activeMonthName} ${targetYear}`.toLowerCase();
 
     const seenDates = new Set<string>();
-    let totalHours = 0;
+    let totalMinutes = 0;
     let totalAmount = 0;
     let lastRate = 0;
 
     (overtimeRequests || []).forEach(ot => {
-      if (ot.status !== 'Approved' && ot.status !== 'Paid') return;
+      if (ot.status !== 'Approved' && (ot.status as string) !== 'Partially Approved' && ot.status !== 'Paid') return;
       const matchesEmp =
         ot.employeeId === p.employeeId ||
         (emp && (ot.employeeId === emp.id || ot.employeeId === emp.employeeId));
       if (!matchesEmp) return;
 
-      const isCurrentMonthDate = (ot.date || '').startsWith(monthPrefix);
+      const isCurrentMonthDate = (ot.date || '').startsWith(monthPrefix) && !ot.isBackdatedArrear;
+      const arrearMonthLabel = (
+        ot.targetPayrollMonth && ot.targetPayrollYear
+          ? `${ot.targetPayrollMonth} ${ot.targetPayrollYear}`
+          : (ot as any).payrollMonth || ''
+      ).trim().toLowerCase();
       const isTargetedArrear =
         Boolean(ot.isBackdatedArrear) &&
-        (ot.payrollMonth || '').trim().toLowerCase() === targetPayrollMonthLabel;
+        arrearMonthLabel === targetPayrollMonthLabel;
       if (!isCurrentMonthDate && !isTargetedArrear) return;
 
       const dedupKey = `${p.employeeId}__${ot.date}`;
       if (seenDates.has(dedupKey)) return;
       seenDates.add(dedupKey);
 
-      const hrs = toNum(ot.approvedHours || ot.requestedHours || 0);
-      const amt = toNum(ot.calculatedAmount || 0);
-      totalHours += hrs;
+      const rawHrs = toNum(ot.approvedOtHours ?? (ot as any).approvedHours ?? ot.otHours ?? (ot as any).requestedHours ?? 0);
+      const mins =
+        typeof ot.approvedOtMinutes === 'number' && ot.approvedOtMinutes > 0
+          ? Math.round(ot.approvedOtMinutes)
+          : Math.round(rawHrs * 60);
+      const amt = toNum(ot.otAmount ?? (ot as any).calculatedAmount ?? 0);
+      totalMinutes += mins;
       totalAmount += amt;
-      if (toNum(ot.appliedRatePerHour) > 0) {
-        lastRate = toNum(ot.appliedRatePerHour);
+      const rateVal = toNum(ot.hourlyRate ?? (ot as any).appliedRatePerHour ?? 0);
+      if (rateVal > 0) {
+        lastRate = rateVal;
       }
     });
 
-    totalHours = Math.round(totalHours * 100) / 100;
-    totalAmount = Math.round(totalAmount);
+    const totalHours = Math.round(((totalMinutes / 60) + Number.EPSILON) * 100) / 100;
+    totalAmount = Math.round((totalAmount + Number.EPSILON) * 100) / 100;
     return {
       hours: totalHours,
+      minutes: totalMinutes,
       amount: totalAmount,
-      rate: lastRate || (totalHours > 0 ? Math.round((totalAmount / totalHours) * 100) / 100 : 0)
+      rate: lastRate || (totalMinutes > 0 ? Math.round((totalAmount / (totalMinutes / 60)) * 100) / 100 : 0)
     };
   };
 

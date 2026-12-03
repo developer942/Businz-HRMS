@@ -24,7 +24,8 @@ import {
   isDefaultOtEligibleDepartment,
   getCalendarDaysInMonth,
   resolvePayrollSalaryDivisor,
-  calculateEnterpriseOvertimeRateAndAmount
+  calculateEnterpriseOvertimeRateAndAmount,
+  resolvePolicyDailyOtConfig
 } from '../../services/attendanceCalculationEngine';
 import {
   OtWageBaseMode,
@@ -117,6 +118,8 @@ export const OvertimePolicySettings: React.FC = () => {
               approvalRequired: overtimePolicy.approvalRequired ?? true,
               calculationMethod: 'Shift End Based' as const,
               standardShiftHours: overtimePolicy.defaultDailyPaidHours || 9,
+              otEligibleAfterMinutes: overtimePolicy.otEligibleAfterMinutes,
+              roundOtToNearest30Mins: overtimePolicy.roundOtToNearest30Mins,
             };
       });
   }, [departments, departmentOtPolicies, overtimePolicy]);
@@ -163,6 +166,14 @@ export const OvertimePolicySettings: React.FC = () => {
     return '1× Salary (Standard Rate)';
   };
 
+  const formatMinutesCompact = (totalMinutes: number): string => {
+    const safe = Math.max(0, Math.round(totalMinutes));
+    const h = Math.floor(safe / 60);
+    const m = safe % 60;
+    if (m === 0) return `${h}h`;
+    return `${h}h ${m}m`;
+  };
+
   const formatDateDisplay = (isoDate?: string): string => {
     if (!isoDate) return '01-11-2026';
     const clean = isoDate.split('T')[0];
@@ -193,6 +204,9 @@ export const OvertimePolicySettings: React.FC = () => {
   const [draftFixedHourlyRate, setDraftFixedHourlyRate] = useState<string>('100');
   const [draftDivisorMode, setDraftDivisorMode] = useState<OtSalaryDivisorMode>('CALENDAR_DAYS');
   const [draftPaidHoursPerDay, setDraftPaidHoursPerDay] = useState<string>('9');
+  const [draftEligibleAfterHours, setDraftEligibleAfterHours] = useState<string>('9');
+  const [draftEligibleAfterMins, setDraftEligibleAfterMins] = useState<string>('30');
+  const [draftRoundOtToNearest30Mins, setDraftRoundOtToNearest30Mins] = useState<boolean>(false);
   const [draftMultiplier, setDraftMultiplier] = useState<OvertimeMultiplierType>('2x Salary');
   const [draftEffectiveFrom, setDraftEffectiveFrom] = useState<string>('2026-11-01');
   const [draftEnabled, setDraftEnabled] = useState<boolean>(true);
@@ -267,8 +281,22 @@ export const OvertimePolicySettings: React.FC = () => {
     setDraftFixedHourlyRate(String(overtimePolicy.fixedRatePerHour || 100));
     setDraftDivisorMode(overtimePolicy.divisorMode || 'CALENDAR_DAYS');
 
-    const paidHrs = String(overtimePolicy.defaultDailyPaidHours || 9);
+    const paidHrsNum = Number(overtimePolicy.defaultDailyPaidHours) || 9;
+    const paidHrs = String(paidHrsNum);
     setDraftPaidHoursPerDay(paidHrs);
+
+    const hasExplicitElig =
+      overtimePolicy.otEligibleAfterMinutes !== undefined &&
+      overtimePolicy.otEligibleAfterMinutes !== null &&
+      Number.isFinite(Number(overtimePolicy.otEligibleAfterMinutes));
+    const resolvedEligMins = hasExplicitElig
+      ? Math.max(Math.round(paidHrsNum * 60), Math.round(Number(overtimePolicy.otEligibleAfterMinutes)))
+      : mode === 'create'
+        ? Math.min(24 * 60, Math.round(paidHrsNum * 60) + 30)
+        : Math.round(paidHrsNum * 60);
+    setDraftEligibleAfterHours(String(Math.floor(resolvedEligMins / 60)));
+    setDraftEligibleAfterMins(String(resolvedEligMins % 60));
+    setDraftRoundOtToNearest30Mins(Boolean(overtimePolicy.roundOtToNearest30Mins));
 
     const resolvedMult = resolvePolicyMultiplierLabel(
       overtimePolicy.defaultMultiplier,
@@ -500,6 +528,31 @@ export const OvertimePolicySettings: React.FC = () => {
       return;
     }
 
+    const eligHoursNum = draftEligibleAfterHours.trim() === '' ? 0 : Number(draftEligibleAfterHours);
+    const eligMinsNum = draftEligibleAfterMins.trim() === '' ? 0 : Number(draftEligibleAfterMins);
+    if (
+      !Number.isFinite(eligHoursNum) ||
+      !Number.isInteger(eligHoursNum) ||
+      eligHoursNum < 0 ||
+      eligHoursNum > 24 ||
+      !Number.isFinite(eligMinsNum) ||
+      !Number.isInteger(eligMinsNum) ||
+      eligMinsNum < 0 ||
+      eligMinsNum > 59
+    ) {
+      setModalError('OT Eligible After must have valid whole hours (0–24) and minutes (0–59).');
+      return;
+    }
+
+    const paidWorkingMinutes = Math.round(paidHoursNum * 60);
+    const eligibilityMinutes = eligHoursNum * 60 + eligMinsNum;
+    if (eligibilityMinutes < paidWorkingMinutes || eligibilityMinutes > 24 * 60) {
+      setModalError(
+        `OT Eligible After (${formatMinutesCompact(eligibilityMinutes)}) must be greater than or equal to Paid Working Hours / Day (${formatMinutesCompact(paidWorkingMinutes)}) and at most 24h.`
+      );
+      return;
+    }
+
     if (!draftEffectiveFrom || !draftEffectiveFrom.trim()) {
       setModalError('Please select a valid Effective From date.');
       return;
@@ -526,6 +579,8 @@ export const OvertimePolicySettings: React.FC = () => {
         draftCalcMethod === 'FIXED_HOURLY' ? fixedRateNum : overtimePolicy.fixedRatePerHour || 100,
       divisorMode: draftDivisorMode,
       defaultDailyPaidHours: paidHoursNum,
+      otEligibleAfterMinutes: eligibilityMinutes,
+      roundOtToNearest30Mins: draftRoundOtToNearest30Mins,
       defaultMultiplier: draftMultiplier,
       rateType: draftMultiplier,
       regularMultiplier: numericMultiplier,
@@ -546,6 +601,8 @@ export const OvertimePolicySettings: React.FC = () => {
         ...dept,
         otAllowed: isSelected,
         standardShiftHours: paidHoursNum,
+        otEligibleAfterMinutes: eligibilityMinutes,
+        roundOtToNearest30Mins: draftRoundOtToNearest30Mins,
         approvalRequired: draftApprovalRequired,
         defaultMultiplier: draftMultiplier,
         effectiveFrom: draftEffectiveFrom,
@@ -579,6 +636,8 @@ export const OvertimePolicySettings: React.FC = () => {
           department: dept.department,
           otAllowed: dept.otAllowed,
           standardShiftHours: paidHoursNum,
+          otEligibleAfterMinutes: eligibilityMinutes,
+          roundOtToNearest30Mins: draftRoundOtToNearest30Mins,
           approvalRequired: draftApprovalRequired,
           defaultMultiplier: draftMultiplier,
           effectiveFrom: draftEffectiveFrom,
@@ -640,7 +699,9 @@ export const OvertimePolicySettings: React.FC = () => {
       ? overtimePolicy.wageBase
       : 'GROSS';
   const savedDivisorMode: OtSalaryDivisorMode = overtimePolicy.divisorMode || 'CALENDAR_DAYS';
-  const savedPaidHours = overtimePolicy.defaultDailyPaidHours || 9;
+  const savedDailyRule = resolvePolicyDailyOtConfig({ overtimePolicy });
+  const savedEligibleAfterMinutes = savedDailyRule.eligibilityMinutes;
+  const savedRoundOtToNearest30 = savedDailyRule.roundToNearest30Minutes;
   const savedMultiplier = resolvePolicyMultiplierLabel(
     overtimePolicy.defaultMultiplier,
     overtimePolicy.regularMultiplier
@@ -997,10 +1058,64 @@ export const OvertimePolicySettings: React.FC = () => {
                     textTransform: 'uppercase',
                   }}
                 >
-                  Paid Working Hours:
+                  Paid Working Hours / Day:
                 </span>
-                <div style={{ fontWeight: 700, color: '#1E293B', marginTop: '3px' }}>
-                  {savedPaidHours} hrs / day
+                <div
+                  data-testid="saved-ot-paid-hours"
+                  style={{ fontWeight: 700, color: '#1E293B', marginTop: '3px' }}
+                >
+                  {formatMinutesCompact(savedDailyRule.paidWorkingMinutes)} / day
+                </div>
+              </div>
+
+              <div>
+                <span
+                  style={{
+                    color: '#64748B',
+                    fontSize: '0.72rem',
+                    fontWeight: 600,
+                    display: 'block',
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  OT Eligible After:
+                </span>
+                <div
+                  data-testid="saved-ot-eligible-after"
+                  style={{ fontWeight: 700, color: '#0E7490', marginTop: '3px' }}
+                >
+                  &gt; {formatMinutesCompact(savedEligibleAfterMinutes)}
+                </div>
+              </div>
+
+              <div>
+                <span
+                  style={{
+                    color: '#64748B',
+                    fontSize: '0.72rem',
+                    fontWeight: 600,
+                    display: 'block',
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  Round OT (Nearest 30m):
+                </span>
+                <div style={{ marginTop: '3px' }}>
+                  <span
+                    data-testid="saved-ot-rounding-status"
+                    style={{
+                      fontSize: '0.74rem',
+                      fontWeight: 700,
+                      padding: '3px 10px',
+                      borderRadius: '6px',
+                      backgroundColor: savedRoundOtToNearest30 ? '#ECFEFF' : '#F1F5F9',
+                      color: savedRoundOtToNearest30 ? '#0E7490' : '#475569',
+                      border: savedRoundOtToNearest30 ? '1px solid #A5F3FC' : '1px solid #E2E8F0',
+                      display: 'inline-block',
+                    }}
+                  >
+                    {savedRoundOtToNearest30 ? 'ON (Midpoint Down)' : 'OFF (Exact Minutes)'}
+                  </span>
                 </div>
               </div>
 
@@ -1695,11 +1810,11 @@ export const OvertimePolicySettings: React.FC = () => {
                   )}
                 </div>
 
-                {/* 3, 4, 5. THREE-COLUMN ROW: Monthly Divisor | Paid Working Hours / Day | OT Multiplier */}
+                {/* 3 & 4. TWO-COLUMN ROW: Monthly Divisor | OT Multiplier */}
                 <div
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: '1.35fr 0.9fr 1.15fr',
+                    gridTemplateColumns: '1.25fr 1fr',
                     gap: '12px',
                   }}
                 >
@@ -1717,6 +1832,7 @@ export const OvertimePolicySettings: React.FC = () => {
                       Monthly Divisor <span style={{ color: '#EF4444' }}>*</span>
                     </label>
                     <select
+                      data-testid="ot-monthly-divisor-select"
                       value={draftDivisorMode}
                       onChange={e => setDraftDivisorMode(e.target.value as OtSalaryDivisorMode)}
                       style={{
@@ -1739,6 +1855,51 @@ export const OvertimePolicySettings: React.FC = () => {
                     </select>
                   </div>
 
+                  {/* OT Multiplier */}
+                  <div>
+                    <label
+                      style={{
+                        display: 'block',
+                        fontSize: '0.8rem',
+                        fontWeight: 700,
+                        color: '#0F172A',
+                        marginBottom: '6px',
+                      }}
+                    >
+                      OT Multiplier <span style={{ color: '#EF4444' }}>*</span>
+                    </label>
+                    <select
+                      data-testid="ot-multiplier-select"
+                      value={draftMultiplier}
+                      onChange={e => setDraftMultiplier(e.target.value as OvertimeMultiplierType)}
+                      style={{
+                        width: '100%',
+                        padding: '9px 10px',
+                        borderRadius: '10px',
+                        border: '1px solid #CBD5E1',
+                        fontSize: '0.8rem',
+                        fontWeight: 600,
+                        color: '#0F172A',
+                        backgroundColor: '#FFFFFF',
+                        boxSizing: 'border-box',
+                      }}
+                    >
+                      <option value="2x Salary">2× Salary (Statutory Rate)</option>
+                      <option value="1.5x Salary">1.5× Salary</option>
+                      <option value="1x Salary">1× Salary (Standard Rate)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* 5 & 6. TWO SEPARATE OT RULE FIELDS: Paid Working Hours / Day | OT Eligible After */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1.25fr',
+                    gap: '12px',
+                    alignItems: 'start',
+                  }}
+                >
                   {/* Paid Working Hours / Day */}
                   <div>
                     <label
@@ -1763,6 +1924,7 @@ export const OvertimePolicySettings: React.FC = () => {
                       }}
                     >
                       <input
+                        data-testid="ot-paid-hours-input"
                         type="number"
                         min={1}
                         max={24}
@@ -1799,9 +1961,12 @@ export const OvertimePolicySettings: React.FC = () => {
                         hrs
                       </span>
                     </div>
+                    <div style={{ fontSize: '0.7rem', color: '#64748B', marginTop: '4px' }}>
+                      Used for hourly salary rate and as the OT baseline (e.g. 9h)
+                    </div>
                   </div>
 
-                  {/* OT Multiplier */}
+                  {/* OT Eligible After */}
                   <div>
                     <label
                       style={{
@@ -1812,31 +1977,183 @@ export const OvertimePolicySettings: React.FC = () => {
                         marginBottom: '6px',
                       }}
                     >
-                      OT Multiplier <span style={{ color: '#EF4444' }}>*</span>
+                      OT Eligible After <span style={{ color: '#EF4444' }}>*</span>
                     </label>
-                    <select
-                      value={draftMultiplier}
-                      onChange={e => setDraftMultiplier(e.target.value as OvertimeMultiplierType)}
+                    <div
                       style={{
-                        width: '100%',
-                        padding: '9px 10px',
-                        borderRadius: '10px',
-                        border: '1px solid #CBD5E1',
-                        fontSize: '0.8rem',
-                        fontWeight: 600,
-                        color: '#0F172A',
-                        backgroundColor: '#FFFFFF',
-                        boxSizing: 'border-box',
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 1fr',
+                        gap: '8px',
                       }}
                     >
-                      <option value="2x Salary">2× Salary (Statutory Rate)</option>
-                      <option value="1.5x Salary">1.5× Salary</option>
-                      <option value="1x Salary">1× Salary (Standard Rate)</option>
-                    </select>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          borderRadius: '10px',
+                          border: '1px solid #CBD5E1',
+                          backgroundColor: '#FFFFFF',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <input
+                          data-testid="ot-eligible-after-hours-input"
+                          type="number"
+                          min={0}
+                          max={24}
+                          step="1"
+                          value={draftEligibleAfterHours}
+                          onChange={e => setDraftEligibleAfterHours(e.target.value)}
+                          style={{
+                            width: '100%',
+                            padding: '9px 10px',
+                            border: 'none',
+                            outline: 'none',
+                            fontSize: '0.84rem',
+                            fontWeight: 600,
+                            color: '#0F172A',
+                            boxSizing: 'border-box',
+                          }}
+                        />
+                        <span
+                          style={{
+                            padding: '0 8px',
+                            fontSize: '0.76rem',
+                            color: '#64748B',
+                            fontWeight: 600,
+                            backgroundColor: '#F8FAFC',
+                            borderLeft: '1px solid #E2E8F0',
+                            alignSelf: 'stretch',
+                            display: 'flex',
+                            alignItems: 'center',
+                          }}
+                        >
+                          hrs
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          borderRadius: '10px',
+                          border: '1px solid #CBD5E1',
+                          backgroundColor: '#FFFFFF',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <input
+                          data-testid="ot-eligible-after-mins-input"
+                          type="number"
+                          min={0}
+                          max={59}
+                          step="1"
+                          value={draftEligibleAfterMins}
+                          onChange={e => setDraftEligibleAfterMins(e.target.value)}
+                          style={{
+                            width: '100%',
+                            padding: '9px 10px',
+                            border: 'none',
+                            outline: 'none',
+                            fontSize: '0.84rem',
+                            fontWeight: 600,
+                            color: '#0F172A',
+                            boxSizing: 'border-box',
+                          }}
+                        />
+                        <span
+                          style={{
+                            padding: '0 8px',
+                            fontSize: '0.76rem',
+                            color: '#64748B',
+                            fontWeight: 600,
+                            backgroundColor: '#F8FAFC',
+                            borderLeft: '1px solid #E2E8F0',
+                            alignSelf: 'stretch',
+                            display: 'flex',
+                            alignItems: 'center',
+                          }}
+                        >
+                          mins
+                        </span>
+                      </div>
+                    </div>
+                    <div style={{ fontSize: '0.7rem', color: '#64748B', marginTop: '4px' }}>
+                      Must work strictly more than this duration to qualify (e.g. 9h 30m)
+                    </div>
                   </div>
                 </div>
 
-                {/* 6 & 7. TWO-COLUMN ROW: Effective From | Policy Status */}
+                {/* 7. ROUND OT TO NEAREST 30 MINUTES SWITCH */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '14px',
+                    padding: '12px 14px',
+                    borderRadius: '12px',
+                    border: draftRoundOtToNearest30Mins ? '1px solid #A5F3FC' : '1px solid #E2E8F0',
+                    backgroundColor: draftRoundOtToNearest30Mins ? '#ECFEFF' : '#F8FAFC',
+                  }}
+                >
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0F172A' }}>
+                      Round OT to nearest 30 minutes
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: '#475569', marginTop: '2px' }}>
+                      {draftRoundOtToNearest30Mins
+                        ? 'ON: Rounds daily OT once to nearest 30m after eligibility; exact 15m midpoint rounds down (e.g. 2h 45m → 2h 30m, 2h 46m → 3h 00m).'
+                        : 'OFF: Keeps exact daily OT minutes after eligibility (worked minutes − paid working hours).'}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={draftRoundOtToNearest30Mins}
+                      aria-label="Round OT to nearest 30 minutes"
+                      data-testid="ot-round-30-toggle"
+                      onClick={() => setDraftRoundOtToNearest30Mins(prev => !prev)}
+                      style={{
+                        width: '44px',
+                        height: '24px',
+                        borderRadius: '9999px',
+                        backgroundColor: draftRoundOtToNearest30Mins ? '#0E7490' : '#CBD5E1',
+                        border: 'none',
+                        position: 'relative',
+                        cursor: 'pointer',
+                        transition: 'background-color 0.2s ease',
+                        padding: 0,
+                      }}
+                    >
+                      <span
+                        style={{
+                          position: 'absolute',
+                          top: '3px',
+                          left: draftRoundOtToNearest30Mins ? '23px' : '3px',
+                          width: '18px',
+                          height: '18px',
+                          borderRadius: '50%',
+                          backgroundColor: '#FFFFFF',
+                          transition: 'left 0.2s ease',
+                        }}
+                      />
+                    </button>
+                    <span
+                      data-testid="ot-round-30-label"
+                      style={{
+                        fontSize: '0.8rem',
+                        fontWeight: 700,
+                        minWidth: '28px',
+                        color: draftRoundOtToNearest30Mins ? '#0E7490' : '#64748B',
+                      }}
+                    >
+                      {draftRoundOtToNearest30Mins ? 'ON' : 'OFF'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* 8 & 9. TWO-COLUMN ROW: Effective From | Policy Status */}
                 <div
                   style={{
                     display: 'grid',
@@ -1858,6 +2175,7 @@ export const OvertimePolicySettings: React.FC = () => {
                       Effective From <span style={{ color: '#EF4444' }}>*</span>
                     </label>
                     <input
+                      data-testid="ot-effective-from-input"
                       type="date"
                       value={draftEffectiveFrom}
                       onChange={e => setDraftEffectiveFrom(e.target.value)}
@@ -1897,6 +2215,10 @@ export const OvertimePolicySettings: React.FC = () => {
                     >
                       <button
                         type="button"
+                        role="switch"
+                        aria-checked={draftEnabled}
+                        aria-label="Policy Status"
+                        data-testid="ot-policy-status-toggle"
                         onClick={() => setDraftEnabled(prev => !prev)}
                         style={{
                           width: '44px',

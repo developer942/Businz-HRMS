@@ -540,6 +540,104 @@ export function parseTimeOrIsoInTimezone(raw, anchorDateStr, timeZone = DEFAULT_
     };
 }
 /**
+ * Rounds daily OT minutes to the nearest 30-minute increment with exact midpoints
+ * (15 minutes) rounded DOWN.
+ * Examples:
+ * - 31m -> 30m
+ * - 2h 32m (152m) -> 2h 30m (150m)
+ * - 2h 45m (165m, exact midpoint) -> 2h 30m (150m)
+ * - 2h 46m (166m) -> 3h 00m (180m)
+ * - 2h 59m (179m) -> 3h 00m (180m)
+ */
+export function roundOtMinutesToNearest30MidpointDown(rawOtMinutes) {
+    const mins = Math.max(0, Math.round(Number(rawOtMinutes) || 0));
+    if (mins <= 0)
+        return 0;
+    const remainder = mins % 30;
+    const lowerMultiple = mins - remainder;
+    return remainder <= 15 ? lowerMultiple : lowerMultiple + 30;
+}
+/**
+ * Resolves the saved policy's Paid Working Hours / Day, OT Eligible After threshold,
+ * and 30-minute rounding switch into exact integer minutes.
+ */
+export function resolvePolicyDailyOtConfig(params) {
+    const otPol = params?.overtimePolicy || null;
+    const deptPol = params?.deptPolicy || null;
+    const empPol = params?.empPolicy || null;
+    const paidHoursCandidates = [
+        Number(empPol?.customShiftHours),
+        Number(otPol?.defaultDailyPaidHours),
+        Number(deptPol?.standardShiftHours),
+        Number(params?.fallbackPaidHours),
+        9,
+    ];
+    const paidHours = paidHoursCandidates.find(v => Number.isFinite(v) && v > 0) || 9;
+    const paidWorkingMinutes = Math.max(1, Math.round(paidHours * 60));
+    const rawEligMins = empPol?.otEligibleAfterMinutes ??
+        otPol?.otEligibleAfterMinutes ??
+        otPol?.otEligibilityMinutes ??
+        deptPol?.otEligibleAfterMinutes ??
+        deptPol?.otEligibilityMinutes;
+    const parsedEligMins = rawEligMins !== undefined && rawEligMins !== null && Number.isFinite(Number(rawEligMins)) && Number(rawEligMins) > 0
+        ? Math.round(Number(rawEligMins))
+        : paidWorkingMinutes;
+    const eligibilityMinutes = Math.max(paidWorkingMinutes, parsedEligMins);
+    const rawRound = otPol?.roundOtToNearest30Mins ??
+        otPol?.roundToNearest30Minutes ??
+        deptPol?.roundOtToNearest30Mins ??
+        false;
+    return {
+        paidWorkingMinutes,
+        eligibilityMinutes,
+        roundToNearest30Minutes: Boolean(rawRound),
+    };
+}
+/**
+ * Canonical Daily Overtime Rule (single source of truth):
+ * - Uses total worked minutes after existing break rules.
+ * - If workedMinutes <= eligibilityMinutes -> rawOtMinutes = 0.
+ * - If workedMinutes > eligibilityMinutes -> rawOtMinutes = workedMinutes - paidWorkingMinutes.
+ * - Rounding switch applied once after eligibility check:
+ *   OFF = exact minutes; ON = nearest 30 minutes with exact midpoint rounded down.
+ */
+export function calculateDailyOvertimeFromWorkedMinutes(params) {
+    const workedMinutes = Math.max(0, Math.round(Number(params.workedMinutes) || 0));
+    const paidWorkingMinutes = Math.max(1, Math.round(Number(params.paidWorkingMinutes) || 540));
+    const eligibilityMinutes = params.eligibilityMinutes !== undefined &&
+        params.eligibilityMinutes !== null &&
+        Number.isFinite(Number(params.eligibilityMinutes)) &&
+        Number(params.eligibilityMinutes) > 0
+        ? Math.max(paidWorkingMinutes, Math.round(Number(params.eligibilityMinutes)))
+        : paidWorkingMinutes;
+    const roundToNearest30Minutes = Boolean(params.roundToNearest30Minutes);
+    const otEligible = params.otEligible !== false;
+    const qualifies = otEligible && workedMinutes > eligibilityMinutes;
+    const rawOtMinutes = qualifies ? Math.max(0, workedMinutes - paidWorkingMinutes) : 0;
+    let otMinutes = rawOtMinutes;
+    if (qualifies && rawOtMinutes > 0 && roundToNearest30Minutes) {
+        otMinutes = roundOtMinutesToNearest30MidpointDown(rawOtMinutes);
+    }
+    if (otMinutes > 0 && params.enforceDailyOtCap && params.maxDailyOtHours && params.maxDailyOtHours > 0) {
+        const capMinutes = Math.round(params.maxDailyOtHours * 60);
+        otMinutes = Math.min(otMinutes, capMinutes);
+    }
+    const exactOtHours = otMinutes / 60;
+    const otHours = Math.round((exactOtHours + Number.EPSILON) * 100) / 100;
+    return {
+        workedMinutes,
+        paidWorkingMinutes,
+        eligibilityMinutes,
+        roundToNearest30Minutes,
+        qualifies,
+        rawOtMinutes,
+        otMinutes,
+        otHours,
+        exactOtHours,
+        formattedOtDuration: formatDurationHoursAndMinutes(otMinutes),
+    };
+}
+/**
  * Authoritative Timezone-Aware Overnight Attendance & Overtime Resolver.
  * - Preserves actual check-in/check-out calendar dates in Asia/Kolkata.
  * - Associates a valid overnight punch-out on the following date (e.g. 01:00 AM on 06/11/2026)
@@ -642,14 +740,37 @@ export function resolveOvernightAttendanceSession(params) {
     const thresholdHours = params.otThresholdHours !== undefined && Number(params.otThresholdHours) > 0
         ? Number(params.otThresholdHours)
         : 9;
-    const thresholdMinutes = Math.round(thresholdHours * 60);
+    const paidWorkingMinutes = Math.round(thresholdHours * 60);
+    const hasExplicitEligibilityThreshold = params.otEligibleAfterMinutes !== undefined &&
+        params.otEligibleAfterMinutes !== null &&
+        Number.isFinite(Number(params.otEligibleAfterMinutes)) &&
+        Number(params.otEligibleAfterMinutes) > 0;
+    const eligibilityMinutes = hasExplicitEligibilityThreshold
+        ? Math.max(paidWorkingMinutes, Math.round(Number(params.otEligibleAfterMinutes)))
+        : paidWorkingMinutes;
     const otEligible = params.otEligible !== false;
     const minOtDurationMinutes = params.minOtDurationMinutes !== undefined && Number(params.minOtDurationMinutes) >= 0
         ? Number(params.minOtDurationMinutes)
         : 0;
     let otMinutes = 0;
-    if (otEligible && netWorkedMinutes > thresholdMinutes) {
-        const rawOtMinutes = netWorkedMinutes - thresholdMinutes;
+    if (hasExplicitEligibilityThreshold || params.roundToNearest30Minutes !== undefined) {
+        const dailyOt = calculateDailyOvertimeFromWorkedMinutes({
+            workedMinutes: netWorkedMinutes,
+            paidWorkingMinutes,
+            eligibilityMinutes,
+            roundToNearest30Minutes: Boolean(params.roundToNearest30Minutes),
+            otEligible,
+            enforceDailyOtCap: params.enforceDailyOtCap,
+            maxDailyOtHours: params.maxDailyOtHours,
+        });
+        otMinutes = dailyOt.otMinutes;
+        if (!params.roundToNearest30Minutes && otMinutes > 0 && params.otRoundingMinutes && params.otRoundingMinutes > 1) {
+            const r = Math.round(params.otRoundingMinutes);
+            otMinutes = Math.floor(otMinutes / r) * r;
+        }
+    }
+    else if (otEligible && netWorkedMinutes > paidWorkingMinutes) {
+        const rawOtMinutes = netWorkedMinutes - paidWorkingMinutes;
         if (rawOtMinutes >= minOtDurationMinutes) {
             otMinutes = rawOtMinutes;
             if (params.otRoundingMinutes && params.otRoundingMinutes > 1) {

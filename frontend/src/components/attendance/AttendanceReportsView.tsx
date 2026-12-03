@@ -32,7 +32,14 @@ import { MusterRollModule } from './MusterRollModule';
 import { ManualAttendanceEntryModal } from './ManualAttendanceEntryModal';
 import { AttendanceRecord } from '../../types/hrms';
 import { isAttendanceExemptEmployee, isOwnerOrCEO } from '../../data/hrmsInitialData';
-import { calculateEnterpriseOvertimeRateAndAmount, formatHoursAndMinutes, formatRecordWorkingAndOtDurations } from '../../services/attendanceCalculationEngine';
+import {
+  calculateEnterpriseOvertimeRateAndAmount,
+  formatHoursAndMinutes,
+  formatRecordWorkingAndOtDurations,
+  resolveEmployeeOtEligibility,
+  calculateDailyOvertimeFromWorkedMinutes,
+  resolveOvernightAttendanceSession
+} from '../../services/attendanceCalculationEngine';
 
 export type ReportTypeKey = 
   | 'muster' 
@@ -490,6 +497,107 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
       return { minutes: totalMinutes, text: `${h}h ${String(m).padStart(2, '0')}m`, decimalHours: wh, isPending: false };
     }
     return { minutes: 0, text: '0h 00m', decimalHours: 0, isPending: false };
+  };
+
+  // Canonical daily OT evaluator shared by Overtime Hours table and CSV/Excel/PDF exports
+  const evaluateOvertimeReportRow = (r: AttendanceRecord) => {
+    if (r.status === 'Absent' || r.status === 'Holiday' || r.status === 'Week Off') return null;
+    const recDate = normalizeToYYYYMMDD(r.date || r.shiftDate);
+    const empObj = employees.find(
+      e =>
+        String(e.employeeId || '').toLowerCase() === String(r.employeeId || '').toLowerCase() ||
+        String(e.id || '').toLowerCase() === String(r.employeeId || '').toLowerCase()
+    );
+    if (empObj && isOwnerOrCEO(empObj)) return null;
+
+    const elig = resolveEmployeeOtEligibility(
+      empObj || { id: r.employeeId, employeeId: r.employeeId, department: r.department },
+      departmentOtPolicies,
+      employeeOtPolicies,
+      overtimePolicy,
+      recDate
+    );
+    if (!elig.isEligible) return null;
+
+    const dur = getRecordWorkingDuration(r);
+    const explicitBreakMins = Number((r as any).breakDurationMinutes ?? (r as any).breakMinutes ?? 0);
+    const storedWhMins = toNum(r.workingHours) > 0 ? Math.round(toNum(r.workingHours) * 60) : 0;
+
+    let workedMinutes = 0;
+    if (r.checkIn && r.checkOut && !dur.isPending) {
+      const session = resolveOvernightAttendanceSession({
+        attendanceDate: recDate,
+        checkIn: r.checkIn,
+        checkOut: r.checkOut,
+        unpaidBreakMinutes: explicitBreakMins,
+        deductBreakAlways: explicitBreakMins > 0,
+        otThresholdHours: elig.paidWorkingMinutes / 60,
+        otEligibleAfterMinutes: elig.otEligibleAfterMinutes,
+        roundToNearest30Minutes: elig.roundOtToNearest30Mins,
+        otEligible: elig.isEligible,
+        allowAutoRollSameDateIsoCheckOut: true,
+      });
+      const sessionWorkedMins = session.isValid ? session.netWorkedMinutes : dur.minutes;
+      // If stored workingHours already reflects a break deduction (strictly less than sessionWorkedMins by > 1 min),
+      // respect the break-adjusted stored worked minutes without double-deducting.
+      if (storedWhMins > 0 && explicitBreakMins <= 0 && storedWhMins < sessionWorkedMins - 1) {
+        workedMinutes = storedWhMins;
+      } else {
+        workedMinutes = sessionWorkedMins;
+      }
+    } else if (storedWhMins > 0) {
+      workedMinutes = storedWhMins;
+    } else {
+      workedMinutes = dur.minutes;
+    }
+
+    const dailyOt = calculateDailyOvertimeFromWorkedMinutes({
+      workedMinutes,
+      paidWorkingMinutes: elig.paidWorkingMinutes,
+      eligibilityMinutes: elig.otEligibleAfterMinutes,
+      roundToNearest30Minutes: elig.roundOtToNearest30Mins,
+    });
+    if (dailyOt.otMinutes <= 0) return null;
+
+    const policyMult =
+      overtimePolicy?.defaultMultiplier === '2x Salary' ||
+      overtimePolicy?.defaultMultiplier === '1.5x Salary' ||
+      overtimePolicy?.defaultMultiplier === '1x Salary'
+        ? overtimePolicy.defaultMultiplier
+        : overtimePolicy?.regularMultiplier === 2
+        ? '2x Salary'
+        : overtimePolicy?.regularMultiplier === 1.5
+        ? '1.5x Salary'
+        : '1x Salary';
+
+    const otCalc = calculateEnterpriseOvertimeRateAndAmount({
+      employee: empObj || { employeeId: r.employeeId, department: r.department },
+      approvedOtHours: dailyOt.otHours,
+      approvedOtMinutes: dailyOt.otMinutes,
+      dateStr: recDate,
+      payrollConfig: payrollSettingsConfig,
+      overtimePolicy,
+      departmentOtPolicies,
+      employeeOtPolicies,
+      rateType: policyMult
+    });
+
+    const multLabel =
+      otCalc.multiplierFactor === 2
+        ? '2x Salary (Statutory Rate)'
+        : otCalc.multiplierFactor === 1.5
+        ? '1.5x Salary'
+        : '1x Salary (Standard Rate)';
+
+    return {
+      record: r,
+      paidWorkingMinutes: elig.paidWorkingMinutes,
+      workedMinutes,
+      otMinutes: dailyOt.otMinutes,
+      otHours: dailyOt.otHours,
+      otAmount: otCalc.overtimeAmount,
+      multLabel,
+    };
   };
 
   // Helper to get employee shift details (checks shift assignments + workShift, defaults to 9h standard shift)
@@ -1055,74 +1163,41 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
         { key: 'rate', label: 'Multiplier' },
         { key: 'otAmount', label: 'OT Amount' }
       ];
-      filteredAttendance.filter(r => {
-        if (r.status === 'Absent') return false;
-        const dur = getRecordWorkingDuration(r);
-        const shift = getEmployeeShift(r.employeeId);
-        const stdHours = shift.totalHours || 9;
-        const hours = toNum(r.workingHours) > 0 ? toNum(r.workingHours) : dur.decimalHours;
-        return hours > stdHours;
-      }).sort((a, b) =>
-        compareDateAndEmp(a.date || a.shiftDate, a.employeeId, b.date || b.shiftDate, b.employeeId, reportSortMode)
-      ).forEach(r => {
-        const shift = getEmployeeShift(r.employeeId);
-        const stdHours = shift.totalHours || 9;
-        const dur = getRecordWorkingDuration(r);
-        const rawHours = toNum(r.workingHours) > 0 ? toNum(r.workingHours) : dur.decimalHours;
-        const otHrs = Math.max(0, Math.round((rawHours - stdHours) * 100) / 100);
-        const totalHours = rawHours;
-        const punchInDisplay = formatTimeDisplay(r.checkIn, '--:--');
-        const punchOutDisplay =
-          r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress')
-            ? formatTimeDisplay(r.checkOut, '--:--')
-            : r.checkOut && r.checkOut.toLowerCase().includes('progress')
-            ? 'In Progress'
-            : '--:--';
-        const empObj = employees.find(
-          e =>
-            String(e.employeeId || '').toLowerCase() === String(r.employeeId || '').toLowerCase() ||
-            String(e.id || '').toLowerCase() === String(r.employeeId || '').toLowerCase()
-        );
-        const policyMult =
-          overtimePolicy?.defaultMultiplier === '2x Salary' ||
-          overtimePolicy?.defaultMultiplier === '1.5x Salary' ||
-          overtimePolicy?.defaultMultiplier === '1x Salary'
-            ? overtimePolicy.defaultMultiplier
-            : overtimePolicy?.regularMultiplier === 2
-            ? '2x Salary'
-            : overtimePolicy?.regularMultiplier === 1.5
-            ? '1.5x Salary'
-            : '1x Salary';
-        const otCalc = calculateEnterpriseOvertimeRateAndAmount({
-          employee: empObj || { employeeId: r.employeeId, department: r.department },
-          approvedOtHours: otHrs,
-          dateStr: normalizeToYYYYMMDD(r.date || r.shiftDate),
-          payrollConfig: payrollSettingsConfig,
-          overtimePolicy,
-          departmentOtPolicies,
-          employeeOtPolicies,
-          rateType: policyMult
+      filteredAttendance
+        .map(r => evaluateOvertimeReportRow(r))
+        .filter((row): row is NonNullable<ReturnType<typeof evaluateOvertimeReportRow>> => row !== null)
+        .sort((a, b) =>
+          compareDateAndEmp(
+            a.record.date || a.record.shiftDate,
+            a.record.employeeId,
+            b.record.date || b.record.shiftDate,
+            b.record.employeeId,
+            reportSortMode
+          )
+        )
+        .forEach(row => {
+          const r = row.record;
+          const punchInDisplay = formatTimeDisplay(r.checkIn, '--:--');
+          const punchOutDisplay =
+            r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress')
+              ? formatTimeDisplay(r.checkOut, '--:--')
+              : r.checkOut && r.checkOut.toLowerCase().includes('progress')
+              ? 'In Progress'
+              : '--:--';
+          data.push({
+            empId: r.employeeId,
+            name: r.employeeName,
+            dept: r.department,
+            date: formatDateDisplay(r.date),
+            checkIn: punchInDisplay,
+            checkOut: punchOutDisplay,
+            standardHours: formatHoursAndMinutes(row.paidWorkingMinutes / 60),
+            totalHours: formatHoursAndMinutes(row.workedMinutes / 60),
+            otHours: `+${formatHoursAndMinutes(row.otMinutes / 60)}`,
+            rate: row.multLabel,
+            otAmount: formatCurrency(row.otAmount)
+          });
         });
-        const multLabel =
-          otCalc.multiplierFactor === 2
-            ? '2x Salary (Statutory Rate)'
-            : otCalc.multiplierFactor === 1.5
-            ? '1.5x Salary'
-            : '1x Salary (Standard Rate)';
-        data.push({
-          empId: r.employeeId,
-          name: r.employeeName,
-          dept: r.department,
-          date: formatDateDisplay(r.date),
-          checkIn: punchInDisplay,
-          checkOut: punchOutDisplay,
-          standardHours: formatHoursAndMinutes(stdHours),
-          totalHours: formatHoursAndMinutes(totalHours),
-          otHours: `+${formatHoursAndMinutes(otHrs)}`,
-          rate: multLabel,
-          otAmount: formatCurrency(otCalc.overtimeAmount)
-        });
-      });
     } else if (selectedReportType === 'leave') {
       columns = [
         { key: 'empId', label: 'Employee ID' },
@@ -2147,18 +2222,20 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
               </thead>
               <tbody>
                 {(() => {
-                  const otList = filteredAttendance.filter(r => {
-                    if (r.status === 'Absent') return false;
-                    const dur = getRecordWorkingDuration(r);
-                    const shift = getEmployeeShift(r.employeeId);
-                    const stdHours = shift.totalHours || 9;
-                    const hours = toNum(r.workingHours) > 0 ? toNum(r.workingHours) : dur.decimalHours;
-                    return hours > stdHours;
-                  }).sort((a, b) =>
-                    compareDateAndEmp(a.date || a.shiftDate, a.employeeId, b.date || b.shiftDate, b.employeeId, reportSortMode)
-                  );
+                  const otRows = filteredAttendance
+                    .map(r => evaluateOvertimeReportRow(r))
+                    .filter((row): row is NonNullable<ReturnType<typeof evaluateOvertimeReportRow>> => row !== null)
+                    .sort((a, b) =>
+                      compareDateAndEmp(
+                        a.record.date || a.record.shiftDate,
+                        a.record.employeeId,
+                        b.record.date || b.record.shiftDate,
+                        b.record.employeeId,
+                        reportSortMode
+                      )
+                    );
 
-                  if (otList.length === 0) {
+                  if (otRows.length === 0) {
                     return (
                       <tr>
                         <td colSpan={10} style={{ padding: '36px', textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
@@ -2168,27 +2245,11 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                     );
                   }
 
-                  const policyMult =
-                    overtimePolicy?.defaultMultiplier === '2x Salary' ||
-                    overtimePolicy?.defaultMultiplier === '1.5x Salary' ||
-                    overtimePolicy?.defaultMultiplier === '1x Salary'
-                      ? overtimePolicy.defaultMultiplier
-                      : overtimePolicy?.regularMultiplier === 2
-                      ? '2x Salary'
-                      : overtimePolicy?.regularMultiplier === 1.5
-                      ? '1.5x Salary'
-                      : '1x Salary';
-
-                  let totalOtHrsSum = 0;
+                  let totalOtMinutesSum = 0;
                   let totalOtAmountSum = 0;
 
-                  const renderedRows = otList.map((r, idx) => {
-                    const shift = getEmployeeShift(r.employeeId);
-                    const stdHours = shift.totalHours || 9;
-                    const dur = getRecordWorkingDuration(r);
-                    const rawHours = toNum(r.workingHours) > 0 ? toNum(r.workingHours) : dur.decimalHours;
-                    const otHrs = Math.max(0, Math.round((rawHours - stdHours) * 100) / 100);
-                    const totalHours = rawHours;
+                  const renderedRows = otRows.map((row, idx) => {
+                    const r = row.record;
                     const punchInDisplay = formatTimeDisplay(r.checkIn, '--:--');
                     const punchOutDisplay =
                       r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress')
@@ -2197,31 +2258,8 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                         ? 'In Progress'
                         : '--:--';
 
-                    const empObj = employees.find(
-                      e =>
-                        String(e.employeeId || '').toLowerCase() === String(r.employeeId || '').toLowerCase() ||
-                        String(e.id || '').toLowerCase() === String(r.employeeId || '').toLowerCase()
-                    );
-                    const otCalc = calculateEnterpriseOvertimeRateAndAmount({
-                      employee: empObj || { employeeId: r.employeeId, department: r.department },
-                      approvedOtHours: otHrs,
-                      dateStr: normalizeToYYYYMMDD(r.date || r.shiftDate),
-                      payrollConfig: payrollSettingsConfig,
-                      overtimePolicy,
-                      departmentOtPolicies,
-                      employeeOtPolicies,
-                      rateType: policyMult
-                    });
-
-                    const multLabel =
-                      otCalc.multiplierFactor === 2
-                        ? '2x Salary (Statutory Rate)'
-                        : otCalc.multiplierFactor === 1.5
-                        ? '1.5x Salary'
-                        : '1x Salary (Standard Rate)';
-
-                    totalOtHrsSum += otHrs;
-                    totalOtAmountSum += otCalc.overtimeAmount;
+                    totalOtMinutesSum += row.otMinutes;
+                    totalOtAmountSum += row.otAmount;
 
                     return (
                       <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
@@ -2233,16 +2271,16 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                         <td style={{ padding: '10px 14px', fontWeight: 600, whiteSpace: 'nowrap' }}>{formatDateDisplay(r.date)}</td>
                         <td style={{ padding: '10px 14px', color: '#0f172a', fontWeight: 600, whiteSpace: 'nowrap' }}>{punchInDisplay}</td>
                         <td style={{ padding: '10px 14px', color: '#475569', fontWeight: 600, whiteSpace: 'nowrap' }}>{punchOutDisplay}</td>
-                        <td style={{ padding: '10px 14px', color: '#64748b', whiteSpace: 'nowrap' }}>{formatHoursAndMinutes(stdHours)}</td>
-                        <td style={{ padding: '10px 14px', fontWeight: 700, whiteSpace: 'nowrap' }}>{formatHoursAndMinutes(totalHours)}</td>
-                        <td style={{ padding: '10px 14px', color: '#0E7490', fontWeight: 800, whiteSpace: 'nowrap' }}>+{formatHoursAndMinutes(otHrs)}</td>
+                        <td style={{ padding: '10px 14px', color: '#64748b', whiteSpace: 'nowrap' }}>{formatHoursAndMinutes(row.paidWorkingMinutes / 60)}</td>
+                        <td style={{ padding: '10px 14px', fontWeight: 700, whiteSpace: 'nowrap' }}>{formatHoursAndMinutes(row.workedMinutes / 60)}</td>
+                        <td style={{ padding: '10px 14px', color: '#0E7490', fontWeight: 800, whiteSpace: 'nowrap' }}>+{formatHoursAndMinutes(row.otMinutes / 60)}</td>
                         <td style={{ padding: '10px 14px' }}>
                           <span style={{ backgroundColor: '#DCFCE7', color: '#15803D', border: '1px solid #BBF7D0', padding: '3px 8px', borderRadius: '6px', fontSize: '0.74rem', fontWeight: 700, whiteSpace: 'nowrap' }}>
-                            {multLabel}
+                            {row.multLabel}
                           </span>
                         </td>
                         <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800, color: '#15803D', whiteSpace: 'nowrap' }}>
-                          {formatCurrency(otCalc.overtimeAmount)}
+                          {formatCurrency(row.otAmount)}
                         </td>
                       </tr>
                     );
@@ -2256,7 +2294,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                           TOTAL OVERTIME SUMMARY
                         </td>
                         <td style={{ padding: '10px 14px', fontWeight: 800, color: '#0E7490', fontSize: '0.82rem', whiteSpace: 'nowrap' }}>
-                          +{formatHoursAndMinutes(totalOtHrsSum)}
+                          +{formatHoursAndMinutes(totalOtMinutesSum / 60)}
                         </td>
                         <td style={{ padding: '10px 14px' }} />
                         <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800, color: '#15803D', fontSize: '0.84rem', whiteSpace: 'nowrap' }}>

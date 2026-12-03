@@ -19,6 +19,7 @@ import {
   DEFAULT_COMPANY_TIMEZONE,
   resolveOvernightAttendanceSession,
 } from '../services/shiftAttendanceEngine.js';
+import { loadBackendOvertimePolicyContext } from '../services/overtimePolicyService.js';
 import { assertAttendanceTransition } from '../services/attendanceStateMachine.js';
 import {
   loadActiveLatePoliciesFromDb,
@@ -1520,68 +1521,27 @@ export class AttendanceRepository {
         }
       } else {
         // Punch OUT: preserve check_in, check_in_photo, status, late_status, late_duration_minutes, and checkInLocation in notes!
-        let otThresholdHours = Number(assignedShift.workingHours) > 0 ? Number(assignedShift.workingHours) : 9;
-        let otEligible = true;
-        let minOtDurationMinutes = 0;
-        try {
-          const otSettingsRes = await client.query<{ setting_key: string; setting_val: any }>(
-            `SELECT setting_key, setting_val
-             FROM public.company_settings
-             WHERE setting_key IN ('overtime_policy_data', 'department_ot_policies_data', 'employee_ot_policies_data')`
-          );
-          const settingsMap = new Map<string, any>();
-          for (const r of otSettingsRes.rows) {
-            settingsMap.set(r.setting_key, r.setting_val);
-          }
-          const masterOt = settingsMap.get('overtime_policy_data');
-          if (masterOt && typeof masterOt === 'object') {
-            if (Number(masterOt.defaultDailyPaidHours) > 0) {
-              otThresholdHours = Number(masterOt.defaultDailyPaidHours);
-            }
-          }
-          const deptPolicies = Array.isArray(settingsMap.get('department_ot_policies_data'))
-            ? settingsMap.get('department_ot_policies_data')
-            : [];
-          const empDept = String(employee.department_name || '').trim().toLowerCase();
-          const matchedDeptPolicy = deptPolicies.find(
-            (dp: any) => String(dp?.department || '').trim().toLowerCase() === empDept
-          );
-          if (matchedDeptPolicy) {
-            if (Number(matchedDeptPolicy.standardShiftHours) > 0) {
-              otThresholdHours = Number(matchedDeptPolicy.standardShiftHours);
-            }
-            if (matchedDeptPolicy.otAllowed === false) {
-              otEligible = false;
-            }
-          }
-          const empPolicies = Array.isArray(settingsMap.get('employee_ot_policies_data'))
-            ? settingsMap.get('employee_ot_policies_data')
-            : [];
-          const empCodeLow = String(employee.employee_id || '').trim().toLowerCase();
-          const empUuidLow = String(employee.id || '').trim().toLowerCase();
-          const matchedEmpPolicy = empPolicies.find((ep: any) => {
-            const pid = String(ep?.employeeId || '').trim().toLowerCase();
-            return pid === empCodeLow || pid === empUuidLow;
-          });
-          if (matchedEmpPolicy) {
-            if (Number(matchedEmpPolicy.standardShiftHours) > 0) {
-              otThresholdHours = Number(matchedEmpPolicy.standardShiftHours);
-            }
-            if (typeof matchedEmpPolicy.otAllowed === 'boolean') {
-              otEligible = matchedEmpPolicy.otAllowed;
-            }
-          }
-        } catch {
-          // Fallback to default 9-hour standard shift threshold
-        }
+        const fallbackShiftHours = Number(assignedShift.workingHours) > 0 ? Number(assignedShift.workingHours) : 9;
+        const otPolicyCtx = await loadBackendOvertimePolicyContext(
+          client,
+          employee,
+          targetShiftDate,
+          fallbackShiftHours
+        );
+        const shiftBreakMins = Math.max(0, Math.round(Number(assignedShift.breakDurationMins ?? 0) || 0));
 
         const sessionCalc = resolveOvernightAttendanceSession({
           attendanceDate: targetShiftDate,
           checkIn: currentRow.check_in,
           checkOut: serverInstant,
-          otThresholdHours,
-          otEligible,
-          minOtDurationMinutes,
+          unpaidBreakMinutes: shiftBreakMins,
+          deductBreakAlways: false,
+          otThresholdHours: otPolicyCtx.paidWorkingHours,
+          otEligibleAfterMinutes: otPolicyCtx.eligibilityMinutes,
+          roundToNearest30Minutes: otPolicyCtx.roundToNearest30Minutes,
+          otEligible: otPolicyCtx.eligible,
+          enforceDailyOtCap: otPolicyCtx.enforceDailyOtCap,
+          maxDailyOtHours: otPolicyCtx.maxDailyOtHours,
           timeZone,
         });
 
