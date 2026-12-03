@@ -1047,6 +1047,8 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
         { key: 'name', label: 'Employee Name' },
         { key: 'dept', label: 'Department' },
         { key: 'date', label: 'Date' },
+        { key: 'checkIn', label: 'Punch In' },
+        { key: 'checkOut', label: 'Punch Out' },
         { key: 'standardHours', label: 'Standard Hours' },
         { key: 'totalHours', label: 'Total Hours' },
         { key: 'otHours', label: 'OT Logged' },
@@ -1060,13 +1062,22 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
         const stdHours = shift.totalHours || 9;
         const hours = toNum(r.workingHours) > 0 ? toNum(r.workingHours) : dur.decimalHours;
         return hours > stdHours;
-      }).forEach(r => {
+      }).sort((a, b) =>
+        compareDateAndEmp(a.date || a.shiftDate, a.employeeId, b.date || b.shiftDate, b.employeeId, reportSortMode)
+      ).forEach(r => {
         const shift = getEmployeeShift(r.employeeId);
         const stdHours = shift.totalHours || 9;
         const dur = getRecordWorkingDuration(r);
         const rawHours = toNum(r.workingHours) > 0 ? toNum(r.workingHours) : dur.decimalHours;
         const otHrs = Math.max(0, Math.round((rawHours - stdHours) * 100) / 100);
         const totalHours = rawHours;
+        const punchInDisplay = formatTimeDisplay(r.checkIn, '--:--');
+        const punchOutDisplay =
+          r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress')
+            ? formatTimeDisplay(r.checkOut, '--:--')
+            : r.checkOut && r.checkOut.toLowerCase().includes('progress')
+            ? 'In Progress'
+            : '--:--';
         const empObj = employees.find(
           e =>
             String(e.employeeId || '').toLowerCase() === String(r.employeeId || '').toLowerCase() ||
@@ -1103,6 +1114,8 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
           name: r.employeeName,
           dept: r.department,
           date: formatDateDisplay(r.date),
+          checkIn: punchInDisplay,
+          checkOut: punchOutDisplay,
           standardHours: formatHoursAndMinutes(stdHours),
           totalHours: formatHoursAndMinutes(totalHours),
           otHours: `+${formatHoursAndMinutes(otHrs)}`,
@@ -2117,12 +2130,14 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
 
           {/* H. OVERTIME VIEW */}
           {selectedReportType === 'overtime' && (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+            <table data-testid="overtime-report-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
               <thead>
                 <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
                   <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
                   <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
                   <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date</th>
+                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Punch In</th>
+                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Punch Out</th>
                   <th style={{ padding: '10px 14px', fontWeight: 700 }}>Standard Hours</th>
                   <th style={{ padding: '10px 14px', fontWeight: 700 }}>Total Hours</th>
                   <th style={{ padding: '10px 14px', fontWeight: 700 }}>OT Logged</th>
@@ -2146,7 +2161,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                   if (otList.length === 0) {
                     return (
                       <tr>
-                        <td colSpan={8} style={{ padding: '36px', textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
+                        <td colSpan={10} style={{ padding: '36px', textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
                           No overtime logged for this timeframe.
                         </td>
                       </tr>
@@ -2174,6 +2189,13 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                     const rawHours = toNum(r.workingHours) > 0 ? toNum(r.workingHours) : dur.decimalHours;
                     const otHrs = Math.max(0, Math.round((rawHours - stdHours) * 100) / 100);
                     const totalHours = rawHours;
+                    const punchInDisplay = formatTimeDisplay(r.checkIn, '--:--');
+                    const punchOutDisplay =
+                      r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress')
+                        ? formatTimeDisplay(r.checkOut, '--:--')
+                        : r.checkOut && r.checkOut.toLowerCase().includes('progress')
+                        ? 'In Progress'
+                        : '--:--';
 
                     const empObj = employees.find(
                       e =>
@@ -2208,16 +2230,18 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                           <div style={{ fontWeight: 700, color: '#0f172a' }}>{r.employeeName}</div>
                           <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(r.employeeId)} • {r.department}</div>
                         </td>
-                        <td style={{ padding: '10px 14px', fontWeight: 600 }}>{formatDateDisplay(r.date)}</td>
-                        <td style={{ padding: '10px 14px', color: '#64748b' }}>{formatHoursAndMinutes(stdHours)}</td>
-                        <td style={{ padding: '10px 14px', fontWeight: 700 }}>{formatHoursAndMinutes(totalHours)}</td>
-                        <td style={{ padding: '10px 14px', color: '#0E7490', fontWeight: 800 }}>+{formatHoursAndMinutes(otHrs)}</td>
+                        <td style={{ padding: '10px 14px', fontWeight: 600, whiteSpace: 'nowrap' }}>{formatDateDisplay(r.date)}</td>
+                        <td style={{ padding: '10px 14px', color: '#0f172a', fontWeight: 600, whiteSpace: 'nowrap' }}>{punchInDisplay}</td>
+                        <td style={{ padding: '10px 14px', color: '#475569', fontWeight: 600, whiteSpace: 'nowrap' }}>{punchOutDisplay}</td>
+                        <td style={{ padding: '10px 14px', color: '#64748b', whiteSpace: 'nowrap' }}>{formatHoursAndMinutes(stdHours)}</td>
+                        <td style={{ padding: '10px 14px', fontWeight: 700, whiteSpace: 'nowrap' }}>{formatHoursAndMinutes(totalHours)}</td>
+                        <td style={{ padding: '10px 14px', color: '#0E7490', fontWeight: 800, whiteSpace: 'nowrap' }}>+{formatHoursAndMinutes(otHrs)}</td>
                         <td style={{ padding: '10px 14px' }}>
-                          <span style={{ backgroundColor: '#DCFCE7', color: '#15803D', border: '1px solid #BBF7D0', padding: '3px 8px', borderRadius: '6px', fontSize: '0.74rem', fontWeight: 700 }}>
+                          <span style={{ backgroundColor: '#DCFCE7', color: '#15803D', border: '1px solid #BBF7D0', padding: '3px 8px', borderRadius: '6px', fontSize: '0.74rem', fontWeight: 700, whiteSpace: 'nowrap' }}>
                             {multLabel}
                           </span>
                         </td>
-                        <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800, color: '#15803D' }}>
+                        <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800, color: '#15803D', whiteSpace: 'nowrap' }}>
                           {formatCurrency(otCalc.overtimeAmount)}
                         </td>
                       </tr>
@@ -2228,14 +2252,14 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                     <>
                       {renderedRows}
                       <tr style={{ backgroundColor: '#ECFEFF', borderTop: '2px solid #A5F3FC' }}>
-                        <td colSpan={5} style={{ padding: '10px 14px', fontWeight: 800, color: '#0E7490', fontSize: '0.78rem' }}>
+                        <td colSpan={7} style={{ padding: '10px 14px', fontWeight: 800, color: '#0E7490', fontSize: '0.78rem' }}>
                           TOTAL OVERTIME SUMMARY
                         </td>
-                        <td style={{ padding: '10px 14px', fontWeight: 800, color: '#0E7490', fontSize: '0.82rem' }}>
+                        <td style={{ padding: '10px 14px', fontWeight: 800, color: '#0E7490', fontSize: '0.82rem', whiteSpace: 'nowrap' }}>
                           +{formatHoursAndMinutes(totalOtHrsSum)}
                         </td>
                         <td style={{ padding: '10px 14px' }} />
-                        <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800, color: '#15803D', fontSize: '0.84rem' }}>
+                        <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800, color: '#15803D', fontSize: '0.84rem', whiteSpace: 'nowrap' }}>
                           {formatCurrency(Math.round((totalOtAmountSum + Number.EPSILON) * 100) / 100)}
                         </td>
                       </tr>

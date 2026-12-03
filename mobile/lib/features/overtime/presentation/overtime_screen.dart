@@ -534,6 +534,18 @@ class _DailyOvertimeCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
+                if (showEmployeeName && punchWindow.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    punchWindow,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                ],
                 const SizedBox(height: 5),
                 Wrap(
                   spacing: 6,
