@@ -455,15 +455,20 @@ export class CustomerRepository {
     };
   }
 
-  // 6. Get Single Customer by ID
+  // 6. Get Single Customer by ID (supports UUID `id` or human-readable `customer_id`)
   async getCustomerById(id: string, companyId: string): Promise<CustomerContactModel | null> {
+    const cleanId = id.trim();
+    if (!cleanId) return null;
+
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanId);
+
     if (isRealSupabaseConfigured()) {
       try {
         const supabase = getSupabaseAdmin();
         const { data } = await supabase
           .from('customer_contacts')
           .select('*')
-          .eq('id', id)
+          .eq(isUuid ? 'id' : 'customer_id', cleanId)
           .eq('company_id', companyId)
           .maybeSingle();
 
@@ -473,7 +478,162 @@ export class CustomerRepository {
       }
     }
 
-    return inMemoryCustomers.find(c => c.id === id && c.companyId === companyId) || null;
+    return (
+      inMemoryCustomers.find(
+        c => c.companyId === companyId && (c.id === cleanId || c.customerId === cleanId)
+      ) || null
+    );
+  }
+
+  // 6b. Fetch Multiple Customers by IDs within company scope
+  async getCustomersByIds(ids: string[], companyId: string): Promise<CustomerContactModel[]> {
+    const uniqueIds = Array.from(new Set(ids.map(v => v.trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) return [];
+
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const uuidIds = uniqueIds.filter(v => uuidRegex.test(v));
+    const codeIds = uniqueIds.filter(v => !uuidRegex.test(v));
+
+    if (isRealSupabaseConfigured()) {
+      const supabase = getSupabaseAdmin();
+      const foundById = new Map<string, CustomerContactModel>();
+
+      if (uuidIds.length > 0) {
+        const { data, error } = await supabase
+          .from('customer_contacts')
+          .select('*')
+          .eq('company_id', companyId)
+          .in('id', uuidIds);
+        if (error) throw new Error(`Failed to fetch contacts: ${error.message}`);
+        for (const row of data || []) {
+          const mapped = this.mapContactRow(row);
+          foundById.set(mapped.id, mapped);
+        }
+      }
+
+      if (codeIds.length > 0) {
+        const { data, error } = await supabase
+          .from('customer_contacts')
+          .select('*')
+          .eq('company_id', companyId)
+          .in('customer_id', codeIds);
+        if (error) throw new Error(`Failed to fetch contacts: ${error.message}`);
+        for (const row of data || []) {
+          const mapped = this.mapContactRow(row);
+          foundById.set(mapped.id, mapped);
+        }
+      }
+
+      return Array.from(foundById.values());
+    }
+
+    return inMemoryCustomers.filter(
+      c => c.companyId === companyId && (uniqueIds.includes(c.id) || uniqueIds.includes(c.customerId))
+    );
+  }
+
+  // 6c. Delete Single Customer Contact (strictly tenant-scoped)
+  async deleteCustomer(id: string, companyId: string): Promise<CustomerContactModel | null> {
+    const cleanId = id.trim();
+    if (!cleanId) return null;
+
+    if (isRealSupabaseConfigured()) {
+      const existing = await this.getCustomerById(cleanId, companyId);
+      if (!existing) return null;
+
+      const supabase = getSupabaseAdmin();
+      const { data, error } = await supabase
+        .from('customer_contacts')
+        .delete()
+        .eq('id', existing.id)
+        .eq('company_id', companyId)
+        .select('*')
+        .maybeSingle();
+
+      if (error) throw new Error(`Failed to delete contact: ${error.message}`);
+      if (!data) return null;
+
+      // Keep in-memory buffer consistent if populated
+      const memIdx = inMemoryCustomers.findIndex(
+        c => c.companyId === companyId && (c.id === existing.id || c.customerId === existing.customerId)
+      );
+      if (memIdx !== -1) inMemoryCustomers.splice(memIdx, 1);
+
+      return this.mapContactRow(data);
+    }
+
+    const idx = inMemoryCustomers.findIndex(
+      c => c.companyId === companyId && (c.id === cleanId || c.customerId === cleanId)
+    );
+    if (idx === -1) return null;
+    const [removed] = inMemoryCustomers.splice(idx, 1);
+
+    for (let i = inMemoryConsents.length - 1; i >= 0; i--) {
+      if (inMemoryConsents[i].customerContactId === removed.id) {
+        inMemoryConsents.splice(i, 1);
+      }
+    }
+
+    return removed;
+  }
+
+  // 6d. Bulk Delete Customer Contacts (strictly tenant-scoped)
+  async deleteCustomers(
+    ids: string[],
+    companyId: string
+  ): Promise<{ deletedCount: number; deletedIds: string[]; deletedCustomers: CustomerContactModel[] }> {
+    const matches = await this.getCustomersByIds(ids, companyId);
+    if (matches.length === 0) {
+      return { deletedCount: 0, deletedIds: [], deletedCustomers: [] };
+    }
+
+    const matchedIds = matches.map(m => m.id);
+
+    if (isRealSupabaseConfigured()) {
+      const supabase = getSupabaseAdmin();
+      const { data, error } = await supabase
+        .from('customer_contacts')
+        .delete()
+        .in('id', matchedIds)
+        .eq('company_id', companyId)
+        .select('*');
+
+      if (error) throw new Error(`Failed to delete contacts: ${error.message}`);
+
+      const deletedCustomers = (data || []).map(row => this.mapContactRow(row));
+      const deletedIdSet = new Set(deletedCustomers.map(c => c.id));
+      for (let i = inMemoryCustomers.length - 1; i >= 0; i--) {
+        if (inMemoryCustomers[i].companyId === companyId && deletedIdSet.has(inMemoryCustomers[i].id)) {
+          inMemoryCustomers.splice(i, 1);
+        }
+      }
+
+      return {
+        deletedCount: deletedCustomers.length,
+        deletedIds: deletedCustomers.map(c => c.id),
+        deletedCustomers
+      };
+    }
+
+    const idSet = new Set(matchedIds);
+    const deletedCustomers: CustomerContactModel[] = [];
+    for (let i = inMemoryCustomers.length - 1; i >= 0; i--) {
+      if (inMemoryCustomers[i].companyId === companyId && idSet.has(inMemoryCustomers[i].id)) {
+        deletedCustomers.push(inMemoryCustomers[i]);
+        inMemoryCustomers.splice(i, 1);
+      }
+    }
+    for (let i = inMemoryConsents.length - 1; i >= 0; i--) {
+      if (idSet.has(inMemoryConsents[i].customerContactId)) {
+        inMemoryConsents.splice(i, 1);
+      }
+    }
+
+    return {
+      deletedCount: deletedCustomers.length,
+      deletedIds: deletedCustomers.map(c => c.id),
+      deletedCustomers
+    };
   }
 
   // 7. WhatsApp Templates: List

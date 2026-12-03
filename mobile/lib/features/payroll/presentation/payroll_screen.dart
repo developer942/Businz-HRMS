@@ -1872,8 +1872,10 @@ Uint8List buildPayrollExcelBytes(
     'Overall Working Days',
     'Present Days',
     'Absent Days',
+    'Week Off',
     'Holiday',
     'Paid Leave',
+    'Salary Days',
     'OT Total Time',
     'OT Amount',
     'Basic',
@@ -1895,11 +1897,13 @@ Uint8List buildPayrollExcelBytes(
     'center', // Account Number
     'center', // IFSC Code
     'right',  // Employee CTC
-    'center', // Overall Working Days
+    'center', // Overall Working Days (Total Month Calendar Days)
     'center', // Present Days
     'center', // Absent Days
+    'center', // Week Off
     'center', // Holiday
     'center', // Paid Leave
+    'center', // Salary Days (Present + Week Off + Holiday + Paid Leave)
     'center', // OT Total Time
     'right',  // OT Amount
     'right',  // Basic
@@ -1915,11 +1919,31 @@ Uint8List buildPayrollExcelBytes(
     'right',  // Net Salary
   ];
 
+  int fallbackMonthDays(String label) {
+    final parts = label.trim().split(RegExp(r'\s+'));
+    if (parts.length >= 2) {
+      const monthNames = [
+        'january', 'february', 'march', 'april', 'may', 'june',
+        'july', 'august', 'september', 'october', 'november', 'december',
+      ];
+      final mIdx = monthNames.indexOf(parts[0].toLowerCase());
+      final yr = int.tryParse(parts[1]);
+      if (mIdx >= 0 && yr != null && yr >= 2000 && yr <= 2100) {
+        return DateTime(yr, mIdx + 2, 0).day;
+      }
+    }
+    return 30;
+  }
+
+  final defaultMonthCalendarDays = fallbackMonthDays(period).toDouble();
+
   var sumCtc = 0.0;
   var sumPresent = 0.0;
   var sumAbsent = 0.0;
+  var sumWeekOff = 0.0;
   var sumHoliday = 0.0;
   var sumPaidLeave = 0.0;
+  var sumSalaryDays = 0.0;
   var sumOtHrs = 0.0;
   var sumOtAmt = 0.0;
   var sumBasic = 0.0;
@@ -1953,13 +1977,21 @@ Uint8List buildPayrollExcelBytes(
         ? explicitCtc
         : (basic > 0 ? (basic / 0.4).roundToDouble() : gross);
 
-    final workingDays =
-        _number(r, ['workingDays', 'scheduledWorkingDays', 'working_days']);
+    final rawMonthDays =
+        _number(r, ['calendarDays', 'calendarDaysInMonth', 'calendar_days']);
+    final monthCalendarDays =
+        rawMonthDays > 0 ? rawMonthDays : defaultMonthCalendarDays;
     final presentDays = _number(r, ['presentDays', 'present_days']);
     final absentDays = _number(r, ['lopDays', 'unpaidLeaves', 'absentDays']);
+    final weekOffDays = _number(r, ['paidWeekOffDays', 'weekOffDays']);
     final holidayDays = _number(r, ['paidHolidayDays', 'holidays']);
     final paidLeaveDays =
         _number(r, ['paidLeaveDays', 'paidLeaves', 'paid_leaves']);
+    final explicitSalaryDays =
+        _number(r, ['totalPaidDays', 'paidDays', 'total_paid_days']);
+    final salaryDays = explicitSalaryDays > 0
+        ? explicitSalaryDays
+        : (presentDays + weekOffDays + holidayDays + paidLeaveDays);
 
     // Show OT Total Time & OT Amount STRICTLY ONLY for OT-eligible employees
     final explicitOtFlag = r['otEligible'];
@@ -1989,8 +2021,10 @@ Uint8List buildPayrollExcelBytes(
     sumCtc += ctc;
     sumPresent += presentDays;
     sumAbsent += absentDays;
+    sumWeekOff += weekOffDays;
     sumHoliday += holidayDays;
     sumPaidLeave += paidLeaveDays;
+    sumSalaryDays += salaryDays;
     sumOtHrs += otHrs;
     sumOtAmt += otAmt;
     sumBasic += basic;
@@ -2011,11 +2045,13 @@ Uint8List buildPayrollExcelBytes(
       accountNumber,
       ifscCode,
       fmtNum(ctc),
-      _fmtDays(workingDays),
+      _fmtDays(monthCalendarDays),
       _fmtDays(presentDays),
       _fmtDays(absentDays),
+      _fmtDays(weekOffDays),
       _fmtDays(holidayDays),
       _fmtDays(paidLeaveDays),
+      _fmtDays(salaryDays),
       isOtEligible ? fmtOtTime(otHrs) : '—',
       isOtEligible ? fmtNum(otAmt) : '—',
       fmtNum(basic),
@@ -2042,8 +2078,10 @@ Uint8List buildPayrollExcelBytes(
       '',
       _fmtDays(sumPresent),
       _fmtDays(sumAbsent),
+      _fmtDays(sumWeekOff),
       _fmtDays(sumHoliday),
       _fmtDays(sumPaidLeave),
+      _fmtDays(sumSalaryDays),
       fmtOtTime(sumOtHrs),
       fmtNum(sumOtAmt),
       fmtNum(sumBasic),

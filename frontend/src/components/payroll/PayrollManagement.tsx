@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
-import { CreditCard, IndianRupee, CheckCircle2, FileText, FileSpreadsheet, Download, X, Edit3, ShieldAlert, ShieldCheck, Printer, RefreshCw, Eye, Search, Send } from 'lucide-react';
+import { CreditCard, IndianRupee, CheckCircle2, FileText, Download, X, Edit3, ShieldAlert, ShieldCheck, Printer, RefreshCw, Eye, Search, Send } from 'lucide-react';
 import { PayrollRecord, Employee } from '../../types/hrms';
 import { isOwnerOrCEO } from '../../data/hrmsInitialData';
 import { SalaryComponentConfig } from '../../types/settings';
@@ -755,8 +755,10 @@ export const PayrollManagement: React.FC = () => {
       { key: 'overallWorkingDays', label: 'Overall Working Days', align: 'center', format: 'number', minWidth: 20 },
       { key: 'presentDays', label: 'Present Days', align: 'center', format: 'number', minWidth: 14 },
       { key: 'absentDays', label: 'Absent Days', align: 'center', format: 'number', minWidth: 13 },
+      { key: 'weekOff', label: 'Week Off', align: 'center', format: 'number', minWidth: 11 },
       { key: 'holiday', label: 'Holiday', align: 'center', format: 'number', minWidth: 11 },
       { key: 'paidLeave', label: 'Paid Leave', align: 'center', format: 'number', minWidth: 12 },
+      { key: 'salaryDays', label: 'Salary Days', align: 'center', format: 'number', minWidth: 13 },
       { key: 'otTotalTime', label: 'OT Total Time', align: 'center', format: 'text', minWidth: 15 },
       { key: 'otAmount', label: 'OT Amount', align: 'right', format: 'currency', minWidth: 14 },
       { key: 'basic', label: 'Basic', align: 'right', format: 'currency', minWidth: 14 },
@@ -871,11 +873,13 @@ export const PayrollManagement: React.FC = () => {
         accountNumber,
         ifscCode,
         employeeCtc: round2(monthlyCtc),
-        overallWorkingDays: cal.workingDays,
+        overallWorkingDays: cal.calendarDays,
         presentDays: cal.presentDays,
         absentDays: cal.lopDays,
+        weekOff: cal.paidWeekOffDays,
         holiday: cal.paidHolidayDays,
         paidLeave: cal.paidLeaveDays,
+        salaryDays: cal.totalPaidDays,
         otTotalTime: isOtEligible ? formatHoursAndMinutes(resolvedOtHrs) : '—',
         otAmount: isOtEligible ? resolvedOtAmt : ('—' as any),
         basic: basicVal,
@@ -903,8 +907,10 @@ export const PayrollManagement: React.FC = () => {
         overallWorkingDays: '' as any,
         presentDays: sumKey('presentDays'),
         absentDays: sumKey('absentDays'),
+        weekOff: sumKey('weekOff'),
         holiday: sumKey('holiday'),
         paidLeave: sumKey('paidLeave'),
+        salaryDays: sumKey('salaryDays'),
         otTotalTime: totalEligibleOtHours > 0 ? formatHoursAndMinutes(totalEligibleOtHours) : '0h 00m',
         otAmount: sumKey('otAmount'),
         basic: sumKey('basic'),
@@ -969,28 +975,6 @@ export const PayrollManagement: React.FC = () => {
         </div>
 
         <div className="header-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            data-testid="payroll-download-excel-btn"
-            disabled={visibleRecords.length === 0 || isExportingExcel}
-            onClick={() => void handleExportExcel()}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '7px',
-              borderColor: '#16A34A',
-              color: '#15803D',
-              backgroundColor: '#F0FDF4',
-              fontWeight: 700,
-              opacity: visibleRecords.length === 0 || isExportingExcel ? 0.55 : 1,
-              cursor: visibleRecords.length === 0 || isExportingExcel ? 'not-allowed' : 'pointer'
-            }}
-            title={`Download ${activeMonthName} ${activeYear} Payroll Register as Excel (.xlsx)`}
-          >
-            <FileSpreadsheet size={16} />
-            {isExportingExcel ? 'Downloading Excel...' : 'Download Excel'}
-          </button>
           {canProcessPayroll && (
             <>
               <button className="btn btn-primary" onClick={() => processPayrollBatch(activeMonthName, activeYear)}>
@@ -1187,37 +1171,12 @@ export const PayrollManagement: React.FC = () => {
               </div>
             )}
 
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={visibleRecords.length === 0 || isExportingExcel}
-              onClick={() => void handleExportExcel()}
-              style={{
-                height: '36px',
-                padding: '0 12px',
-                borderRadius: '10px',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                borderColor: '#16A34A',
-                color: '#15803D',
-                backgroundColor: '#F0FDF4',
-                fontSize: '0.82rem',
-                fontWeight: 700,
-                opacity: visibleRecords.length === 0 || isExportingExcel ? 0.55 : 1,
-                cursor: visibleRecords.length === 0 || isExportingExcel ? 'not-allowed' : 'pointer'
-              }}
-              title={`Download ${activeMonthName} ${activeYear} Payroll Register (.xlsx)`}
-            >
-              <FileSpreadsheet size={15} /> Excel
-            </button>
-
             {canViewAllPayroll && (
               <ExportDropdown
                 onExportExcel={handleExportExcel}
                 onExportPDF={handleExportPDF}
                 onExportCSV={handleExportCSV}
-                disabled={visibleRecords.length === 0}
+                disabled={visibleRecords.length === 0 || isExportingExcel}
               />
             )}
           </div>

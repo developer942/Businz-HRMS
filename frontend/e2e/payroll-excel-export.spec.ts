@@ -358,13 +358,23 @@ test('Payroll Management downloads complete Excel (.xlsx) workbook with Late Ded
   await payrollNav.click();
 
   await expect(page.getByRole('heading', { name: /Payroll Management/i })).toBeVisible({ timeout: 10000 });
-  const excelBtn = page.getByTestId('payroll-download-excel-btn');
-  await expect(excelBtn).toBeVisible();
-  await expect(excelBtn).toBeEnabled();
+
+  // Standalone "Download Excel" header button and inline "Excel" toolbar button must be removed
+  await expect(page.getByTestId('payroll-download-excel-btn')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Excel$/ })).toHaveCount(0);
+
+  // Download Excel cleanly via the ExportDropdown menu
+  const exportTrigger = page.getByRole('button', { name: 'Download' });
+  await expect(exportTrigger).toBeVisible();
+  await expect(exportTrigger).toBeEnabled();
+  await exportTrigger.click();
+
+  const excelMenuItem = page.getByRole('button', { name: /Download Excel/i });
+  await expect(excelMenuItem).toBeVisible();
 
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    excelBtn.click(),
+    excelMenuItem.click(),
   ]);
 
   expect(download.suggestedFilename()).toBe(`Payroll_Register_${currentMonth}_${currentYear}.xlsx`);
@@ -400,8 +410,10 @@ test('Payroll Management downloads complete Excel (.xlsx) workbook with Late Ded
     'Overall Working Days',
     'Present Days',
     'Absent Days',
+    'Week Off',
     'Holiday',
     'Paid Leave',
+    'Salary Days',
     'OT Total Time',
     'OT Amount',
     'Basic',
@@ -420,13 +432,19 @@ test('Payroll Management downloads complete Excel (.xlsx) workbook with Late Ded
   const rows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet);
   expect(rows).toHaveLength(3); // 2 employees + 1 TOTAL row
 
-  // Non-OT-eligible employee (HR): Bank details populated, OT Total Time & OT Amount MUST be '—'
+  const expectedMonthDays = new Date(currentYear, now.getMonth() + 1, 0).getDate();
+
+  // Non-OT-eligible employee (HR): Bank details populated, Overall Working Days = full month calendar days, OT MUST be '—'
   const pavithra = rows.find((r) => r['Employee Name'] === 'Pavithra Ravi');
   expect(pavithra, `Downloaded rows: ${JSON.stringify(rows, null, 2)}`).toBeDefined();
   expect(pavithra!['Bank Name']).toBe('HDFC Bank');
   expect(String(pavithra!['Account Number'])).toBe('50100123456789');
   expect(pavithra!['IFSC Code']).toBe('HDFC0001234');
   expect(pavithra!['Employee CTC']).toBe(35000);
+  expect(Number(pavithra!['Overall Working Days'])).toBe(expectedMonthDays);
+  expect(Number(pavithra!['Salary Days'])).toBe(
+    Number(pavithra!['Present Days']) + Number(pavithra!['Week Off']) + Number(pavithra!['Holiday']) + Number(pavithra!['Paid Leave'])
+  );
   expect(pavithra!['OT Total Time']).toBe('—');
   expect(pavithra!['OT Amount']).toBe('—');
   expect(Number(pavithra!['Gross'])).toBeGreaterThan(0);
@@ -440,6 +458,10 @@ test('Payroll Management downloads complete Excel (.xlsx) workbook with Late Ded
   expect(String(kaleeshwari!['Account Number'])).toBe('1233153000006279');
   expect(kaleeshwari!['IFSC Code']).toBe('SBIN0002063');
   expect(kaleeshwari!['Employee CTC']).toBe(15000);
+  expect(Number(kaleeshwari!['Overall Working Days'])).toBe(expectedMonthDays);
+  expect(Number(kaleeshwari!['Salary Days'])).toBe(
+    Number(kaleeshwari!['Present Days']) + Number(kaleeshwari!['Week Off']) + Number(kaleeshwari!['Holiday']) + Number(kaleeshwari!['Paid Leave'])
+  );
   expect(kaleeshwari!['OT Total Time']).toBe('2h 00m');
   expect(Number(kaleeshwari!['OT Amount'])).toBeGreaterThan(0);
   expect(Number(kaleeshwari!['Gross'])).toBeGreaterThan(0);

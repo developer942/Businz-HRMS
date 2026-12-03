@@ -237,10 +237,10 @@ test.describe('Contact Card Scanner — Alignment, UI Polish & CSV/Excel Downloa
     expect(emailBox).not.toBeNull();
     expect(emailBox!.height).toBeLessThanOrEqual(24);
 
-    // Every action button (View, Edit, Card) must sit 100% inside the card's right boundary AND share the exact same vertical baseline!
+    // Every action button (View, Edit, Card, Delete) must sit 100% inside the card's right boundary AND share the exact same vertical baseline!
     const actionButtons = firstRow.locator('.customer-row-actions button');
     const btnCount = await actionButtons.count();
-    expect(btnCount).toBe(3);
+    expect(btnCount).toBe(4);
     const firstBtnBox = await actionButtons.nth(0).boundingBox();
     expect(firstBtnBox).not.toBeNull();
     for (let i = 0; i < btnCount; i++) {

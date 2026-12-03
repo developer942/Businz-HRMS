@@ -178,3 +178,11 @@ export const ocrScanSchema = z.object({
   data => Boolean(data.imageBase64 || data.frontImageBase64 || data.backImageBase64),
   { message: 'At least one card image (front or back) is required', path: ['imageBase64'] }
 );
+
+export const bulkDeleteCustomersSchema = z.object({
+  ids: z
+    .array(z.string().trim().min(1, 'Contact ID cannot be empty').max(128))
+    .min(1, 'Select at least one contact to delete')
+    .max(100, 'Cannot delete more than 100 contacts at once'),
+  companyId: z.string().trim().max(100).optional()
+});

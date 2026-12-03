@@ -94,8 +94,10 @@ void main() {
       'Overall Working Days',
       'Present Days',
       'Absent Days',
+      'Week Off',
       'Holiday',
       'Paid Leave',
+      'Salary Days',
       'OT Total Time',
       'OT Amount',
       'Basic',
@@ -116,6 +118,10 @@ void main() {
       expect(idx, greaterThan(lastIdx), reason: 'Header "$h" missing or out of order');
       lastIdx = idx;
     }
+    // Overall Working Days shows 30 (month calendar days), Salary Days shows 27 & 30 (sum = 57)
+    expect(xml, contains('<Data ss:Type="String">30</Data>'));
+    expect(xml, contains('<Data ss:Type="String">27</Data>'));
+    expect(xml, contains('<Data ss:Type="String">57</Data>'));
     // Bank details & formatted numbers
     expect(xml, contains('HDFC Bank'));
     expect(xml, contains('50100123456789'));

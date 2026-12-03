@@ -435,6 +435,80 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
         SnackBar(content: Text(message)),
       );
 
+  Future<void> _confirmAndDeleteContact(Map<String, dynamic> contact) async {
+    final targetId = _value(contact, ['id', 'customerId', 'customer_id']);
+    if (targetId.isEmpty) {
+      _error('Unable to delete this contact: missing contact ID.');
+      return;
+    }
+    final name = _value(
+      contact,
+      ['customerName', 'customer_name', 'name'],
+      'this contact',
+    );
+    final customerCode = _value(contact, ['customerId', 'customer_id']);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppTokens.radiusDialog),
+        ),
+        icon: Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            color: AppTokens.dangerBg,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Icon(
+            Icons.delete_outline_rounded,
+            color: AppTokens.danger,
+            size: 24,
+          ),
+        ),
+        title: const Text('Delete Contact?'),
+        content: Text(
+          'Are you sure you want to permanently delete $name${customerCode.isNotEmpty ? ' ($customerCode)' : ''}? This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            key: const Key('contact_delete_cancel'),
+            onPressed: () => Navigator.pop(dialogCtx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton.icon(
+            key: const Key('contact_delete_confirm'),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppTokens.danger,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(dialogCtx, true),
+            icon: const Icon(Icons.delete_outline_rounded, size: 18),
+            label: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await ref.read(hrmsRepositoryProvider).deleteCustomer(targetId);
+      if (!mounted) return;
+      _reload();
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('Deleted $name successfully.')),
+        );
+    } catch (error) {
+      if (!mounted) return;
+      final cleanMsg = error.toString().replaceFirst('ApiException: ', '');
+      _error(cleanMsg.isNotEmpty ? cleanMsg : 'Failed to delete contact.');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -809,6 +883,10 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                                         'BUSINZ_Contact_${customerId.isNotEmpty ? customerId : name}',
                                   );
                                 },
+                                onDelete: () {
+                                  Navigator.pop(context);
+                                  _confirmAndDeleteContact(contact);
+                                },
                               ),
                             ),
                             child: Padding(
@@ -851,6 +929,43 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                                             ),
                                             const SizedBox(width: 8),
                                             StatusPill(consent, compact: true),
+                                            const SizedBox(width: 6),
+                                            Tooltip(
+                                              message: 'Delete contact',
+                                              child: InkWell(
+                                                key: Key(
+                                                  'contact_card_delete_${customerId.isNotEmpty ? customerId : index}',
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                onTap: () =>
+                                                    _confirmAndDeleteContact(
+                                                  contact,
+                                                ),
+                                                child: Container(
+                                                  padding:
+                                                      const EdgeInsets.all(4),
+                                                  decoration: BoxDecoration(
+                                                    color: AppTokens.dangerBg,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                      8,
+                                                    ),
+                                                    border: Border.all(
+                                                      color: const Color(
+                                                        0xFFFECACA,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  child: const Icon(
+                                                    Icons
+                                                        .delete_outline_rounded,
+                                                    size: 15,
+                                                    color: AppTokens.danger,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
                                           ],
                                         ),
                                         if (customerId.isNotEmpty ||
@@ -2883,10 +2998,12 @@ class _ContactDetails extends StatelessWidget {
   const _ContactDetails({
     required this.contact,
     required this.onDownload,
+    this.onDelete,
   });
 
   final Map<String, dynamic> contact;
   final ValueChanged<ContactExportFormat> onDownload;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -3117,6 +3234,20 @@ class _ContactDetails extends StatelessWidget {
               ),
             ],
           ),
+          if (onDelete != null) ...[
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              key: const Key('contact_detail_delete'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppTokens.danger,
+                side: const BorderSide(color: Color(0xFFFECACA)),
+                backgroundColor: AppTokens.dangerBg,
+              ),
+              onPressed: onDelete,
+              icon: const Icon(Icons.delete_outline_rounded, size: 18),
+              label: const Text('Delete Contact'),
+            ),
+          ],
         ],
       ),
     );

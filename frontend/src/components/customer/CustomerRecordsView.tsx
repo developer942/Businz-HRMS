@@ -34,7 +34,10 @@ import {
   User,
   Building2,
   Loader2,
-  Calendar
+  Calendar,
+  Trash2,
+  AlertTriangle,
+  CheckCircle2
 } from 'lucide-react';
 
 interface CustomerRecordsViewProps {
@@ -114,6 +117,10 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
   const [editCustomer, setEditCustomer] = useState<CustomerContact | null>(null);
   const [cardModalImages, setCardModalImages] = useState<{ front?: string; back?: string; activeSide: 'front' | 'back'; customerName?: string } | null>(null);
   const [sendWhatsAppCustomer, setSendWhatsAppCustomer] = useState<CustomerContact | null>(null);
+  const [deleteTargets, setDeleteTargets] = useState<CustomerContact[] | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Edit form state
   const [editName, setEditName] = useState('');
@@ -413,6 +420,148 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
     }
   };
 
+  // Delete authorization (matches backend RBAC + collector ownership rules)
+  const canDeleteAnyContact = (() => {
+    const role = (currentUser?.role || '').trim();
+    const designation = (currentUser?.designation || '').trim().toLowerCase();
+    const department = (currentUser?.department || '').trim().toLowerCase();
+    if (
+      [
+        'Super Admin',
+        'CEO',
+        'Admin',
+        'HR',
+        'HR Manager',
+        'HR Admin',
+        'Manager',
+        'Department Manager',
+        'Department Head',
+        'Team Leader',
+        'Accounts',
+        'Finance Manager',
+        'Management',
+        'ERP Administrator'
+      ].includes(role)
+    ) {
+      return true;
+    }
+    if (
+      designation.includes('ceo') ||
+      designation.includes('managing director') ||
+      designation.includes('accounts') ||
+      designation.includes('finance') ||
+      department.includes('accounts') ||
+      department.includes('finance')
+    ) {
+      return true;
+    }
+    return false;
+  })();
+
+  const canDeleteContact = (contact: CustomerContact): boolean => {
+    if (canDeleteAnyContact) return true;
+    const userId = currentUser?.id?.trim();
+    const userName = currentUser?.name?.trim().toLowerCase();
+    if (userId && contact.collectedById && contact.collectedById === userId) {
+      return true;
+    }
+    if (userName && contact.collectedByName && contact.collectedByName.trim().toLowerCase() === userName) {
+      return true;
+    }
+    return false;
+  };
+
+  const openDeleteConfirm = (targets: CustomerContact[]) => {
+    const deletable = targets.filter(canDeleteContact);
+    if (deletable.length === 0) {
+      setFeedbackBanner({
+        type: 'error',
+        text: 'You can only delete contacts you collected. Contact HR or Admin to remove other contacts.'
+      });
+      return;
+    }
+    setDeleteError(null);
+    setDeleteTargets(deletable);
+  };
+
+  const confirmDeleteContacts = async () => {
+    if (!deleteTargets || deleteTargets.length === 0 || deleting) return;
+    try {
+      setDeleting(true);
+      setDeleteError(null);
+
+      let removedIds: string[] = [];
+      if (deleteTargets.length === 1) {
+        const target = deleteTargets[0];
+        const res = await customerService.deleteCustomer(target.id || target.customerId, companyId);
+        removedIds = [target.id, res.id].filter(Boolean);
+      } else {
+        const ids = deleteTargets.map(c => c.id || c.customerId).filter(Boolean);
+        const res = await customerService.deleteCustomers(ids, companyId);
+        removedIds = Array.from(new Set([...ids, ...(res.deletedIds || [])]));
+      }
+
+      const removedSet = new Set(removedIds);
+      setSelectedIds(prev => {
+        const next = new Set(prev);
+        for (const id of removedSet) next.delete(id);
+        return next;
+      });
+      setSelectedMap(prev => {
+        const next = { ...prev };
+        for (const id of removedSet) delete next[id];
+        return next;
+      });
+
+      if (viewCustomer && removedSet.has(viewCustomer.id)) {
+        setViewCustomer(null);
+      }
+      if (editCustomer && removedSet.has(editCustomer.id)) {
+        setEditCustomer(null);
+      }
+
+      const count = deleteTargets.length;
+      const singleName = deleteTargets[0]?.customerName;
+      setDeleteTargets(null);
+      setFeedbackBanner({
+        type: 'success',
+        text:
+          count === 1
+            ? `Deleted contact "${singleName || 'Contact'}" successfully.`
+            : `Deleted ${count} contacts successfully.`
+      });
+
+      const remainingOnPage = customers.filter(c => !removedSet.has(c.id)).length;
+      if (remainingOnPage === 0 && page > 1) {
+        setPage(prev => Math.max(1, prev - 1));
+      } else {
+        await fetchRecords();
+      }
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Failed to delete contact. Please try again.');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!feedbackBanner) return;
+    const timer = window.setTimeout(() => setFeedbackBanner(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [feedbackBanner]);
+
+  useEffect(() => {
+    if (!deleteTargets) return;
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !deleting) {
+        setDeleteTargets(null);
+        setDeleteError(null);
+      }
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
+  }, [deleteTargets, deleting]);
+
   // Consent badge render
   const renderConsentBadge = (status: string) => {
     switch (status) {
@@ -472,9 +621,51 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
   };
 
   const isAllSelected = customers.length > 0 && customers.every(c => selectedIds.has(c.id));
+  const selectedContacts = getSelectedContacts();
+  const deletableSelectedContacts = selectedContacts.filter(canDeleteContact);
 
   return (
     <div className="customer-directory-container" style={{ display: 'flex', flexDirection: 'column', gap: '16px', position: 'relative' }}>
+      {feedbackBanner && (
+        <div
+          role="status"
+          data-testid="contact-feedback-banner"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            padding: '12px 16px',
+            borderRadius: '12px',
+            backgroundColor: feedbackBanner.type === 'success' ? '#DCFCE7' : '#FEE2E2',
+            border: `1px solid ${feedbackBanner.type === 'success' ? '#86EFAC' : '#FECACA'}`,
+            color: feedbackBanner.type === 'success' ? '#166534' : '#991B1B',
+            fontSize: '0.86rem',
+            fontWeight: 600
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+            {feedbackBanner.type === 'success' ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
+            <span>{feedbackBanner.text}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setFeedbackBanner(null)}
+            aria-label="Dismiss notification"
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: 'inherit',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              padding: '2px'
+            }}
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
       {/* Unified Table & Directory Card */}
       <div className="customer-unified-table-card">
         {/* Clean Toolbar: Search, Consent Filter, Total Contacts, Download (CSV / Excel), Scan/Add Card */}
@@ -1057,6 +1248,20 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                               <span>Card</span>
                             </button>
                           )}
+
+                          {canDeleteContact(c) && (
+                            <button
+                              type="button"
+                              onClick={() => openDeleteConfirm([c])}
+                              title="Delete Contact"
+                              aria-label={`Delete ${c.customerName}`}
+                              className="customer-row-btn is-danger"
+                              data-testid={`contact-row-delete-${c.customerId}`}
+                            >
+                              <Trash2 size={13} />
+                              <span>Delete</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1194,6 +1399,18 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                       >
                         <CreditCard size={14} />
                         <span>Card</span>
+                      </button>
+                    )}
+                    {canDeleteContact(c) && (
+                      <button
+                        type="button"
+                        onClick={() => openDeleteConfirm([c])}
+                        className="customer-mobile-action-btn is-danger"
+                        title="Delete Contact"
+                        data-testid={`contact-mobile-delete-${c.customerId}`}
+                      >
+                        <Trash2 size={14} />
+                        <span>Delete</span>
                       </button>
                     )}
                   </div>
@@ -1359,6 +1576,22 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
           >
             <FileText size={14} /> CSV
           </button>
+
+          {deletableSelectedContacts.length > 0 && (
+            <>
+              <div style={{ width: '1px', height: '18px', backgroundColor: '#334155' }} />
+
+              <button
+                type="button"
+                onClick={() => openDeleteConfirm(deletableSelectedContacts)}
+                disabled={deleting}
+                className="customer-fab-action danger"
+                data-testid="contact-fab-delete"
+              >
+                <Trash2 size={14} /> Delete
+              </button>
+            </>
+          )}
 
           <div style={{ width: '1px', height: '18px', backgroundColor: '#334155' }} />
 
@@ -1602,6 +1835,30 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                   <FileSpreadsheet size={14} color="#16A34A" />
                   <span>Download Excel</span>
                 </button>
+                {canDeleteContact(viewCustomer) && (
+                  <button
+                    type="button"
+                    onClick={() => openDeleteConfirm([viewCustomer])}
+                    data-testid="contact-view-modal-delete"
+                    style={{
+                      minHeight: '38px',
+                      padding: '0 12px',
+                      borderRadius: '10px',
+                      border: '1px solid #FECACA',
+                      backgroundColor: '#FEF2F2',
+                      color: '#DC2626',
+                      fontWeight: 600,
+                      fontSize: '0.8rem',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px'
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    <span>Delete</span>
+                  </button>
+                )}
               </div>
 
               <button
@@ -1918,6 +2175,197 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
             fetchRecords();
           }}
         />
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {deleteTargets && deleteTargets.length > 0 && (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="contact-delete-modal-title"
+          data-testid="contact-delete-confirm-modal"
+          onClick={() => {
+            if (!deleting) {
+              setDeleteTargets(null);
+              setDeleteError(null);
+            }
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 2200
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '440px',
+              backgroundColor: '#FFFFFF',
+              borderRadius: '20px',
+              padding: '24px',
+              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.06)',
+              border: '1px solid #E7ECF3'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px' }}>
+              <div
+                style={{
+                  width: '44px',
+                  height: '44px',
+                  borderRadius: '12px',
+                  backgroundColor: '#FEE2E2',
+                  color: '#DC2626',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0
+                }}
+              >
+                <Trash2 size={20} />
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <h3
+                  id="contact-delete-modal-title"
+                  style={{ margin: 0, fontSize: '1.08rem', fontWeight: 700, color: '#1E293B' }}
+                >
+                  {deleteTargets.length === 1
+                    ? 'Delete Contact?'
+                    : `Delete ${deleteTargets.length} Contacts?`}
+                </h3>
+                <p style={{ margin: '6px 0 0', fontSize: '0.86rem', color: '#64748B', lineHeight: 1.5 }}>
+                  {deleteTargets.length === 1 ? (
+                    <>
+                      Are you sure you want to permanently delete{' '}
+                      <strong style={{ color: '#1E293B' }}>{deleteTargets[0].customerName}</strong>
+                      {deleteTargets[0].customerId ? ` (${deleteTargets[0].customerId})` : ''}? This action cannot be undone.
+                    </>
+                  ) : (
+                    <>
+                      Are you sure you want to permanently delete{' '}
+                      <strong style={{ color: '#1E293B' }}>{deleteTargets.length} selected contacts</strong>? This action cannot be undone.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {deleteTargets.length > 1 && (
+              <div
+                style={{
+                  marginTop: '14px',
+                  padding: '10px 12px',
+                  borderRadius: '12px',
+                  backgroundColor: '#F8FAFC',
+                  border: '1px solid #E7ECF3',
+                  maxHeight: '120px',
+                  overflowY: 'auto',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px',
+                  fontSize: '0.8rem',
+                  color: '#334155'
+                }}
+              >
+                {deleteTargets.slice(0, 6).map(item => (
+                  <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                    <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {item.customerName}
+                    </span>
+                    <span style={{ color: '#64748B', flexShrink: 0 }}>{item.customerId}</span>
+                  </div>
+                ))}
+                {deleteTargets.length > 6 && (
+                  <div style={{ color: '#64748B', fontSize: '0.76rem' }}>
+                    + {deleteTargets.length - 6} more contacts
+                  </div>
+                )}
+              </div>
+            )}
+
+            {deleteError && (
+              <div
+                role="alert"
+                data-testid="contact-delete-error"
+                style={{
+                  marginTop: '14px',
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  backgroundColor: '#FEF2F2',
+                  border: '1px solid #FECACA',
+                  color: '#B91C1C',
+                  fontSize: '0.82rem',
+                  fontWeight: 500
+                }}
+              >
+                {deleteError}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '20px' }}>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => {
+                  setDeleteTargets(null);
+                  setDeleteError(null);
+                }}
+                data-testid="contact-delete-cancel-btn"
+                style={{
+                  minHeight: '40px',
+                  padding: '0 16px',
+                  borderRadius: '12px',
+                  border: '1px solid #CBD5E1',
+                  backgroundColor: '#FFFFFF',
+                  color: '#334155',
+                  fontWeight: 600,
+                  fontSize: '0.85rem',
+                  cursor: deleting ? 'not-allowed' : 'pointer',
+                  opacity: deleting ? 0.65 : 1
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void confirmDeleteContacts()}
+                data-testid="contact-delete-confirm-btn"
+                style={{
+                  minHeight: '40px',
+                  padding: '0 18px',
+                  borderRadius: '12px',
+                  border: 'none',
+                  backgroundColor: '#EF4444',
+                  color: '#FFFFFF',
+                  fontWeight: 600,
+                  fontSize: '0.85rem',
+                  cursor: deleting ? 'wait' : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  opacity: deleting ? 0.8 : 1
+                }}
+              >
+                {deleting ? <Loader2 size={15} className="animate-spin" /> : <Trash2 size={15} />}
+                <span>
+                  {deleting
+                    ? 'Deleting...'
+                    : deleteTargets.length === 1
+                    ? 'Delete Contact'
+                    : `Delete (${deleteTargets.length})`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

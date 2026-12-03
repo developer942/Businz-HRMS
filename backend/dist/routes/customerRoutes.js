@@ -14,8 +14,12 @@ customerRouter.get('/check-duplicate', requirePermission('customer_data', 'view'
 customerRouter.post('/consent', requirePermission('customer_data', 'create'), customerController.recordConsent.bind(customerController));
 // List Customers (Search, Filter, Paginate)
 customerRouter.get('/', requirePermission('customer_data', 'view'), customerController.getCustomers.bind(customerController));
+// Bulk Delete Customers (must be registered before /:id)
+customerRouter.post('/bulk-delete', requirePermission('customer_data', 'view'), customerController.bulkDeleteCustomers.bind(customerController));
 // Get Single Customer Details
 customerRouter.get('/:id', requirePermission('customer_data', 'view'), customerController.getCustomerById.bind(customerController));
+// Delete Single Customer
+customerRouter.delete('/:id', requirePermission('customer_data', 'view'), customerController.deleteCustomer.bind(customerController));
 // Save / Add Customer
 customerRouter.post('/', requirePermission('customer_data', 'create'), customerController.saveCustomer.bind(customerController));
 //# sourceMappingURL=customerRoutes.js.map

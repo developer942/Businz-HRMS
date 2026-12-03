@@ -338,6 +338,64 @@ export const customerService = {
     return saved;
   },
 
+  // 3b. Delete Single Customer Contact
+  async deleteCustomer(id: string, companyId?: string): Promise<{ deleted: boolean; id: string; customerId?: string }> {
+    const query = companyId ? `?companyId=${encodeURIComponent(companyId)}` : '';
+    const res = await fetch(`${getApiBase()}/customers/${encodeURIComponent(id)}${query}`, {
+      method: 'DELETE',
+      headers: getHeaders()
+    });
+
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.success) {
+      throw new Error(body?.error?.message || `Failed to delete contact (server returned ${res.status}).`);
+    }
+
+    const deletedId = body?.data?.id || id;
+    const deletedCode = body?.data?.customerId;
+    const remaining = getLocalCustomers().filter(
+      c => c.id !== deletedId && c.id !== id && (!deletedCode || c.customerId !== deletedCode)
+    );
+    saveLocalCustomers(remaining);
+
+    return {
+      deleted: true,
+      id: deletedId,
+      customerId: deletedCode
+    };
+  },
+
+  // 3c. Bulk Delete Customer Contacts
+  async deleteCustomers(ids: string[], companyId?: string): Promise<{ deletedCount: number; deletedIds: string[] }> {
+    const cleanIds = Array.from(new Set(ids.map(v => v.trim()).filter(Boolean)));
+    if (cleanIds.length === 0) {
+      return { deletedCount: 0, deletedIds: [] };
+    }
+
+    const res = await fetch(`${getApiBase()}/customers/bulk-delete`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ ids: cleanIds, companyId })
+    });
+
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.success) {
+      throw new Error(body?.error?.message || `Failed to delete selected contacts (server returned ${res.status}).`);
+    }
+
+    const deletedIds: string[] = Array.isArray(body?.data?.deletedIds) ? body.data.deletedIds : cleanIds;
+    const removedSet = new Set([...cleanIds, ...deletedIds]);
+    const remaining = getLocalCustomers().filter(
+      c => !removedSet.has(c.id) && !removedSet.has(c.customerId)
+    );
+    saveLocalCustomers(remaining);
+
+    return {
+      deletedCount: Number(body?.data?.deletedCount ?? deletedIds.length),
+      deletedIds
+    };
+  },
+
   // 4. Record / Update Consent Audit
   async recordConsent(payload: {
     customerId: string;

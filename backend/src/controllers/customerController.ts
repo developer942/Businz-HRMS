@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { customerRepository } from '../repositories/customerRepository.js';
+import { rbacRepository } from '../repositories/rbacRepository.js';
 import { whatsappService } from '../services/whatsappService.js';
 import { ocrService } from '../services/ocrService.js';
 import {
@@ -8,9 +9,11 @@ import {
   sendWhatsAppSchema,
   saveTemplateSchema,
   ocrScanSchema,
+  bulkDeleteCustomersSchema,
   MAX_OCR_IMAGE_BYTES,
   verifyImageMagicBytes
 } from '../validators/customerValidators.js';
+import type { CustomerContactModel } from '../types/customer.js';
 
 const resolveTenantCompanyId = (req: Request, requested?: unknown): string => {
   const userCompany = req.user?.company_id || (req.user as any)?.companyId || 'company-a';
@@ -18,6 +21,30 @@ const resolveTenantCompanyId = (req: Request, requested?: unknown): string => {
     return requested.trim();
   }
   return userCompany;
+};
+
+const hasFullCustomerDeletePermission = (req: Request): boolean => {
+  const role = req.user?.role;
+  if (!role) return false;
+  if (role === 'Super Admin' || role === 'CEO') return true;
+  const roleConfig = rbacRepository.getRolePermissions(role);
+  if (!roleConfig) {
+    return ['Admin', 'HR', 'HR Manager', 'HR Admin'].includes(role);
+  }
+  const actions = roleConfig.modulePermissions?.customer_data || [];
+  return actions.includes('delete');
+};
+
+const isContactOwnedByUser = (req: Request, contact: CustomerContactModel): boolean => {
+  const userId = req.user?.id?.trim();
+  const userName = req.user?.name?.trim().toLowerCase();
+  if (userId && contact.collectedById && contact.collectedById === userId) {
+    return true;
+  }
+  if (userName && contact.collectedByName && contact.collectedByName.trim().toLowerCase() === userName) {
+    return true;
+  }
+  return false;
 };
 
 export class CustomerController {
@@ -199,6 +226,132 @@ export class CustomerController {
       res.status(500).json({
         success: false,
         error: { code: 'SERVER_ERROR', message: err.message }
+      });
+    }
+  }
+
+  // 4b. Delete Single Customer Contact
+  async deleteCustomer(req: Request, res: Response): Promise<void> {
+    try {
+      const companyId = resolveTenantCompanyId(req, req.query.companyId);
+      const paramId = req.params.id;
+      const targetId = (Array.isArray(paramId) ? paramId[0] : paramId || '').trim();
+
+      if (!targetId) {
+        res.status(400).json({
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: 'Contact ID is required' }
+        });
+        return;
+      }
+
+      const existing = await customerRepository.getCustomerById(targetId, companyId);
+      if (!existing) {
+        res.status(404).json({
+          success: false,
+          error: { code: 'NOT_FOUND', message: 'Customer contact not found' }
+        });
+        return;
+      }
+
+      if (!hasFullCustomerDeletePermission(req) && !isContactOwnedByUser(req, existing)) {
+        res.status(403).json({
+          success: false,
+          error: {
+            code: 'HRMS_FORBIDDEN',
+            message: 'You can only delete contacts you collected. Contact HR or Admin to remove other contacts.'
+          }
+        });
+        return;
+      }
+
+      const deleted = await customerRepository.deleteCustomer(existing.id, companyId);
+      if (!deleted) {
+        res.status(404).json({
+          success: false,
+          error: { code: 'NOT_FOUND', message: 'Customer contact not found' }
+        });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        data: {
+          deleted: true,
+          id: deleted.id,
+          customerId: deleted.customerId,
+          customer: deleted
+        },
+        message: 'Contact deleted successfully'
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: { code: 'SERVER_ERROR', message: err.message || 'Failed to delete contact' }
+      });
+    }
+  }
+
+  // 4c. Bulk Delete Customer Contacts
+  async bulkDeleteCustomers(req: Request, res: Response): Promise<void> {
+    try {
+      const parsed = bulkDeleteCustomersSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: parsed.error.issues[0]?.message || 'Invalid delete request'
+          }
+        });
+        return;
+      }
+
+      const companyId = resolveTenantCompanyId(req, parsed.data.companyId || req.query.companyId);
+      const targets = await customerRepository.getCustomersByIds(parsed.data.ids, companyId);
+
+      if (targets.length === 0) {
+        res.status(404).json({
+          success: false,
+          error: { code: 'NOT_FOUND', message: 'No matching contacts found to delete' }
+        });
+        return;
+      }
+
+      if (!hasFullCustomerDeletePermission(req)) {
+        const unauthorized = targets.find(contact => !isContactOwnedByUser(req, contact));
+        if (unauthorized) {
+          res.status(403).json({
+            success: false,
+            error: {
+              code: 'HRMS_FORBIDDEN',
+              message: 'You can only delete contacts you collected. Contact HR or Admin to remove other contacts.'
+            }
+          });
+          return;
+        }
+      }
+
+      const result = await customerRepository.deleteCustomers(
+        targets.map(t => t.id),
+        companyId
+      );
+
+      res.status(200).json({
+        success: true,
+        data: {
+          deletedCount: result.deletedCount,
+          deletedIds: result.deletedIds
+        },
+        message:
+          result.deletedCount === 1
+            ? '1 contact deleted successfully'
+            : `${result.deletedCount} contacts deleted successfully`
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: { code: 'SERVER_ERROR', message: err.message || 'Failed to delete contacts' }
       });
     }
   }

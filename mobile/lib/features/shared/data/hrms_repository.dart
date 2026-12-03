@@ -3167,6 +3167,12 @@ class HrmsRepository {
   Future<Map<String, dynamic>> saveCustomer(Map<String, dynamic> payload) =>
       _api.post('/customers', body: payload);
 
+  Future<Map<String, dynamic>> deleteCustomer(String id) =>
+      _api.delete('/customers/${Uri.encodeComponent(id.trim())}');
+
+  Future<Map<String, dynamic>> bulkDeleteCustomers(List<String> ids) =>
+      _api.post('/customers/bulk-delete', body: {'ids': ids});
+
   // ---------------------------------------------------------------------------
   // Assets (Authenticated Data Gateway — never falls back to unauthenticated PostgREST)
   // ---------------------------------------------------------------------------
