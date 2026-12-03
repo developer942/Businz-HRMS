@@ -100,27 +100,27 @@ export const OvertimePolicySettings: React.FC = () => {
             p.id.toLowerCase() === normalizedDeptId ||
             p.id.toLowerCase() === `dot-${normalizedDeptId}` ||
             p.id.toLowerCase() ===
-              `dot-${normalizedDeptName.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`
+            `dot-${normalizedDeptName.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`
         );
         return existing
           ? {
-              ...existing,
-              otAllowed: normalizeOtAllowed((existing as any).otAllowed, defaultEligible),
-            }
+            ...existing,
+            otAllowed: normalizeOtAllowed((existing as any).otAllowed, defaultEligible),
+          }
           : {
-              id: `DOT-${dept.id}`,
-              department: dept.name,
-              otAllowed: defaultEligible,
-              policyId: 'OTP-001',
-              maxOtHoursDaily: overtimePolicy.maximumDailyOtHours || 4.0,
-              maxOtHoursMonthly: overtimePolicy.maximumMonthlyOtHours || 60,
-              minOtDurationMinutes: overtimePolicy.minimumOtDurationMinutes || 30,
-              approvalRequired: overtimePolicy.approvalRequired ?? true,
-              calculationMethod: 'Shift End Based' as const,
-              standardShiftHours: overtimePolicy.defaultDailyPaidHours || 9,
-              otEligibleAfterMinutes: overtimePolicy.otEligibleAfterMinutes,
-              roundOtToNearest30Mins: overtimePolicy.roundOtToNearest30Mins,
-            };
+            id: `DOT-${dept.id}`,
+            department: dept.name,
+            otAllowed: defaultEligible,
+            policyId: 'OTP-001',
+            maxOtHoursDaily: overtimePolicy.maximumDailyOtHours || 4.0,
+            maxOtHoursMonthly: overtimePolicy.maximumMonthlyOtHours || 60,
+            minOtDurationMinutes: overtimePolicy.minimumOtDurationMinutes || 30,
+            approvalRequired: overtimePolicy.approvalRequired ?? true,
+            calculationMethod: 'Shift End Based' as const,
+            standardShiftHours: overtimePolicy.defaultDailyPaidHours || 9,
+            otEligibleAfterMinutes: overtimePolicy.otEligibleAfterMinutes,
+            roundOtToNearest30Mins: overtimePolicy.roundOtToNearest30Mins,
+          };
       });
   }, [departments, departmentOtPolicies, overtimePolicy]);
 
@@ -496,12 +496,12 @@ export const OvertimePolicySettings: React.FC = () => {
       prev.map(ep =>
         ep.employeeId === empId
           ? {
-              ...ep,
-              individualException: 'Follow Department Policy',
-              individualOtException: 'Follow Department Policy',
-              statutoryEntitlement: false,
-              customHourlyRate: undefined,
-            }
+            ...ep,
+            individualException: 'Follow Department Policy',
+            individualOtException: 'Follow Department Policy',
+            statutoryEntitlement: false,
+            customHourlyRate: undefined,
+          }
           : ep
       )
     );
@@ -1308,7 +1308,7 @@ export const OvertimePolicySettings: React.FC = () => {
           <div
             className="modal-content"
             style={{
-              maxWidth: '640px',
+              maxWidth: '680px',
               width: '95%',
               maxHeight: '92vh',
               display: 'flex',
@@ -1325,7 +1325,7 @@ export const OvertimePolicySettings: React.FC = () => {
               className="modal-header"
               style={{
                 borderBottom: '1px solid #E7ECF3',
-                padding: '18px 24px',
+                padding: '16px 24px',
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
@@ -1337,7 +1337,7 @@ export const OvertimePolicySettings: React.FC = () => {
                 <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#0F172A' }}>
                   {modalMode === 'create'
                     ? 'Create Overtime (OT) Policy'
-                    : 'Create Overtime (OT) Policy'}
+                    : 'Edit Overtime (OT) Policy'}
                 </h3>
                 <p style={{ margin: '3px 0 0', fontSize: '0.8rem', color: '#64748B' }}>
                   Configure overtime eligibility and salary calculation
@@ -1365,627 +1365,567 @@ export const OvertimePolicySettings: React.FC = () => {
             {/* MODAL FORM */}
             <form
               onSubmit={handleSavePolicy}
-              style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', flex: 1 }}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                overflow: 'hidden',
+                flex: 1,
+                minHeight: 0,
+              }}
             >
-              {/* SCROLLABLE MODAL BODY */}
+              {/* SCROLLABLE MODAL BODY (block container prevents flexbox from squishing overflow:hidden cards) */}
               <div
                 className="modal-body"
+                data-testid="ot-policy-modal-body"
                 style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '16px',
-                  padding: '20px 24px',
+                  display: 'block',
+                  flex: 1,
+                  minHeight: 0,
+                  padding: '18px 24px 20px',
                   overflowY: 'auto',
-                  maxHeight: 'calc(92vh - 140px)',
                 }}
               >
-                {/* Validation / Save Error Alert */}
-                {modalError && (
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '10px',
-                      padding: '10px 14px',
-                      borderRadius: '10px',
-                      backgroundColor: '#FEF2F2',
-                      border: '1px solid #FECACA',
-                      color: '#DC2626',
-                      fontSize: '0.8rem',
-                      fontWeight: 600,
-                    }}
-                  >
-                    <AlertCircle size={16} style={{ flexShrink: 0 }} />
-                    <span>{modalError}</span>
-                  </div>
-                )}
-
-                {/* 1. APPLICABLE DEPARTMENTS (Searchable Multi-Select with Compact Chips) */}
-                <div ref={deptDropdownRef} style={{ position: 'relative' }}>
-                  <label
-                    style={{
-                      display: 'block',
-                      fontSize: '0.85rem',
-                      fontWeight: 700,
-                      color: '#0F172A',
-                      marginBottom: '2px',
-                    }}
-                  >
-                    Applicable Departments <span style={{ color: '#EF4444' }}>*</span>
-                  </label>
-                  <div style={{ fontSize: '0.76rem', color: '#64748B', marginBottom: '8px' }}>
-                    Select departments eligible for overtime
-                  </div>
-
-                  {/* Multi-select chip box */}
-                  <div
-                    onClick={() => setIsDeptDropdownOpen(prev => !prev)}
-                    style={{
-                      minHeight: '44px',
-                      padding: '6px 12px',
-                      borderRadius: '10px',
-                      border: isDeptDropdownOpen ? '1.5px solid #0E7490' : '1px solid #CBD5E1',
-                      backgroundColor: '#FFFFFF',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '8px',
-                      cursor: 'pointer',
-                      boxSizing: 'border-box',
-                    }}
-                  >
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '14px',
+                  }}
+                >
+                  {/* Validation / Save Error Alert */}
+                  {modalError && (
                     <div
                       style={{
                         display: 'flex',
-                        flexWrap: 'wrap',
-                        gap: '6px',
                         alignItems: 'center',
-                        flex: 1,
+                        gap: '10px',
+                        padding: '10px 14px',
+                        borderRadius: '10px',
+                        backgroundColor: '#FEF2F2',
+                        border: '1px solid #FECACA',
+                        color: '#DC2626',
+                        fontSize: '0.8rem',
+                        fontWeight: 600,
                       }}
                     >
-                      {draftSelectedDepts.length > 0 ? (
-                        draftSelectedDepts.map(deptName => (
-                          <span
-                            key={deptName}
-                            onClick={e => {
-                              e.stopPropagation();
-                              toggleDraftDepartment(deptName);
-                            }}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '6px',
-                              padding: '4px 10px',
-                              borderRadius: '9999px',
-                              backgroundColor: '#0E7490',
-                              color: '#FFFFFF',
-                              fontSize: '0.76rem',
-                              fontWeight: 700,
-                              cursor: 'pointer',
-                            }}
-                          >
-                            {deptName}
-                            <X size={12} strokeWidth={2.5} />
-                          </span>
-                        ))
-                      ) : (
-                        <span style={{ fontSize: '0.82rem', color: '#94A3B8' }}>
-                          Click to select eligible departments...
-                        </span>
-                      )}
+                      <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                      <span>{modalError}</span>
                     </div>
-                    <ChevronDown
-                      size={16}
-                      color="#64748B"
-                      style={{
-                        flexShrink: 0,
-                        transform: isDeptDropdownOpen ? 'rotate(180deg)' : 'none',
-                        transition: 'transform 0.15s ease',
-                      }}
-                    />
-                  </div>
+                  )}
 
-                  {/* Searchable Dropdown Popover */}
-                  {isDeptDropdownOpen && (
-                    <div
+                  {/* 1. APPLICABLE DEPARTMENTS (Searchable Multi-Select with Compact Chips) */}
+                  <div ref={deptDropdownRef} style={{ position: 'relative' }}>
+                    <label
                       style={{
-                        position: 'absolute',
-                        top: '100%',
-                        left: 0,
-                        right: 0,
-                        marginTop: '4px',
+                        display: 'block',
+                        fontSize: '0.85rem',
+                        fontWeight: 700,
+                        color: '#0F172A',
+                        marginBottom: '2px',
+                      }}
+                    >
+                      Applicable Departments <span style={{ color: '#EF4444' }}>*</span>
+                    </label>
+                    <div style={{ fontSize: '0.76rem', color: '#64748B', marginBottom: '8px' }}>
+                      Select departments eligible for overtime
+                    </div>
+
+                    {/* Multi-select chip box */}
+                    <div
+                      onClick={() => setIsDeptDropdownOpen(prev => !prev)}
+                      style={{
+                        minHeight: '44px',
+                        padding: '6px 12px',
+                        borderRadius: '10px',
+                        border: isDeptDropdownOpen ? '1.5px solid #0E7490' : '1px solid #CBD5E1',
                         backgroundColor: '#FFFFFF',
-                        borderRadius: '12px',
-                        border: '1px solid #CBD5E1',
-                        boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.12)',
-                        zIndex: 50,
-                        padding: '10px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        cursor: 'pointer',
+                        boxSizing: 'border-box',
                       }}
                     >
                       <div
                         style={{
                           display: 'flex',
-                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: '6px',
                           alignItems: 'center',
-                          gap: '8px',
-                          marginBottom: '8px',
+                          flex: 1,
                         }}
                       >
-                        <div style={{ position: 'relative', flex: 1 }}>
-                          <Search
-                            size={13}
-                            color="#94A3B8"
-                            style={{
-                              position: 'absolute',
-                              left: '10px',
-                              top: '50%',
-                              transform: 'translateY(-50%)',
-                            }}
-                          />
-                          <input
-                            type="text"
-                            value={deptSearchQuery}
-                            onChange={e => setDeptSearchQuery(e.target.value)}
-                            placeholder="Search departments..."
-                            onClick={e => e.stopPropagation()}
-                            style={{
-                              width: '100%',
-                              padding: '6px 10px 6px 28px',
-                              borderRadius: '8px',
-                              border: '1px solid #E2E8F0',
-                              fontSize: '0.78rem',
-                              boxSizing: 'border-box',
-                            }}
-                          />
-                        </div>
-                        <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              setDraftSelectedDepts(
-                                activeDepartmentPolicies
-                                  .filter(d => isDefaultOtEligibleDepartment(d.department))
-                                  .map(d => d.department)
-                              );
-                            }}
-                            style={{
-                              background: 'none',
-                              border: 'none',
-                              color: '#0E7490',
-                              fontSize: '0.72rem',
-                              fontWeight: 700,
-                              cursor: 'pointer',
-                              padding: '2px 4px',
-                            }}
-                          >
-                            FLOOR &amp; Dispatch
-                          </button>
-                          <span style={{ color: '#CBD5E1' }}>•</span>
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              setDraftSelectedDepts(activeDepartmentPolicies.map(d => d.department));
-                            }}
-                            style={{
-                              background: 'none',
-                              border: 'none',
-                              color: '#475569',
-                              fontSize: '0.72rem',
-                              fontWeight: 600,
-                              cursor: 'pointer',
-                              padding: '2px 4px',
-                            }}
-                          >
-                            All
-                          </button>
-                          <span style={{ color: '#CBD5E1' }}>•</span>
-                          <button
-                            type="button"
-                            onClick={e => {
-                              e.stopPropagation();
-                              setDraftSelectedDepts([]);
-                            }}
-                            style={{
-                              background: 'none',
-                              border: 'none',
-                              color: '#64748B',
-                              fontSize: '0.72rem',
-                              fontWeight: 600,
-                              cursor: 'pointer',
-                              padding: '2px 4px',
-                            }}
-                          >
-                            Clear
-                          </button>
-                        </div>
+                        {draftSelectedDepts.length > 0 ? (
+                          draftSelectedDepts.map(deptName => (
+                            <span
+                              key={deptName}
+                              onClick={e => {
+                                e.stopPropagation();
+                                toggleDraftDepartment(deptName);
+                              }}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                padding: '4px 10px',
+                                borderRadius: '9999px',
+                                backgroundColor: '#0E7490',
+                                color: '#FFFFFF',
+                                fontSize: '0.76rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {deptName}
+                              <X size={12} strokeWidth={2.5} />
+                            </span>
+                          ))
+                        ) : (
+                          <span style={{ fontSize: '0.82rem', color: '#94A3B8' }}>
+                            Click to select eligible departments...
+                          </span>
+                        )}
                       </div>
+                      <ChevronDown
+                        size={16}
+                        color="#64748B"
+                        style={{
+                          flexShrink: 0,
+                          transform: isDeptDropdownOpen ? 'rotate(180deg)' : 'none',
+                          transition: 'transform 0.15s ease',
+                        }}
+                      />
+                    </div>
 
+                    {/* Searchable Dropdown Popover */}
+                    {isDeptDropdownOpen && (
                       <div
                         style={{
-                          maxHeight: '170px',
-                          overflowY: 'auto',
-                          display: 'grid',
-                          gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))',
-                          gap: '6px',
+                          position: 'absolute',
+                          top: '100%',
+                          left: 0,
+                          right: 0,
+                          marginTop: '4px',
+                          backgroundColor: '#FFFFFF',
+                          borderRadius: '12px',
+                          border: '1px solid #CBD5E1',
+                          boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.12)',
+                          zIndex: 50,
+                          padding: '10px',
                         }}
                       >
-                        {filteredModalDepartments.map(dept => {
-                          const isSelected = draftSelectedDepts.includes(dept.department);
-                          return (
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '8px',
+                            marginBottom: '8px',
+                          }}
+                        >
+                          <div style={{ position: 'relative', flex: 1 }}>
+                            <Search
+                              size={13}
+                              color="#94A3B8"
+                              style={{
+                                position: 'absolute',
+                                left: '10px',
+                                top: '50%',
+                                transform: 'translateY(-50%)',
+                              }}
+                            />
+                            <input
+                              type="text"
+                              value={deptSearchQuery}
+                              onChange={e => setDeptSearchQuery(e.target.value)}
+                              placeholder="Search departments..."
+                              onClick={e => e.stopPropagation()}
+                              style={{
+                                width: '100%',
+                                padding: '6px 10px 6px 28px',
+                                borderRadius: '8px',
+                                border: '1px solid #E2E8F0',
+                                fontSize: '0.78rem',
+                                boxSizing: 'border-box',
+                              }}
+                            />
+                          </div>
+                          <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
                             <button
-                              key={dept.id}
                               type="button"
                               onClick={e => {
                                 e.stopPropagation();
-                                toggleDraftDepartment(dept.department);
+                                setDraftSelectedDepts(
+                                  activeDepartmentPolicies
+                                    .filter(d => isDefaultOtEligibleDepartment(d.department))
+                                    .map(d => d.department)
+                                );
                               }}
                               style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '8px',
-                                padding: '7px 10px',
-                                borderRadius: '8px',
-                                border: isSelected ? '1.5px solid #0E7490' : '1px solid #E2E8F0',
-                                backgroundColor: isSelected ? '#ECFEFF' : '#FFFFFF',
-                                color: isSelected ? '#0F172A' : '#475569',
-                                fontSize: '0.78rem',
-                                fontWeight: isSelected ? 700 : 500,
+                                background: 'none',
+                                border: 'none',
+                                color: '#0E7490',
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
                                 cursor: 'pointer',
-                                textAlign: 'left',
+                                padding: '2px 4px',
                               }}
                             >
-                              <span
-                                style={{
-                                  width: '16px',
-                                  height: '16px',
-                                  borderRadius: '4px',
-                                  backgroundColor: isSelected ? '#0E7490' : '#FFFFFF',
-                                  border: isSelected ? 'none' : '1px solid #CBD5E1',
-                                  color: '#FFFFFF',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  flexShrink: 0,
-                                }}
-                              >
-                                {isSelected && <Check size={11} strokeWidth={3} />}
-                              </span>
-                              <span
-                                style={{
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                }}
-                              >
-                                {dept.department}
-                              </span>
+                              FLOOR &amp; Dispatch
                             </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* 2. CALCULATION METHOD */}
-                <div>
-                  <label
-                    style={{
-                      display: 'block',
-                      fontSize: '0.85rem',
-                      fontWeight: 700,
-                      color: '#0F172A',
-                      marginBottom: '8px',
-                    }}
-                  >
-                    Calculation Method <span style={{ color: '#EF4444' }}>*</span>
-                  </label>
-
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
-                      gap: '10px',
-                    }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setDraftCalcMethod('SALARY_BASED')}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '10px',
-                        padding: '12px 14px',
-                        borderRadius: '10px',
-                        border:
-                          draftCalcMethod === 'SALARY_BASED'
-                            ? '1.5px solid #0E7490'
-                            : '1px solid #CBD5E1',
-                        backgroundColor:
-                          draftCalcMethod === 'SALARY_BASED' ? '#ECFEFF' : '#FFFFFF',
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                      }}
-                    >
-                      <span
-                        style={{
-                          width: '18px',
-                          height: '18px',
-                          borderRadius: '50%',
-                          border:
-                            draftCalcMethod === 'SALARY_BASED'
-                              ? '5px solid #0E7490'
-                              : '1.5px solid #94A3B8',
-                          backgroundColor: '#FFFFFF',
-                          flexShrink: 0,
-                          boxSizing: 'border-box',
-                        }}
-                      />
-                      <div>
-                        <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0F172A' }}>
-                          Salary Based Rate
+                            <span style={{ color: '#CBD5E1' }}>•</span>
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation();
+                                setDraftSelectedDepts(activeDepartmentPolicies.map(d => d.department));
+                              }}
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                color: '#475569',
+                                fontSize: '0.72rem',
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                padding: '2px 4px',
+                              }}
+                            >
+                              All
+                            </button>
+                            <span style={{ color: '#CBD5E1' }}>•</span>
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation();
+                                setDraftSelectedDepts([]);
+                              }}
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                color: '#64748B',
+                                fontSize: '0.72rem',
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                padding: '2px 4px',
+                              }}
+                            >
+                              Clear
+                            </button>
+                          </div>
                         </div>
-                        <div style={{ fontSize: '0.73rem', color: '#475569', marginTop: '2px' }}>
-                          Calculate hourly rate from employee&apos;s monthly salary
-                        </div>
-                      </div>
-                    </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setDraftCalcMethod('FIXED_HOURLY')}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '10px',
-                        padding: '12px 14px',
-                        borderRadius: '10px',
-                        border:
-                          draftCalcMethod === 'FIXED_HOURLY'
-                            ? '1.5px solid #0E7490'
-                            : '1px solid #CBD5E1',
-                        backgroundColor:
-                          draftCalcMethod === 'FIXED_HOURLY' ? '#ECFEFF' : '#FFFFFF',
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                      }}
-                    >
-                      <span
-                        style={{
-                          width: '18px',
-                          height: '18px',
-                          borderRadius: '50%',
-                          border:
-                            draftCalcMethod === 'FIXED_HOURLY'
-                              ? '5px solid #0E7490'
-                              : '1.5px solid #94A3B8',
-                          backgroundColor: '#FFFFFF',
-                          flexShrink: 0,
-                          boxSizing: 'border-box',
-                        }}
-                      />
-                      <div>
-                        <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0F172A' }}>
-                          Fixed Hourly Rate
-                        </div>
-                        <div style={{ fontSize: '0.73rem', color: '#475569', marginTop: '2px' }}>
-                          Use a flat rate per hour (where permitted)
+                        <div
+                          style={{
+                            maxHeight: '170px',
+                            overflowY: 'auto',
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))',
+                            gap: '6px',
+                          }}
+                        >
+                          {filteredModalDepartments.map(dept => {
+                            const isSelected = draftSelectedDepts.includes(dept.department);
+                            return (
+                              <button
+                                key={dept.id}
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  toggleDraftDepartment(dept.department);
+                                }}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '8px',
+                                  padding: '7px 10px',
+                                  borderRadius: '8px',
+                                  border: isSelected ? '1.5px solid #0E7490' : '1px solid #E2E8F0',
+                                  backgroundColor: isSelected ? '#ECFEFF' : '#FFFFFF',
+                                  color: isSelected ? '#0F172A' : '#475569',
+                                  fontSize: '0.78rem',
+                                  fontWeight: isSelected ? 700 : 500,
+                                  cursor: 'pointer',
+                                  textAlign: 'left',
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    width: '16px',
+                                    height: '16px',
+                                    borderRadius: '4px',
+                                    backgroundColor: isSelected ? '#0E7490' : '#FFFFFF',
+                                    border: isSelected ? 'none' : '1px solid #CBD5E1',
+                                    color: '#FFFFFF',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  {isSelected && <Check size={11} strokeWidth={3} />}
+                                </span>
+                                <span
+                                  style={{
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {dept.department}
+                                </span>
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
-                    </button>
+                    )}
                   </div>
 
-                  {draftCalcMethod === 'FIXED_HOURLY' && (
-                    <div style={{ marginTop: '10px', maxWidth: '240px' }}>
-                      <label
-                        style={{
-                          display: 'block',
-                          fontSize: '0.76rem',
-                          fontWeight: 700,
-                          color: '#334155',
-                          marginBottom: '4px',
-                        }}
-                      >
-                        Fixed Hourly Rate (₹ / hr) <span style={{ color: '#EF4444' }}>*</span>
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        step="1"
-                        value={draftFixedHourlyRate}
-                        onChange={e => setDraftFixedHourlyRate(e.target.value)}
-                        style={{
-                          width: '100%',
-                          padding: '8px 12px',
-                          borderRadius: '8px',
-                          border: '1px solid #CBD5E1',
-                          fontSize: '0.84rem',
-                          color: '#0F172A',
-                          boxSizing: 'border-box',
-                        }}
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {/* 3 & 4. TWO-COLUMN ROW: Monthly Divisor | OT Multiplier */}
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1.25fr 1fr',
-                    gap: '12px',
-                  }}
-                >
-                  {/* Monthly Divisor */}
+                  {/* 2. CALCULATION METHOD */}
                   <div>
                     <label
                       style={{
                         display: 'block',
-                        fontSize: '0.8rem',
+                        fontSize: '0.85rem',
                         fontWeight: 700,
                         color: '#0F172A',
-                        marginBottom: '6px',
+                        marginBottom: '8px',
                       }}
                     >
-                      Monthly Divisor <span style={{ color: '#EF4444' }}>*</span>
+                      Calculation Method <span style={{ color: '#EF4444' }}>*</span>
                     </label>
-                    <select
-                      data-testid="ot-monthly-divisor-select"
-                      value={draftDivisorMode}
-                      onChange={e => setDraftDivisorMode(e.target.value as OtSalaryDivisorMode)}
-                      style={{
-                        width: '100%',
-                        padding: '9px 10px',
-                        borderRadius: '10px',
-                        border: '1px solid #CBD5E1',
-                        fontSize: '0.8rem',
-                        fontWeight: 600,
-                        color: '#0F172A',
-                        backgroundColor: '#FFFFFF',
-                        boxSizing: 'border-box',
-                      }}
-                    >
-                      <option value="CALENDAR_DAYS">Automatic Month Days (28/29/30/31)</option>
-                      <option value="FIXED_26">Statutory 26 Days</option>
-                      <option value="FIXED_30">Fixed 30 Days</option>
-                      <option value="WORKING_DAYS">Paid Working Days</option>
-                      <option value="COMPANY_DIVISOR">Configured / Statutory Divisor</option>
-                    </select>
-                  </div>
 
-                  {/* OT Multiplier */}
-                  <div>
-                    <label
-                      style={{
-                        display: 'block',
-                        fontSize: '0.8rem',
-                        fontWeight: 700,
-                        color: '#0F172A',
-                        marginBottom: '6px',
-                      }}
-                    >
-                      OT Multiplier <span style={{ color: '#EF4444' }}>*</span>
-                    </label>
-                    <select
-                      data-testid="ot-multiplier-select"
-                      value={draftMultiplier}
-                      onChange={e => setDraftMultiplier(e.target.value as OvertimeMultiplierType)}
-                      style={{
-                        width: '100%',
-                        padding: '9px 10px',
-                        borderRadius: '10px',
-                        border: '1px solid #CBD5E1',
-                        fontSize: '0.8rem',
-                        fontWeight: 600,
-                        color: '#0F172A',
-                        backgroundColor: '#FFFFFF',
-                        boxSizing: 'border-box',
-                      }}
-                    >
-                      <option value="2x Salary">2× Salary (Statutory Rate)</option>
-                      <option value="1.5x Salary">1.5× Salary</option>
-                      <option value="1x Salary">1× Salary (Standard Rate)</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* 5 & 6. TWO SEPARATE OT RULE FIELDS: Paid Working Hours / Day | OT Eligible After */}
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1fr 1.25fr',
-                    gap: '12px',
-                    alignItems: 'start',
-                  }}
-                >
-                  {/* Paid Working Hours / Day */}
-                  <div>
-                    <label
-                      style={{
-                        display: 'block',
-                        fontSize: '0.8rem',
-                        fontWeight: 700,
-                        color: '#0F172A',
-                        marginBottom: '6px',
-                      }}
-                    >
-                      Paid Working Hours / Day <span style={{ color: '#EF4444' }}>*</span>
-                    </label>
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        borderRadius: '10px',
-                        border: '1px solid #CBD5E1',
-                        backgroundColor: '#FFFFFF',
-                        overflow: 'hidden',
-                      }}
-                    >
-                      <input
-                        data-testid="ot-paid-hours-input"
-                        type="number"
-                        min={1}
-                        max={24}
-                        step="0.5"
-                        value={draftPaidHoursPerDay}
-                        onChange={e => {
-                          setDraftPaidHoursPerDay(e.target.value);
-                          setPreviewPaidHours(e.target.value);
-                        }}
-                        style={{
-                          width: '100%',
-                          padding: '9px 10px',
-                          border: 'none',
-                          outline: 'none',
-                          fontSize: '0.84rem',
-                          fontWeight: 600,
-                          color: '#0F172A',
-                          boxSizing: 'border-box',
-                        }}
-                      />
-                      <span
-                        style={{
-                          padding: '0 10px',
-                          fontSize: '0.78rem',
-                          color: '#64748B',
-                          fontWeight: 600,
-                          backgroundColor: '#F8FAFC',
-                          borderLeft: '1px solid #E2E8F0',
-                          alignSelf: 'stretch',
-                          display: 'flex',
-                          alignItems: 'center',
-                        }}
-                      >
-                        hrs
-                      </span>
-                    </div>
-                    <div style={{ fontSize: '0.7rem', color: '#64748B', marginTop: '4px' }}>
-                      Used for hourly salary rate and as the OT baseline (e.g. 9h)
-                    </div>
-                  </div>
-
-                  {/* OT Eligible After */}
-                  <div>
-                    <label
-                      style={{
-                        display: 'block',
-                        fontSize: '0.8rem',
-                        fontWeight: 700,
-                        color: '#0F172A',
-                        marginBottom: '6px',
-                      }}
-                    >
-                      OT Eligible After <span style={{ color: '#EF4444' }}>*</span>
-                    </label>
                     <div
                       style={{
                         display: 'grid',
-                        gridTemplateColumns: '1fr 1fr',
-                        gap: '8px',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
+                        gap: '10px',
                       }}
                     >
+                      <button
+                        type="button"
+                        onClick={() => setDraftCalcMethod('SALARY_BASED')}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '10px',
+                          padding: '12px 14px',
+                          borderRadius: '10px',
+                          border:
+                            draftCalcMethod === 'SALARY_BASED'
+                              ? '1.5px solid #0E7490'
+                              : '1px solid #CBD5E1',
+                          backgroundColor:
+                            draftCalcMethod === 'SALARY_BASED' ? '#ECFEFF' : '#FFFFFF',
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: '18px',
+                            height: '18px',
+                            borderRadius: '50%',
+                            border:
+                              draftCalcMethod === 'SALARY_BASED'
+                                ? '5px solid #0E7490'
+                                : '1.5px solid #94A3B8',
+                            backgroundColor: '#FFFFFF',
+                            flexShrink: 0,
+                            boxSizing: 'border-box',
+                          }}
+                        />
+                        <div>
+                          <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0F172A' }}>
+                            Salary Based Rate
+                          </div>
+                          <div style={{ fontSize: '0.73rem', color: '#475569', marginTop: '2px' }}>
+                            Calculate hourly rate from employee&apos;s monthly salary
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setDraftCalcMethod('FIXED_HOURLY')}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '10px',
+                          padding: '12px 14px',
+                          borderRadius: '10px',
+                          border:
+                            draftCalcMethod === 'FIXED_HOURLY'
+                              ? '1.5px solid #0E7490'
+                              : '1px solid #CBD5E1',
+                          backgroundColor:
+                            draftCalcMethod === 'FIXED_HOURLY' ? '#ECFEFF' : '#FFFFFF',
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: '18px',
+                            height: '18px',
+                            borderRadius: '50%',
+                            border:
+                              draftCalcMethod === 'FIXED_HOURLY'
+                                ? '5px solid #0E7490'
+                                : '1.5px solid #94A3B8',
+                            backgroundColor: '#FFFFFF',
+                            flexShrink: 0,
+                            boxSizing: 'border-box',
+                          }}
+                        />
+                        <div>
+                          <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0F172A' }}>
+                            Fixed Hourly Rate
+                          </div>
+                          <div style={{ fontSize: '0.73rem', color: '#475569', marginTop: '2px' }}>
+                            Use a flat rate per hour (where permitted)
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+
+                    {draftCalcMethod === 'FIXED_HOURLY' && (
+                      <div style={{ marginTop: '10px', maxWidth: '240px' }}>
+                        <label
+                          style={{
+                            display: 'block',
+                            fontSize: '0.76rem',
+                            fontWeight: 700,
+                            color: '#334155',
+                            marginBottom: '4px',
+                          }}
+                        >
+                          Fixed Hourly Rate (₹ / hr) <span style={{ color: '#EF4444' }}>*</span>
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          step="1"
+                          value={draftFixedHourlyRate}
+                          onChange={e => setDraftFixedHourlyRate(e.target.value)}
+                          style={{
+                            width: '100%',
+                            padding: '8px 12px',
+                            borderRadius: '8px',
+                            border: '1px solid #CBD5E1',
+                            fontSize: '0.84rem',
+                            color: '#0F172A',
+                            boxSizing: 'border-box',
+                          }}
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 3 & 4. TWO-COLUMN ROW: Monthly Divisor | OT Multiplier */}
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '1.25fr 1fr',
+                      gap: '12px',
+                    }}
+                  >
+                    {/* Monthly Divisor */}
+                    <div>
+                      <label
+                        style={{
+                          display: 'block',
+                          fontSize: '0.8rem',
+                          fontWeight: 700,
+                          color: '#0F172A',
+                          marginBottom: '6px',
+                        }}
+                      >
+                        Monthly Divisor <span style={{ color: '#EF4444' }}>*</span>
+                      </label>
+                      <select
+                        data-testid="ot-monthly-divisor-select"
+                        value={draftDivisorMode}
+                        onChange={e => setDraftDivisorMode(e.target.value as OtSalaryDivisorMode)}
+                        style={{
+                          width: '100%',
+                          padding: '9px 10px',
+                          borderRadius: '10px',
+                          border: '1px solid #CBD5E1',
+                          fontSize: '0.8rem',
+                          fontWeight: 600,
+                          color: '#0F172A',
+                          backgroundColor: '#FFFFFF',
+                          boxSizing: 'border-box',
+                        }}
+                      >
+                        <option value="CALENDAR_DAYS">Automatic Month Days (28/29/30/31)</option>
+                        <option value="FIXED_26">Statutory 26 Days</option>
+                        <option value="FIXED_30">Fixed 30 Days</option>
+                        <option value="WORKING_DAYS">Paid Working Days</option>
+                        <option value="COMPANY_DIVISOR">Configured / Statutory Divisor</option>
+                      </select>
+                    </div>
+
+                    {/* OT Multiplier */}
+                    <div>
+                      <label
+                        style={{
+                          display: 'block',
+                          fontSize: '0.8rem',
+                          fontWeight: 700,
+                          color: '#0F172A',
+                          marginBottom: '6px',
+                        }}
+                      >
+                        OT Multiplier <span style={{ color: '#EF4444' }}>*</span>
+                      </label>
+                      <select
+                        data-testid="ot-multiplier-select"
+                        value={draftMultiplier}
+                        onChange={e => setDraftMultiplier(e.target.value as OvertimeMultiplierType)}
+                        style={{
+                          width: '100%',
+                          padding: '9px 10px',
+                          borderRadius: '10px',
+                          border: '1px solid #CBD5E1',
+                          fontSize: '0.8rem',
+                          fontWeight: 600,
+                          color: '#0F172A',
+                          backgroundColor: '#FFFFFF',
+                          boxSizing: 'border-box',
+                        }}
+                      >
+                        <option value="2x Salary">2× Salary (Statutory Rate)</option>
+                        <option value="1.5x Salary">1.5× Salary</option>
+                        <option value="1x Salary">1× Salary (Standard Rate)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* 5 & 6. TWO SEPARATE OT RULE FIELDS: Paid Working Hours / Day | OT Eligible After */}
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '1fr 1.25fr',
+                      gap: '12px',
+                      alignItems: 'start',
+                    }}
+                  >
+                    {/* Paid Working Hours / Day */}
+                    <div>
+                      <label
+                        style={{
+                          display: 'block',
+                          fontSize: '0.8rem',
+                          fontWeight: 700,
+                          color: '#0F172A',
+                          marginBottom: '6px',
+                        }}
+                      >
+                        Paid Working Hours / Day <span style={{ color: '#EF4444' }}>*</span>
+                      </label>
                       <div
                         style={{
                           display: 'flex',
@@ -1997,13 +1937,16 @@ export const OvertimePolicySettings: React.FC = () => {
                         }}
                       >
                         <input
-                          data-testid="ot-eligible-after-hours-input"
+                          data-testid="ot-paid-hours-input"
                           type="number"
-                          min={0}
+                          min={1}
                           max={24}
-                          step="1"
-                          value={draftEligibleAfterHours}
-                          onChange={e => setDraftEligibleAfterHours(e.target.value)}
+                          step="0.5"
+                          value={draftPaidHoursPerDay}
+                          onChange={e => {
+                            setDraftPaidHoursPerDay(e.target.value);
+                            setPreviewPaidHours(e.target.value);
+                          }}
                           style={{
                             width: '100%',
                             padding: '9px 10px',
@@ -2017,8 +1960,8 @@ export const OvertimePolicySettings: React.FC = () => {
                         />
                         <span
                           style={{
-                            padding: '0 8px',
-                            fontSize: '0.76rem',
+                            padding: '0 10px',
+                            fontSize: '0.78rem',
                             color: '#64748B',
                             fontWeight: 600,
                             backgroundColor: '#F8FAFC',
@@ -2031,200 +1974,164 @@ export const OvertimePolicySettings: React.FC = () => {
                           hrs
                         </span>
                       </div>
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          borderRadius: '10px',
-                          border: '1px solid #CBD5E1',
-                          backgroundColor: '#FFFFFF',
-                          overflow: 'hidden',
-                        }}
-                      >
-                        <input
-                          data-testid="ot-eligible-after-mins-input"
-                          type="number"
-                          min={0}
-                          max={59}
-                          step="1"
-                          value={draftEligibleAfterMins}
-                          onChange={e => setDraftEligibleAfterMins(e.target.value)}
-                          style={{
-                            width: '100%',
-                            padding: '9px 10px',
-                            border: 'none',
-                            outline: 'none',
-                            fontSize: '0.84rem',
-                            fontWeight: 600,
-                            color: '#0F172A',
-                            boxSizing: 'border-box',
-                          }}
-                        />
-                        <span
-                          style={{
-                            padding: '0 8px',
-                            fontSize: '0.76rem',
-                            color: '#64748B',
-                            fontWeight: 600,
-                            backgroundColor: '#F8FAFC',
-                            borderLeft: '1px solid #E2E8F0',
-                            alignSelf: 'stretch',
-                            display: 'flex',
-                            alignItems: 'center',
-                          }}
-                        >
-                          mins
-                        </span>
+                      <div style={{ fontSize: '0.7rem', color: '#64748B', marginTop: '4px' }}>
+                        Used for hourly salary rate and as the OT baseline (e.g. 9h)
                       </div>
                     </div>
-                    <div style={{ fontSize: '0.7rem', color: '#64748B', marginTop: '4px' }}>
-                      Must work strictly more than this duration to qualify (e.g. 9h 30m)
-                    </div>
-                  </div>
-                </div>
 
-                {/* 7. ROUND OT TO NEAREST 30 MINUTES SWITCH */}
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '14px',
-                    padding: '12px 14px',
-                    borderRadius: '12px',
-                    border: draftRoundOtToNearest30Mins ? '1px solid #A5F3FC' : '1px solid #E2E8F0',
-                    backgroundColor: draftRoundOtToNearest30Mins ? '#ECFEFF' : '#F8FAFC',
-                  }}
-                >
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0F172A' }}>
-                      Round OT to nearest 30 minutes
-                    </div>
-                    <div style={{ fontSize: '0.72rem', color: '#475569', marginTop: '2px' }}>
-                      {draftRoundOtToNearest30Mins
-                        ? 'ON: Rounds daily OT once to nearest 30m after eligibility; exact 15m midpoint rounds down (e.g. 2h 45m → 2h 30m, 2h 46m → 3h 00m).'
-                        : 'OFF: Keeps exact daily OT minutes after eligibility (worked minutes − paid working hours).'}
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={draftRoundOtToNearest30Mins}
-                      aria-label="Round OT to nearest 30 minutes"
-                      data-testid="ot-round-30-toggle"
-                      onClick={() => setDraftRoundOtToNearest30Mins(prev => !prev)}
-                      style={{
-                        width: '44px',
-                        height: '24px',
-                        borderRadius: '9999px',
-                        backgroundColor: draftRoundOtToNearest30Mins ? '#0E7490' : '#CBD5E1',
-                        border: 'none',
-                        position: 'relative',
-                        cursor: 'pointer',
-                        transition: 'background-color 0.2s ease',
-                        padding: 0,
-                      }}
-                    >
-                      <span
+                    {/* OT Eligible After */}
+                    <div>
+                      <label
                         style={{
-                          position: 'absolute',
-                          top: '3px',
-                          left: draftRoundOtToNearest30Mins ? '23px' : '3px',
-                          width: '18px',
-                          height: '18px',
-                          borderRadius: '50%',
-                          backgroundColor: '#FFFFFF',
-                          transition: 'left 0.2s ease',
+                          display: 'block',
+                          fontSize: '0.8rem',
+                          fontWeight: 700,
+                          color: '#0F172A',
+                          marginBottom: '6px',
                         }}
-                      />
-                    </button>
-                    <span
-                      data-testid="ot-round-30-label"
-                      style={{
-                        fontSize: '0.8rem',
-                        fontWeight: 700,
-                        minWidth: '28px',
-                        color: draftRoundOtToNearest30Mins ? '#0E7490' : '#64748B',
-                      }}
-                    >
-                      {draftRoundOtToNearest30Mins ? 'ON' : 'OFF'}
-                    </span>
+                      >
+                        OT Eligible After <span style={{ color: '#EF4444' }}>*</span>
+                      </label>
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: '1fr 1fr',
+                          gap: '8px',
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            borderRadius: '10px',
+                            border: '1px solid #CBD5E1',
+                            backgroundColor: '#FFFFFF',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <input
+                            data-testid="ot-eligible-after-hours-input"
+                            type="number"
+                            min={0}
+                            max={24}
+                            step="1"
+                            value={draftEligibleAfterHours}
+                            onChange={e => setDraftEligibleAfterHours(e.target.value)}
+                            style={{
+                              width: '100%',
+                              padding: '9px 10px',
+                              border: 'none',
+                              outline: 'none',
+                              fontSize: '0.84rem',
+                              fontWeight: 600,
+                              color: '#0F172A',
+                              boxSizing: 'border-box',
+                            }}
+                          />
+                          <span
+                            style={{
+                              padding: '0 8px',
+                              fontSize: '0.76rem',
+                              color: '#64748B',
+                              fontWeight: 600,
+                              backgroundColor: '#F8FAFC',
+                              borderLeft: '1px solid #E2E8F0',
+                              alignSelf: 'stretch',
+                              display: 'flex',
+                              alignItems: 'center',
+                            }}
+                          >
+                            hrs
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            borderRadius: '10px',
+                            border: '1px solid #CBD5E1',
+                            backgroundColor: '#FFFFFF',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <input
+                            data-testid="ot-eligible-after-mins-input"
+                            type="number"
+                            min={0}
+                            max={59}
+                            step="1"
+                            value={draftEligibleAfterMins}
+                            onChange={e => setDraftEligibleAfterMins(e.target.value)}
+                            style={{
+                              width: '100%',
+                              padding: '9px 10px',
+                              border: 'none',
+                              outline: 'none',
+                              fontSize: '0.84rem',
+                              fontWeight: 600,
+                              color: '#0F172A',
+                              boxSizing: 'border-box',
+                            }}
+                          />
+                          <span
+                            style={{
+                              padding: '0 8px',
+                              fontSize: '0.76rem',
+                              color: '#64748B',
+                              fontWeight: 600,
+                              backgroundColor: '#F8FAFC',
+                              borderLeft: '1px solid #E2E8F0',
+                              alignSelf: 'stretch',
+                              display: 'flex',
+                              alignItems: 'center',
+                            }}
+                          >
+                            mins
+                          </span>
+                        </div>
+                      </div>
+                      <div style={{ fontSize: '0.7rem', color: '#64748B', marginTop: '4px' }}>
+                        Must work strictly more than this duration to qualify (e.g. 9h 30m)
+                      </div>
+                    </div>
                   </div>
-                </div>
 
-                {/* 8 & 9. TWO-COLUMN ROW: Effective From | Policy Status */}
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1.35fr 1fr',
-                    gap: '16px',
-                    alignItems: 'end',
-                  }}
-                >
-                  <div>
-                    <label
-                      style={{
-                        display: 'block',
-                        fontSize: '0.8rem',
-                        fontWeight: 700,
-                        color: '#0F172A',
-                        marginBottom: '6px',
-                      }}
-                    >
-                      Effective From <span style={{ color: '#EF4444' }}>*</span>
-                    </label>
-                    <input
-                      data-testid="ot-effective-from-input"
-                      type="date"
-                      value={draftEffectiveFrom}
-                      onChange={e => setDraftEffectiveFrom(e.target.value)}
-                      required
-                      style={{
-                        width: '100%',
-                        padding: '8px 12px',
-                        borderRadius: '10px',
-                        border: '1px solid #CBD5E1',
-                        fontSize: '0.84rem',
-                        color: '#0F172A',
-                        backgroundColor: '#FFFFFF',
-                        boxSizing: 'border-box',
-                      }}
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      style={{
-                        display: 'block',
-                        fontSize: '0.8rem',
-                        fontWeight: 700,
-                        color: '#0F172A',
-                        marginBottom: '6px',
-                      }}
-                    >
-                      Policy Status
-                    </label>
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '10px',
-                        height: '38px',
-                      }}
-                    >
+                  {/* 7. ROUND OT TO NEAREST 30 MINUTES SWITCH */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '14px',
+                      padding: '12px 14px',
+                      borderRadius: '12px',
+                      border: draftRoundOtToNearest30Mins ? '1px solid #A5F3FC' : '1px solid #E2E8F0',
+                      backgroundColor: draftRoundOtToNearest30Mins ? '#ECFEFF' : '#F8FAFC',
+                    }}
+                  >
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0F172A' }}>
+                        Round OT to nearest 30 minutes
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: '#475569', marginTop: '2px' }}>
+                        {draftRoundOtToNearest30Mins
+                          ? 'ON: Rounds daily OT once to nearest 30m after eligibility; exact 15m midpoint rounds down (e.g. 2h 45m → 2h 30m, 2h 46m → 3h 00m).'
+                          : 'OFF: Keeps exact daily OT minutes after eligibility (worked minutes − paid working hours).'}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
                       <button
                         type="button"
                         role="switch"
-                        aria-checked={draftEnabled}
-                        aria-label="Policy Status"
-                        data-testid="ot-policy-status-toggle"
-                        onClick={() => setDraftEnabled(prev => !prev)}
+                        aria-checked={draftRoundOtToNearest30Mins}
+                        aria-label="Round OT to nearest 30 minutes"
+                        data-testid="ot-round-30-toggle"
+                        onClick={() => setDraftRoundOtToNearest30Mins(prev => !prev)}
                         style={{
                           width: '44px',
                           height: '24px',
                           borderRadius: '9999px',
-                          backgroundColor: draftEnabled ? '#0E7490' : '#CBD5E1',
+                          backgroundColor: draftRoundOtToNearest30Mins ? '#0E7490' : '#CBD5E1',
                           border: 'none',
                           position: 'relative',
                           cursor: 'pointer',
@@ -2236,7 +2143,7 @@ export const OvertimePolicySettings: React.FC = () => {
                           style={{
                             position: 'absolute',
                             top: '3px',
-                            left: draftEnabled ? '23px' : '3px',
+                            left: draftRoundOtToNearest30Mins ? '23px' : '3px',
                             width: '18px',
                             height: '18px',
                             borderRadius: '50%',
@@ -2246,369 +2153,511 @@ export const OvertimePolicySettings: React.FC = () => {
                         />
                       </button>
                       <span
+                        data-testid="ot-round-30-label"
                         style={{
-                          fontSize: '0.84rem',
+                          fontSize: '0.8rem',
                           fontWeight: 700,
-                          color: draftEnabled ? '#0F172A' : '#64748B',
+                          minWidth: '28px',
+                          color: draftRoundOtToNearest30Mins ? '#0E7490' : '#64748B',
                         }}
                       >
-                        {draftEnabled ? 'Enabled' : 'Disabled'}
+                        {draftRoundOtToNearest30Mins ? 'ON' : 'OFF'}
                       </span>
                     </div>
                   </div>
-                </div>
 
-                {/* 8. CALCULATION PREVIEW (Matches Reference Screenshot Exactly) */}
-                <div
-                  style={{
-                    borderRadius: '12px',
-                    border: '1px solid #E2E8F0',
-                    backgroundColor: '#FFFFFF',
-                    overflow: 'hidden',
-                  }}
-                >
-                  {/* Preview Header */}
+                  {/* 8 & 9. TWO-COLUMN ROW: Effective From | Policy Status */}
                   <div
                     style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '10px',
-                      padding: '10px 14px',
-                      backgroundColor: '#F0FDFA',
-                      borderBottom: '1px solid #CCFBF1',
+                      display: 'grid',
+                      gridTemplateColumns: '1.35fr 1fr',
+                      gap: '16px',
+                      alignItems: 'end',
                     }}
                   >
-                    <div
-                      style={{
-                        width: '30px',
-                        height: '30px',
-                        borderRadius: '8px',
-                        backgroundColor: '#CCFBF1',
-                        color: '#0E7490',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        flexShrink: 0,
-                      }}
-                    >
-                      <Calculator size={16} />
-                    </div>
                     <div>
-                      <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0F172A' }}>
-                        Calculation Preview
-                      </div>
-                      <div style={{ fontSize: '0.73rem', color: '#475569' }}>
-                        Example based on sample values (for reference only)
+                      <label
+                        style={{
+                          display: 'block',
+                          fontSize: '0.8rem',
+                          fontWeight: 700,
+                          color: '#0F172A',
+                          marginBottom: '6px',
+                        }}
+                      >
+                        Effective From <span style={{ color: '#EF4444' }}>*</span>
+                      </label>
+                      <input
+                        data-testid="ot-effective-from-input"
+                        type="date"
+                        value={draftEffectiveFrom}
+                        onChange={e => setDraftEffectiveFrom(e.target.value)}
+                        required
+                        style={{
+                          width: '100%',
+                          padding: '8px 12px',
+                          borderRadius: '10px',
+                          border: '1px solid #CBD5E1',
+                          fontSize: '0.84rem',
+                          color: '#0F172A',
+                          backgroundColor: '#FFFFFF',
+                          boxSizing: 'border-box',
+                        }}
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        style={{
+                          display: 'block',
+                          fontSize: '0.8rem',
+                          fontWeight: 700,
+                          color: '#0F172A',
+                          marginBottom: '6px',
+                        }}
+                      >
+                        Policy Status
+                      </label>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '10px',
+                          height: '38px',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={draftEnabled}
+                          aria-label="Policy Status"
+                          data-testid="ot-policy-status-toggle"
+                          onClick={() => setDraftEnabled(prev => !prev)}
+                          style={{
+                            width: '44px',
+                            height: '24px',
+                            borderRadius: '9999px',
+                            backgroundColor: draftEnabled ? '#0E7490' : '#CBD5E1',
+                            border: 'none',
+                            position: 'relative',
+                            cursor: 'pointer',
+                            transition: 'background-color 0.2s ease',
+                            padding: 0,
+                          }}
+                        >
+                          <span
+                            style={{
+                              position: 'absolute',
+                              top: '3px',
+                              left: draftEnabled ? '23px' : '3px',
+                              width: '18px',
+                              height: '18px',
+                              borderRadius: '50%',
+                              backgroundColor: '#FFFFFF',
+                              transition: 'left 0.2s ease',
+                            }}
+                          />
+                        </button>
+                        <span
+                          style={{
+                            fontSize: '0.84rem',
+                            fontWeight: 700,
+                            color: draftEnabled ? '#0F172A' : '#64748B',
+                          }}
+                        >
+                          {draftEnabled ? 'Enabled' : 'Disabled'}
+                        </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Preview Body */}
-                  <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    {/* 4 Sample Inputs */}
-                    <div
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: '1.1fr 1.35fr 0.9fr 0.8fr',
-                        gap: '10px',
-                      }}
-                    >
-                      <div>
-                        <label
-                          style={{
-                            display: 'block',
-                            fontSize: '0.73rem',
-                            fontWeight: 600,
-                            color: '#475569',
-                            marginBottom: '4px',
-                          }}
-                        >
-                          Monthly Salary (₹)
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          step="500"
-                          value={previewSalary}
-                          onChange={e => setPreviewSalary(e.target.value)}
-                          style={{
-                            width: '100%',
-                            padding: '7px 10px',
-                            borderRadius: '8px',
-                            border: '1px solid #CBD5E1',
-                            fontSize: '0.8rem',
-                            fontWeight: 600,
-                            color: '#0F172A',
-                            boxSizing: 'border-box',
-                          }}
-                        />
-                      </div>
-
-                      <div>
-                        <label
-                          style={{
-                            display: 'block',
-                            fontSize: '0.73rem',
-                            fontWeight: 600,
-                            color: '#475569',
-                            marginBottom: '4px',
-                          }}
-                        >
-                          Month
-                        </label>
-                        <select
-                          value={previewMonth}
-                          onChange={e => setPreviewMonth(e.target.value)}
-                          style={{
-                            width: '100%',
-                            padding: '7px 8px',
-                            borderRadius: '8px',
-                            border: '1px solid #CBD5E1',
-                            fontSize: '0.78rem',
-                            fontWeight: 600,
-                            color: '#0F172A',
-                            backgroundColor: '#FFFFFF',
-                            boxSizing: 'border-box',
-                          }}
-                        >
-                          {PREVIEW_MONTH_OPTIONS.map(opt => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label
-                          style={{
-                            display: 'block',
-                            fontSize: '0.73rem',
-                            fontWeight: 600,
-                            color: '#475569',
-                            marginBottom: '4px',
-                          }}
-                        >
-                          Paid Hours / Day
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={24}
-                          step="0.5"
-                          value={previewPaidHours}
-                          onChange={e => setPreviewPaidHours(e.target.value)}
-                          style={{
-                            width: '100%',
-                            padding: '7px 10px',
-                            borderRadius: '8px',
-                            border: '1px solid #CBD5E1',
-                            fontSize: '0.8rem',
-                            fontWeight: 600,
-                            color: '#0F172A',
-                            boxSizing: 'border-box',
-                          }}
-                        />
-                      </div>
-
-                      <div>
-                        <label
-                          style={{
-                            display: 'block',
-                            fontSize: '0.73rem',
-                            fontWeight: 600,
-                            color: '#475569',
-                            marginBottom: '4px',
-                          }}
-                        >
-                          OT Hours
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={200}
-                          step="0.5"
-                          value={previewOtHours}
-                          onChange={e => setPreviewOtHours(e.target.value)}
-                          style={{
-                            width: '100%',
-                            padding: '7px 10px',
-                            borderRadius: '8px',
-                            border: '1px solid #CBD5E1',
-                            fontSize: '0.8rem',
-                            fontWeight: 600,
-                            color: '#0F172A',
-                            boxSizing: 'border-box',
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    {/* 4 Computed Output Cells */}
-                    <div
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: '1fr 1fr 0.9fr 1.2fr',
-                        alignItems: 'center',
-                        backgroundColor: '#F0F9FF',
-                        borderRadius: '10px',
-                        padding: '8px',
-                        gap: '6px',
-                      }}
-                    >
-                      <div
-                        style={{
-                          textAlign: 'center',
-                          borderRight: '1px solid #CBD5E1',
-                          padding: '4px 6px',
-                        }}
-                      >
-                        <div style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 600 }}>
-                          Daily Rate
-                        </div>
-                        <div
-                          style={{
-                            fontSize: '0.96rem',
-                            fontWeight: 800,
-                            color: '#0F172A',
-                            marginTop: '2px',
-                          }}
-                        >
-                          ₹{previewResult.dailyRate.toFixed(2)}
-                        </div>
-                      </div>
-
-                      <div
-                        style={{
-                          textAlign: 'center',
-                          borderRight: '1px solid #CBD5E1',
-                          padding: '4px 6px',
-                        }}
-                      >
-                        <div style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 600 }}>
-                          Hourly Rate
-                        </div>
-                        <div
-                          style={{
-                            fontSize: '0.96rem',
-                            fontWeight: 800,
-                            color: '#0F172A',
-                            marginTop: '2px',
-                          }}
-                        >
-                          ₹{previewResult.baseHourlyRate.toFixed(2)}
-                        </div>
-                      </div>
-
-                      <div
-                        style={{
-                          textAlign: 'center',
-                          padding: '4px 6px',
-                        }}
-                      >
-                        <div style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 600 }}>
-                          OT Multiplier
-                        </div>
-                        <div
-                          style={{
-                            fontSize: '0.96rem',
-                            fontWeight: 800,
-                            color: '#0F172A',
-                            marginTop: '2px',
-                          }}
-                        >
-                          {previewResult.shortMultiplier}
-                        </div>
-                      </div>
-
-                      <div
-                        style={{
-                          textAlign: 'center',
-                          backgroundColor: '#DCFCE7',
-                          borderRadius: '8px',
-                          padding: '6px 10px',
-                          border: '1px solid #BBF7D0',
-                        }}
-                      >
-                        <div style={{ fontSize: '0.7rem', color: '#15803D', fontWeight: 700 }}>
-                          OT Amount
-                        </div>
-                        <div
-                          style={{
-                            fontSize: '1.05rem',
-                            fontWeight: 800,
-                            color: '#15803D',
-                            marginTop: '1px',
-                          }}
-                        >
-                          ₹
-                          {previewResult.otAmount.toLocaleString('en-IN', {
-                            minimumFractionDigits: 2,
-                            maximumFractionDigits: 2,
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 9. COLLAPSED ACCORDION: Advanced Settings (Exceptions, Wage Base & Payslip Visibility) */}
-                <div
-                  style={{
-                    borderRadius: '10px',
-                    border: '1px solid #E2E8F0',
-                    backgroundColor: '#F8FAFC',
-                    overflow: 'hidden',
-                  }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setShowAdvancedInModal(prev => !prev)}
+                  {/* 8. CALCULATION PREVIEW (Matches Reference Screenshot Exactly) */}
+                  <div
+                    data-testid="ot-calculation-preview-card"
                     style={{
-                      width: '100%',
-                      padding: '11px 14px',
-                      background: 'none',
-                      border: 'none',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      cursor: 'pointer',
-                      textAlign: 'left',
+                      borderRadius: '12px',
+                      border: '1px solid #E2E8F0',
+                      backgroundColor: '#FFFFFF',
+                      overflow: 'hidden',
+                      flexShrink: 0,
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <Sliders size={15} color="#0E7490" />
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#1E293B' }}>
-                        Advanced Settings (Exceptions, Wage Base &amp; Payslip Visibility)
-                      </span>
-                    </div>
-                    {showAdvancedInModal ? (
-                      <ChevronUp size={16} color="#64748B" />
-                    ) : (
-                      <ChevronDown size={16} color="#64748B" />
-                    )}
-                  </button>
-
-                  {showAdvancedInModal && (
+                    {/* Preview Header */}
                     <div
                       style={{
-                        padding: '14px',
-                        borderTop: '1px solid #E2E8F0',
-                        backgroundColor: '#FFFFFF',
                         display: 'flex',
-                        flexDirection: 'column',
-                        gap: '14px',
+                        alignItems: 'center',
+                        gap: '10px',
+                        padding: '10px 14px',
+                        backgroundColor: '#F0FDFA',
+                        borderBottom: '1px solid #CCFBF1',
                       }}
                     >
-                      {/* Wage Base & Approval Row */}
+                      <div
+                        style={{
+                          width: '30px',
+                          height: '30px',
+                          borderRadius: '8px',
+                          backgroundColor: '#CCFBF1',
+                          color: '#0E7490',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <Calculator size={16} />
+                      </div>
+                      <div>
+                        <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0F172A' }}>
+                          Calculation Preview
+                        </div>
+                        <div style={{ fontSize: '0.73rem', color: '#475569' }}>
+                          Example based on sample values (for reference only)
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Preview Body */}
+                    <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                      {/* 4 Sample Inputs */}
                       <div
                         style={{
                           display: 'grid',
-                          gridTemplateColumns: '1fr 1fr',
-                          gap: '12px',
+                          gridTemplateColumns: '1.1fr 1.35fr 0.9fr 0.8fr',
+                          gap: '10px',
                         }}
                       >
-                        {draftCalcMethod === 'SALARY_BASED' && (
+                        <div>
+                          <label
+                            style={{
+                              display: 'block',
+                              fontSize: '0.73rem',
+                              fontWeight: 600,
+                              color: '#475569',
+                              marginBottom: '4px',
+                            }}
+                          >
+                            Monthly Salary (₹)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="500"
+                            value={previewSalary}
+                            onChange={e => setPreviewSalary(e.target.value)}
+                            style={{
+                              width: '100%',
+                              padding: '7px 10px',
+                              borderRadius: '8px',
+                              border: '1px solid #CBD5E1',
+                              fontSize: '0.8rem',
+                              fontWeight: 600,
+                              color: '#0F172A',
+                              boxSizing: 'border-box',
+                            }}
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            style={{
+                              display: 'block',
+                              fontSize: '0.73rem',
+                              fontWeight: 600,
+                              color: '#475569',
+                              marginBottom: '4px',
+                            }}
+                          >
+                            Month
+                          </label>
+                          <select
+                            value={previewMonth}
+                            onChange={e => setPreviewMonth(e.target.value)}
+                            style={{
+                              width: '100%',
+                              padding: '7px 8px',
+                              borderRadius: '8px',
+                              border: '1px solid #CBD5E1',
+                              fontSize: '0.78rem',
+                              fontWeight: 600,
+                              color: '#0F172A',
+                              backgroundColor: '#FFFFFF',
+                              boxSizing: 'border-box',
+                            }}
+                          >
+                            {PREVIEW_MONTH_OPTIONS.map(opt => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label
+                            style={{
+                              display: 'block',
+                              fontSize: '0.73rem',
+                              fontWeight: 600,
+                              color: '#475569',
+                              marginBottom: '4px',
+                            }}
+                          >
+                            Paid Hours / Day
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={24}
+                            step="0.5"
+                            value={previewPaidHours}
+                            onChange={e => setPreviewPaidHours(e.target.value)}
+                            style={{
+                              width: '100%',
+                              padding: '7px 10px',
+                              borderRadius: '8px',
+                              border: '1px solid #CBD5E1',
+                              fontSize: '0.8rem',
+                              fontWeight: 600,
+                              color: '#0F172A',
+                              boxSizing: 'border-box',
+                            }}
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            style={{
+                              display: 'block',
+                              fontSize: '0.73rem',
+                              fontWeight: 600,
+                              color: '#475569',
+                              marginBottom: '4px',
+                            }}
+                          >
+                            OT Hours
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={200}
+                            step="0.5"
+                            value={previewOtHours}
+                            onChange={e => setPreviewOtHours(e.target.value)}
+                            style={{
+                              width: '100%',
+                              padding: '7px 10px',
+                              borderRadius: '8px',
+                              border: '1px solid #CBD5E1',
+                              fontSize: '0.8rem',
+                              fontWeight: 600,
+                              color: '#0F172A',
+                              boxSizing: 'border-box',
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      {/* 4 Computed Output Cells */}
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: '1fr 1fr 0.9fr 1.2fr',
+                          alignItems: 'center',
+                          backgroundColor: '#F0F9FF',
+                          borderRadius: '10px',
+                          padding: '8px',
+                          gap: '6px',
+                        }}
+                      >
+                        <div
+                          style={{
+                            textAlign: 'center',
+                            borderRight: '1px solid #CBD5E1',
+                            padding: '4px 6px',
+                          }}
+                        >
+                          <div style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 600 }}>
+                            Daily Rate
+                          </div>
+                          <div
+                            style={{
+                              fontSize: '0.96rem',
+                              fontWeight: 800,
+                              color: '#0F172A',
+                              marginTop: '2px',
+                            }}
+                          >
+                            ₹{previewResult.dailyRate.toFixed(2)}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            textAlign: 'center',
+                            borderRight: '1px solid #CBD5E1',
+                            padding: '4px 6px',
+                          }}
+                        >
+                          <div style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 600 }}>
+                            Hourly Rate
+                          </div>
+                          <div
+                            style={{
+                              fontSize: '0.96rem',
+                              fontWeight: 800,
+                              color: '#0F172A',
+                              marginTop: '2px',
+                            }}
+                          >
+                            ₹{previewResult.baseHourlyRate.toFixed(2)}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            textAlign: 'center',
+                            padding: '4px 6px',
+                          }}
+                        >
+                          <div style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 600 }}>
+                            OT Multiplier
+                          </div>
+                          <div
+                            style={{
+                              fontSize: '0.96rem',
+                              fontWeight: 800,
+                              color: '#0F172A',
+                              marginTop: '2px',
+                            }}
+                          >
+                            {previewResult.shortMultiplier}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            textAlign: 'center',
+                            backgroundColor: '#DCFCE7',
+                            borderRadius: '8px',
+                            padding: '6px 10px',
+                            border: '1px solid #BBF7D0',
+                          }}
+                        >
+                          <div style={{ fontSize: '0.7rem', color: '#15803D', fontWeight: 700 }}>
+                            OT Amount
+                          </div>
+                          <div
+                            style={{
+                              fontSize: '1.05rem',
+                              fontWeight: 800,
+                              color: '#15803D',
+                              marginTop: '1px',
+                            }}
+                          >
+                            ₹
+                            {previewResult.otAmount.toLocaleString('en-IN', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 9. COLLAPSED ACCORDION: Advanced Settings (Exceptions, Wage Base & Payslip Visibility) */}
+                  <div
+                    data-testid="ot-advanced-settings-card"
+                    style={{
+                      borderRadius: '10px',
+                      border: '1px solid #E2E8F0',
+                      backgroundColor: '#F8FAFC',
+                      overflow: 'hidden',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvancedInModal(prev => !prev)}
+                      style={{
+                        width: '100%',
+                        padding: '11px 14px',
+                        background: 'none',
+                        border: 'none',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <Sliders size={15} color="#0E7490" />
+                        <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#1E293B' }}>
+                          Advanced Settings (Exceptions, Wage Base &amp; Payslip Visibility)
+                        </span>
+                      </div>
+                      {showAdvancedInModal ? (
+                        <ChevronUp size={16} color="#64748B" />
+                      ) : (
+                        <ChevronDown size={16} color="#64748B" />
+                      )}
+                    </button>
+
+                    {showAdvancedInModal && (
+                      <div
+                        style={{
+                          padding: '14px',
+                          borderTop: '1px solid #E2E8F0',
+                          backgroundColor: '#FFFFFF',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '14px',
+                        }}
+                      >
+                        {/* Wage Base & Approval Row */}
+                        <div
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: '1fr 1fr',
+                            gap: '12px',
+                          }}
+                        >
+                          {draftCalcMethod === 'SALARY_BASED' && (
+                            <div>
+                              <label
+                                style={{
+                                  display: 'block',
+                                  fontSize: '0.75rem',
+                                  fontWeight: 700,
+                                  color: '#334155',
+                                  marginBottom: '4px',
+                                }}
+                              >
+                                Eligible Monthly Wage Base
+                              </label>
+                              <select
+                                value={draftWageBase}
+                                onChange={e => setDraftWageBase(e.target.value as OtWageBaseMode)}
+                                style={{
+                                  width: '100%',
+                                  padding: '7px 10px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #CBD5E1',
+                                  fontSize: '0.78rem',
+                                  color: '#0F172A',
+                                  backgroundColor: '#FFFFFF',
+                                }}
+                              >
+                                <option value="GROSS">Gross Salary (Default)</option>
+                                <option value="BASIC">Basic + DA</option>
+                                <option value="CTC">Monthly CTC</option>
+                              </select>
+                            </div>
+                          )}
+
                           <div>
                             <label
                               style={{
@@ -2619,286 +2668,255 @@ export const OvertimePolicySettings: React.FC = () => {
                                 marginBottom: '4px',
                               }}
                             >
-                              Eligible Monthly Wage Base
+                              Overtime Approval
                             </label>
-                            <select
-                              value={draftWageBase}
-                              onChange={e => setDraftWageBase(e.target.value as OtWageBaseMode)}
-                              style={{
-                                width: '100%',
-                                padding: '7px 10px',
-                                borderRadius: '8px',
-                                border: '1px solid #CBD5E1',
-                                fontSize: '0.78rem',
-                                color: '#0F172A',
-                                backgroundColor: '#FFFFFF',
-                              }}
-                            >
-                              <option value="GROSS">Gross Salary (Default)</option>
-                              <option value="BASIC">Basic + DA</option>
-                              <option value="CTC">Monthly CTC</option>
-                            </select>
-                          </div>
-                        )}
-
-                        <div>
-                          <label
-                            style={{
-                              display: 'block',
-                              fontSize: '0.75rem',
-                              fontWeight: 700,
-                              color: '#334155',
-                              marginBottom: '4px',
-                            }}
-                          >
-                            Overtime Approval
-                          </label>
-                          <label
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '8px',
-                              padding: '7px 10px',
-                              borderRadius: '8px',
-                              border: '1px solid #E2E8F0',
-                              backgroundColor: '#F8FAFC',
-                              fontSize: '0.78rem',
-                              fontWeight: 600,
-                              color: '#0F172A',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={draftApprovalRequired}
-                              onChange={e => setDraftApprovalRequired(e.target.checked)}
-                              style={{ accentColor: '#0E7490' }}
-                            />
-                            Require HR / Manager Approval
-                          </label>
-                        </div>
-                      </div>
-
-                      {/* Compact Payslip Visibility */}
-                      <div>
-                        <div
-                          style={{
-                            fontSize: '0.75rem',
-                            fontWeight: 700,
-                            color: '#334155',
-                            marginBottom: '6px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                          }}
-                        >
-                          <Eye size={13} color="#0E7490" /> Payslip Visibility
-                        </div>
-                        <div
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns: 'repeat(3, 1fr)',
-                            gap: '8px',
-                          }}
-                        >
-                          {(
-                            [
-                              { key: 'showOtAmountOnPayslip', label: 'Show OT Amount' },
-                              { key: 'showOtHoursOnPayslip', label: 'Show OT Hours' },
-                              {
-                                key: 'showOtCalculationDetailsOnPayslip',
-                                label: 'Show Formula',
-                              },
-                            ] as const
-                          ).map(item => (
                             <label
-                              key={item.key}
                               style={{
                                 display: 'flex',
                                 alignItems: 'center',
-                                gap: '6px',
-                                padding: '6px 8px',
+                                gap: '8px',
+                                padding: '7px 10px',
                                 borderRadius: '8px',
                                 border: '1px solid #E2E8F0',
-                                backgroundColor: draftPayslipVis[item.key] ? '#ECFEFF' : '#F8FAFC',
-                                fontSize: '0.74rem',
+                                backgroundColor: '#F8FAFC',
+                                fontSize: '0.78rem',
                                 fontWeight: 600,
-                                color: '#1E293B',
+                                color: '#0F172A',
                                 cursor: 'pointer',
                               }}
                             >
                               <input
                                 type="checkbox"
-                                checked={Boolean(draftPayslipVis[item.key])}
-                                onChange={e =>
-                                  setDraftPayslipVis(prev => ({
-                                    ...prev,
-                                    [item.key]: e.target.checked,
-                                  }))
-                                }
+                                checked={draftApprovalRequired}
+                                onChange={e => setDraftApprovalRequired(e.target.checked)}
                                 style={{ accentColor: '#0E7490' }}
                               />
-                              {item.label}
+                              Require HR / Manager Approval
                             </label>
-                          ))}
-                        </div>
-                      </div>
-
-                      {/* Employee Overtime Exceptions (CEO Excluded) */}
-                      <div style={{ borderTop: '1px solid #E2E8F0', paddingTop: '10px' }}>
-                        <div
-                          style={{
-                            fontSize: '0.75rem',
-                            fontWeight: 700,
-                            color: '#334155',
-                            marginBottom: '6px',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                          }}
-                        >
-                          <UserCheck size={13} color="#0E7490" /> Employee Overtime Exceptions (CEO
-                          Exempt)
+                          </div>
                         </div>
 
-                        <div
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns: '1.2fr 0.9fr 0.8fr auto',
-                            gap: '8px',
-                            alignItems: 'end',
-                          }}
-                        >
-                          <div>
-                            <select
-                              value={selectedExceptionEmpId}
-                              onChange={e => setSelectedExceptionEmpId(e.target.value)}
-                              style={{
-                                width: '100%',
-                                padding: '6px 8px',
-                                borderRadius: '8px',
-                                border: '1px solid #CBD5E1',
-                                fontSize: '0.76rem',
-                              }}
-                            >
-                              <option value="">Select employee...</option>
-                              {filteredModalEmployees.map(emp => (
-                                <option key={emp.id} value={emp.employeeId}>
-                                  {emp.firstName} {emp.lastName} ({emp.department})
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-
-                          <div>
-                            <select
-                              value={exceptionMode}
-                              onChange={e =>
-                                setExceptionMode(e.target.value as IndividualOtException)
-                              }
-                              style={{
-                                width: '100%',
-                                padding: '6px 8px',
-                                borderRadius: '8px',
-                                border: '1px solid #CBD5E1',
-                                fontSize: '0.76rem',
-                              }}
-                            >
-                              <option value="Allow OT">Allow OT</option>
-                              <option value="Block OT">Restrict OT</option>
-                            </select>
-                          </div>
-
-                          <div>
-                            <input
-                              type="number"
-                              min={0}
-                              placeholder="Custom ₹/hr"
-                              value={exceptionCustomRate}
-                              onChange={e => setExceptionCustomRate(e.target.value)}
-                              style={{
-                                width: '100%',
-                                padding: '6px 8px',
-                                borderRadius: '8px',
-                                border: '1px solid #CBD5E1',
-                                fontSize: '0.76rem',
-                                boxSizing: 'border-box',
-                              }}
-                            />
-                          </div>
-
-                          <button
-                            type="button"
-                            disabled={!selectedExceptionEmpId}
-                            onClick={handleStageEmployeeException}
-                            style={{
-                              padding: '6px 12px',
-                              borderRadius: '8px',
-                              border: 'none',
-                              backgroundColor: selectedExceptionEmpId ? '#0E7490' : '#CBD5E1',
-                              color: '#FFFFFF',
-                              fontSize: '0.75rem',
-                              fontWeight: 700,
-                              cursor: selectedExceptionEmpId ? 'pointer' : 'not-allowed',
-                            }}
-                          >
-                            + Add
-                          </button>
-                        </div>
-
-                        {visibleExceptionList.length > 0 && (
+                        {/* Compact Payslip Visibility */}
+                        <div>
                           <div
                             style={{
-                              marginTop: '8px',
+                              fontSize: '0.75rem',
+                              fontWeight: 700,
+                              color: '#334155',
+                              marginBottom: '6px',
                               display: 'flex',
-                              flexWrap: 'wrap',
-                              gap: '6px',
+                              alignItems: 'center',
+                              gap: '5px',
                             }}
                           >
-                            {visibleExceptionList.map(ep => (
-                              <span
-                                key={ep.id}
+                            <Eye size={13} color="#0E7490" /> Payslip Visibility
+                          </div>
+                          <div
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: 'repeat(3, 1fr)',
+                              gap: '8px',
+                            }}
+                          >
+                            {(
+                              [
+                                { key: 'showOtAmountOnPayslip', label: 'Show OT Amount' },
+                                { key: 'showOtHoursOnPayslip', label: 'Show OT Hours' },
+                                {
+                                  key: 'showOtCalculationDetailsOnPayslip',
+                                  label: 'Show Formula',
+                                },
+                              ] as const
+                            ).map(item => (
+                              <label
+                                key={item.key}
                                 style={{
-                                  display: 'inline-flex',
+                                  display: 'flex',
                                   alignItems: 'center',
                                   gap: '6px',
-                                  padding: '3px 8px',
-                                  borderRadius: '9999px',
-                                  backgroundColor:
-                                    ep.individualOtException === 'Block OT'
-                                      ? '#FEE2E2'
-                                      : '#DCFCE7',
-                                  color:
-                                    ep.individualOtException === 'Block OT'
-                                      ? '#B91C1C'
-                                      : '#15803D',
-                                  fontSize: '0.72rem',
-                                  fontWeight: 700,
+                                  padding: '6px 8px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #E2E8F0',
+                                  backgroundColor: draftPayslipVis[item.key] ? '#ECFEFF' : '#F8FAFC',
+                                  fontSize: '0.74rem',
+                                  fontWeight: 600,
+                                  color: '#1E293B',
+                                  cursor: 'pointer',
                                 }}
                               >
-                                {ep.employeeName}: {ep.individualOtException}
-                                {ep.customHourlyRate ? ` (₹${ep.customHourlyRate}/hr)` : ''}
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveDraftException(ep.employeeId)}
-                                  style={{
-                                    background: 'none',
-                                    border: 'none',
-                                    padding: 0,
-                                    cursor: 'pointer',
-                                    color: 'inherit',
-                                    display: 'inline-flex',
-                                  }}
-                                >
-                                  <X size={11} />
-                                </button>
-                              </span>
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(draftPayslipVis[item.key])}
+                                  onChange={e =>
+                                    setDraftPayslipVis(prev => ({
+                                      ...prev,
+                                      [item.key]: e.target.checked,
+                                    }))
+                                  }
+                                  style={{ accentColor: '#0E7490' }}
+                                />
+                                {item.label}
+                              </label>
                             ))}
                           </div>
-                        )}
+                        </div>
+
+                        {/* Employee Overtime Exceptions (CEO Excluded) */}
+                        <div style={{ borderTop: '1px solid #E2E8F0', paddingTop: '10px' }}>
+                          <div
+                            style={{
+                              fontSize: '0.75rem',
+                              fontWeight: 700,
+                              color: '#334155',
+                              marginBottom: '6px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                            }}
+                          >
+                            <UserCheck size={13} color="#0E7490" /> Employee Overtime Exceptions (CEO
+                            Exempt)
+                          </div>
+
+                          <div
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: '1.2fr 0.9fr 0.8fr auto',
+                              gap: '8px',
+                              alignItems: 'end',
+                            }}
+                          >
+                            <div>
+                              <select
+                                value={selectedExceptionEmpId}
+                                onChange={e => setSelectedExceptionEmpId(e.target.value)}
+                                style={{
+                                  width: '100%',
+                                  padding: '6px 8px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #CBD5E1',
+                                  fontSize: '0.76rem',
+                                }}
+                              >
+                                <option value="">Select employee...</option>
+                                {filteredModalEmployees.map(emp => (
+                                  <option key={emp.id} value={emp.employeeId}>
+                                    {emp.firstName} {emp.lastName} ({emp.department})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div>
+                              <select
+                                value={exceptionMode}
+                                onChange={e =>
+                                  setExceptionMode(e.target.value as IndividualOtException)
+                                }
+                                style={{
+                                  width: '100%',
+                                  padding: '6px 8px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #CBD5E1',
+                                  fontSize: '0.76rem',
+                                }}
+                              >
+                                <option value="Allow OT">Allow OT</option>
+                                <option value="Block OT">Restrict OT</option>
+                              </select>
+                            </div>
+
+                            <div>
+                              <input
+                                type="number"
+                                min={0}
+                                placeholder="Custom ₹/hr"
+                                value={exceptionCustomRate}
+                                onChange={e => setExceptionCustomRate(e.target.value)}
+                                style={{
+                                  width: '100%',
+                                  padding: '6px 8px',
+                                  borderRadius: '8px',
+                                  border: '1px solid #CBD5E1',
+                                  fontSize: '0.76rem',
+                                  boxSizing: 'border-box',
+                                }}
+                              />
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={!selectedExceptionEmpId}
+                              onClick={handleStageEmployeeException}
+                              style={{
+                                padding: '6px 12px',
+                                borderRadius: '8px',
+                                border: 'none',
+                                backgroundColor: selectedExceptionEmpId ? '#0E7490' : '#CBD5E1',
+                                color: '#FFFFFF',
+                                fontSize: '0.75rem',
+                                fontWeight: 700,
+                                cursor: selectedExceptionEmpId ? 'pointer' : 'not-allowed',
+                              }}
+                            >
+                              + Add
+                            </button>
+                          </div>
+
+                          {visibleExceptionList.length > 0 && (
+                            <div
+                              style={{
+                                marginTop: '8px',
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                gap: '6px',
+                              }}
+                            >
+                              {visibleExceptionList.map(ep => (
+                                <span
+                                  key={ep.id}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    padding: '3px 8px',
+                                    borderRadius: '9999px',
+                                    backgroundColor:
+                                      ep.individualOtException === 'Block OT'
+                                        ? '#FEE2E2'
+                                        : '#DCFCE7',
+                                    color:
+                                      ep.individualOtException === 'Block OT'
+                                        ? '#B91C1C'
+                                        : '#15803D',
+                                    fontSize: '0.72rem',
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  {ep.employeeName}: {ep.individualOtException}
+                                  {ep.customHourlyRate ? ` (₹${ep.customHourlyRate}/hr)` : ''}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveDraftException(ep.employeeId)}
+                                    style={{
+                                      background: 'none',
+                                      border: 'none',
+                                      padding: 0,
+                                      cursor: 'pointer',
+                                      color: 'inherit',
+                                      display: 'inline-flex',
+                                    }}
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               </div>
 

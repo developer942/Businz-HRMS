@@ -265,6 +265,20 @@ test.describe('BUSINZ HRMS Overtime Policy — UI Save/Reload & Reports/Exports 
     await expect(eligMinsInput).toBeVisible();
     await expect(roundToggle).toBeVisible();
 
+    // Verify Calculation Preview and Advanced Settings are NOT squished/cut off inside the scrollable modal body
+    const previewCard = page.getByTestId('ot-calculation-preview-card');
+    const advancedCard = page.getByTestId('ot-advanced-settings-card');
+    const previewBox = await previewCard.boundingBox();
+    const advancedBox = await advancedCard.boundingBox();
+    expect(previewBox?.height ?? 0).toBeGreaterThanOrEqual(170);
+    expect(advancedBox?.height ?? 0).toBeGreaterThanOrEqual(36);
+    await advancedCard.scrollIntoViewIfNeeded();
+    await expect(previewCard).toBeVisible();
+    await expect(advancedCard).toBeVisible();
+    await page.screenshot({ path: 'e2e/screenshots/ot-policy-modal-scrolled.png' });
+    await paidInput.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: 'e2e/screenshots/ot-policy-modal-top.png' });
+
     await paidInput.fill('9');
     await eligHoursInput.fill('9');
     await eligMinsInput.fill('30');
