@@ -1,5 +1,6 @@
-import React, { useState, useRef, useMemo, useEffect } from 'react';
+import React, { useState, useRef, useMemo, useEffect, useDeferredValue } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
+import { fetchAssignableEmployees, AssignableEmployee } from '../../services/taskDirectoryService';
 import { DateInput } from '../common/DateInput';
 import {
   CheckSquare,
@@ -82,6 +83,65 @@ const departmentMatches = (
 export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCancel }) => {
   const { employees, departments, enhancedTasks, currentUser, createEnhancedTask } = useHRMS();
 
+  const [directoryEmployees, setDirectoryEmployees] = useState<AssignableEmployee[]>([]);
+  const [isDirectoryLoading, setIsDirectoryLoading] = useState<boolean>(true);
+  const userPickedDepartmentRef = useRef<boolean>(false);
+
+  // Fetch PII-safe active colleague directory so ALL roles (Employee, HR, Accounts, Manager, CEO)
+  // can assign tasks across departments even when /api/v1/employees is scoped to dataAccess='own'.
+  useEffect(() => {
+    let cancelled = false;
+    setIsDirectoryLoading(true);
+    fetchAssignableEmployees()
+      .then((rows) => {
+        if (!cancelled) {
+          setDirectoryEmployees(rows);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsDirectoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Unified active employee pool (merges authoritative assignable directory + HRMSContext employees)
+  const assignablePool = useMemo<AssignableEmployee[]>(() => {
+    const byKey = new Map<string, AssignableEmployee>();
+    const addIfActive = (raw: any) => {
+      if (!raw) return;
+      const empId = String(raw.employeeId || raw.employee_id || raw.id || '').trim();
+      if (!empId) return;
+      const statusLower = String(raw.status || 'Active').trim().toLowerCase();
+      const acctUpper = String(raw.accountStatus || raw.account_status || 'ACTIVE').trim().toUpperCase();
+      if (statusLower === 'inactive' || statusLower === 'terminated' || raw.isArchived) return;
+      if (acctUpper === 'DEACTIVATED' || acctUpper === 'DISABLED') return;
+
+      const key = empId.toLowerCase();
+      if (!byKey.has(key)) {
+        byKey.set(key, {
+          id: String(raw.id || empId),
+          employeeId: empId,
+          firstName: String(raw.firstName || raw.first_name || '').trim(),
+          lastName: String(raw.lastName || raw.last_name || '').trim(),
+          department: String(raw.department || 'General').trim(),
+          departmentId: raw.departmentId || raw.department_id || '',
+          designation: String(raw.designation || 'Staff').trim(),
+          role: String(raw.role || 'Employee').trim(),
+          status: String(raw.status || 'Active').trim(),
+          accountStatus: acctUpper,
+          email: String(raw.email || '').trim(),
+          avatar: String(raw.avatar || '').trim(),
+        });
+      }
+    };
+
+    directoryEmployees.forEach(addIfActive);
+    employees.forEach(addIfActive);
+    return Array.from(byKey.values());
+  }, [directoryEmployees, employees]);
+
   const today = getTodayKolkata();
   const nextWeek = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString().split('T')[0];
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -89,13 +149,13 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
   const currentEmpId = currentUser.employeeId || currentUser.id || '';
   const currentEmpName = (currentUser.name || '').trim().toLowerCase();
 
-  const isSelf = (empOrId: string | { id?: string; employeeId?: string; firstName?: string; lastName?: string }) => {
+  const isSelf = (empOrId: string | { id?: string; employeeId?: string; firstName?: string; lastName?: string; email?: string }) => {
     if (!empOrId) return false;
     const empId = typeof empOrId === 'string' ? empOrId : empOrId.employeeId || empOrId.id || '';
     const empObj =
       typeof empOrId === 'object' && (empOrId.firstName || empOrId.lastName)
         ? empOrId
-        : employees.find(e => e.employeeId === empId || e.id === empId);
+        : assignablePool.find(e => e.employeeId === empId || e.id === empId);
 
     if (currentEmpId && empId && empId.toLowerCase() === currentEmpId.toLowerCase()) return true;
     if (currentUser.id && empId && empId.toLowerCase() === currentUser.id.toLowerCase()) return true;
@@ -124,32 +184,102 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
     );
   };
 
+  // Merge configured departments + any department found on active employees so no colleague is orphaned
+  const departmentOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const options: { id: string; name: string }[] = [];
+    departments.forEach((d) => {
+      const clean = String(d.name || '').trim();
+      if (!clean) return;
+      const key = normalizeDepartmentLabel(clean);
+      if (!seen.has(key)) {
+        seen.add(key);
+        options.push({ id: d.id, name: clean });
+      }
+    });
+    assignablePool.forEach((emp) => {
+      if (isCeoEmp(emp)) return;
+      const clean = String(emp.department || '').trim();
+      if (!clean) return;
+      const key = normalizeDepartmentLabel(clean);
+      if (!seen.has(key)) {
+        seen.add(key);
+        options.push({ id: `dept-${key}`, name: clean });
+      }
+    });
+    return options;
+  }, [departments, assignablePool]);
+
   const defaultNonSelfEmp =
-    employees.find(e => !isSelf(e) && !isCeoEmp(e) && e.employeeId !== 'EMP-000') ||
-    employees.find(e => !isSelf(e));
-  const initialDept = defaultNonSelfEmp?.department || departments[0]?.name || 'Engineering';
+    assignablePool.find(e => !isSelf(e) && !isCeoEmp(e) && e.employeeId !== 'EMP-000') ||
+    assignablePool.find(e => !isSelf(e));
+  const initialDept = defaultNonSelfEmp?.department || departments[0]?.name || 'ALL';
 
   // 1. Task Name
   const [taskTitle, setTaskTitle] = useState<string>('');
   // 2. Assigned By (Current User)
   const assignedByDisplay = `${currentUser.name} (${currentUser.role})`;
-  // 3. Department
+  // 3. Department ('ALL' or a specific department name)
   const [department, setDepartment] = useState<string>(initialDept);
 
+  const departmentDisplayLabel = department === 'ALL' ? 'All Departments' : department;
+
+  // Strictly filter active non-self, non-CEO colleagues matching the selected Department
   const departmentAssignableEmployees = useMemo(() => {
-    const matched = employees.filter(
-      emp => !isSelf(emp) && !isCeoEmp(emp) && departmentMatches(emp.department, department, departments)
-    );
-    if (matched.length > 0) return matched;
-    return employees.filter(emp => !isSelf(emp) && !isCeoEmp(emp));
-  }, [employees, departments, department, currentEmpId, currentEmpName, currentUser]);
+    const eligible = assignablePool.filter(emp => !isSelf(emp) && !isCeoEmp(emp) && emp.employeeId !== 'EMP-000');
+    if (!department || department === 'ALL') return eligible;
+    return eligible.filter(emp => departmentMatches(emp.department, department, departments));
+  }, [assignablePool, departments, department, currentEmpId, currentEmpName, currentUser]);
 
-  const defaultDeptEmp =
-    departmentAssignableEmployees.find(e => e.designation !== 'CEO' && e.employeeId !== 'EMP-000') ||
-    departmentAssignableEmployees[0];
+  // Auto-select first department that has colleagues if initial default dept was empty before directory loaded
+  useEffect(() => {
+    if (userPickedDepartmentRef.current) return;
+    if (department !== 'ALL' && departmentAssignableEmployees.length === 0 && assignablePool.length > 0) {
+      const firstEligible = assignablePool.find(e => !isSelf(e) && !isCeoEmp(e) && e.employeeId !== 'EMP-000');
+      if (firstEligible?.department && !departmentMatches(firstEligible.department, department, departments)) {
+        setDepartment(firstEligible.department);
+      }
+    }
+  }, [assignablePool, department, departmentAssignableEmployees.length, departments]);
 
-  // 4. Select Responsible Person
+  const defaultDeptEmp = departmentAssignableEmployees[0];
+
+  // 4. Select Responsible Person (Searchable Combobox — NO native <select>!)
   const [responsiblePersonId, setResponsiblePersonId] = useState<string>(defaultDeptEmp?.employeeId || '');
+  const [responsibleSearch, setResponsibleSearch] = useState<string>('');
+  const deferredResponsibleSearch = useDeferredValue(responsibleSearch);
+  const [showResponsibleDropdown, setShowResponsibleDropdown] = useState<boolean>(false);
+  const [responsibleHighlightIdx, setResponsibleHighlightIdx] = useState<number>(0);
+  const responsibleDropdownRef = useRef<HTMLDivElement>(null);
+  const responsibleInputRef = useRef<HTMLInputElement>(null);
+
+  const selectedResponsibleEmp = useMemo(
+    () =>
+      departmentAssignableEmployees.find(e => e.employeeId === responsiblePersonId) ||
+      assignablePool.find(e => e.employeeId === responsiblePersonId) ||
+      null,
+    [departmentAssignableEmployees, assignablePool, responsiblePersonId]
+  );
+
+  const filteredResponsibleEmployees = useMemo(() => {
+    const q = deferredResponsibleSearch.trim().toLowerCase();
+    if (!q) return departmentAssignableEmployees;
+    return departmentAssignableEmployees.filter((e) => {
+      const fullName = `${e.firstName} ${e.lastName}`.toLowerCase();
+      return (
+        fullName.includes(q) ||
+        (e.employeeId || '').toLowerCase().includes(q) ||
+        (e.designation || '').toLowerCase().includes(q) ||
+        (e.department || '').toLowerCase().includes(q) ||
+        (e.email || '').toLowerCase().includes(q)
+      );
+    });
+  }, [departmentAssignableEmployees, deferredResponsibleSearch]);
+
+  useEffect(() => {
+    setResponsibleHighlightIdx(0);
+  }, [deferredResponsibleSearch, department, showResponsibleDropdown]);
+
   // 5. Priority
   const [priority, setPriority] = useState<TaskPriority>('High');
   // 6. Start Date
@@ -168,6 +298,7 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
   );
 
   const [assigneeSearch, setAssigneeSearch] = useState<string>('');
+  const deferredAssigneeSearch = useDeferredValue(assigneeSearch);
   const [showAssigneeDropdown, setShowAssigneeDropdown] = useState<boolean>(false);
   const assigneeDropdownRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -178,15 +309,17 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
       if (assigneeDropdownRef.current && !assigneeDropdownRef.current.contains(e.target as Node)) {
         setShowAssigneeDropdown(false);
       }
+      if (responsibleDropdownRef.current && !responsibleDropdownRef.current.contains(e.target as Node)) {
+        setShowResponsibleDropdown(false);
+        setResponsibleSearch('');
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
   useEffect(() => {
-    const validInDept =
-      departmentAssignableEmployees.find(e => e.designation !== 'CEO' && e.employeeId !== 'EMP-000') ||
-      departmentAssignableEmployees[0];
+    const validInDept = departmentAssignableEmployees[0];
 
     const isRespValid = departmentAssignableEmployees.some(e => e.employeeId === responsiblePersonId);
     if (!isRespValid || isSelf(responsiblePersonId)) {
@@ -205,8 +338,11 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
   }, [department, departmentAssignableEmployees]);
 
   const handleDepartmentChange = (newDept: string) => {
+    userPickedDepartmentRef.current = true;
     setDepartment(newDept);
+    setResponsibleSearch('');
     setAssigneeSearch('');
+    setShowResponsibleDropdown(false);
     setErrors(prev => ({ ...prev, department: '', responsiblePerson: '', assignees: '' }));
   };
 
@@ -220,8 +356,44 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
     }
     setErrors(prev => ({ ...prev, responsiblePerson: '' }));
     setResponsiblePersonId(empId);
+    setResponsibleSearch('');
+    setShowResponsibleDropdown(false);
     if (empId && !assignedEmployeeIds.includes(empId)) {
       setAssignedEmployeeIds(prev => [...prev.filter(id => !isSelf(id)), empId]);
+    }
+  };
+
+  const handleResponsibleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === ' ') {
+      e.stopPropagation();
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!showResponsibleDropdown) {
+        setShowResponsibleDropdown(true);
+      } else if (filteredResponsibleEmployees.length > 0) {
+        setResponsibleHighlightIdx((prev) => (prev + 1) % filteredResponsibleEmployees.length);
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (filteredResponsibleEmployees.length > 0) {
+        setResponsibleHighlightIdx((prev) => (prev - 1 + filteredResponsibleEmployees.length) % filteredResponsibleEmployees.length);
+      }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (showResponsibleDropdown && filteredResponsibleEmployees[responsibleHighlightIdx]) {
+        handleResponsibleChange(filteredResponsibleEmployees[responsibleHighlightIdx].employeeId);
+      } else {
+        setShowResponsibleDropdown(true);
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setShowResponsibleDropdown(false);
+      setResponsibleSearch('');
+      responsibleInputRef.current?.blur();
     }
   };
 
@@ -269,15 +441,16 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
   };
 
   const filteredDeptEmployees = useMemo(() => {
-    if (!assigneeSearch.trim()) return departmentAssignableEmployees;
-    const q = assigneeSearch.toLowerCase();
+    if (!deferredAssigneeSearch.trim()) return departmentAssignableEmployees;
+    const q = deferredAssigneeSearch.toLowerCase();
     return departmentAssignableEmployees.filter(
       e =>
         `${e.firstName} ${e.lastName}`.toLowerCase().includes(q) ||
         (e.designation || '').toLowerCase().includes(q) ||
+        (e.department || '').toLowerCase().includes(q) ||
         (e.employeeId || '').toLowerCase().includes(q)
     );
-  }, [departmentAssignableEmployees, assigneeSearch]);
+  }, [departmentAssignableEmployees, deferredAssigneeSearch]);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -358,18 +531,19 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
 
     setIsSubmitting(true);
     try {
-      const respEmp = employees.find(e => e.employeeId === responsiblePersonId);
+      const respEmp = assignablePool.find(e => e.employeeId === responsiblePersonId);
       const respName = respEmp ? `${respEmp.firstName} ${respEmp.lastName}`.trim() : 'Unassigned';
+      const resolvedTaskDepartment = department === 'ALL' ? (respEmp?.department || 'General') : department;
 
       const assignees: TaskAssignee[] = validAssignees.map((empId, index) => {
-        const emp = employees.find(e => e.employeeId === empId);
+        const emp = assignablePool.find(e => e.employeeId === empId);
         return {
           id: `ASG-NEW-${Date.now()}-${index}`,
           taskId: '',
           employeeId: empId,
           employeeName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : empId,
           employeeEmail: emp?.email || '',
-          employeeDepartment: emp?.department || department,
+          employeeDepartment: emp?.department || resolvedTaskDepartment,
           employeeAvatar: emp?.avatar || '',
           role: empId === responsiblePersonId ? 'RESPONSIBLE' : 'ASSIGNEE',
           individualStatus: 'Pending',
@@ -397,7 +571,7 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
         assignedById: currentUser.employeeId || currentUser.id,
         responsiblePersonId,
         responsiblePersonName: respName,
-        department,
+        department: resolvedTaskDepartment,
         taskCategory: 'General Operations',
         priority,
         startDate,
@@ -583,7 +757,7 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
           </div>
         </div>
 
-        {/* Row 2: 3. DEPARTMENT & 4. SELECT RESPONSIBLE PERSON */}
+        {/* Row 2: 3. DEPARTMENT & 4. SELECT RESPONSIBLE PERSON (SEARCHABLE BAR) */}
         <div
           style={{
             display: 'grid',
@@ -596,12 +770,14 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
               Department <span style={{ color: '#EF4444' }}>*</span>
             </label>
             <select
+              data-testid="task-department-select"
               value={department}
               onChange={e => handleDepartmentChange(e.target.value)}
               style={{ ...inputStyle, cursor: 'pointer' }}
               required
             >
-              {departments.map(d => (
+              <option value="ALL">All Departments</option>
+              {departmentOptions.map(d => (
                 <option key={d.id} value={d.name}>
                   {d.name}
                 </option>
@@ -609,30 +785,308 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
             </select>
           </div>
 
-          <div>
+          <div ref={responsibleDropdownRef} style={{ position: 'relative' }}>
             <label style={labelStyle}>
               Select Responsible Person <span style={{ color: '#EF4444' }}>*</span>
             </label>
-            <select
-              value={responsiblePersonId}
-              onChange={e => handleResponsibleChange(e.target.value)}
-              style={{
-                ...inputStyle,
-                cursor: 'pointer',
-                borderColor: errors.responsiblePerson ? '#EF4444' : '#CBD5E1'
-              }}
-              required
-            >
-              {departmentAssignableEmployees.length === 0 ? (
-                <option value="">No employees in {department}</option>
-              ) : (
-                departmentAssignableEmployees.map(emp => (
-                  <option key={emp.id} value={emp.employeeId}>
-                    {emp.firstName} {emp.lastName} ({emp.designation})
-                  </option>
-                ))
+            <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+              <Search
+                size={15}
+                color={showResponsibleDropdown ? '#0E7490' : '#64748B'}
+                style={{
+                  position: 'absolute',
+                  left: '12px',
+                  pointerEvents: 'none',
+                  zIndex: 1
+                }}
+              />
+              <input
+                ref={responsibleInputRef}
+                type="text"
+                role="combobox"
+                aria-expanded={showResponsibleDropdown}
+                aria-autocomplete="list"
+                aria-label="Search Responsible Person"
+                data-testid="task-responsible-search-input"
+                value={
+                  showResponsibleDropdown
+                    ? responsibleSearch
+                    : selectedResponsibleEmp
+                    ? `${selectedResponsibleEmp.firstName} ${selectedResponsibleEmp.lastName} (${selectedResponsibleEmp.designation || 'Staff'})`
+                    : ''
+                }
+                placeholder={
+                  isDirectoryLoading && departmentAssignableEmployees.length === 0
+                    ? 'Loading employees...'
+                    : departmentAssignableEmployees.length === 0
+                    ? `No employees in ${departmentDisplayLabel}`
+                    : `Search employee in ${departmentDisplayLabel}...`
+                }
+                onFocus={() => {
+                  setResponsibleSearch('');
+                  setShowResponsibleDropdown(true);
+                }}
+                onClick={() => {
+                  if (!showResponsibleDropdown) {
+                    setResponsibleSearch('');
+                    setShowResponsibleDropdown(true);
+                  }
+                }}
+                onChange={(e) => {
+                  setResponsibleSearch(e.target.value);
+                  if (!showResponsibleDropdown) setShowResponsibleDropdown(true);
+                }}
+                onKeyDown={handleResponsibleKeyDown}
+                style={{
+                  ...inputStyle,
+                  paddingLeft: '36px',
+                  paddingRight: (responsibleSearch || selectedResponsibleEmp) ? '34px' : '12px',
+                  borderColor: errors.responsiblePerson
+                    ? '#EF4444'
+                    : showResponsibleDropdown
+                    ? '#0E7490'
+                    : '#CBD5E1',
+                  boxShadow: showResponsibleDropdown
+                    ? '0 0 0 3px rgba(14, 116, 144, 0.12)'
+                    : 'none',
+                  transition: 'border-color 0.15s ease, box-shadow 0.15s ease'
+                }}
+              />
+              {(showResponsibleDropdown ? responsibleSearch : selectedResponsibleEmp) && (
+                <button
+                  type="button"
+                  aria-label="Clear or change responsible person"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setResponsibleSearch('');
+                    setShowResponsibleDropdown(true);
+                    responsibleInputRef.current?.focus();
+                  }}
+                  style={{
+                    position: 'absolute',
+                    right: '8px',
+                    width: '22px',
+                    height: '22px',
+                    borderRadius: '6px',
+                    border: 'none',
+                    backgroundColor: '#F1F5F9',
+                    color: '#64748B',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer'
+                  }}
+                >
+                  <X size={13} />
+                </button>
               )}
-            </select>
+            </div>
+
+            {/* Clean Floating Employee Search Popover */}
+            {showResponsibleDropdown && (
+              <div
+                role="listbox"
+                data-testid="task-responsible-search-results"
+                style={{
+                  position: 'absolute',
+                  top: 'calc(100% + 5px)',
+                  left: 0,
+                  right: 0,
+                  background: '#FFFFFF',
+                  border: '1px solid #CBD5E1',
+                  borderRadius: '12px',
+                  boxShadow: '0 16px 32px -6px rgba(15, 23, 42, 0.16), 0 6px 12px -4px rgba(15, 23, 42, 0.06)',
+                  zIndex: 70,
+                  overflow: 'hidden'
+                }}
+              >
+                <div
+                  style={{
+                    padding: '7px 12px',
+                    background: '#F8FAFC',
+                    borderBottom: '1px solid #F1F5F9',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    fontSize: '0.7rem',
+                    fontWeight: 700,
+                    color: '#64748B',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.04em'
+                  }}
+                >
+                  <span>
+                    {departmentDisplayLabel} ({filteredResponsibleEmployees.length})
+                  </span>
+                  <span style={{ fontWeight: 500, textTransform: 'none', letterSpacing: 0, color: '#94A3B8' }}>
+                    ↑↓ Enter
+                  </span>
+                </div>
+
+                <div style={{ maxHeight: '220px', overflowY: 'auto', padding: '4px' }}>
+                  {isDirectoryLoading && departmentAssignableEmployees.length === 0 ? (
+                    <div style={{ padding: '16px 12px', textAlign: 'center', fontSize: '0.8rem', color: '#64748B' }}>
+                      Loading employees...
+                    </div>
+                  ) : filteredResponsibleEmployees.length === 0 ? (
+                    <div style={{ padding: '16px 12px', textAlign: 'center' }}>
+                      <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#475569' }}>
+                        {responsibleSearch.trim()
+                          ? `No employee matching "${responsibleSearch}" in ${departmentDisplayLabel}`
+                          : `No other employees in ${departmentDisplayLabel}`}
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginTop: '8px' }}>
+                        {responsibleSearch.trim() ? (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setResponsibleSearch('');
+                              responsibleInputRef.current?.focus();
+                            }}
+                            style={{
+                              padding: '4px 10px',
+                              borderRadius: '8px',
+                              border: '1px solid #CFFAFE',
+                              background: '#ECFEFF',
+                              color: '#0E7490',
+                              fontSize: '0.74rem',
+                              fontWeight: 700,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            Clear search
+                          </button>
+                        ) : department !== 'ALL' ? (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleDepartmentChange('ALL');
+                              setShowResponsibleDropdown(true);
+                            }}
+                            style={{
+                              padding: '4px 10px',
+                              borderRadius: '8px',
+                              border: '1px solid #CFFAFE',
+                              background: '#ECFEFF',
+                              color: '#0E7490',
+                              fontSize: '0.74rem',
+                              fontWeight: 700,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            Search all departments
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : (
+                    filteredResponsibleEmployees.slice(0, 60).map((emp, idx) => {
+                      const isSelected = emp.employeeId === responsiblePersonId;
+                      const isHighlighted = idx === responsibleHighlightIdx;
+                      const initials = `${emp.firstName?.[0] || ''}${emp.lastName?.[0] || ''}`.toUpperCase() || 'EM';
+                      return (
+                        <button
+                          key={emp.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          onMouseEnter={() => setResponsibleHighlightIdx(idx)}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleResponsibleChange(emp.employeeId);
+                          }}
+                          style={{
+                            width: '100%',
+                            border: 'none',
+                            borderRadius: '8px',
+                            padding: '7px 9px',
+                            background: isSelected
+                              ? '#ECFEFF'
+                              : isHighlighted
+                              ? '#F8FAFC'
+                              : 'transparent',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '8px',
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                            transition: 'background-color 0.1s ease'
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0 }}>
+                            <div
+                              style={{
+                                width: '28px',
+                                height: '28px',
+                                borderRadius: '9999px',
+                                background: isSelected ? '#0E7490' : '#E0F2FE',
+                                color: isSelected ? '#FFFFFF' : '#0E7490',
+                                fontSize: '0.7rem',
+                                fontWeight: 800,
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexShrink: 0
+                              }}
+                            >
+                              {initials}
+                            </div>
+                            <div style={{ minWidth: 0 }}>
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  fontSize: '0.8rem',
+                                  fontWeight: 700,
+                                  color: '#1E293B'
+                                }}
+                              >
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {emp.firstName} {emp.lastName}
+                                </span>
+                                <span
+                                  style={{
+                                    fontSize: '0.66rem',
+                                    fontWeight: 700,
+                                    fontFamily: 'monospace',
+                                    color: '#0E7490',
+                                    background: '#ECFEFF',
+                                    border: '1px solid #CFFAFE',
+                                    padding: '1px 5px',
+                                    borderRadius: '999px',
+                                    flexShrink: 0
+                                  }}
+                                >
+                                  {emp.employeeId}
+                                </span>
+                              </div>
+                              <div
+                                style={{
+                                  fontSize: '0.7rem',
+                                  color: '#64748B',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                  marginTop: '1px'
+                                }}
+                              >
+                                {emp.designation || 'Staff'} &bull; {emp.department || 'General'}
+                              </div>
+                            </div>
+                          </div>
+                          {isSelected && <Check size={14} color="#0E7490" style={{ flexShrink: 0 }} />}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+
             {errors.responsiblePerson && (
               <span style={{ color: '#DC2626', fontSize: '0.72rem', fontWeight: 600, marginTop: '3px', display: 'block' }}>
                 {errors.responsiblePerson}
@@ -711,7 +1165,7 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
             <label style={{ ...labelStyle, marginBottom: 0 }}>
               Assignees <span style={{ color: '#EF4444' }}>*</span>
               <span style={{ fontWeight: 500, color: '#64748B', marginLeft: '6px', fontSize: '0.72rem' }}>
-                ({assignedEmployeeIds.length} selected from {department})
+                ({assignedEmployeeIds.length} selected from {departmentDisplayLabel})
               </span>
             </label>
             {departmentAssignableEmployees.length > 1 && (
@@ -775,7 +1229,7 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
                 </span>
               ) : (
                 assignedEmployeeIds.map(empId => {
-                  const emp = employees.find(e => e.employeeId === empId);
+                  const emp = assignablePool.find(e => e.employeeId === empId);
                   const name = emp ? `${emp.firstName} ${emp.lastName}`.trim() : empId;
                   const isLead = empId === responsiblePersonId;
                   return (
@@ -859,7 +1313,7 @@ export const NewTaskForm: React.FC<NewTaskFormProps> = ({ onTaskCreated, onCance
                 />
                 <input
                   type="text"
-                  placeholder={`Search employee in ${department}...`}
+                  placeholder={`Search employee in ${departmentDisplayLabel}...`}
                   value={assigneeSearch}
                   onChange={e => setAssigneeSearch(e.target.value)}
                   onKeyDown={preventSpaceEnterPropagation}

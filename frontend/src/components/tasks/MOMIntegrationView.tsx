@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
+import { fetchAssignableEmployees, AssignableEmployee } from '../../services/taskDirectoryService';
 import { 
   Calendar, 
   Clock, 
@@ -25,6 +26,30 @@ interface MOMIntegrationViewProps {
 export const MOMIntegrationView: React.FC<MOMIntegrationViewProps> = ({ onOpenTask }) => {
   const { momMeetings, enhancedTasks, employees, convertMOMActionToTask, syncMOMTask, currentUser } = useHRMS();
 
+  const [directoryEmployees, setDirectoryEmployees] = useState<AssignableEmployee[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    fetchAssignableEmployees().then((rows) => {
+      if (!cancelled) setDirectoryEmployees(rows);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const employeePool = useMemo(() => {
+    const byCode = new Map<string, any>();
+    directoryEmployees.forEach((e) => {
+      if (e.employeeId) byCode.set(e.employeeId.toLowerCase(), e);
+    });
+    employees.forEach((e) => {
+      if (e.employeeId && !byCode.has(e.employeeId.toLowerCase())) {
+        byCode.set(e.employeeId.toLowerCase(), e);
+      }
+    });
+    return Array.from(byCode.values());
+  }, [directoryEmployees, employees]);
+
   const [selectedMeetingId, setSelectedMeetingId] = useState<string>(momMeetings[0]?.id || '');
   
   const currentEmpId = currentUser.employeeId || currentUser.id || '';
@@ -36,7 +61,7 @@ export const MOMIntegrationView: React.FC<MOMIntegrationViewProps> = ({ onOpenTa
     const empId = typeof empOrId === 'string' ? empOrId : (empOrId.employeeId || empOrId.id || '');
     const empObj = typeof empOrId === 'object' && (empOrId.firstName || empOrId.lastName)
       ? empOrId 
-      : employees.find(e => e.employeeId === empId || e.id === empId);
+      : employeePool.find(e => e.employeeId === empId || e.id === empId);
 
     if (currentEmpId && empId && (empId.toLowerCase() === currentEmpId.toLowerCase())) return true;
     if (currentUser.id && empId && (empId.toLowerCase() === currentUser.id.toLowerCase())) return true;
@@ -57,7 +82,7 @@ export const MOMIntegrationView: React.FC<MOMIntegrationViewProps> = ({ onOpenTa
     return false;
   };
 
-  const assignableEmployees = employees.filter(emp => !isSelf(emp));
+  const assignableEmployees = employeePool.filter(emp => !isSelf(emp));
   const defaultEmp = assignableEmployees.find(e => e.designation !== 'CEO' && e.employeeId !== 'EMP-000') || assignableEmployees[0];
   const defaultEmpId = defaultEmp?.employeeId || (assignableEmployees[0]?.employeeId) || '';
 
@@ -80,10 +105,10 @@ export const MOMIntegrationView: React.FC<MOMIntegrationViewProps> = ({ onOpenTa
     if (!convertingItem) return;
 
     const { meeting, item } = convertingItem;
-    const respEmp = employees.find(e => e.employeeId === responsiblePersonId);
+    const respEmp = employeePool.find(e => e.employeeId === responsiblePersonId);
 
     const assignees = assigneeEmployeeIds.map((empId, idx) => {
-      const emp = employees.find(e => e.employeeId === empId);
+      const emp = employeePool.find(e => e.employeeId === empId);
       return {
         id: `ASN-${Date.now()}-${idx}`,
         taskId: '',

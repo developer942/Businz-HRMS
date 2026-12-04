@@ -72,6 +72,58 @@ export const getEmployees = async (req, res, next) => {
         next(err);
     }
 };
+/**
+ * Lightweight, PII-free active employee directory strictly for task assignment & collaboration pickers.
+ * Accessible to any authenticated user with tasks or employees view permission without exposing
+ * sensitive HR/payroll fields (salary, bank, PAN/UAN, phone, address, DOB, credentials).
+ */
+export const getAssignableEmployeeDirectory = async (req, res, next) => {
+    try {
+        const { department, search } = req.query;
+        const callerCompanyId = String(req.user?.company_id || '').trim().toLowerCase();
+        const list = await employeeRepository.getEmployees({
+            department: typeof department === 'string' && department.trim() && department.trim().toUpperCase() !== 'ALL'
+                ? department.trim()
+                : undefined,
+            search: typeof search === 'string' && search.trim() ? search.trim() : undefined,
+            includeInactive: false,
+        });
+        const directory = list
+            .filter((emp) => {
+            const statusLower = String(emp.status || 'Active').trim().toLowerCase();
+            const acctUpper = String(emp.accountStatus || 'ACTIVE').trim().toUpperCase();
+            if (statusLower === 'inactive' || statusLower === 'terminated' || emp.isArchived)
+                return false;
+            if (acctUpper === 'DEACTIVATED' || acctUpper === 'DISABLED')
+                return false;
+            if (callerCompanyId && emp.companyId && String(emp.companyId).trim().toLowerCase() !== callerCompanyId) {
+                return false;
+            }
+            return true;
+        })
+            .map((emp) => ({
+            id: emp.id,
+            employeeId: emp.employeeId,
+            firstName: emp.firstName,
+            lastName: emp.lastName,
+            department: emp.department || 'General',
+            departmentId: emp.departmentId || '',
+            designation: emp.designation || 'Staff',
+            role: emp.role || emp.profile_data?.role || 'Employee',
+            status: emp.status || 'Active',
+            accountStatus: emp.accountStatus || 'ACTIVE',
+            email: emp.email || '',
+            avatar: emp.profile_data?.avatar || emp.avatar || '',
+        }));
+        res.status(200).json({
+            success: true,
+            data: directory,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+};
 export const getEmployeeById = async (req, res, next) => {
     try {
         const id = String(req.params.id);

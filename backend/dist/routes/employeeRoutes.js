@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getEmployees, getEmployeeById, createEmployee, updateEmployee, syncEmployeeProfile, deleteEmployee, getEmployeeAuditHistory, getEmployeeIntegritySummary, resetEmployeeLogin, updateEmployeeLoginStatus, getEmployeeLoginAccount, sendEmployeeCredentials, sendEmployeeOfferLetter, } from '../controllers/employeeController.js';
+import { getEmployees, getAssignableEmployeeDirectory, getEmployeeById, createEmployee, updateEmployee, syncEmployeeProfile, deleteEmployee, getEmployeeAuditHistory, getEmployeeIntegritySummary, resetEmployeeLogin, updateEmployeeLoginStatus, getEmployeeLoginAccount, sendEmployeeCredentials, sendEmployeeOfferLetter, } from '../controllers/employeeController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import { requireRoles, requirePermission, scopeDataAccess } from '../middleware/rbacMiddleware.js';
 import { credentialDispatchRateLimiter } from '../middleware/rateLimiter.js';
@@ -8,6 +8,7 @@ employeeRouter.use(authenticateToken);
 // Automated Credential Email Dispatch (Strictly authorized HR/Admin roles with rate limiting)
 employeeRouter.post('/send-credentials', credentialDispatchRateLimiter, requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'ERP Administrator']), sendEmployeeCredentials);
 employeeRouter.get('/', scopeDataAccess, requirePermission('employees', 'view'), getEmployees);
+employeeRouter.get('/assignable-directory', requirePermission(['tasks', 'employees'], 'view'), getAssignableEmployeeDirectory);
 employeeRouter.get('/integrity/summary', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'ERP Administrator']), getEmployeeIntegritySummary);
 employeeRouter.post('/send-offer-letter', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin']), sendEmployeeOfferLetter);
 employeeRouter.get('/:id/audit-history', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'ERP Administrator']), getEmployeeAuditHistory);

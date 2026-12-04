@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   getEmployees,
+  getAssignableEmployeeDirectory,
   getEmployeeById,
   createEmployee,
   updateEmployee,
@@ -31,6 +32,7 @@ employeeRouter.post(
 );
 
 employeeRouter.get('/', scopeDataAccess, requirePermission('employees', 'view'), getEmployees);
+employeeRouter.get('/assignable-directory', requirePermission(['tasks', 'employees'], 'view'), getAssignableEmployeeDirectory);
 employeeRouter.get('/integrity/summary', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'ERP Administrator']), getEmployeeIntegritySummary);
 employeeRouter.post('/send-offer-letter', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin']), sendEmployeeOfferLetter);
 employeeRouter.get('/:id/audit-history', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'ERP Administrator']), getEmployeeAuditHistory);

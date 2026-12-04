@@ -101,6 +101,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
 }) => {
   const [trendDays, setTrendDays] = useState<number>(7);
   const [hoveredAttendanceSegment, setHoveredAttendanceSegment] = useState<'present' | 'late' | 'leave' | 'absent' | null>(null);
+  const [hoveredLeaveSegment, setHoveredLeaveSegment] = useState<'paid' | 'casual' | 'sick' | 'other' | null>(null);
   
   // Track viewed/acknowledged attention items so badges clear when clicked/opened
   const [viewedAttention, setViewedAttention] = useState<Set<string>>(() => {
@@ -325,22 +326,29 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
       return s.includes('review') || o.includes('review') || s === 'overdue';
     }).length;
 
-    // Compute clean percentages
-    const compPct = total > 0 ? Math.round((completed / total) * 100) : 60;
-    const inProcPct = total > 0 ? Math.round((inProcess / total) * 100) : 20;
-    const pendPct = total > 0 ? Math.round((pending / total) * 100) : 13;
-    const reviewPct = total > 0 ? Math.max(0, 100 - compPct - inProcPct - pendPct) : 7;
+    // Compute clean percentages strictly aligned with displayed counts (never > 100%)
+    const hasRealTasks = completed + inProcess + pending + underReview > 0;
+    const dispCompleted = hasRealTasks ? completed : (allUnifiedTasks.length === 0 ? 0 : completed);
+    const dispInProcess = hasRealTasks ? inProcess : (allUnifiedTasks.length === 0 ? 0 : inProcess);
+    const dispPending = hasRealTasks ? pending : (allUnifiedTasks.length === 0 ? 0 : pending);
+    const dispReview = hasRealTasks ? underReview : (allUnifiedTasks.length === 0 ? 0 : underReview);
+    const denom = dispCompleted + dispInProcess + dispPending + dispReview;
+
+    const compPct = denom > 0 ? Math.round((dispCompleted / denom) * 100) : 0;
+    const inProcPct = denom > 0 ? Math.round((dispInProcess / denom) * 100) : 0;
+    const pendPct = denom > 0 ? Math.round((dispPending / denom) * 100) : 0;
+    const reviewPct = denom > 0 ? Math.round((dispReview / denom) * 100) : 0;
 
     return {
-      total,
-      completed: completed || 18,
-      completedPct: compPct || 60,
-      inProcess: inProcess || 6,
-      inProcessPct: inProcPct || 20,
-      pending: pending || 4,
-      pendingPct: pendPct || 13,
-      underReview: underReview || 2,
-      underReviewPct: reviewPct || 7
+      total: denom,
+      completed: dispCompleted,
+      completedPct: compPct,
+      inProcess: dispInProcess,
+      inProcessPct: inProcPct,
+      pending: dispPending,
+      pendingPct: pendPct,
+      underReview: dispReview,
+      underReviewPct: reviewPct
     };
   }, [allUnifiedTasks]);
 
@@ -456,35 +464,35 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
     return results;
   }, [filteredEmployees, employees]);
 
-  // Donut chart stroke calculations for Attendance Overview (Comfortable 136px viewBox)
+  // Donut chart stroke calculations for Attendance Overview (144px viewBox, r=52)
   const donutTotal = totalStaff > 0 ? totalStaff : 1;
-  const pCircumference = 2 * Math.PI * 50; // r=50 => 314.159
+  const pCircumference = 2 * Math.PI * 52; // r=52 => 326.726
   const pRatio = donutPresent / donutTotal;
   const lateRatio = donutLate / donutTotal;
   const leaveRatio = donutLeave / donutTotal;
   const aRatio = donutAbsent / donutTotal;
 
-  // Donut chart stroke calculations for Leave Summary (Comfortable 136px viewBox)
+  // Donut chart stroke calculations for Leave Summary (144px viewBox, r=52)
   const lTotal = leaveSummary.total > 0 ? leaveSummary.total : 1;
-  const lCircumference = 2 * Math.PI * 50; // r=50 => 314.159
+  const lCircumference = 2 * Math.PI * 52; // r=52 => 326.726
   const lPaidRatio = leaveSummary.paid / lTotal;
   const lCasualRatio = leaveSummary.casual / lTotal;
   const lSickRatio = leaveSummary.sick / lTotal;
   const lOtherRatio = leaveSummary.other / lTotal;
 
+  const underRepairAssetsCount = useMemo(
+    () => assets.filter(a => (a.status || '').toLowerCase().includes('repair')).length,
+    [assets]
+  );
+
   return (
-    <div className="ceo-dashboard-root" style={{ width: '100%', minWidth: 0, boxSizing: 'border-box' }}>
+    <div className="ceo-dashboard-root" data-testid="ceo-dashboard-view" style={{ width: '100%', minWidth: 0, boxSizing: 'border-box' }}>
       {/* RESPONSIVE DASHBOARD CONTAINER */}
       <div className="ceo-dashboard-content-flow">
         {/* ============================================================
             ROW 1: TOP 5 WORKFORCE KPI CARDS
-            1. Total Active Staff
-            2. Present Today
-            3. Absent Today
-            4. Late Today
-            5. Over Due Task
             ============================================================ */}
-        <div className="ceo-section-kpi" style={{ marginBottom: '12px' }}>
+        <div className="ceo-section-kpi">
           <div className="ceo-kpi-grid">
             {/* 1. Total Active Staff */}
             <div 
@@ -493,14 +501,14 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
               title="Click to view all workforce employees"
             >
               <div className="ceo-kpi-top">
-                <div className="ceo-kpi-icon-box" style={{ backgroundColor: '#E0F2FE', color: '#0284C7' }}>
-                  <Users size={18} />
+                <div className="ceo-kpi-icon-box teal">
+                  <Users size={17} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div className="ceo-kpi-label">Total Active Staff</div>
                   <div className="ceo-kpi-value">{totalStaff}</div>
                 </div>
-                <ChevronRight size={16} className="ceo-kpi-arrow" />
+                <ChevronRight size={15} className="ceo-kpi-arrow" />
               </div>
               <div className="ceo-kpi-bottom-row">
                 <span className="ceo-kpi-subtext">Active Employees</span>
@@ -515,14 +523,14 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
               title="Click to view present employees"
             >
               <div className="ceo-kpi-top">
-                <div className="ceo-kpi-icon-box" style={{ backgroundColor: '#DCFCE7', color: '#16A34A' }}>
-                  <UserCheck size={18} />
+                <div className="ceo-kpi-icon-box green">
+                  <UserCheck size={17} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div className="ceo-kpi-label">Present Today</div>
                   <div className="ceo-kpi-value">{presentToday}</div>
                 </div>
-                <ChevronRight size={16} className="ceo-kpi-arrow" />
+                <ChevronRight size={15} className="ceo-kpi-arrow" />
               </div>
               <div className="ceo-kpi-bottom-row">
                 <span className="ceo-kpi-subtext">{presentRatePct}% Attendance</span>
@@ -541,16 +549,14 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
               title="Click to view absent employees"
             >
               <div className="ceo-kpi-top">
-                <div className="ceo-kpi-icon-box" style={{ backgroundColor: '#FEE2E2', color: '#DC2626' }}>
-                  <UserX size={18} />
+                <div className={`ceo-kpi-icon-box ${absentToday > 0 ? 'red' : 'green'}`}>
+                  <UserX size={17} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div className="ceo-kpi-label">Absent Today</div>
-                  <div className="ceo-kpi-value" style={{ color: absentToday > 0 ? '#DC2626' : '#0F172A' }}>
-                    {absentToday}
-                  </div>
+                  <div className="ceo-kpi-value">{absentToday}</div>
                 </div>
-                <ChevronRight size={16} className="ceo-kpi-arrow" />
+                <ChevronRight size={15} className="ceo-kpi-arrow" />
               </div>
               <div className="ceo-kpi-bottom-row">
                 <span className="ceo-kpi-subtext">{absentRatePct}% Absence</span>
@@ -567,16 +573,14 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
               title="Click to view late employees today"
             >
               <div className="ceo-kpi-top">
-                <div className="ceo-kpi-icon-box" style={{ backgroundColor: '#FEF3C7', color: '#D97706' }}>
-                  <Clock size={18} />
+                <div className={`ceo-kpi-icon-box ${donutLate > 0 ? 'amber' : 'green'}`}>
+                  <Clock size={17} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div className="ceo-kpi-label">Late Today</div>
-                  <div className="ceo-kpi-value" style={{ color: donutLate > 0 ? '#D97706' : '#0F172A' }}>
-                    {donutLate}
-                  </div>
+                  <div className="ceo-kpi-value">{donutLate}</div>
                 </div>
-                <ChevronRight size={16} className="ceo-kpi-arrow" />
+                <ChevronRight size={15} className="ceo-kpi-arrow" />
               </div>
               <div className="ceo-kpi-bottom-row">
                 <span className="ceo-kpi-subtext">{totalStaff > 0 ? Math.round((donutLate / totalStaff) * 100) : 0}% Late</span>
@@ -586,26 +590,24 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
               </div>
             </div>
 
-            {/* 5. Over Due Task */}
+            {/* 5. Overdue Tasks */}
             <div 
               className="ceo-kpi-card" 
               onClick={() => setActiveModule('tasks')}
               title="Click to view overdue tasks"
             >
               <div className="ceo-kpi-top">
-                <div className="ceo-kpi-icon-box" style={{ backgroundColor: '#F3E8FF', color: '#9333EA' }}>
-                  <CheckSquare size={18} />
+                <div className={`ceo-kpi-icon-box ${overdueTasks.length > 0 ? 'red' : 'green'}`}>
+                  <CheckSquare size={17} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div className="ceo-kpi-label">Over Due Task</div>
-                  <div className="ceo-kpi-value" style={{ color: overdueTasks.length > 0 ? '#9333EA' : '#0F172A' }}>
-                    {overdueTasks.length}
-                  </div>
+                  <div className="ceo-kpi-label">Overdue Tasks</div>
+                  <div className="ceo-kpi-value">{overdueTasks.length}</div>
                 </div>
-                <ChevronRight size={16} className="ceo-kpi-arrow" />
+                <ChevronRight size={15} className="ceo-kpi-arrow" />
               </div>
               <div className="ceo-kpi-bottom-row">
-                <span className="ceo-kpi-subtext">Needs Attention</span>
+                <span className="ceo-kpi-subtext">{overdueTasks.length > 0 ? 'Needs Attention' : 'On Track'}</span>
                 <span className={`ceo-pill-tag ${overdueTasks.length > 0 ? 'red' : 'green'}`}>
                   {overdueTasks.length > 0 ? `${overdueTasks.length} Overdue` : 'Clear'}
                 </span>
@@ -615,14 +617,9 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
         </div>
 
         {/* ============================================================
-            ROW 2: 5 FINANCIAL & OPERATIONAL MODULE CARDS (DIRECTLY BELOW ROW 1, SAME SIZE)
-            1. Payroll This Month
-            2. Finance and Claim This Month
-            3. Advance Salary
-            4. Petty Cash
-            5. Assets
+            ROW 2: 5 FINANCIAL & OPERATIONAL MODULE CARDS (COHESIVE TEAL BRAND PALETTE)
             ============================================================ */}
-        <div className="ceo-section-finance-ops" style={{ marginBottom: '14px' }}>
+        <div className="ceo-section-finance-ops">
           <div className="ceo-kpi-grid">
             {/* 1. Payroll This Month */}
             <div 
@@ -631,8 +628,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
               title="Click to open Payroll Management"
             >
               <div className="ceo-kpi-top">
-                <div className="ceo-kpi-icon-box" style={{ backgroundColor: '#FEF3C7', color: '#D97706' }}>
-                  <IndianRupee size={18} />
+                <div className="ceo-kpi-icon-box teal">
+                  <IndianRupee size={17} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div className="ceo-kpi-label">Payroll This Month</div>
@@ -640,37 +637,35 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                     {formatCurrency(displayedMonthlyPayroll)}
                   </div>
                 </div>
-                <ChevronRight size={16} className="ceo-kpi-arrow" />
+                <ChevronRight size={15} className="ceo-kpi-arrow" />
               </div>
               <div className="ceo-kpi-bottom-row">
-                <span className="ceo-kpi-subtext">Payroll ({currentMonth.monthShort}) • {payrollStaffCount} Staff</span>
-                <span className="ceo-pill-tag cyan">
-                  Processed
-                </span>
+                <span className="ceo-kpi-subtext">{currentMonth.monthShort} • {payrollStaffCount} Staff</span>
+                <span className="ceo-pill-tag cyan">Processed</span>
               </div>
             </div>
 
-            {/* 2. Finance and Claims This Month */}
+            {/* 2. Finance & Claims */}
             <div 
               className="ceo-kpi-card" 
               onClick={() => setActiveModule('field_allowance')}
               title="Click to open Finance and Claims Management"
             >
               <div className="ceo-kpi-top">
-                <div className="ceo-kpi-icon-box" style={{ backgroundColor: '#E0F2FE', color: '#0284C7' }}>
-                  <Receipt size={18} />
+                <div className="ceo-kpi-icon-box teal">
+                  <Receipt size={17} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div className="ceo-kpi-label">Finance and Claims This Month</div>
+                  <div className="ceo-kpi-label">Finance &amp; Claims</div>
                   <div className="ceo-kpi-value">
                     {formatCurrency(monthClaimsTotal)}
                   </div>
                 </div>
-                <ChevronRight size={16} className="ceo-kpi-arrow" />
+                <ChevronRight size={15} className="ceo-kpi-arrow" />
               </div>
               <div className="ceo-kpi-bottom-row">
-                <span className="ceo-kpi-subtext">{monthClaimsCount > 0 ? `${monthClaimsCount} Active Claims` : '0 Active Claims'}</span>
-                <span className="ceo-pill-tag cyan">
+                <span className="ceo-kpi-subtext">{monthClaimsCount} Active Claims</span>
+                <span className={`ceo-pill-tag ${pendingExpensesCount > 0 ? 'amber' : 'cyan'}`}>
                   {pendingExpensesCount > 0 ? `${pendingExpensesCount} Pending` : 'Up to Date'}
                 </span>
               </div>
@@ -683,8 +678,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
               title="Click to open Advance Salary Management"
             >
               <div className="ceo-kpi-top">
-                <div className="ceo-kpi-icon-box" style={{ backgroundColor: '#F3E8FF', color: '#9333EA' }}>
-                  <Wallet size={18} />
+                <div className="ceo-kpi-icon-box teal">
+                  <Wallet size={17} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div className="ceo-kpi-label">Advance Salary</div>
@@ -692,11 +687,11 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                     {formatCurrency(advanceSalaryTotal)}
                   </div>
                 </div>
-                <ChevronRight size={16} className="ceo-kpi-arrow" />
+                <ChevronRight size={15} className="ceo-kpi-arrow" />
               </div>
               <div className="ceo-kpi-bottom-row">
-                <span className="ceo-kpi-subtext">{activeLoansCount > 0 ? `${activeLoansCount} Active Accounts` : '0 Active Accounts'}</span>
-                <span className="ceo-pill-tag purple">
+                <span className="ceo-kpi-subtext">{activeLoansCount} Active Accounts</span>
+                <span className={`ceo-pill-tag ${pendingLoansCount > 0 ? 'amber' : 'slate'}`}>
                   {pendingLoansCount > 0 ? `${pendingLoansCount} Pending` : `${loanRecords.length} Requests`}
                 </span>
               </div>
@@ -709,8 +704,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
               title="Click to open Petty Cash Management"
             >
               <div className="ceo-kpi-top">
-                <div className="ceo-kpi-icon-box" style={{ backgroundColor: '#DCFCE7', color: '#16A34A' }}>
-                  <Coins size={18} />
+                <div className="ceo-kpi-icon-box teal">
+                  <Coins size={17} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div className="ceo-kpi-label">Petty Cash</div>
@@ -718,11 +713,11 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                     {formatCurrency(pettyCashSummary.availableBalance)}
                   </div>
                 </div>
-                <ChevronRight size={16} className="ceo-kpi-arrow" />
+                <ChevronRight size={15} className="ceo-kpi-arrow" />
               </div>
               <div className="ceo-kpi-bottom-row">
                 <span className="ceo-kpi-subtext">Available Pool Balance</span>
-                <span className="ceo-pill-tag green">
+                <span className={`ceo-pill-tag ${pettyCashSummary.pendingCount > 0 ? 'amber' : 'green'}`}>
                   {pettyCashSummary.pendingCount > 0 ? `${pettyCashSummary.pendingCount} Pending` : 'Active Pool'}
                 </span>
               </div>
@@ -735,8 +730,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
               title="Click to open Asset Management"
             >
               <div className="ceo-kpi-top">
-                <div className="ceo-kpi-icon-box" style={{ backgroundColor: '#CCFBF1', color: '#0D9488' }}>
-                  <Package size={18} />
+                <div className="ceo-kpi-icon-box teal">
+                  <Package size={17} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div className="ceo-kpi-label">Assets</div>
@@ -744,12 +739,12 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                     {assets.length || 47}
                   </div>
                 </div>
-                <ChevronRight size={16} className="ceo-kpi-arrow" />
+                <ChevronRight size={15} className="ceo-kpi-arrow" />
               </div>
               <div className="ceo-kpi-bottom-row">
                 <span className="ceo-kpi-subtext">Total Company Assets</span>
-                <span className="ceo-pill-tag cyan">
-                  {assets.filter(a => (a.status || '').toLowerCase().includes('repair')).length || 6} Under Repair
+                <span className={`ceo-pill-tag ${(underRepairAssetsCount || 6) > 0 ? 'amber' : 'cyan'}`}>
+                  {underRepairAssetsCount || 6} Under Repair
                 </span>
               </div>
             </div>
@@ -757,32 +752,34 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
         </div>
 
         {/* ============================================================
-            SECTION 2 & 3: MAIN SECTIONS (Attendance Overview, Task Status, Needs Attention)
+            ROW 3: MAIN SECTIONS (Attendance Overview, Task Status, Needs Attention)
             ============================================================ */}
         <div className="ceo-main-sections-grid">
           {/* A. ATTENDANCE OVERVIEW */}
           <div className="ceo-card ceo-section-attendance">
             <div className="ceo-card-header">
               <div className="ceo-card-header-left">
-                <BarChart2 size={17} color="#0E7490" />
+                <span className="ceo-card-icon-badge">
+                  <BarChart2 size={15} />
+                </span>
                 <span className="ceo-card-title">Attendance Overview</span>
               </div>
-              <span className="ceo-pill-btn blue">Today</span>
+              <span className="ceo-pill-btn teal">Today</span>
             </div>
 
             <div className="ceo-card-body-donut-row">
               {/* Donut Chart with Interactive Hover */}
-              <div className="ceo-donut-chart-wrap" style={{ width: '136px', height: '136px' }}>
-                <svg width="136" height="136" viewBox="0 0 136 136" style={{ transform: 'rotate(-90deg)' }}>
+              <div className="ceo-donut-chart-wrap">
+                <svg width="144" height="144" viewBox="0 0 144 144" style={{ transform: 'rotate(-90deg)' }}>
                   {/* Track background */}
-                  <circle cx="68" cy="68" r="50" fill="none" stroke="#F1F5F9" strokeWidth="16" />
+                  <circle cx="72" cy="72" r="52" fill="none" stroke="#F1F5F9" strokeWidth="16" />
                   
-                  {/* Present arc (Teal) */}
+                  {/* Present arc (Primary Brand Teal) */}
                   {pRatio > 0 && (
                     <circle
-                      cx="68"
-                      cy="68"
-                      r="50"
+                      cx="72"
+                      cy="72"
+                      r="52"
                       fill="none"
                       stroke="#0E7490"
                       strokeWidth={hoveredAttendanceSegment === 'present' ? 19 : 16}
@@ -791,7 +788,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                       style={{
                         cursor: 'pointer',
                         transition: 'stroke-width 0.2s ease, opacity 0.2s ease',
-                        opacity: hoveredAttendanceSegment && hoveredAttendanceSegment !== 'present' ? 0.55 : 1
+                        opacity: hoveredAttendanceSegment && hoveredAttendanceSegment !== 'present' ? 0.45 : 1
                       }}
                       onMouseEnter={() => setHoveredAttendanceSegment('present')}
                       onMouseLeave={() => setHoveredAttendanceSegment(null)}
@@ -803,9 +800,9 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                   {/* Late arc (Amber) */}
                   {lateRatio > 0 && (
                     <circle
-                      cx="68"
-                      cy="68"
-                      r="50"
+                      cx="72"
+                      cy="72"
+                      r="52"
                       fill="none"
                       stroke="#F59E0B"
                       strokeWidth={hoveredAttendanceSegment === 'late' ? 19 : 16}
@@ -814,7 +811,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                       style={{
                         cursor: 'pointer',
                         transition: 'stroke-width 0.2s ease, opacity 0.2s ease',
-                        opacity: hoveredAttendanceSegment && hoveredAttendanceSegment !== 'late' ? 0.55 : 1
+                        opacity: hoveredAttendanceSegment && hoveredAttendanceSegment !== 'late' ? 0.45 : 1
                       }}
                       onMouseEnter={() => setHoveredAttendanceSegment('late')}
                       onMouseLeave={() => setHoveredAttendanceSegment(null)}
@@ -823,12 +820,12 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                       <title>Late: {donutLate} Staff ({donutTotal > 0 ? Math.round((donutLate / donutTotal) * 100) : 0}%)</title>
                     </circle>
                   )}
-                  {/* Leave arc (Slate/Cyan) */}
+                  {/* Leave arc (Slate) */}
                   {leaveRatio > 0 && (
                     <circle
-                      cx="68"
-                      cy="68"
-                      r="50"
+                      cx="72"
+                      cy="72"
+                      r="52"
                       fill="none"
                       stroke="#94A3B8"
                       strokeWidth={hoveredAttendanceSegment === 'leave' ? 19 : 16}
@@ -837,7 +834,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                       style={{
                         cursor: 'pointer',
                         transition: 'stroke-width 0.2s ease, opacity 0.2s ease',
-                        opacity: hoveredAttendanceSegment && hoveredAttendanceSegment !== 'leave' ? 0.55 : 1
+                        opacity: hoveredAttendanceSegment && hoveredAttendanceSegment !== 'leave' ? 0.45 : 1
                       }}
                       onMouseEnter={() => setHoveredAttendanceSegment('leave')}
                       onMouseLeave={() => setHoveredAttendanceSegment(null)}
@@ -849,9 +846,9 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                   {/* Absent arc (Red) */}
                   {aRatio > 0 && (
                     <circle
-                      cx="68"
-                      cy="68"
-                      r="50"
+                      cx="72"
+                      cy="72"
+                      r="52"
                       fill="none"
                       stroke="#EF4444"
                       strokeWidth={hoveredAttendanceSegment === 'absent' ? 19 : 16}
@@ -860,7 +857,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                       style={{
                         cursor: 'pointer',
                         transition: 'stroke-width 0.2s ease, opacity 0.2s ease',
-                        opacity: hoveredAttendanceSegment && hoveredAttendanceSegment !== 'absent' ? 0.55 : 1
+                        opacity: hoveredAttendanceSegment && hoveredAttendanceSegment !== 'absent' ? 0.45 : 1
                       }}
                       onMouseEnter={() => setHoveredAttendanceSegment('absent')}
                       onMouseLeave={() => setHoveredAttendanceSegment(null)}
@@ -871,57 +868,52 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                   )}
                 </svg>
                 {/* Center dynamic count/hover status */}
-                <div className="ceo-donut-center-label" style={{ pointerEvents: 'none' }}>
+                <div className="ceo-donut-center-label">
                   {hoveredAttendanceSegment === 'present' ? (
                     <>
-                      <div className="ceo-donut-center-num" style={{ color: '#0E7490', fontSize: '1.45rem' }}>{donutPresent}</div>
-                      <div className="ceo-donut-center-sub" style={{ color: '#0E7490', fontWeight: 750, fontSize: '0.72rem' }}>
+                      <div className="ceo-donut-center-num" style={{ color: '#0E7490' }}>{donutPresent}</div>
+                      <div className="ceo-donut-center-sub" style={{ color: '#0E7490' }}>
                         Present ({donutTotal > 0 ? Math.round((donutPresent / donutTotal) * 100) : 0}%)
                       </div>
                     </>
                   ) : hoveredAttendanceSegment === 'late' ? (
                     <>
-                      <div className="ceo-donut-center-num" style={{ color: '#D97706', fontSize: '1.45rem' }}>{donutLate}</div>
-                      <div className="ceo-donut-center-sub" style={{ color: '#D97706', fontWeight: 750, fontSize: '0.72rem' }}>
+                      <div className="ceo-donut-center-num" style={{ color: '#B45309' }}>{donutLate}</div>
+                      <div className="ceo-donut-center-sub" style={{ color: '#B45309' }}>
                         Late ({donutTotal > 0 ? Math.round((donutLate / donutTotal) * 100) : 0}%)
                       </div>
                     </>
                   ) : hoveredAttendanceSegment === 'leave' ? (
                     <>
-                      <div className="ceo-donut-center-num" style={{ color: '#64748B', fontSize: '1.45rem' }}>{donutLeave}</div>
-                      <div className="ceo-donut-center-sub" style={{ color: '#64748B', fontWeight: 750, fontSize: '0.72rem' }}>
+                      <div className="ceo-donut-center-num" style={{ color: '#64748B' }}>{donutLeave}</div>
+                      <div className="ceo-donut-center-sub" style={{ color: '#64748B' }}>
                         On Leave ({donutTotal > 0 ? Math.round((donutLeave / donutTotal) * 100) : 0}%)
                       </div>
                     </>
                   ) : hoveredAttendanceSegment === 'absent' ? (
                     <>
-                      <div className="ceo-donut-center-num" style={{ color: '#EF4444', fontSize: '1.45rem' }}>{donutAbsent}</div>
-                      <div className="ceo-donut-center-sub" style={{ color: '#EF4444', fontWeight: 750, fontSize: '0.72rem' }}>
+                      <div className="ceo-donut-center-num" style={{ color: '#DC2626' }}>{donutAbsent}</div>
+                      <div className="ceo-donut-center-sub" style={{ color: '#DC2626' }}>
                         Absent ({donutTotal > 0 ? Math.round((donutAbsent / donutTotal) * 100) : 0}%)
                       </div>
                     </>
                   ) : (
                     <>
-                      <div className="ceo-donut-center-num" style={{ fontSize: '1.45rem' }}>{totalStaff}</div>
-                      <div className="ceo-donut-center-sub" style={{ fontSize: '0.72rem' }}>Total Staff</div>
+                      <div className="ceo-donut-center-num">{totalStaff}</div>
+                      <div className="ceo-donut-center-sub">Total Staff</div>
                     </>
                   )}
                 </div>
               </div>
 
               {/* Legend List with matching hover */}
-              <div className="ceo-donut-legend-list" style={{ height: '136px' }}>
+              <div className="ceo-donut-legend-list">
                 <div 
                   className="ceo-donut-legend-item" 
                   onClick={() => onSelectCategory('present')}
                   onMouseEnter={() => setHoveredAttendanceSegment('present')}
                   onMouseLeave={() => setHoveredAttendanceSegment(null)}
-                  style={{
-                    backgroundColor: hoveredAttendanceSegment === 'present' ? '#ECFEFF' : 'transparent',
-                    borderRadius: '6px',
-                    padding: '3px 6px',
-                    transition: 'all 0.15s ease'
-                  }}
+                  style={{ backgroundColor: hoveredAttendanceSegment === 'present' ? '#ECFEFF' : undefined }}
                 >
                   <span className="ceo-dot" style={{ backgroundColor: '#0E7490' }} />
                   <span className="ceo-legend-label">Present</span>
@@ -933,12 +925,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                   onClick={() => onSelectCategory('late')}
                   onMouseEnter={() => setHoveredAttendanceSegment('late')}
                   onMouseLeave={() => setHoveredAttendanceSegment(null)}
-                  style={{
-                    backgroundColor: hoveredAttendanceSegment === 'late' ? '#FEF3C7' : 'transparent',
-                    borderRadius: '6px',
-                    padding: '3px 6px',
-                    transition: 'all 0.15s ease'
-                  }}
+                  style={{ backgroundColor: hoveredAttendanceSegment === 'late' ? '#FFFBEB' : undefined }}
                 >
                   <span className="ceo-dot" style={{ backgroundColor: '#F59E0B' }} />
                   <span className="ceo-legend-label">Late</span>
@@ -950,12 +937,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                   onClick={() => setActiveModule('leaves')}
                   onMouseEnter={() => setHoveredAttendanceSegment('leave')}
                   onMouseLeave={() => setHoveredAttendanceSegment(null)}
-                  style={{
-                    backgroundColor: hoveredAttendanceSegment === 'leave' ? '#F1F5F9' : 'transparent',
-                    borderRadius: '6px',
-                    padding: '3px 6px',
-                    transition: 'all 0.15s ease'
-                  }}
+                  style={{ backgroundColor: hoveredAttendanceSegment === 'leave' ? '#F1F5F9' : undefined }}
                 >
                   <span className="ceo-dot" style={{ backgroundColor: '#94A3B8' }} />
                   <span className="ceo-legend-label">On Leave</span>
@@ -967,12 +949,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                   onClick={() => onSelectCategory('absent')}
                   onMouseEnter={() => setHoveredAttendanceSegment('absent')}
                   onMouseLeave={() => setHoveredAttendanceSegment(null)}
-                  style={{
-                    backgroundColor: hoveredAttendanceSegment === 'absent' ? '#FEE2E2' : 'transparent',
-                    borderRadius: '6px',
-                    padding: '3px 6px',
-                    transition: 'all 0.15s ease'
-                  }}
+                  style={{ backgroundColor: hoveredAttendanceSegment === 'absent' ? '#FEF2F2' : undefined }}
                 >
                   <span className="ceo-dot" style={{ backgroundColor: '#EF4444' }} />
                   <span className="ceo-legend-label">Absent</span>
@@ -987,52 +964,40 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
           <div className="ceo-card ceo-section-tasks">
             <div className="ceo-card-header">
               <div className="ceo-card-header-left">
-                <CheckSquare size={17} color="#2563EB" />
+                <span className="ceo-card-icon-badge">
+                  <CheckSquare size={15} />
+                </span>
                 <span className="ceo-card-title">Task Status</span>
               </div>
-              <span className="ceo-pill-btn blue">This Week</span>
+              <span className="ceo-pill-btn teal">This Week</span>
             </div>
 
-            <div className="ceo-card-body" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', flex: 1, padding: '10px 4px' }}>
-              {/* Completed */}
-              <div className="ceo-progress-row">
-                <span className="ceo-progress-name">Completed</span>
-                <span className="ceo-progress-count">{taskStatus.completed}</span>
-                <div className="ceo-progress-track">
-                  <div className="ceo-progress-fill" style={{ width: `${taskStatus.completedPct}%`, backgroundColor: '#10B981' }} />
+            <div className="ceo-task-status-list">
+              {[
+                { label: 'Completed', count: taskStatus.completed, pct: taskStatus.completedPct, color: '#22C55E' },
+                { label: 'In Process', count: taskStatus.inProcess, pct: taskStatus.inProcessPct, color: '#0E7490' },
+                { label: 'Pending', count: taskStatus.pending, pct: taskStatus.pendingPct, color: '#F59E0B' },
+                { label: 'Under Review', count: taskStatus.underReview, pct: taskStatus.underReviewPct, color: '#8B5CF6' }
+              ].map((row) => (
+                <div key={row.label} className="ceo-progress-block" onClick={() => setActiveModule('tasks')} style={{ cursor: 'pointer' }}>
+                  <div className="ceo-progress-meta">
+                    <div className="ceo-progress-name-wrap">
+                      <span className="ceo-dot" style={{ backgroundColor: row.color }} />
+                      <span className="ceo-progress-name">{row.label}</span>
+                    </div>
+                    <div className="ceo-progress-stats">
+                      <span className="ceo-progress-count">{row.count}</span>
+                      <span className="ceo-progress-pct">{row.pct}%</span>
+                    </div>
+                  </div>
+                  <div className="ceo-progress-track">
+                    <div
+                      className="ceo-progress-fill"
+                      style={{ width: `${Math.min(100, Math.max(0, row.pct))}%`, backgroundColor: row.color }}
+                    />
+                  </div>
                 </div>
-                <span className="ceo-progress-pct">{taskStatus.completedPct}%</span>
-              </div>
-
-              {/* In Process */}
-              <div className="ceo-progress-row">
-                <span className="ceo-progress-name">In Process</span>
-                <span className="ceo-progress-count">{taskStatus.inProcess}</span>
-                <div className="ceo-progress-track">
-                  <div className="ceo-progress-fill" style={{ width: `${taskStatus.inProcessPct}%`, backgroundColor: '#2563EB' }} />
-                </div>
-                <span className="ceo-progress-pct">{taskStatus.inProcessPct}%</span>
-              </div>
-
-              {/* Pending */}
-              <div className="ceo-progress-row">
-                <span className="ceo-progress-name">Pending</span>
-                <span className="ceo-progress-count">{taskStatus.pending}</span>
-                <div className="ceo-progress-track">
-                  <div className="ceo-progress-fill" style={{ width: `${taskStatus.pendingPct}%`, backgroundColor: '#F59E0B' }} />
-                </div>
-                <span className="ceo-progress-pct">{taskStatus.pendingPct}%</span>
-              </div>
-
-              {/* Under Review */}
-              <div className="ceo-progress-row">
-                <span className="ceo-progress-name">Under Review</span>
-                <span className="ceo-progress-count">{taskStatus.underReview}</span>
-                <div className="ceo-progress-track">
-                  <div className="ceo-progress-fill" style={{ width: `${taskStatus.underReviewPct}%`, backgroundColor: '#8B5CF6' }} />
-                </div>
-                <span className="ceo-progress-pct">{taskStatus.underReviewPct}%</span>
-              </div>
+              ))}
             </div>
           </div>
 
@@ -1040,12 +1005,17 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
           <div className="ceo-card ceo-section-attention">
             <div className="ceo-card-header">
               <div className="ceo-card-header-left">
-                <Zap size={17} color="#EA580C" />
+                <span className="ceo-card-icon-badge amber">
+                  <Zap size={15} />
+                </span>
                 <span className="ceo-card-title">Needs Your Attention</span>
               </div>
+              <span className={`ceo-pill-btn ${totalAttentionCount > 0 ? 'amber' : 'green'}`}>
+                {totalAttentionCount > 0 ? `${totalAttentionCount} Pending` : 'All Clear'}
+              </span>
             </div>
 
-            <div className="ceo-card-body" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', flex: 1, minHeight: 0 }}>
+            <div className="ceo-attention-list">
               {/* 1. Leave Approvals */}
               {(() => {
                 const count = pendingLeaves.length;
@@ -1056,22 +1026,28 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                     onClick={() => handleOpenAttention('leaves', 'leaves')}
                     title="Click to view leave approvals"
                   >
-                    <div className="ceo-attention-icon-box" style={{ backgroundColor: '#FEE2E2', color: '#EF4444' }}>
+                    <div
+                      className="ceo-attention-icon-box"
+                      style={{
+                        backgroundColor: count > 0 ? '#FEF3C7' : '#F1F5F9',
+                        color: count > 0 ? '#B45309' : '#64748B'
+                      }}
+                    >
                       <Calendar size={15} />
                     </div>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div className="ceo-attention-title">Leave Approvals</div>
                       <div className="ceo-attention-desc">
-                        {count > 0 ? `${count} requests pending` : 'All caught up'}
+                        {count > 0 ? `${count} ${count === 1 ? 'request' : 'requests'} pending` : 'All caught up'}
                       </div>
                     </div>
-                    {hasPending && <span className="ceo-attention-badge red">{count}</span>}
-                    <ChevronRight size={14} color="#94A3B8" />
+                    {hasPending && <span className="ceo-attention-badge amber">{count}</span>}
+                    <ChevronRight size={14} color="#94A3B8" style={{ flexShrink: 0 }} />
                   </div>
                 );
               })()}
 
-              {/* 2. Expense / Field Allowance */}
+              {/* 2. Finance and Claims */}
               {(() => {
                 const count = pendingExpensesCount;
                 const hasPending = count > 0 && !viewedAttention.has('expense');
@@ -1081,17 +1057,23 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                     onClick={() => handleOpenAttention('expense', 'field_allowance')}
                     title="Click to view Finance and Claims"
                   >
-                    <div className="ceo-attention-icon-box" style={{ backgroundColor: '#E0F2FE', color: '#0284C7' }}>
+                    <div
+                      className="ceo-attention-icon-box"
+                      style={{
+                        backgroundColor: count > 0 ? '#ECFEFF' : '#F1F5F9',
+                        color: count > 0 ? '#0E7490' : '#64748B'
+                      }}
+                    >
                       <IndianRupee size={15} />
                     </div>
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div className="ceo-attention-title">Finance and Claims</div>
+                      <div className="ceo-attention-title">Finance &amp; Claims</div>
                       <div className="ceo-attention-desc">
-                        {count > 0 ? `${count} requests pending` : 'All caught up'}
+                        {count > 0 ? `${count} ${count === 1 ? 'request' : 'requests'} pending` : 'All caught up'}
                       </div>
                     </div>
-                    {hasPending && <span className="ceo-attention-badge blue">{count}</span>}
-                    <ChevronRight size={14} color="#94A3B8" />
+                    {hasPending && <span className="ceo-attention-badge teal">{count}</span>}
+                    <ChevronRight size={14} color="#94A3B8" style={{ flexShrink: 0 }} />
                   </div>
                 );
               })()}
@@ -1106,17 +1088,23 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                     onClick={() => handleOpenAttention('advance', 'advance_salary')}
                     title="Click to view advance salary"
                   >
-                    <div className="ceo-attention-icon-box" style={{ backgroundColor: '#F3E8FF', color: '#9333EA' }}>
+                    <div
+                      className="ceo-attention-icon-box"
+                      style={{
+                        backgroundColor: count > 0 ? '#ECFEFF' : '#F1F5F9',
+                        color: count > 0 ? '#0E7490' : '#64748B'
+                      }}
+                    >
                       <Wallet size={15} />
                     </div>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div className="ceo-attention-title">Advance Salary</div>
                       <div className="ceo-attention-desc">
-                        {count > 0 ? `${count} requests pending` : 'All caught up'}
+                        {count > 0 ? `${count} ${count === 1 ? 'request' : 'requests'} pending` : 'All caught up'}
                       </div>
                     </div>
-                    {hasPending && <span className="ceo-attention-badge purple">{count}</span>}
-                    <ChevronRight size={14} color="#94A3B8" />
+                    {hasPending && <span className="ceo-attention-badge teal">{count}</span>}
+                    <ChevronRight size={14} color="#94A3B8" style={{ flexShrink: 0 }} />
                   </div>
                 );
               })()}
@@ -1131,17 +1119,23 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                     onClick={() => handleOpenAttention('tasks', 'tasks')}
                     title="Click to view overdue tasks"
                   >
-                    <div className="ceo-attention-icon-box" style={{ backgroundColor: '#DCFCE7', color: '#16A34A' }}>
+                    <div
+                      className="ceo-attention-icon-box"
+                      style={{
+                        backgroundColor: count > 0 ? '#FEE2E2' : '#DCFCE7',
+                        color: count > 0 ? '#DC2626' : '#15803D'
+                      }}
+                    >
                       <CheckSquare size={15} />
                     </div>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div className="ceo-attention-title">Overdue Tasks</div>
                       <div className="ceo-attention-desc">
-                        {count > 0 ? `${count} tasks not completed` : 'All tasks up to date'}
+                        {count > 0 ? `${count} ${count === 1 ? 'task' : 'tasks'} overdue` : 'All tasks up to date'}
                       </div>
                     </div>
                     {hasPending && <span className="ceo-attention-badge red">{count}</span>}
-                    <ChevronRight size={14} color="#94A3B8" />
+                    <ChevronRight size={14} color="#94A3B8" style={{ flexShrink: 0 }} />
                   </div>
                 );
               })()}
@@ -1149,32 +1143,35 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
           </div>
         </div>
 
-
-
         {/* ============================================================
-            SECTION 4: ANALYTICS SECTION (Row 4: Trend, Leave Summary, Celebrations)
+            ROW 4: ANALYTICS SECTION (Trend, Leave Summary, Celebrations)
             ============================================================ */}
         <div className="ceo-analytics-grid">
           {/* 1. Attendance Trend */}
           <div className="ceo-card ceo-section-att-trend">
             <div className="ceo-card-header">
               <div className="ceo-card-header-left">
-                <TrendingUp size={17} color="#0E7490" />
+                <span className="ceo-card-icon-badge">
+                  <TrendingUp size={15} />
+                </span>
                 <span className="ceo-card-title">Attendance Trend</span>
               </div>
               <div style={{ position: 'relative' }}>
                 <select
+                  aria-label="Attendance Trend Range"
                   value={trendDays}
                   onChange={(e) => setTrendDays(Number(e.target.value))}
                   style={{
-                    fontSize: '0.74rem',
+                    fontSize: '0.72rem',
                     fontWeight: 700,
-                    color: '#475569',
-                    backgroundColor: '#F8FAFC',
-                    border: '1px solid #E2E8F0',
-                    borderRadius: '8px',
-                    padding: '3px 8px',
-                    cursor: 'pointer'
+                    color: '#0E7490',
+                    backgroundColor: '#ECFEFF',
+                    border: '1px solid #CFFAFE',
+                    borderRadius: '9999px',
+                    padding: '3px 10px',
+                    height: '26px',
+                    cursor: 'pointer',
+                    outline: 'none'
                   }}
                 >
                   <option value={7}>Last 7 Days</option>
@@ -1183,8 +1180,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
               </div>
             </div>
 
-            <div className="ceo-card-body" style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', minHeight: 0 }}>
-              <div className="ceo-bar-chart-container">
+            <div className="ceo-card-body" style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', minHeight: 0 }}>
+              <div className="ceo-bar-chart-container" data-testid="ceo-attendance-trend-chart">
                 {/* Y-axis guide */}
                 <div className="ceo-bar-chart-yaxis">
                   <span>{maxTrendCount}</span>
@@ -1194,7 +1191,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                   <span>0</span>
                 </div>
 
-                {/* Main chart area with baseline and gridlines */}
+                {/* Main chart area with pixel-aligned baseline and gridlines */}
                 <div className="ceo-bar-chart-main-area">
                   <div className="ceo-bar-chart-gridlines">
                     <div className="ceo-gridline" style={{ bottom: '100%' }} />
@@ -1210,7 +1207,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                       const heightPct = maxTrendCount > 0 ? Math.min(100, Math.max(4, Math.round((item.count / maxTrendCount) * 100))) : 50;
                       return (
                         <div key={idx} className="ceo-bar-col">
-                          <span className="ceo-bar-val" style={{ fontSize: trendDays === 14 ? '0.62rem' : '0.68rem' }}>
+                          <span className="ceo-bar-val" style={{ fontSize: trendDays === 14 ? '0.62rem' : '0.7rem' }}>
                             {item.count}
                           </span>
                           <div className="ceo-bar-fill-wrap">
@@ -1218,14 +1215,14 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                               className="ceo-bar-fill" 
                               style={{ 
                                 height: `${heightPct}%`, 
-                                maxWidth: trendDays === 14 ? '18px' : '28px' 
+                                maxWidth: trendDays === 14 ? '16px' : '26px' 
                               }}
                               title={`${item.label}: ${item.count} Present`}
                             />
                           </div>
                           <span 
                             className="ceo-bar-label" 
-                            style={{ fontSize: trendDays === 14 ? '0.6rem' : '0.65rem' }}
+                            style={{ fontSize: trendDays === 14 ? '0.58rem' : '0.66rem' }}
                             title={item.label}
                           >
                             {item.shortLabel}
@@ -1243,96 +1240,179 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
           <div className="ceo-card ceo-section-leave-summary">
             <div className="ceo-card-header">
               <div className="ceo-card-header-left">
-                <Calendar size={17} color="#0891B2" />
-                <span className="ceo-card-title">Leave Summary (This Month)</span>
+                <span className="ceo-card-icon-badge">
+                  <Calendar size={15} />
+                </span>
+                <span className="ceo-card-title">Leave Summary</span>
               </div>
+              <span className="ceo-pill-btn teal">{currentMonth.monthShort} {currentMonth.year}</span>
             </div>
 
             <div className="ceo-card-body-donut-row">
               {/* Donut Chart */}
-              <div className="ceo-donut-chart-wrap" style={{ width: '136px', height: '136px' }}>
-                <svg width="136" height="136" viewBox="0 0 136 136" style={{ transform: 'rotate(-90deg)' }}>
-                  <circle cx="68" cy="68" r="50" fill="none" stroke="#F1F5F9" strokeWidth="16" />
-                  {/* Paid leave */}
+              <div className="ceo-donut-chart-wrap">
+                <svg width="144" height="144" viewBox="0 0 144 144" style={{ transform: 'rotate(-90deg)' }}>
+                  <circle cx="72" cy="72" r="52" fill="none" stroke="#F1F5F9" strokeWidth="16" />
+                  {/* Paid leave (Teal) */}
                   {lPaidRatio > 0 && (
                     <circle
-                      cx="68"
-                      cy="68"
-                      r="50"
+                      cx="72"
+                      cy="72"
+                      r="52"
                       fill="none"
-                      stroke="#22C55E"
-                      strokeWidth="16"
+                      stroke="#0E7490"
+                      strokeWidth={hoveredLeaveSegment === 'paid' ? 19 : 16}
                       strokeDasharray={`${lPaidRatio * lCircumference} ${lCircumference}`}
                       strokeDashoffset={0}
+                      style={{
+                        cursor: 'pointer',
+                        transition: 'stroke-width 0.2s ease, opacity 0.2s ease',
+                        opacity: hoveredLeaveSegment && hoveredLeaveSegment !== 'paid' ? 0.45 : 1
+                      }}
+                      onMouseEnter={() => setHoveredLeaveSegment('paid')}
+                      onMouseLeave={() => setHoveredLeaveSegment(null)}
+                      onClick={() => setActiveModule('leaves')}
                     />
                   )}
-                  {/* Casual leave */}
+                  {/* Casual leave (Cyan) */}
                   {lCasualRatio > 0 && (
                     <circle
-                      cx="68"
-                      cy="68"
-                      r="50"
+                      cx="72"
+                      cy="72"
+                      r="52"
                       fill="none"
-                      stroke="#0EA5E9"
-                      strokeWidth="16"
+                      stroke="#0891B2"
+                      strokeWidth={hoveredLeaveSegment === 'casual' ? 19 : 16}
                       strokeDasharray={`${lCasualRatio * lCircumference} ${lCircumference}`}
                       strokeDashoffset={-(lPaidRatio * lCircumference)}
+                      style={{
+                        cursor: 'pointer',
+                        transition: 'stroke-width 0.2s ease, opacity 0.2s ease',
+                        opacity: hoveredLeaveSegment && hoveredLeaveSegment !== 'casual' ? 0.45 : 1
+                      }}
+                      onMouseEnter={() => setHoveredLeaveSegment('casual')}
+                      onMouseLeave={() => setHoveredLeaveSegment(null)}
+                      onClick={() => setActiveModule('leaves')}
                     />
                   )}
-                  {/* Sick leave */}
+                  {/* Sick leave (Purple) */}
                   {lSickRatio > 0 && (
                     <circle
-                      cx="68"
-                      cy="68"
-                      r="50"
+                      cx="72"
+                      cy="72"
+                      r="52"
                       fill="none"
                       stroke="#8B5CF6"
-                      strokeWidth="16"
+                      strokeWidth={hoveredLeaveSegment === 'sick' ? 19 : 16}
                       strokeDasharray={`${lSickRatio * lCircumference} ${lCircumference}`}
                       strokeDashoffset={-((lPaidRatio + lCasualRatio) * lCircumference)}
+                      style={{
+                        cursor: 'pointer',
+                        transition: 'stroke-width 0.2s ease, opacity 0.2s ease',
+                        opacity: hoveredLeaveSegment && hoveredLeaveSegment !== 'sick' ? 0.45 : 1
+                      }}
+                      onMouseEnter={() => setHoveredLeaveSegment('sick')}
+                      onMouseLeave={() => setHoveredLeaveSegment(null)}
+                      onClick={() => setActiveModule('leaves')}
                     />
                   )}
-                  {/* Other leave */}
+                  {/* Other leave (Slate) */}
                   {lOtherRatio > 0 && (
                     <circle
-                      cx="68"
-                      cy="68"
-                      r="50"
+                      cx="72"
+                      cy="72"
+                      r="52"
                       fill="none"
                       stroke="#CBD5E1"
-                      strokeWidth="16"
+                      strokeWidth={hoveredLeaveSegment === 'other' ? 19 : 16}
                       strokeDasharray={`${lOtherRatio * lCircumference} ${lCircumference}`}
                       strokeDashoffset={-((lPaidRatio + lCasualRatio + lSickRatio) * lCircumference)}
+                      style={{
+                        cursor: 'pointer',
+                        transition: 'stroke-width 0.2s ease, opacity 0.2s ease',
+                        opacity: hoveredLeaveSegment && hoveredLeaveSegment !== 'other' ? 0.45 : 1
+                      }}
+                      onMouseEnter={() => setHoveredLeaveSegment('other')}
+                      onMouseLeave={() => setHoveredLeaveSegment(null)}
+                      onClick={() => setActiveModule('leaves')}
                     />
                   )}
                 </svg>
                 <div className="ceo-donut-center-label">
-                  <div className="ceo-donut-center-num" style={{ fontSize: '1.5rem' }}>{leaveSummary.total}</div>
-                  <div className="ceo-donut-center-sub" style={{ fontSize: '0.72rem' }}>Total Leaves</div>
+                  {hoveredLeaveSegment === 'paid' ? (
+                    <>
+                      <div className="ceo-donut-center-num" style={{ color: '#0E7490' }}>{leaveSummary.paid}</div>
+                      <div className="ceo-donut-center-sub" style={{ color: '#0E7490' }}>Paid Leave</div>
+                    </>
+                  ) : hoveredLeaveSegment === 'casual' ? (
+                    <>
+                      <div className="ceo-donut-center-num" style={{ color: '#0891B2' }}>{leaveSummary.casual}</div>
+                      <div className="ceo-donut-center-sub" style={{ color: '#0891B2' }}>Casual</div>
+                    </>
+                  ) : hoveredLeaveSegment === 'sick' ? (
+                    <>
+                      <div className="ceo-donut-center-num" style={{ color: '#7C3AED' }}>{leaveSummary.sick}</div>
+                      <div className="ceo-donut-center-sub" style={{ color: '#7C3AED' }}>Sick Leave</div>
+                    </>
+                  ) : hoveredLeaveSegment === 'other' ? (
+                    <>
+                      <div className="ceo-donut-center-num" style={{ color: '#64748B' }}>{leaveSummary.other}</div>
+                      <div className="ceo-donut-center-sub" style={{ color: '#64748B' }}>Other</div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="ceo-donut-center-num">{leaveSummary.total}</div>
+                      <div className="ceo-donut-center-sub">Total Leaves</div>
+                    </>
+                  )}
                 </div>
               </div>
 
               {/* Legend List */}
-              <div className="ceo-donut-legend-list" style={{ height: '136px' }}>
-                <div className="ceo-donut-legend-item" onClick={() => setActiveModule('leaves')} style={{ padding: '2px 6px' }}>
-                  <span className="ceo-dot" style={{ backgroundColor: '#22C55E' }} />
+              <div className="ceo-donut-legend-list">
+                <div
+                  className="ceo-donut-legend-item"
+                  onClick={() => setActiveModule('leaves')}
+                  onMouseEnter={() => setHoveredLeaveSegment('paid')}
+                  onMouseLeave={() => setHoveredLeaveSegment(null)}
+                  style={{ backgroundColor: hoveredLeaveSegment === 'paid' ? '#ECFEFF' : undefined }}
+                >
+                  <span className="ceo-dot" style={{ backgroundColor: '#0E7490' }} />
                   <span className="ceo-legend-label">Paid Leave</span>
                   <span className="ceo-legend-count">{leaveSummary.paid}</span>
                   <span className="ceo-legend-pct">{lTotal > 0 ? Math.round((leaveSummary.paid / lTotal) * 100) : 0}%</span>
                 </div>
-                <div className="ceo-donut-legend-item" onClick={() => setActiveModule('leaves')} style={{ padding: '2px 6px' }}>
-                  <span className="ceo-dot" style={{ backgroundColor: '#0EA5E9' }} />
+                <div
+                  className="ceo-donut-legend-item"
+                  onClick={() => setActiveModule('leaves')}
+                  onMouseEnter={() => setHoveredLeaveSegment('casual')}
+                  onMouseLeave={() => setHoveredLeaveSegment(null)}
+                  style={{ backgroundColor: hoveredLeaveSegment === 'casual' ? '#ECFEFF' : undefined }}
+                >
+                  <span className="ceo-dot" style={{ backgroundColor: '#0891B2' }} />
                   <span className="ceo-legend-label">Casual Leave</span>
                   <span className="ceo-legend-count">{leaveSummary.casual}</span>
                   <span className="ceo-legend-pct">{lTotal > 0 ? Math.round((leaveSummary.casual / lTotal) * 100) : 0}%</span>
                 </div>
-                <div className="ceo-donut-legend-item" onClick={() => setActiveModule('leaves')} style={{ padding: '2px 6px' }}>
+                <div
+                  className="ceo-donut-legend-item"
+                  onClick={() => setActiveModule('leaves')}
+                  onMouseEnter={() => setHoveredLeaveSegment('sick')}
+                  onMouseLeave={() => setHoveredLeaveSegment(null)}
+                  style={{ backgroundColor: hoveredLeaveSegment === 'sick' ? '#F5F3FF' : undefined }}
+                >
                   <span className="ceo-dot" style={{ backgroundColor: '#8B5CF6' }} />
                   <span className="ceo-legend-label">Sick Leave</span>
                   <span className="ceo-legend-count">{leaveSummary.sick}</span>
                   <span className="ceo-legend-pct">{lTotal > 0 ? Math.round((leaveSummary.sick / lTotal) * 100) : 0}%</span>
                 </div>
-                <div className="ceo-donut-legend-item" onClick={() => setActiveModule('leaves')} style={{ padding: '2px 6px' }}>
+                <div
+                  className="ceo-donut-legend-item"
+                  onClick={() => setActiveModule('leaves')}
+                  onMouseEnter={() => setHoveredLeaveSegment('other')}
+                  onMouseLeave={() => setHoveredLeaveSegment(null)}
+                  style={{ backgroundColor: hoveredLeaveSegment === 'other' ? '#F1F5F9' : undefined }}
+                >
                   <span className="ceo-dot" style={{ backgroundColor: '#CBD5E1' }} />
                   <span className="ceo-legend-label">Other</span>
                   <span className="ceo-legend-count">{leaveSummary.other}</span>
@@ -1342,106 +1422,79 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
             </div>
           </div>
 
-          {/* 3. Celebrations (Replaces Department Wise Headcount) */}
+          {/* 3. Celebrations */}
           <div className="ceo-card ceo-section-celebrations">
             <div className="ceo-card-header">
               <div className="ceo-card-header-left">
-                <Gift size={16} color="#D97706" />
+                <span className="ceo-card-icon-badge amber">
+                  <Gift size={15} />
+                </span>
                 <span className="ceo-card-title">Celebrations</span>
               </div>
-              <span 
-                className="ceo-pill-btn amber" 
-                style={{ 
-                  backgroundColor: '#FEF3C7', 
-                  color: '#B45309', 
-                  border: '1px solid #FDE68A', 
-                  padding: '2px 8px', 
-                  borderRadius: '6px', 
-                  fontSize: '0.7rem', 
-                  fontWeight: 700 
-                }}
-              >
+              <span className="ceo-pill-btn amber">
                 {celebrations.length} This Month
               </span>
             </div>
 
-            <div className="ceo-card-body" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', flex: 1, minHeight: 0 }}>
+            <div className="ceo-card-body" style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
               {celebrations.length === 0 ? (
                 <div style={{ textAlign: 'center', padding: '16px 12px', color: '#64748B', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: 1 }}>
-                  <div style={{ width: '36px', height: '36px', borderRadius: '50%', backgroundColor: '#FEF3C7', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '6px' }}>
+                  <div style={{ width: '40px', height: '40px', borderRadius: '12px', backgroundColor: '#FFFBEB', border: '1px solid #FEF3C7', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '8px' }}>
                     <Gift size={18} color="#D97706" />
                   </div>
-                  <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#334155' }}>No celebrations this month</div>
-                  <div style={{ fontSize: '0.7rem', color: '#94A3B8', marginTop: '2px' }}>Upcoming birthdays and work anniversaries will appear here.</div>
+                  <div style={{ fontWeight: 700, fontSize: '0.84rem', color: '#1E293B' }}>No celebrations this month</div>
+                  <div style={{ fontSize: '0.72rem', color: '#64748B', marginTop: '3px' }}>Upcoming birthdays and work anniversaries will appear here.</div>
                 </div>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', overflowY: 'auto' }}>
-                  {celebrations.map((c) => (
-                    <div
-                      key={c.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '10px',
-                        padding: '10px 12px',
-                        backgroundColor: c.type === 'Birthday' ? '#FFFBEB' : '#EEF2FF',
-                        border: `1px solid ${c.type === 'Birthday' ? '#FDE68A' : '#E0E7FF'}`,
-                        borderRadius: '9px'
-                      }}
-                    >
-                      <div
-                        style={{
-                          width: '32px',
-                          height: '32px',
-                          borderRadius: '8px',
-                          backgroundColor: c.type === 'Birthday' ? '#FEF3C7' : '#E0E7FF',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
+                <>
+                  <div className="ceo-celebrations-list hide-scrollbar">
+                    {celebrations.map((c) => (
+                      <div key={c.id} className="ceo-celebration-row">
+                        <div
+                          style={{
+                            width: '32px',
+                            height: '32px',
+                            borderRadius: '9px',
+                            backgroundColor: c.type === 'Birthday' ? '#FFFBEB' : '#ECFEFF',
+                            border: `1px solid ${c.type === 'Birthday' ? '#FEF3C7' : '#CFFAFE'}`,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0
+                          }}
+                        >
+                          {c.type === 'Birthday' ? <Gift size={15} color="#D97706" /> : <Award size={15} color="#0E7490" />}
+                        </div>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#1E293B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.25 }}>
+                            {c.name}
+                          </div>
+                          <div style={{ fontSize: '0.71rem', color: '#64748B', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.2 }}>
+                            {c.label}
+                          </div>
+                        </div>
+                        <span style={{
+                          fontSize: '0.7rem',
+                          fontWeight: 700,
+                          padding: '3px 9px',
+                          borderRadius: '9999px',
+                          backgroundColor: c.isToday ? '#0E7490' : (c.type === 'Birthday' ? '#FEF3C7' : '#ECFEFF'),
+                          color: c.isToday ? '#FFFFFF' : (c.type === 'Birthday' ? '#B45309' : '#0E7490'),
+                          border: c.isToday ? 'none' : `1px solid ${c.type === 'Birthday' ? '#FDE68A' : '#CFFAFE'}`,
+                          whiteSpace: 'nowrap',
+                          fontVariantNumeric: 'tabular-nums',
                           flexShrink: 0
-                        }}
-                      >
-                        {c.type === 'Birthday' ? <Gift size={16} color="#D97706" /> : <Award size={16} color="#4338CA" />}
+                        }}>
+                          {c.dateStr}
+                        </span>
                       </div>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontWeight: 700, fontSize: '0.82rem', color: c.type === 'Birthday' ? '#92400E' : '#3730A3', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {c.name}
-                        </div>
-                        <div style={{ fontSize: '0.68rem', color: c.type === 'Birthday' ? '#B45309' : '#4F46E5', marginTop: '1px' }}>
-                          {c.label}
-                        </div>
-                      </div>
-                      <span style={{
-                        fontSize: '0.7rem',
-                        fontWeight: 750,
-                        padding: '3px 8px',
-                        borderRadius: '9999px',
-                        backgroundColor: c.isToday ? '#F59E0B' : (c.type === 'Birthday' ? '#FEF3C7' : '#E0E7FF'),
-                        color: c.isToday ? '#FFFFFF' : (c.type === 'Birthday' ? '#B45309' : '#4338CA'),
-                        whiteSpace: 'nowrap'
-                      }}>
-                        {c.dateStr}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {celebrations.length > 0 && (
-                <div style={{
-                  marginTop: 'auto',
-                  padding: '7px 10px',
-                  borderRadius: '8px',
-                  backgroundColor: '#F8FAFC',
-                  border: '1px solid #F1F5F9',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: '0.72rem',
-                  color: '#64748B'
-                }}>
-                  <span>Workforce Milestones</span>
-                  <span style={{ fontWeight: 750, color: '#0E7490' }}>{celebrations.length} Active</span>
-                </div>
+                    ))}
+                  </div>
+                  <div className="ceo-celebration-footer">
+                    <span>Workforce Milestones</span>
+                    <span style={{ fontWeight: 750, color: '#0E7490' }}>{celebrations.length} Active</span>
+                  </div>
+                </>
               )}
             </div>
           </div>
