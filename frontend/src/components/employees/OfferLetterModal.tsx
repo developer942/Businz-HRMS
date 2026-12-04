@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useDeferredValue } from 'react';
 import { Employee } from '../../types/hrms';
 import { OfferLetterTemplate } from '../../types/offerLetter';
 import { INITIAL_OFFER_LETTER_TEMPLATES, OFFICIAL_CORPORATE_OFFER_TEMPLATE } from '../../data/offerLetterTemplates';
@@ -32,7 +32,8 @@ import {
   Printer,
   Mail,
   Paperclip,
-  ExternalLink
+  ExternalLink,
+  Search
 } from 'lucide-react';
 
 interface OfferLetterModalProps {
@@ -167,10 +168,17 @@ export const OfferLetterModal: React.FC<OfferLetterModalProps> = ({
     []
   );
 
-  // Selected Employee
+  // Selected Employee & Searchable Candidate Bar (replaces native dropdown)
   const [selectedEmpId, setSelectedEmpId] = useState<string>(
     initialEmployee?.id || (employees.length > 0 ? employees[0].id : '')
   );
+  const [candidateSearch, setCandidateSearch] = useState<string>('');
+  const deferredCandidateSearch = useDeferredValue(candidateSearch);
+  const [isCandidateDropdownOpen, setIsCandidateDropdownOpen] = useState<boolean>(false);
+  const [highlightedIndex, setHighlightedIndex] = useState<number>(0);
+  const candidateSearchBoxRef = useRef<HTMLDivElement>(null);
+  const candidateInputRef = useRef<HTMLInputElement>(null);
+  const sendingOfferRef = useRef<boolean>(false);
 
   // Template List (in-memory only; authoritative templates belong to the backend)
   const [templates, setTemplates] = useState<OfferLetterTemplate[]>(initialTemplates);
@@ -189,7 +197,7 @@ export const OfferLetterModal: React.FC<OfferLetterModalProps> = ({
   const [newTemplateForm, setNewTemplateForm] = useState({
     name: '',
     category: 'Full-Time' as OfferLetterTemplate['category'],
-    badgeColor: '#2563eb',
+    badgeColor: '#0E7490',
     description: '',
     subject: '',
     content: ''
@@ -201,6 +209,76 @@ export const OfferLetterModal: React.FC<OfferLetterModalProps> = ({
       setSelectedEmpId(initialEmployee.id);
     }
   }, [initialEmployee]);
+
+  // Close candidate search popover on outside click or Escape
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (candidateSearchBoxRef.current && !candidateSearchBoxRef.current.contains(e.target as Node)) {
+        setIsCandidateDropdownOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isCandidateDropdownOpen) {
+          setIsCandidateDropdownOpen(false);
+          candidateInputRef.current?.blur();
+        } else {
+          onClose();
+        }
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen, isCandidateDropdownOpen, onClose]);
+
+  const filteredCandidates = useMemo(() => {
+    const q = deferredCandidateSearch.trim().toLowerCase();
+    if (!q) return employees;
+    return employees.filter(emp => {
+      const fullName = `${emp.firstName || ''} ${emp.lastName || ''}`.trim().toLowerCase();
+      return (
+        fullName.includes(q) ||
+        String(emp.employeeId || '').toLowerCase().includes(q) ||
+        String(emp.designation || '').toLowerCase().includes(q) ||
+        String(emp.department || '').toLowerCase().includes(q) ||
+        String(emp.email || '').toLowerCase().includes(q)
+      );
+    });
+  }, [employees, deferredCandidateSearch]);
+
+  useEffect(() => {
+    setHighlightedIndex(0);
+  }, [deferredCandidateSearch, isCandidateDropdownOpen]);
+
+  const handleSelectCandidate = (emp: Employee) => {
+    setSelectedEmpId(emp.id);
+    setCandidateSearch('');
+    setIsCandidateDropdownOpen(false);
+    setSendStatus(null);
+  };
+
+  const handleCandidateSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!isCandidateDropdownOpen) {
+        setIsCandidateDropdownOpen(true);
+        return;
+      }
+      setHighlightedIndex(prev => Math.min(prev + 1, Math.max(0, filteredCandidates.length - 1)));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHighlightedIndex(prev => Math.max(prev - 1, 0));
+    } else if (e.key === 'Enter' && isCandidateDropdownOpen && filteredCandidates.length > 0) {
+      e.preventDefault();
+      const chosen = filteredCandidates[highlightedIndex] || filteredCandidates[0];
+      if (chosen) handleSelectCandidate(chosen);
+    }
+  };
 
   const currentEmployee = employees.find(e => e.id === selectedEmpId) || initialEmployee || employees[0];
   const currentTemplate = templates.find(t => t.id === selectedTemplateId) || templates[0];
@@ -453,11 +531,13 @@ ${documentProfile.phone || '+91 9876543210'}`;
   };
 
   const handleSendOfferEmail = async () => {
+    if (sendingOfferRef.current || isSendingOffer) return;
     if (!currentEmployee?.email) {
       setSendStatus({ type: 'error', message: 'Candidate email is missing.' });
       return;
     }
 
+    sendingOfferRef.current = true;
     setIsSendingOffer(true);
     setSendStatus(null);
 
@@ -611,6 +691,7 @@ ${documentProfile.phone || ''}`;
     } catch (err: any) {
       setSendStatus({ type: 'error', message: err?.message || 'Offer letter email could not be sent.' });
     } finally {
+      sendingOfferRef.current = false;
       setIsSendingOffer(false);
     }
   };
@@ -636,165 +717,467 @@ ${documentProfile.phone || ''}`;
     setActiveMode('preview');
   };
 
+  const candidateInitials = `${currentEmployee?.firstName?.[0] || ''}${currentEmployee?.lastName?.[0] || ''}`.toUpperCase() || 'CN';
+
   return (
-    <div className="modal-overlay" onClick={onClose} style={{ zIndex: 20000 }}>
-      <div 
-        className="modal-content" 
-        onClick={(e) => e.stopPropagation()} 
-        style={{ 
-          maxWidth: '920px', 
-          width: '95%',
-          maxHeight: 'calc(100dvh - 24px)',
-          backgroundColor: '#ffffff', 
-          borderRadius: '16px', 
+    <div
+      className="offer-letter-modal-overlay"
+      onClick={onClose}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 20000,
+        backgroundColor: 'rgba(15, 23, 42, 0.52)',
+        padding: '16px',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        boxSizing: 'border-box'
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Offer Letter Generator"
+        className="offer-letter-modal-shell"
+        data-testid="offer-letter-modal"
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          maxWidth: '1040px',
+          width: '100%',
+          height: 'min(92dvh, 920px)',
+          maxHeight: 'calc(100dvh - 32px)',
+          backgroundColor: '#FFFFFF',
+          borderRadius: '20px',
           overflow: 'hidden',
-          boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.3)',
+          border: '1px solid #E7ECF3',
+          boxShadow: '0 24px 48px -12px rgba(15, 23, 42, 0.22), 0 8px 16px -6px rgba(15, 23, 42, 0.08)',
           display: 'flex',
-          flexDirection: 'column'
+          flexDirection: 'column',
+          fontFamily: "'DM Sans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif"
         }}
       >
-        {/* MODAL HEADER */}
-        <div className="modal-header" style={{ padding: '16px 24px', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#ffffff' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <div style={{ width: '36px', height: '36px', borderRadius: '8px', backgroundColor: '#ecfeff', color: '#0891b2', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <FileText size={20} />
+        {/* 1. CLEAN UNIFIED MODAL HEADER WITH SEGMENTED MODE TABS */}
+        <div
+          style={{
+            padding: '14px 22px',
+            borderBottom: '1px solid #E7ECF3',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '14px',
+            flexWrap: 'wrap',
+            backgroundColor: '#FFFFFF',
+            flexShrink: 0
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+            <div
+              style={{
+                width: '38px',
+                height: '38px',
+                borderRadius: '11px',
+                backgroundColor: '#ECFEFF',
+                border: '1px solid #CFFAFE',
+                color: '#0E7490',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0
+              }}
+            >
+              <FileText size={19} />
             </div>
-            <div>
-              <h2 style={{ fontSize: '1.2rem', fontWeight: 800, color: '#0f172a', margin: 0 }}>
-                Corporate Offer Letter Generator
+            <div style={{ minWidth: 0 }}>
+              <h2
+                style={{
+                  fontSize: '1.08rem',
+                  fontWeight: 800,
+                  color: '#1E293B',
+                  margin: 0,
+                  letterSpacing: '-0.015em',
+                  lineHeight: 1.2
+                }}
+              >
+                Offer Letter Generator
               </h2>
-              <p style={{ fontSize: '0.78rem', color: '#64748b', margin: 0 }}>
-                Generate, customize, and issue formal employment offer letters with dynamic candidate data
+              <p style={{ fontSize: '0.76rem', color: '#64748B', margin: '2px 0 0', lineHeight: 1.3 }}>
+                Search candidate, customize clauses, and issue formal offer letters
               </p>
             </div>
           </div>
-          <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b' }}>
-            <X size={20} />
-          </button>
-        </div>
 
-        {/* TOP CONFIGURATION STRIP */}
-        <div style={{ backgroundColor: '#f8fafc', padding: '14px 24px', borderBottom: '1px solid #e2e8f0', display: 'flex', flexWrap: 'wrap', gap: '16px', justifyContent: 'space-between', alignItems: 'center' }}>
-          
-          {/* Employee Selector */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 'min(280px, 100%)', flex: '1 1 auto' }}>
-            <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#475569', display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-              <User size={15} color="#0891b2" /> Candidate:
-            </span>
-            <select
-              className="form-control"
-              value={selectedEmpId}
-              onChange={(e) => setSelectedEmpId(e.target.value)}
-              style={{ fontSize: '0.84rem', padding: '6px 12px', borderRadius: '8px', minWidth: 'min(240px, 100%)', flex: 1, borderColor: '#cbd5e1' }}
+          {/* Right: Clean Segmented Tabs + Close */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', maxWidth: '100%' }}>
+            <div
+              role="tablist"
+              aria-label="Offer Letter View Mode"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '3px',
+                backgroundColor: '#F1F5F9',
+                padding: '3px',
+                borderRadius: '10px',
+                border: '1px solid #E2E8F0',
+                maxWidth: '100%'
+              }}
             >
-              {employees.map(emp => (
-                <option key={emp.id} value={emp.id}>
-                  {emp.firstName} {emp.lastName} ({emp.employeeId}) &mdash; {emp.designation}
-                </option>
-              ))}
-            </select>
-          </div>
+              {[
+                { id: 'preview' as const, label: 'Preview', icon: Eye },
+                { id: 'email' as const, label: 'Email Cover', icon: Mail },
+                { id: 'edit' as const, label: 'Edit Clauses', icon: Edit3 },
+                { id: 'create_template' as const, label: 'New Template', icon: Plus }
+              ].map((tab) => {
+                const Icon = tab.icon;
+                const isActive = activeMode === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => setActiveMode(tab.id)}
+                    style={{
+                      border: 'none',
+                      backgroundColor: isActive ? '#FFFFFF' : 'transparent',
+                      color: isActive ? '#0E7490' : '#64748B',
+                      padding: '6px 12px',
+                      borderRadius: '8px',
+                      fontWeight: isActive ? 700 : 600,
+                      fontSize: '0.78rem',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      whiteSpace: 'nowrap',
+                      boxShadow: isActive ? '0 1px 3px rgba(15, 23, 42, 0.08)' : 'none',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    <Icon size={13.5} />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
-          {/* Mode Tabs */}
-          <div style={{ display: 'flex', gap: '6px', backgroundColor: '#e2e8f0', padding: '3px', borderRadius: '8px' }}>
             <button
               type="button"
-              onClick={() => setActiveMode('preview')}
+              onClick={onClose}
+              aria-label="Close Offer Letter Generator"
+              title="Close (Esc)"
               style={{
-                border: 'none',
-                background: activeMode === 'preview' ? '#ffffff' : 'transparent',
-                color: activeMode === 'preview' ? '#0E7490' : '#64748b',
-                padding: '6px 14px',
-                borderRadius: '6px',
-                fontWeight: 700,
-                fontSize: '0.78rem',
-                cursor: 'pointer',
-                display: 'flex',
+                width: '34px',
+                height: '34px',
+                borderRadius: '10px',
+                border: '1px solid #E7ECF3',
+                backgroundColor: '#F8FAFC',
+                color: '#64748B',
+                display: 'inline-flex',
                 alignItems: 'center',
-                gap: '6px',
-                boxShadow: activeMode === 'preview' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none'
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flexShrink: 0,
+                transition: 'all 0.15s ease'
               }}
             >
-              <Eye size={14} color={activeMode === 'preview' ? '#0E7490' : 'currentColor'} /> Preview Document
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveMode('email')}
-              style={{
-                border: 'none',
-                background: activeMode === 'email' ? '#ffffff' : 'transparent',
-                color: activeMode === 'email' ? '#0E7490' : '#64748b',
-                padding: '6px 14px',
-                borderRadius: '6px',
-                fontWeight: 700,
-                fontSize: '0.78rem',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                boxShadow: activeMode === 'email' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none'
-              }}
-            >
-              <Mail size={14} color={activeMode === 'email' ? '#0E7490' : 'currentColor'} /> Email Cover
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveMode('edit')}
-              style={{
-                border: 'none',
-                background: activeMode === 'edit' ? '#ffffff' : 'transparent',
-                color: activeMode === 'edit' ? '#0E7490' : '#64748b',
-                padding: '6px 14px',
-                borderRadius: '6px',
-                fontWeight: 700,
-                fontSize: '0.78rem',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                boxShadow: activeMode === 'edit' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none'
-              }}
-            >
-              <Edit3 size={14} color={activeMode === 'edit' ? '#0E7490' : 'currentColor'} /> Edit Clauses
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveMode('create_template')}
-              style={{
-                border: 'none',
-                background: activeMode === 'create_template' ? '#ffffff' : 'transparent',
-                color: activeMode === 'create_template' ? '#0E7490' : '#64748b',
-                padding: '6px 14px',
-                borderRadius: '6px',
-                fontWeight: 700,
-                fontSize: '0.78rem',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                boxShadow: activeMode === 'create_template' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none'
-              }}
-            >
-              <Plus size={14} color={activeMode === 'create_template' ? '#0E7490' : 'currentColor'} /> New Template
+              <X size={17} />
             </button>
           </div>
-
         </div>
 
-        {/* TEMPLATE PICKER STRIP */}
-        {activeMode !== 'create_template' && activeMode !== 'email' && (
-          <div style={{ backgroundColor: '#ffffff', padding: '10px 24px', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap', flexShrink: 0 }}>
-              Templates ({templates.length}):
-            </span>
-            <div 
-              className="hide-scrollbar" 
-              style={{ 
-                display: 'flex', 
-                gap: '8px', 
-                overflowX: 'auto', 
-                flex: 1, 
-                padding: '4px 2px',
+        {/* 2. COMPACT CANDIDATE SEARCH BAR + SELECTED CANDIDATE + TEMPLATE PILL STRIP */}
+        <div
+          style={{
+            backgroundColor: '#F8FAFC',
+            padding: '12px 22px',
+            borderBottom: '1px solid #E7ECF3',
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: '12px',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexShrink: 0
+          }}
+        >
+          {/* Searchable Candidate Bar (No native dropdown!) */}
+          <div
+            ref={candidateSearchBoxRef}
+            style={{
+              position: 'relative',
+              flex: '1 1 280px',
+              minWidth: 'min(240px, 100%)',
+              maxWidth: '380px'
+            }}
+          >
+            <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+              <Search
+                size={15}
+                color={isCandidateDropdownOpen ? '#0E7490' : '#64748B'}
+                style={{
+                  position: 'absolute',
+                  left: '12px',
+                  pointerEvents: 'none',
+                  zIndex: 1
+                }}
+              />
+              <input
+                ref={candidateInputRef}
+                type="text"
+                role="combobox"
+                aria-expanded={isCandidateDropdownOpen}
+                aria-autocomplete="list"
+                aria-label="Search Candidate"
+                data-testid="offer-candidate-search-input"
+                value={candidateSearch}
+                onFocus={() => setIsCandidateDropdownOpen(true)}
+                onChange={(e) => {
+                  setCandidateSearch(e.target.value);
+                  if (!isCandidateDropdownOpen) setIsCandidateDropdownOpen(true);
+                }}
+                onKeyDown={handleCandidateSearchKeyDown}
+                placeholder="Search candidate by name, ID, role, or dept..."
+                style={{
+                  width: '100%',
+                  height: '38px',
+                  paddingLeft: '36px',
+                  paddingRight: candidateSearch ? '34px' : '12px',
+                  borderRadius: '10px',
+                  border: isCandidateDropdownOpen ? '1.5px solid #0E7490' : '1px solid #CBD5E1',
+                  backgroundColor: '#FFFFFF',
+                  color: '#1E293B',
+                  fontSize: '0.83rem',
+                  fontWeight: 500,
+                  outline: 'none',
+                  boxShadow: isCandidateDropdownOpen
+                    ? '0 0 0 3px rgba(14, 116, 144, 0.12)'
+                    : '0 1px 2px rgba(15, 23, 42, 0.03)',
+                  transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
+                  boxSizing: 'border-box'
+                }}
+              />
+              {candidateSearch && (
+                <button
+                  type="button"
+                  aria-label="Clear candidate search"
+                  onClick={() => {
+                    setCandidateSearch('');
+                    candidateInputRef.current?.focus();
+                  }}
+                  style={{
+                    position: 'absolute',
+                    right: '8px',
+                    width: '22px',
+                    height: '22px',
+                    borderRadius: '6px',
+                    border: 'none',
+                    backgroundColor: '#F1F5F9',
+                    color: '#64748B',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer'
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+
+            {/* Clean Floating Search Results Popover */}
+            {isCandidateDropdownOpen && (
+              <div
+                role="listbox"
+                data-testid="offer-candidate-search-results"
+                style={{
+                  position: 'absolute',
+                  top: 'calc(100% + 6px)',
+                  left: 0,
+                  right: 0,
+                  minWidth: 'min(360px, calc(100vw - 48px))',
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '14px',
+                  border: '1px solid #E2E8F0',
+                  boxShadow: '0 20px 28px -8px rgba(15, 23, 42, 0.14), 0 8px 12px -6px rgba(15, 23, 42, 0.05)',
+                  zIndex: 50,
+                  overflow: 'hidden'
+                }}
+              >
+                <div
+                  style={{
+                    padding: '8px 12px',
+                    backgroundColor: '#F8FAFC',
+                    borderBottom: '1px solid #F1F5F9',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    fontSize: '0.72rem',
+                    fontWeight: 700,
+                    color: '#64748B',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.04em'
+                  }}
+                >
+                  <span>
+                    {deferredCandidateSearch.trim()
+                      ? `Matching Candidates (${filteredCandidates.length})`
+                      : `All Candidates (${filteredCandidates.length})`}
+                  </span>
+                  <span style={{ fontWeight: 500, textTransform: 'none', letterSpacing: 0, color: '#94A3B8' }}>
+                    ↑↓ Enter to select
+                  </span>
+                </div>
+
+                <div style={{ maxHeight: '260px', overflowY: 'auto', padding: '4px' }}>
+                  {filteredCandidates.length === 0 ? (
+                    <div style={{ padding: '22px 14px', textAlign: 'center' }}>
+                      <div style={{ fontSize: '0.84rem', fontWeight: 600, color: '#475569' }}>
+                        No candidates match &ldquo;{candidateSearch}&rdquo;
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCandidateSearch('');
+                          candidateInputRef.current?.focus();
+                        }}
+                        style={{
+                          marginTop: '8px',
+                          padding: '4px 10px',
+                          borderRadius: '8px',
+                          border: '1px solid #CFFAFE',
+                          backgroundColor: '#ECFEFF',
+                          color: '#0E7490',
+                          fontSize: '0.76rem',
+                          fontWeight: 700,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Clear search
+                      </button>
+                    </div>
+                  ) : (
+                    filteredCandidates.slice(0, 60).map((emp, idx) => {
+                      const isSelected = emp.id === currentEmployee?.id;
+                      const isHighlighted = idx === highlightedIndex;
+                      const initials = `${emp.firstName?.[0] || ''}${emp.lastName?.[0] || ''}`.toUpperCase() || 'EM';
+                      return (
+                        <button
+                          key={emp.id}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          onMouseEnter={() => setHighlightedIndex(idx)}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleSelectCandidate(emp);
+                          }}
+                          style={{
+                            width: '100%',
+                            border: 'none',
+                            borderRadius: '9px',
+                            padding: '8px 10px',
+                            backgroundColor: isSelected
+                              ? '#ECFEFF'
+                              : isHighlighted
+                              ? '#F8FAFC'
+                              : 'transparent',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '10px',
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                            transition: 'background-color 0.1s ease'
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                            <div
+                              style={{
+                                width: '30px',
+                                height: '30px',
+                                borderRadius: '9999px',
+                                backgroundColor: isSelected ? '#0E7490' : '#E0F2FE',
+                                color: isSelected ? '#FFFFFF' : '#0E7490',
+                                fontSize: '0.72rem',
+                                fontWeight: 800,
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexShrink: 0
+                              }}
+                            >
+                              {initials}
+                            </div>
+                            <div style={{ minWidth: 0 }}>
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  fontSize: '0.84rem',
+                                  fontWeight: 700,
+                                  color: '#1E293B'
+                                }}
+                              >
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {emp.firstName} {emp.lastName}
+                                </span>
+                                <span
+                                  style={{
+                                    fontSize: '0.7rem',
+                                    fontWeight: 700,
+                                    fontFamily: 'monospace',
+                                    color: '#0E7490',
+                                    backgroundColor: '#ECFEFF',
+                                    border: '1px solid #CFFAFE',
+                                    padding: '1px 6px',
+                                    borderRadius: '999px',
+                                    flexShrink: 0
+                                  }}
+                                >
+                                  {emp.employeeId}
+                                </span>
+                              </div>
+                              <div
+                                style={{
+                                  fontSize: '0.74rem',
+                                  color: '#64748B',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                  marginTop: '1px'
+                                }}
+                              >
+                                {emp.designation || 'Staff'} &bull; {emp.department || 'General'}
+                              </div>
+                            </div>
+                          </div>
+                          {isSelected && <Check size={15} color="#0E7490" style={{ flexShrink: 0 }} />}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Inline Compact Template Picker Pills (Uses <nav> to avoid global div[style*="overflow-x: auto"] width:100% rule) */}
+          {activeMode !== 'create_template' && activeMode !== 'email' && (
+            <nav
+              aria-label="Offer Templates"
+              data-testid="offer-template-strip"
+              className="hide-scrollbar"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                overflowX: 'auto',
+                flex: '0 1 auto',
+                minWidth: 0,
+                maxWidth: '100%',
                 scrollbarWidth: 'none',
                 msOverflowStyle: 'none'
               }}
@@ -804,40 +1187,124 @@ ${documentProfile.phone || ''}`;
                 return (
                   <button
                     key={tpl.id}
+                    type="button"
                     onClick={() => setSelectedTemplateId(tpl.id)}
                     style={{
-                      padding: '7px 14px',
-                      borderRadius: '8px',
-                      border: isSelected ? '1.5px solid #0E7490' : '1px solid #e2e8f0',
-                      backgroundColor: isSelected ? '#ECFEFF' : '#ffffff',
+                      padding: '6px 11px',
+                      borderRadius: '999px',
+                      border: isSelected ? '1px solid #0E7490' : '1px solid #E2E8F0',
+                      backgroundColor: isSelected ? '#ECFEFF' : '#FFFFFF',
                       color: isSelected ? '#0E7490' : '#475569',
-                      fontSize: '0.8rem',
-                      fontWeight: isSelected ? 700 : 500,
+                      fontSize: '0.75rem',
+                      fontWeight: isSelected ? 700 : 600,
                       cursor: 'pointer',
                       whiteSpace: 'nowrap',
-                      display: 'flex',
+                      display: 'inline-flex',
                       alignItems: 'center',
-                      gap: '8px',
-                      boxShadow: isSelected ? '0 1px 4px rgba(14, 116, 144, 0.2)' : 'none',
+                      gap: '6px',
                       transition: 'all 0.15s ease',
                       flexShrink: 0
                     }}
                   >
-                    <span style={{ width: '8px', height: '8px', borderRadius: '99px', backgroundColor: isSelected ? '#0E7490' : tpl.badgeColor }} />
+                    <span
+                      style={{
+                        width: '7px',
+                        height: '7px',
+                        borderRadius: '999px',
+                        backgroundColor: isSelected ? '#0E7490' : tpl.badgeColor
+                      }}
+                    />
                     {tpl.name}
                   </button>
                 );
               })}
-            </div>
-          </div>
-        )}
+            </nav>
+          )}
 
-        {/* MODAL BODY */}
-        <div style={{ padding: '20px 24px', overflowY: 'auto', flex: 1, backgroundColor: '#f1f5f9' }}>
+          {/* Selected Candidate Summary Pill (Right-aligned) */}
+          {currentEmployee && (
+            <div
+              data-testid="offer-selected-candidate-pill"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '9px',
+                backgroundColor: '#FFFFFF',
+                border: '1px solid #E2E8F0',
+                borderRadius: '10px',
+                padding: '5px 12px 5px 7px',
+                marginLeft: 'auto',
+                flex: '0 0 auto',
+                maxWidth: '100%',
+                minWidth: 0,
+                boxShadow: '0 1px 2px rgba(15, 23, 42, 0.03)'
+              }}
+            >
+              <div
+                style={{
+                  width: '26px',
+                  height: '26px',
+                  borderRadius: '9999px',
+                  backgroundColor: '#ECFEFF',
+                  border: '1px solid #CFFAFE',
+                  color: '#0E7490',
+                  fontSize: '0.68rem',
+                  fontWeight: 800,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0
+                }}
+              >
+                {candidateInitials}
+              </div>
+              <div style={{ minWidth: 0, lineHeight: 1.2 }}>
+                <div
+                  style={{
+                    fontSize: '0.8rem',
+                    fontWeight: 700,
+                    color: '#1E293B',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis'
+                  }}
+                >
+                  {candidateFullName}{' '}
+                  <span style={{ color: '#0E7490', fontWeight: 700, fontFamily: 'monospace', fontSize: '0.74rem' }}>
+                    ({currentEmployee.employeeId})
+                  </span>
+                </div>
+                <div
+                  style={{
+                    fontSize: '0.7rem',
+                    color: '#64748B',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis'
+                  }}
+                >
+                  {currentEmployee.designation || 'Staff'} &bull; {currentEmployee.department || 'General'}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 3. SCROLLABLE DOCUMENT / EDITOR CANVAS */}
+        <div
+          style={{
+            padding: 'clamp(12px, 2.5vw, 22px) clamp(12px, 3vw, 24px) 28px',
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            flex: 1,
+            minHeight: 0,
+            backgroundColor: '#F7F9FC'
+          }}
+        >
           
           {/* MODE 1: DOCUMENT PREVIEW (CLEAN 2-PAGE CORPORATE LAYOUT) */}
           {activeMode === 'preview' && (
-            <div id="printable-offer-letter" style={{ maxWidth: '800px', margin: '0 auto' }}>
+            <div id="printable-offer-letter" style={{ maxWidth: '800px', width: '100%', margin: '0 auto', boxSizing: 'border-box' }}>
               
               {/* PAGE 1 SHEET */}
               <div 
@@ -845,12 +1312,14 @@ ${documentProfile.phone || ''}`;
                   backgroundColor: '#ffffff', 
                   borderRadius: '10px', 
                   boxShadow: '0 4px 16px rgba(0, 0, 0, 0.06)', 
-                  padding: '32px 42px', 
+                  padding: 'clamp(18px, 3.5vw, 32px) clamp(16px, 4.5vw, 42px)', 
                   fontFamily: "'Plus Jakarta Sans', -apple-system, sans-serif",
                   color: '#1e293b',
                   lineHeight: 1.5,
                   border: '1px solid #e2e8f0',
-                  marginBottom: '20px'
+                  marginBottom: '20px',
+                  boxSizing: 'border-box',
+                  overflowWrap: 'anywhere'
                 }}
               >
                 {/* Header */}
@@ -945,12 +1414,14 @@ ${documentProfile.phone || ''}`;
                   backgroundColor: '#ffffff', 
                   borderRadius: '10px', 
                   boxShadow: '0 4px 16px rgba(0, 0, 0, 0.06)', 
-                  padding: '32px 42px', 
+                  padding: 'clamp(18px, 3.5vw, 32px) clamp(16px, 4.5vw, 42px)', 
                   fontFamily: "'Plus Jakarta Sans', -apple-system, sans-serif",
                   color: '#1e293b',
                   lineHeight: 1.5,
                   border: '1px solid #e2e8f0',
-                  marginBottom: '20px'
+                  marginBottom: '20px',
+                  boxSizing: 'border-box',
+                  overflowWrap: 'anywhere'
                 }}
               >
                 {/* Header */}
@@ -1006,7 +1477,8 @@ ${documentProfile.phone || ''}`;
                   Employee: <strong>{candidateFullName}</strong> &nbsp;|&nbsp; Designation: <strong>{currentEmployee?.designation}</strong> &nbsp;|&nbsp; Effective From: <strong>{joiningDateStr}</strong>
                 </div>
 
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem', border: '1px solid #cbd5e1', marginBottom: '10px' }}>
+                <section style={{ width: '100%', overflowX: 'auto', marginBottom: '10px' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem', border: '1px solid #cbd5e1' }}>
                   <thead>
                     <tr style={{ backgroundColor: '#0E7490', color: '#ffffff' }}>
                       <th style={{ padding: '7px 12px', textAlign: 'left', fontWeight: 700 }}>Salary Component</th>
@@ -1029,6 +1501,7 @@ ${documentProfile.phone || ''}`;
                     </tr>
                   </tbody>
                 </table>
+                </section>
 
                 <div style={{ fontSize: '0.74rem', color: '#64748b', lineHeight: 1.45, display: 'flex', flexDirection: 'column', gap: '3px', marginBottom: '16px' }}>
                   <div>&bull; <strong>Compensation Notes:</strong> All salary components are subject to applicable statutory deductions (EPF, ESIC, PT, TDS).</div>
@@ -1050,7 +1523,7 @@ ${documentProfile.phone || ''}`;
                   const sigRole = rawRole.toLowerCase() === sigName.toLowerCase() ? 'HR Management & Administration' : rawRole;
 
                   return (
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '16px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: '16px' }}>
                       {/* Left Card: Company Authorization */}
                       <div style={{ backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '12px 14px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                         <div style={{ fontWeight: 800, fontSize: '0.8rem', color: '#0f172a', marginBottom: '6px' }}>
@@ -1394,67 +1867,132 @@ ${documentProfile.phone || ''}`;
 
         </div>
 
-        {/* MODAL FOOTER WITH ACTION BUTTONS */}
-        <div className="modal-footer" style={{ padding: '16px 24px', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#ffffff' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            {copiedToast && (
-              <span style={{ fontSize: '0.8rem', color: '#0891b2', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <Check size={16} /> Copied to clipboard!
+        {/* 4. CLEAN BALANCED MODAL FOOTER */}
+        <div
+          style={{
+            padding: '13px 22px',
+            borderTop: '1px solid #E7ECF3',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '10px',
+            backgroundColor: '#FFFFFF',
+            flexShrink: 0
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+            {copiedToast ? (
+              <span style={{ fontSize: '0.8rem', color: '#0E7490', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                <Check size={15} /> Copied to clipboard!
               </span>
-            )}
-            {savedToProfileToast && (
-              <span style={{ fontSize: '0.8rem', color: '#0891b2', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <CheckCircle2 size={16} /> Attached to {currentEmployee?.firstName}'s Profile!
+            ) : savedToProfileToast ? (
+              <span style={{ fontSize: '0.8rem', color: '#0E7490', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                <CheckCircle2 size={15} /> Attached to {currentEmployee?.firstName}&apos;s Profile!
               </span>
-            )}
-            {sendStatus && (
-              <span style={{ fontSize: '0.8rem', color: sendStatus.type === 'success' ? '#0891b2' : '#dc2626', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                {sendStatus.type === 'success' ? <CheckCircle2 size={16} /> : <X size={16} />} {sendStatus.message}
+            ) : sendStatus ? (
+              <span style={{ fontSize: '0.8rem', color: sendStatus.type === 'success' ? '#15803D' : '#DC2626', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                {sendStatus.type === 'success' ? <CheckCircle2 size={15} /> : <X size={15} />} {sendStatus.message}
               </span>
-            )}
+            ) : currentEmployee?.email ? (
+              <span style={{ fontSize: '0.76rem', color: '#64748B', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <Mail size={13} color="#94A3B8" />
+                <span>{currentEmployee.email}</span>
+              </span>
+            ) : null}
           </div>
 
-          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-            <button 
-              type="button" 
-              className="btn btn-secondary btn-sm" 
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
               onClick={handleCopy}
               title="Copy Letter Text"
+              style={{
+                height: '36px',
+                padding: '0 13px',
+                borderRadius: '10px',
+                border: '1px solid #E2E8F0',
+                backgroundColor: '#FFFFFF',
+                color: '#334155',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
+              }}
             >
-              <Copy size={15} /> Copy Text
+              <Copy size={14} color="#64748B" /> Copy Text
             </button>
 
-            <button 
-              type="button" 
-              className="btn btn-primary btn-sm" 
+            <button
+              type="button"
+              onClick={handlePrintPDF}
+              title="Print Offer Letter"
+              style={{
+                height: '36px',
+                padding: '0 13px',
+                borderRadius: '10px',
+                border: '1px solid #E2E8F0',
+                backgroundColor: '#FFFFFF',
+                color: '#334155',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
+              }}
+            >
+              <Printer size={14} color="#64748B" /> Print
+            </button>
+
+            <button
+              type="button"
               onClick={handleSendOfferEmail}
               disabled={isSendingOffer || !currentEmployee?.email}
               title="Send official offer letter with PDF attachment via verified company email"
-              style={{ background: 'linear-gradient(135deg, #0E7490, #0891B2)', color: '#ffffff', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px', boxShadow: '0 4px 12px rgba(14, 116, 144, 0.28)', border: 'none', opacity: isSendingOffer ? 0.7 : 1 }}
+              style={{
+                height: '36px',
+                padding: '0 14px',
+                borderRadius: '10px',
+                border: '1px solid #0E7490',
+                backgroundColor: '#ECFEFF',
+                color: '#0E7490',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                cursor: (isSendingOffer || !currentEmployee?.email) ? 'not-allowed' : 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                opacity: (isSendingOffer || !currentEmployee?.email) ? 0.55 : 1
+              }}
             >
-              <Send size={15} /> {isSendingOffer ? 'Sending...' : 'Send Email'}
+              <Send size={14} /> {isSendingOffer ? 'Sending...' : 'Send Email'}
             </button>
 
-            <button 
-              type="button" 
-              className="btn btn-secondary btn-sm" 
-              onClick={handlePrintPDF}
-              title="Print Offer Letter"
-              style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700 }}
-            >
-              <Printer size={15} /> Print
-            </button>
-
-            <button 
-              type="button" 
-              className="btn btn-primary btn-sm" 
+            <button
+              type="button"
               onClick={handleDownloadPDF}
-              style={{ background: 'linear-gradient(135deg, #0E7490, #0891B2)', color: '#ffffff', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px', boxShadow: '0 4px 12px rgba(14, 116, 144, 0.35)', border: 'none' }}
+              style={{
+                height: '36px',
+                padding: '0 16px',
+                borderRadius: '10px',
+                border: 'none',
+                backgroundColor: '#0E7490',
+                color: '#FFFFFF',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                boxShadow: '0 2px 6px rgba(14, 116, 144, 0.25)'
+              }}
             >
-              <Download size={15} /> Download PDF
+              <Download size={14} /> Download PDF
             </button>
           </div>
-
         </div>
 
       </div>
