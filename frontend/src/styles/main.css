@@ -11012,6 +11012,17 @@ div[style*="overflow-x: auto"] {
 }
 
 /* 10. Advance Salary Mobile App-Like Cards & 2-Col Summary */
+.advance-salary-admin-table th,
+.advance-salary-admin-table td {
+  padding: 10px 7px;
+  vertical-align: middle;
+}
+
+.advance-salary-admin-table th {
+  white-space: nowrap;
+  font-size: 0.76rem;
+}
+
 .advance-salary-mobile-cards,
 .advance-salary-mobile-kpi {
   display: none;
@@ -13214,20 +13225,6 @@ textarea,
 .ceo-celebration-row:hover {
   background-color: #FFFFFF;
   border-color: rgba(14, 116, 144, 0.3);
-}
-
-.ceo-celebration-footer {
-  margin-top: 10px;
-  padding: 8px 11px;
-  border-radius: 10px;
-  background-color: #F8FAFC;
-  border: 1px solid #E7ECF3;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 0.72rem;
-  color: #64748B;
-  flex-shrink: 0;
 }
 
 /* Department Headcount */

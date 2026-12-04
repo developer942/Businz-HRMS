@@ -13,6 +13,7 @@ import {
   resolveAlert,
   getTrackingOverview,
   streamLiveTracking,
+  reverseGeocodeLocation,
 } from '../controllers/trackingController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import { requireRoles } from '../middleware/rbacMiddleware.js';
@@ -23,6 +24,9 @@ trackingRouter.use(authenticateToken);
 
 // Real-Time SSE Telemetry Stream
 trackingRouter.get('/live-stream', streamLiveTracking);
+
+// Cached Reverse Geocoding for Map Pin Address Popups
+trackingRouter.get('/reverse-geocode', reverseGeocodeLocation);
 
 // Assignments
 trackingRouter.get('/assignments', getAssignments);

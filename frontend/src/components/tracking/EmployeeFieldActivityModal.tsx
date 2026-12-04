@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { X, Clock, MapPin, Activity, HelpCircle, Building2, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { X, Clock, MapPin, Activity, HelpCircle, Building2, CheckCircle2, AlertTriangle, Navigation } from 'lucide-react';
+import { useHRMS } from '../../context/HRMSContext';
 import { FieldAssignment, FieldTripSession } from '../../types/tracking';
 import { TrackingMap, MapMarkerItem } from './TrackingMap';
 import {
@@ -11,6 +12,22 @@ import {
 } from '../../services/trackingEngine';
 import { calculateHaversineMeters } from '../../services/gpsAcquisitionService';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
+import {
+  getBestKnownAddress,
+  getCachedLocationAddress,
+  isValidCoordinate,
+  resolveLocationAddress,
+} from '../../services/trackingGeocodeService';
+
+function getIstDateString(dateInput?: string | Date | null): string {
+  try {
+    const d = dateInput ? new Date(dateInput) : new Date();
+    if (Number.isNaN(d.getTime())) return '';
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+  } catch {
+    return dateInput ? String(dateInput).substring(0, 10) : new Date().toISOString().substring(0, 10);
+  }
+}
 
 export interface EmployeeFieldActivityModalProps {
   assignment: FieldAssignment;
@@ -32,8 +49,16 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
   trip,
   onClose,
 }) => {
+  const { attendanceRecords } = useHRMS();
   const [matchedMetrics, setMatchedMetrics] = useState<RouteMetricsSummary | null>(null);
   const [showTechnicalDetails, setShowTechnicalDetails] = useState<boolean>(false);
+  const [focusMarkerId, setFocusMarkerId] = useState<string | null>(null);
+  const [focusRequestSeq, setFocusRequestSeq] = useState<number>(0);
+
+  const handleFocusPin = (markerId: string) => {
+    setFocusMarkerId(markerId);
+    setFocusRequestSeq((prev) => prev + 1);
+  };
 
   const baseMetrics = useMemo(() => {
     return calculateSequentialRouteMetrics(
@@ -64,22 +89,32 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
 
   const metrics = matchedMetrics || baseMetrics;
 
-  // Actual recorded valid GPS coordinates for route polyline
-  const routePoints: [number, number][] = (trip?.locationPoints || [])
-    .filter((p) => !p.isRejected)
-    .map((pt) => [pt.latitude, pt.longitude]);
+  // Authoritative accepted GPS coordinates (never pick rejected drift fixes as live/start/end points)
+  const acceptedPoints = useMemo(
+    () => (trip?.locationPoints || []).filter((p) => !p.isRejected && isValidCoordinate(p.latitude, p.longitude)),
+    [trip?.locationPoints]
+  );
+
+  const routePoints: [number, number][] = useMemo(
+    () => acceptedPoints.map((pt) => [pt.latitude, pt.longitude]),
+    [acceptedPoints]
+  );
 
   const pointCount = routePoints.length;
 
-  const lastPoint =
-    trip?.locationPoints && trip.locationPoints.length > 0
-      ? trip.locationPoints[trip.locationPoints.length - 1]
-      : null;
-
   const firstPoint =
-    trip?.locationPoints && trip.locationPoints.length > 0
-      ? trip.locationPoints[0]
-      : null;
+    acceptedPoints.length > 0
+      ? acceptedPoints[0]
+      : trip?.locationPoints && trip.locationPoints.length > 0
+        ? trip.locationPoints[0]
+        : null;
+
+  const lastPoint =
+    acceptedPoints.length > 0
+      ? acceptedPoints[acceptedPoints.length - 1]
+      : trip?.locationPoints && trip.locationPoints.length > 0
+        ? trip.locationPoints[trip.locationPoints.length - 1]
+        : null;
 
   const isPermanent = Boolean(
     assignment.isPermanentField ||
@@ -87,18 +122,37 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
     assignment.dutyType === 'Permanent Field'
   );
 
-  const tripDate = (trip?.tripStartTime || trip?.createdAt || assignment.startDate || '').substring(0, 10);
-  const todayStr = new Date().toISOString().substring(0, 10);
+  const tripDate = trip?.tripStartTime
+    ? getIstDateString(trip.tripStartTime)
+    : trip?.createdAt
+      ? getIstDateString(trip.createdAt)
+      : (assignment.startDate || '').substring(0, 10);
+  const todayStr = getIstDateString();
   const isPastDate = tripDate !== '' && tripDate < todayStr;
   const isToday = tripDate === todayStr;
 
+  // Cross-enrich with linked Attendance Record so Permanent Field punch-in/out locations always appear
+  const linkedAttendance = useMemo(() => {
+    const empKey = String(trip?.employeeId || assignment.employeeId || '').trim().toLowerCase();
+    return (attendanceRecords || []).find((a) => {
+      if (trip?.attendanceRecordId && a.id === trip.attendanceRecordId) return true;
+      if (trip?.id && a.trackingSessionId === trip.id) return true;
+      const aEmp = String(a.employeeId || '').trim().toLowerCase();
+      const recDate = (a.date || a.shiftDate || '').substring(0, 10);
+      return Boolean(empKey && aEmp === empKey && tripDate && recDate === tripDate);
+    });
+  }, [attendanceRecords, trip?.attendanceRecordId, trip?.id, trip?.employeeId, assignment.employeeId, tripDate]);
+
   // Accurate Status & Punch Out detection
-  const hasActualPunchOut = Boolean(trip?.checkOutTime);
+  const effectiveCheckOutRaw = trip?.checkOutTime || (linkedAttendance?.checkOut && linkedAttendance.checkOut !== '--:--' ? linkedAttendance.checkOut : undefined);
+  const hasActualPunchOut = Boolean(effectiveCheckOutRaw);
   const isAutoClosed = trip?.status === 'Auto Closed' || (isPastDate && trip?.status === 'Active');
   const isMissPunchOut = !hasActualPunchOut && isPastDate;
 
   let sessionStatusLabel: string = trip?.status || assignment.status || 'Active';
-  if (isMissPunchOut) {
+  if (hasActualPunchOut) {
+    sessionStatusLabel = 'Completed';
+  } else if (isMissPunchOut) {
     sessionStatusLabel = 'Miss Punch Out';
   } else if (trip?.status === 'Auto Closed') {
     sessionStatusLabel = 'Auto Closed (No Punch Out)';
@@ -109,27 +163,138 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
   }
 
   // Authoritative Timestamps
-  const punchInTime = trip?.checkInTime
-    ? new Date(trip.checkInTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
-    : trip?.tripStartTime
-    ? new Date(trip.tripStartTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
-    : 'Not Recorded';
+  const formatTimeDisplay = (val?: string | null) => {
+    if (!val) return '';
+    if (val.includes('T') || val.includes('-')) {
+      const d = new Date(val);
+      if (!Number.isNaN(d.getTime())) {
+        return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+      }
+    }
+    return val;
+  };
+
+  const punchInTime =
+    formatTimeDisplay(trip?.checkInTime || trip?.tripStartTime || linkedAttendance?.checkIn) || 'Not Recorded';
 
   const punchOutTimeDisplay = hasActualPunchOut
-    ? new Date(trip!.checkOutTime!).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+    ? formatTimeDisplay(effectiveCheckOutRaw) || 'Recorded'
     : isMissPunchOut || isAutoClosed
-    ? 'Miss Punch Out'
-    : isToday && trip?.status === 'Active'
-    ? 'Active Now'
-    : 'Not Recorded';
+      ? 'Miss Punch Out'
+      : isToday && trip?.status === 'Active'
+        ? 'Active Now'
+        : 'Not Recorded';
+
+  // Authoritative Coordinates for Punch In, Punch Out, and Latest Point
+  const startLat = isValidCoordinate(trip?.startLat, trip?.startLng)
+    ? trip!.startLat
+    : isValidCoordinate(linkedAttendance?.checkInLat, linkedAttendance?.checkInLng)
+      ? linkedAttendance!.checkInLat!
+      : firstPoint?.latitude || assignment.siteLat;
+  const startLng = isValidCoordinate(trip?.startLat, trip?.startLng)
+    ? trip!.startLng
+    : isValidCoordinate(linkedAttendance?.checkInLat, linkedAttendance?.checkInLng)
+      ? linkedAttendance!.checkInLng!
+      : firstPoint?.longitude || assignment.siteLng;
+
+  const endLat = hasActualPunchOut
+    ? isValidCoordinate(trip?.endLat, trip?.endLng)
+      ? trip!.endLat
+      : isValidCoordinate(linkedAttendance?.checkOutLat, linkedAttendance?.checkOutLng)
+        ? linkedAttendance!.checkOutLat
+        : lastPoint?.latitude
+    : undefined;
+  const endLng = hasActualPunchOut
+    ? isValidCoordinate(trip?.endLat, trip?.endLng)
+      ? trip!.endLng
+      : isValidCoordinate(linkedAttendance?.checkOutLat, linkedAttendance?.checkOutLng)
+        ? linkedAttendance!.checkOutLng
+        : lastPoint?.longitude
+    : undefined;
+
+  const knownStartAddr = getBestKnownAddress(
+    trip?.startAddress,
+    linkedAttendance?.checkInLocation,
+    assignment.siteAddress
+  );
+  const knownEndAddr = getBestKnownAddress(
+    trip?.endAddress,
+    linkedAttendance?.checkOutLocation
+  );
+
+  const [resolvedStartAddr, setResolvedStartAddr] = useState<string | null>(
+    () => knownStartAddr || getCachedLocationAddress(startLat, startLng)
+  );
+  const [resolvedEndAddr, setResolvedEndAddr] = useState<string | null>(
+    () => knownEndAddr || getCachedLocationAddress(endLat, endLng)
+  );
+  const [resolvedLastAddr, setResolvedLastAddr] = useState<string | null>(
+    () => getCachedLocationAddress(lastPoint?.latitude, lastPoint?.longitude) || knownStartAddr
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const initStart = knownStartAddr || getCachedLocationAddress(startLat, startLng);
+    setResolvedStartAddr(initStart);
+    if (!initStart && isValidCoordinate(startLat, startLng)) {
+      resolveLocationAddress(startLat, startLng).then((addr) => {
+        if (!cancelled && addr) setResolvedStartAddr(addr);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [knownStartAddr, startLat, startLng]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const initEnd = knownEndAddr || getCachedLocationAddress(endLat, endLng);
+    setResolvedEndAddr(initEnd);
+    if (!initEnd && hasActualPunchOut && isValidCoordinate(endLat, endLng)) {
+      resolveLocationAddress(endLat, endLng).then((addr) => {
+        if (!cancelled && addr) setResolvedEndAddr(addr);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [knownEndAddr, hasActualPunchOut, endLat, endLng]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!lastPoint || !isValidCoordinate(lastPoint.latitude, lastPoint.longitude)) {
+      setResolvedLastAddr(resolvedStartAddr);
+      return;
+    }
+    const isNearStart =
+      isValidCoordinate(startLat, startLng) &&
+      calculateHaversineMeters(startLat!, startLng!, lastPoint.latitude, lastPoint.longitude) < 35;
+    if (isNearStart && resolvedStartAddr) {
+      setResolvedLastAddr(resolvedStartAddr);
+      return;
+    }
+    const cached = getCachedLocationAddress(lastPoint.latitude, lastPoint.longitude);
+    if (cached) {
+      setResolvedLastAddr(cached);
+      return;
+    }
+    resolveLocationAddress(lastPoint.latitude, lastPoint.longitude).then((addr) => {
+      if (!cancelled && addr) setResolvedLastAddr(addr);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lastPoint?.latitude, lastPoint?.longitude, startLat, startLng, resolvedStartAddr]);
 
   // Honestly calculated duty duration
   const dutyDuration = useMemo(() => {
     if (!trip?.tripStartTime && !trip?.checkInTime) return '—';
     const startMs = new Date(trip.checkInTime || trip.tripStartTime).getTime();
-    if (hasActualPunchOut) {
-      const endMs = new Date(trip!.checkOutTime!).getTime();
-      return formatDurationMinutes(Math.max(0, Math.round((endMs - startMs) / 1000)));
+    if (hasActualPunchOut && effectiveCheckOutRaw && (effectiveCheckOutRaw.includes('T') || effectiveCheckOutRaw.includes('-'))) {
+      const endMs = new Date(effectiveCheckOutRaw).getTime();
+      if (!Number.isNaN(endMs)) {
+        return formatDurationMinutes(Math.max(0, Math.round((endMs - startMs) / 1000)));
+      }
     }
     if (isToday && trip?.status === 'Active') {
       return formatDurationMinutes(Math.max(0, Math.round((Date.now() - startMs) / 1000)));
@@ -142,7 +307,7 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
       }
     }
     return 'Cutoff Reached';
-  }, [trip, lastPoint, hasActualPunchOut, isToday]);
+  }, [trip, lastPoint, hasActualPunchOut, effectiveCheckOutRaw, isToday]);
 
   // GPS Quality determination adhering strictly to requirement 4.B
   const gpsQuality = useMemo(() => {
@@ -154,32 +319,179 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
   }, [pointCount, metrics.missingIntervalsCount, trip?.unverifiedDistanceMeters]);
 
   // Center coordinate
-  const centerLat = lastPoint?.latitude || trip?.startLat || assignment.siteLat || 13.0827;
-  const centerLng = lastPoint?.longitude || trip?.startLng || assignment.siteLng || 80.2707;
+  const centerLat = lastPoint?.latitude || startLat || 13.0827;
+  const centerLng = lastPoint?.longitude || startLng || 80.2707;
 
   // --------------------------------------------------------------------------
-  // MARKERS GENERATION (Strictly deduplicated, no overlapping icons)
+  // MARKERS GENERATION (Strictly deduplicated — NEVER 2 pins at 1 point!)
   // --------------------------------------------------------------------------
-  const markers: MapMarkerItem[] = useMemo(() => {
+  const { markers, punchInPinId, punchOutPinId } = useMemo(() => {
     const list: MapMarkerItem[] = [];
+    let resolvedPunchInId = 'marker-punch-in';
+    let resolvedPunchOutId = 'marker-punch-out';
 
-    // 1. Green A Marker: Punch In location
-    const startLat = trip?.startLat || firstPoint?.latitude || assignment.siteLat;
-    const startLng = trip?.startLng || firstPoint?.longitude || assignment.siteLng;
+    const hasStart = isValidCoordinate(startLat, startLng);
+    const hasEnd = hasActualPunchOut && isValidCoordinate(endLat, endLng);
+    const isSameStartEnd =
+      hasStart &&
+      hasEnd &&
+      calculateHaversineMeters(startLat!, startLng!, endLat!, endLng!) < 35;
 
-    if (startLat && startLng) {
+    const isActiveLiveToday = !hasActualPunchOut && isToday && trip?.status === 'Active';
+    const liveLat = lastPoint?.latitude || startLat;
+    const liveLng = lastPoint?.longitude || startLng;
+    const hasLive = isActiveLiveToday && isValidCoordinate(liveLat, liveLng);
+    const isLiveAtStart =
+      hasStart &&
+      hasLive &&
+      calculateHaversineMeters(startLat!, startLng!, liveLat!, liveLng!) < 35;
+
+    if (isSameStartEnd) {
+      // Completed trip where Punch In and Punch Out occurred at the same spot -> ONE combined A·B pin
+      resolvedPunchInId = 'marker-punch-in-out';
+      resolvedPunchOutId = 'marker-punch-in-out';
       list.push({
-        id: 'marker-punch-in',
-        lat: startLat,
-        lng: startLng,
-        title: 'Punch In (A)',
-        subtitle: trip?.startAddress || 'Attendance Punch In Location',
-        iconType: 'start',
+        id: 'marker-punch-in-out',
+        lat: startLat!,
+        lng: startLng!,
+        title: `${assignment.employeeName} · Punch In & Out`,
+        locationLabel: 'Punch In & Out (A·B)',
+        badge: isPermanent ? 'Permanent Field' : assignment.dutyType,
+        address: resolvedStartAddr || resolvedEndAddr || undefined,
+        punchInTime,
+        punchInAddress: resolvedStartAddr || undefined,
+        punchOutTime: punchOutTimeDisplay,
+        punchOutAddress: resolvedEndAddr || resolvedStartAddr || undefined,
+        iconType: 'start_end',
+        details: [
+          { label: 'Travel KM', value: pointCount >= 2 ? formatKm(metrics.verifiedKm) : '0.00 KM', color: '#0E7490' },
+          { label: 'Duty Duration', value: dutyDuration },
+        ],
       });
+    } else if (isLiveAtStart && hasLive) {
+      // Active duty still at Punch In point -> ONE single blue live pin with Punch In + Live address combined
+      resolvedPunchInId = 'marker-live-employee';
+      resolvedPunchOutId = 'marker-live-employee';
+      const speedKmh = Math.round(lastPoint?.speed || 0);
+      list.push({
+        id: 'marker-live-employee',
+        lat: liveLat!,
+        lng: liveLng!,
+        title: assignment.employeeName,
+        locationLabel: 'Punch In & Live Location',
+        badge: isPermanent ? 'Permanent Field' : assignment.dutyType,
+        address: resolvedLastAddr || resolvedStartAddr || undefined,
+        punchInTime,
+        punchInAddress: resolvedStartAddr || undefined,
+        recordedAt: `Punch In: ${punchInTime}`,
+        avatar: assignment.employeeAvatar,
+        iconType: 'employee',
+        speed: speedKmh,
+        heading: speedKmh >= 3 ? lastPoint?.heading : undefined,
+        accuracy: Math.round(lastPoint?.accuracy || 15),
+        pulse: true,
+        details: [
+          { label: 'Status', value: 'Active Now (At Punch In)', color: '#0E7490' },
+          { label: 'Travel KM', value: pointCount >= 2 ? formatKm(metrics.verifiedKm) : '0.00 KM', color: '#0E7490' },
+          { label: 'Duty Duration', value: dutyDuration },
+        ],
+      });
+    } else {
+      // Distinct locations -> Render separate Punch In (A), Site Visits, and Punch Out (B) / Live / Last Known
+      if (hasStart) {
+        resolvedPunchInId = 'marker-punch-in';
+        list.push({
+          id: 'marker-punch-in',
+          lat: startLat!,
+          lng: startLng!,
+          title: `${assignment.employeeName} · Punch In`,
+          locationLabel: 'Punch In (A)',
+          badge: isPermanent ? 'Permanent Field' : assignment.dutyType,
+          address: resolvedStartAddr || undefined,
+          recordedAt: `Punch In Time: ${punchInTime}`,
+          iconType: 'start',
+          details: [
+            { label: 'Department', value: assignment.department || 'Operations' },
+            { label: 'Date', value: formatDateDDMMYYYY(tripDate || assignment.startDate) },
+          ],
+        });
+      }
+
+      if (hasEnd) {
+        resolvedPunchOutId = 'marker-punch-out';
+        list.push({
+          id: 'marker-punch-out',
+          lat: endLat!,
+          lng: endLng!,
+          title: `${assignment.employeeName} · Punch Out`,
+          locationLabel: 'Punch Out (B)',
+          badge: isPermanent ? 'Permanent Field' : assignment.dutyType,
+          address: resolvedEndAddr || undefined,
+          recordedAt: `Punch Out Time: ${punchOutTimeDisplay}`,
+          iconType: 'end',
+          details: [
+            { label: 'Travel KM', value: pointCount >= 2 ? formatKm(metrics.verifiedKm) : '0.00 KM', color: '#0E7490' },
+            { label: 'Duty Duration', value: dutyDuration },
+          ],
+        });
+      } else if (hasLive) {
+        resolvedPunchOutId = 'marker-live-employee';
+        const speedKmh = Math.round(lastPoint?.speed || 0);
+        const lastUpdatedLabel = trip?.lastGpsUpdate
+          ? new Date(trip.lastGpsUpdate).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+          : undefined;
+        list.push({
+          id: 'marker-live-employee',
+          lat: liveLat!,
+          lng: liveLng!,
+          title: assignment.employeeName,
+          locationLabel: 'Current Location',
+          badge: isPermanent ? 'Permanent Field' : assignment.dutyType,
+          address: resolvedLastAddr || undefined,
+          recordedAt: lastUpdatedLabel ? `Last GPS Fix: ${lastUpdatedLabel}` : undefined,
+          avatar: assignment.employeeAvatar,
+          iconType: 'employee',
+          speed: speedKmh,
+          heading: speedKmh >= 3 ? lastPoint?.heading : undefined,
+          accuracy: Math.round(lastPoint?.accuracy || 15),
+          pulse: true,
+          details: [
+            { label: 'Travel KM', value: pointCount >= 2 ? formatKm(metrics.verifiedKm) : '0.00 KM', color: '#0E7490' },
+            { label: 'Speed', value: `${speedKmh} km/h` },
+            { label: 'Duty Duration', value: dutyDuration },
+          ],
+        });
+      } else if ((isMissPunchOut || isAutoClosed) && lastPoint && isValidCoordinate(lastPoint.latitude, lastPoint.longitude)) {
+        const distFromStart = hasStart
+          ? calculateHaversineMeters(startLat!, startLng!, lastPoint.latitude, lastPoint.longitude)
+          : 999;
+
+        if (distFromStart > 35) {
+          resolvedPunchOutId = 'marker-miss-punch-out';
+          const lastFixTime = lastPoint.recordedAt
+            ? new Date(lastPoint.recordedAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+            : undefined;
+          list.push({
+            id: 'marker-miss-punch-out',
+            lat: lastPoint.latitude,
+            lng: lastPoint.longitude,
+            title: `${assignment.employeeName} · Last Known Location`,
+            locationLabel: 'Miss Punch Out',
+            address: resolvedLastAddr || undefined,
+            recordedAt: lastFixTime ? `Last GPS Fix: ${lastFixTime}` : 'No punch out logged after shift ended',
+            iconType: 'stale',
+            details: [
+              { label: 'Status', value: 'Miss Punch Out', color: '#B45309' },
+              { label: 'Travel KM', value: pointCount >= 2 ? formatKm(metrics.verifiedKm) : '0.00 KM', color: '#0E7490' },
+            ],
+          });
+        } else {
+          resolvedPunchOutId = resolvedPunchInId;
+        }
+      }
     }
 
-    // 2. Orange Marker: Customer / Site Visits
-    // Child visits from canonical session
+    // Orange Marker: Customer / Site Visits (deduplicated against all placed pins)
     const childVisits: any[] = [
       ...((trip?.childVisits as any[]) || []),
       ...(assignment.customerSiteName && assignment.customerSiteName !== 'Regular Field Duty' && !isPermanent
@@ -197,81 +509,53 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
     childVisits.forEach((visit: any, idx: number) => {
       const vLat = visit.siteLat;
       const vLng = visit.siteLng;
-      if (vLat && vLng) {
-        // Prevent overlapping if visit is at start point (< 35m)
-        const distFromStart = startLat && startLng
-          ? calculateHaversineMeters(startLat, startLng, vLat, vLng)
-          : 999;
-
-        if (distFromStart > 35) {
+      if (isValidCoordinate(vLat, vLng)) {
+        const collidesExisting = list.some(
+          (existing) => calculateHaversineMeters(existing.lat, existing.lng, vLat, vLng) < 35
+        );
+        if (!collidesExisting) {
           list.push({
             id: `marker-visit-${visit.id || idx}`,
             lat: vLat,
             lng: vLng,
             title: visit.customerSiteName || `Client Visit #${idx + 1}`,
-            subtitle: visit.siteAddress || 'Authorized Customer Location',
+            locationLabel: `Site Visit #${idx + 1}`,
+            address: getBestKnownAddress(visit.siteAddress, visit.customerSiteName) || undefined,
             iconType: 'site',
+            details: visit.purpose ? [{ label: 'Purpose', value: visit.purpose }] : undefined,
           });
         }
       }
     });
 
-    // 3. Red B Marker: Punch Out location (or Last Known if Miss Punch Out)
-    if (hasActualPunchOut && trip?.endLat && trip?.endLng) {
-      list.push({
-        id: 'marker-punch-out',
-        lat: trip.endLat,
-        lng: trip.endLng,
-        title: 'Punch Out (B)',
-        subtitle: trip.endAddress || 'Attendance Punch Out Location',
-        iconType: 'end',
-      });
-    } else if (hasActualPunchOut && lastPoint && pointCount > 1) {
-      list.push({
-        id: 'marker-punch-out-last',
-        lat: lastPoint.latitude,
-        lng: lastPoint.longitude,
-        title: 'Punch Out (B)',
-        subtitle: trip?.endAddress || 'Attendance Punch Out Location',
-        iconType: 'end',
-      });
-    } else if (isToday && trip?.status === 'Active' && lastPoint) {
-      // Live employee position (ONLY if active right now today)
-      // Check if employee is already sitting at a site marker to avoid overlapping
-      const isAtSite = list.some(
-        (m) => m.iconType === 'site' && calculateHaversineMeters(m.lat, m.lng, lastPoint.latitude, lastPoint.longitude) < 35
-      );
-      if (!isAtSite) {
-        list.push({
-          id: 'marker-live-employee',
-          lat: lastPoint.latitude,
-          lng: lastPoint.longitude,
-          title: assignment.employeeName,
-          avatar: assignment.employeeAvatar,
-          iconType: 'employee',
-          pulse: true,
-        });
-      }
-    } else if ((isMissPunchOut || isAutoClosed) && lastPoint && pointCount > 1) {
-      // Last known ping for Miss Punch Out / Auto Closed
-      const distFromStart = startLat && startLng
-        ? calculateHaversineMeters(startLat, startLng, lastPoint.latitude, lastPoint.longitude)
-        : 999;
-
-      if (distFromStart > 35) {
-        list.push({
-          id: 'marker-miss-punch-out',
-          lat: lastPoint.latitude,
-          lng: lastPoint.longitude,
-          title: 'Last Known Location (Miss Punch Out)',
-          subtitle: 'No punch out logged after shift ended',
-          iconType: 'stale',
-        });
-      }
-    }
-
-    return list;
-  }, [trip, firstPoint, lastPoint, assignment, pointCount, hasActualPunchOut, isToday, isMissPunchOut, isAutoClosed, isPermanent]);
+    return {
+      markers: list,
+      punchInPinId: resolvedPunchInId,
+      punchOutPinId: resolvedPunchOutId,
+    };
+  }, [
+    trip,
+    lastPoint,
+    assignment,
+    pointCount,
+    hasActualPunchOut,
+    isToday,
+    isMissPunchOut,
+    isAutoClosed,
+    isPermanent,
+    startLat,
+    startLng,
+    endLat,
+    endLng,
+    resolvedStartAddr,
+    resolvedEndAddr,
+    resolvedLastAddr,
+    punchInTime,
+    punchOutTimeDisplay,
+    metrics.verifiedKm,
+    dutyDuration,
+    tripDate,
+  ]);
 
   // Clean geofence circle only if explicitly required
   const circleConfig =
@@ -542,9 +826,119 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
         </div>
 
         {/* ================================================================= */}
-        {/* 3. MAIN FOCUS: MAP VIEW (Occupies majority visual space)           */}
+        {/* 3. MAIN FOCUS: LOCATIONS + MAP VIEW                                */}
         {/* ================================================================= */}
-        <div style={{ padding: '16px 24px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '14px' }}>
+        <div style={{ padding: '16px 24px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          {/* Punch In & Punch Out / Current Location Strip (Clickable to locate pin & address on map) */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+              gap: '10px',
+            }}
+          >
+            {/* Punch In Location Card */}
+            <button
+              type="button"
+              onClick={() => handleFocusPin(punchInPinId)}
+              title="Click to locate Punch In pin on map"
+              style={{
+                textAlign: 'left',
+                backgroundColor: '#FFFFFF',
+                border: '1px solid #E2E8F0',
+                borderLeft: '3.5px solid #16A34A',
+                borderRadius: '11px',
+                padding: '10px 13px',
+                cursor: 'pointer',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
+                transition: 'border-color 0.15s ease, background-color 0.15s ease',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.backgroundColor = '#F0FDF4';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = '#FFFFFF';
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.7rem', fontWeight: 800, color: '#15803D', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#16A34A', display: 'inline-block' }} />
+                  Punch In Location (A)
+                </span>
+                <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#475569' }}>{punchInTime}</span>
+              </div>
+              <div style={{ fontSize: '0.8rem', fontWeight: 650, color: '#0F172A', lineHeight: 1.38 }}>
+                {resolvedStartAddr || (isValidCoordinate(startLat, startLng) ? `${startLat!.toFixed(5)}, ${startLng!.toFixed(5)}` : 'Location not recorded')}
+              </div>
+            </button>
+
+            {/* Punch Out or Current / Last Location Card */}
+            <button
+              type="button"
+              onClick={() => handleFocusPin(punchOutPinId)}
+              title="Click to locate pin on map"
+              style={{
+                textAlign: 'left',
+                backgroundColor: '#FFFFFF',
+                border: '1px solid #E2E8F0',
+                borderLeft: `3.5px solid ${hasActualPunchOut ? '#DC2626' : isToday && trip?.status === 'Active' ? '#0E7490' : '#D97706'}`,
+                borderRadius: '11px',
+                padding: '10px 13px',
+                cursor: 'pointer',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
+                transition: 'border-color 0.15s ease, background-color 0.15s ease',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.backgroundColor = hasActualPunchOut ? '#FEF2F2' : '#ECFEFF';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = '#FFFFFF';
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    fontSize: '0.7rem',
+                    fontWeight: 800,
+                    color: hasActualPunchOut ? '#B91C1C' : isToday && trip?.status === 'Active' ? '#0E7490' : '#B45309',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.04em',
+                  }}
+                >
+                  <span
+                    style={{
+                      width: '8px',
+                      height: '8px',
+                      borderRadius: '50%',
+                      backgroundColor: hasActualPunchOut ? '#DC2626' : isToday && trip?.status === 'Active' ? '#0E7490' : '#D97706',
+                      display: 'inline-block',
+                    }}
+                  />
+                  {hasActualPunchOut
+                    ? 'Punch Out Location (B)'
+                    : isToday && trip?.status === 'Active'
+                      ? 'Current Live Location'
+                      : 'Last Recorded Location'}
+                </span>
+                <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#475569' }}>
+                  {hasActualPunchOut ? punchOutTimeDisplay : isToday && trip?.status === 'Active' ? 'Active Now' : 'No Punch Out'}
+                </span>
+              </div>
+              <div style={{ fontSize: '0.8rem', fontWeight: 650, color: '#0F172A', lineHeight: 1.38 }}>
+                {hasActualPunchOut
+                  ? resolvedEndAddr || (isValidCoordinate(endLat, endLng) ? `${endLat!.toFixed(5)}, ${endLng!.toFixed(5)}` : 'Location not recorded')
+                  : resolvedLastAddr || resolvedStartAddr || (isValidCoordinate(centerLat, centerLng) ? `${centerLat.toFixed(5)}, ${centerLng.toFixed(5)}` : 'Awaiting GPS fix')}
+              </div>
+            </button>
+          </div>
+
           {/* Informative notice if route polyline is unavailable */}
           {pointCount < 2 && (
             <div
@@ -563,8 +957,8 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
               <HelpCircle size={15} color="#0E7490" style={{ flexShrink: 0 }} />
               <span>
                 {pointCount === 0
-                  ? 'No GPS points recorded for this session. Showing initial attendance check-in location.'
-                  : '1 GPS point recorded. Continuous travel route polyline is displayed when 2 or more sequential points exist.'}
+                  ? 'No GPS points recorded for this session. Click the location pin to view its address.'
+                  : '1 GPS point recorded. Click the location pin on the map to view full address details. Route polyline displays when 2+ points exist.'}
               </span>
             </div>
           )}
@@ -574,16 +968,18 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
             <TrackingMap
               center={[centerLat, centerLng]}
               zoom={14}
-              height="480px"
+              height="440px"
               markers={markers}
               routePoints={routePoints}
               detailedPoints={trip?.locationPoints || []}
               segments={metrics.segments}
               circle={circleConfig}
+              focusMarkerId={focusMarkerId}
+              focusRequestSeq={focusRequestSeq}
               showPlaybackControls={pointCount > 1}
               showControls={true}
               essentialControlsOnly={true}
-              autoFitBounds={pointCount > 1}
+              autoFitBounds={true}
             />
           </div>
 

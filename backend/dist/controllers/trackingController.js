@@ -4,6 +4,7 @@ import { resolveAuthoritativeEmployeeAttendanceMethod } from '../services/attend
 import { query } from '../config/database.js';
 import { createAssignmentSchema, updateAssignmentSchema, startTripSchema, endTripSchema, locationPointsSchema, reportTrackingGapSchema, } from '../validators/trackingValidators.js';
 import { checkDuplicateFieldAssignment, DUPLICATE_REQUEST_ERROR_MESSAGE } from '../utils/requestValidation.js';
+import { isValidGpsCoordinate, reverseGeocodeCoordinates } from '../services/reverseGeocodeService.js';
 const ADMIN_TRACKING_ROLES = new Set([
     'super admin',
     'ceo',
@@ -447,6 +448,35 @@ export const getTrackingOverview = async (req, res, next) => {
         res.status(200).json({
             success: true,
             data: overview,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+};
+export const reverseGeocodeLocation = async (req, res, next) => {
+    try {
+        const lat = Number(req.query.lat);
+        const lng = Number(req.query.lng);
+        if (!isValidGpsCoordinate(lat, lng)) {
+            res.status(400).json({
+                success: false,
+                error: {
+                    code: 'INVALID_COORDINATES',
+                    message: 'Valid numeric lat and lng query parameters are required.',
+                    details: [],
+                },
+            });
+            return;
+        }
+        const address = await reverseGeocodeCoordinates(lat, lng);
+        res.status(200).json({
+            success: true,
+            data: {
+                lat,
+                lng,
+                address: address || null,
+            },
         });
     }
     catch (err) {

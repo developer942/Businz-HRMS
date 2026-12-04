@@ -64,6 +64,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
 }) => {
   const { 
     currentUser, 
+    activeCompanyId,
     employees, 
     loanRecords, 
     loanRecordsLoading,
@@ -79,10 +80,10 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
     recordManualRepayment 
   } = useHRMS();
 
-  // Always load fresh authoritative Advance Salary records from backend on mount
+  // Always load fresh authoritative Advance Salary records from backend on mount and company/user change
   useEffect(() => {
     void refreshLoanRecords();
-  }, []);
+  }, [activeCompanyId, currentUser.id, currentUser.employeeId]);
 
   // Define Accounts Department users: Finance Manager or Accounts/Finance department/designation
   const isAccountsUser = 
@@ -125,16 +126,22 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
 
   // Target Employee for Personal Advance Salary Application (Strictly own application)
   const targetEmployee = useMemo(() => {
-    const found = employees.find(e => 
-      (currentUser.employeeId && e.employeeId === currentUser.employeeId) ||
-      (currentUser.email && e.email?.toLowerCase().trim() === currentUser.email?.toLowerCase().trim()) ||
-      (currentUser.name && `${e.firstName} ${e.lastName}`.trim().toLowerCase() === currentUser.name?.trim().toLowerCase())
-    ) || (currentUser.employeeId ? employees.find(e => e.employeeId === currentUser.employeeId) : null) || employees[0];
+    const userCode = String(currentUser.employeeId || '').trim().toLowerCase();
+    const userId = String(currentUser.id || '').trim().toLowerCase();
+    const userEmail = String(currentUser.email || '').trim().toLowerCase();
+    const userName = String(currentUser.name || '').trim().toLowerCase();
+
+    const found = employees.find(e =>
+      (userCode && String(e.employeeId || '').trim().toLowerCase() === userCode) ||
+      (userId && String(e.id || '').trim().toLowerCase() === userId) ||
+      (userEmail && String(e.email || '').trim().toLowerCase() === userEmail) ||
+      (userName && `${e.firstName || ''} ${e.lastName || ''}`.trim().toLowerCase() === userName)
+    ) || employees[0];
 
     if (found) return found;
 
     return {
-      id: currentUser.employeeId || 'EMP-001',
+      id: currentUser.id || currentUser.employeeId || 'EMP-001',
       employeeId: currentUser.employeeId || 'EMP-001',
       firstName: currentUser.name?.split(' ')[0] || 'Admin',
       lastName: currentUser.name?.split(' ').slice(1).join(' ') || 'User',
@@ -154,11 +161,26 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
     return calculateEmployeeLoanEligibility(targetEmployee?.employeeId || targetEmployeeId);
   }, [targetEmployee, targetEmployeeId, calculateEmployeeLoanEligibility, activeLoanPolicy, loanRecords]);
 
-  // Employee's own loans
+  // Employee's own loans (case-insensitive matching across employee code, UUID, and email)
   const myLoans = useMemo(() => {
-    const validId = targetEmployee?.employeeId || targetEmployeeId;
-    return loanRecords.filter(r => r.employeeId === validId || r.employeeId === targetEmployeeId || (currentUser.email && r.employeeId === currentUser.email));
-  }, [loanRecords, targetEmployeeId, targetEmployee, currentUser.email]);
+    const identityKeys = new Set(
+      [
+        targetEmployee?.employeeId,
+        targetEmployee?.id,
+        targetEmployeeId,
+        currentUser.employeeId,
+        currentUser.id,
+        currentUser.email,
+      ]
+        .map(v => String(v || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    return loanRecords.filter(r => {
+      const recEmpId = String(r.employeeId || '').trim().toLowerCase();
+      const recUuid = String((r as any).employeeUuid || '').trim().toLowerCase();
+      return (recEmpId && identityKeys.has(recEmpId)) || (recUuid && identityKeys.has(recUuid));
+    });
+  }, [loanRecords, targetEmployeeId, targetEmployee, currentUser.employeeId, currentUser.id, currentUser.email]);
 
   const myActiveLoans = useMemo(() => {
     return myLoans.filter(r => (r.status === 'Active' || r.status === 'Disbursed') && toNum(r.outstandingBalance) > 0);
@@ -314,6 +336,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
 
   // Toast / Feedback State
   const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [requestModalError, setRequestModalError] = useState<string | null>(null);
   const showFeedback = (type: 'success' | 'error', message: string) => {
     setFeedbackBanner({ type, message });
     setTimeout(() => setFeedbackBanner(null), 5000);
@@ -486,16 +509,20 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
       reasonDetails: '',
       neededByDate: requestDate
     });
+    setRequestModalError(null);
     setIsRequestModalOpen(true);
   };
 
   // Submit Loan Request Handler (Strictly for applicant's own advance salary)
-  const handleRequestSubmit = (e: React.FormEvent) => {
+  const handleRequestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setRequestModalError(null);
     const elig = calculateEmployeeLoanEligibility(targetEmployee.employeeId);
 
     if (!elig.isEligible) {
-      showFeedback('error', elig.ineligibleReason || 'You are not eligible to apply for advance salary.');
+      const msg = elig.ineligibleReason || 'You are not eligible to apply for advance salary.';
+      setRequestModalError(msg);
+      showFeedback('error', msg);
       return;
     }
 
@@ -510,12 +537,16 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
     const maxAllowedLimit = elig.maxEligibleAmount > 0 ? elig.maxEligibleAmount : effectiveSalary;
 
     if (requestedAmount <= 0) {
-      showFeedback('error', 'Please enter a valid requested amount greater than zero.');
+      const msg = 'Please enter a valid requested amount greater than zero.';
+      setRequestModalError(msg);
+      showFeedback('error', msg);
       return;
     }
 
     if (requestedAmount > maxAllowedLimit) {
-      showFeedback('error', `Requested amount cannot exceed your maximum policy limit of ${formatCurrency(maxAllowedLimit)}.`);
+      const msg = `Requested amount cannot exceed your maximum policy limit of ${formatCurrency(maxAllowedLimit)}.`;
+      setRequestModalError(msg);
+      showFeedback('error', msg);
       return;
     }
 
@@ -527,13 +558,17 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
     const effectiveMonths = isFullOnly ? 1 : toNum(requestFormData.installmentMonths);
 
     if (!isFullOnly && (!effectiveMonths || effectiveMonths < minMonths || effectiveMonths > maxMonths)) {
-      showFeedback('error', `Repayment period must be between ${minMonths} and ${maxMonths} months per Advance Salary Policy.`);
+      const msg = `Repayment period must be between ${minMonths} and ${maxMonths} months per Advance Salary Policy.`;
+      setRequestModalError(msg);
+      showFeedback('error', msg);
       return;
     }
 
     const reasonReq = elig.policy?.reasonRequired ?? true;
     if (reasonReq && !requestFormData.purpose.trim()) {
-      showFeedback('error', 'Please enter a valid Purpose / Reason as required by policy.');
+      const msg = 'Please enter a valid Purpose / Reason as required by policy.';
+      setRequestModalError(msg);
+      showFeedback('error', msg);
       return;
     }
 
@@ -541,14 +576,18 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
 
     const dateVal = validateRequestDate(requestFormData.neededByDate);
     if (!dateVal.valid) {
-      showFeedback('error', dateVal.error || PAST_DATE_ERROR_MESSAGE);
+      const msg = dateVal.error || PAST_DATE_ERROR_MESSAGE;
+      setRequestModalError(msg);
+      showFeedback('error', msg);
       return;
     }
 
     if (!elig.policy?.allowPreviousPending) {
       const dupCheck = checkDuplicateAdvanceRequest(loanRecords, targetEmployee.employeeId, requestFormData.neededByDate);
       if (dupCheck.hasDuplicate) {
-        showFeedback('error', dupCheck.error || DUPLICATE_REQUEST_ERROR_MESSAGE);
+        const msg = dupCheck.error || DUPLICATE_REQUEST_ERROR_MESSAGE;
+        setRequestModalError(msg);
+        showFeedback('error', msg);
         return;
       }
     }
@@ -561,7 +600,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
       const defaultDeductionMonth = startDate.toLocaleString('en-US', { month: 'short', year: 'numeric' });
       const monthlyEMI = Math.round(requestedAmount / (effectiveMonths || 1));
 
-      const res = submitLoanRequest({
+      const res = await submitLoanRequest({
         employeeId: targetEmployee.employeeId,
         employeeName: `${targetEmployee.firstName} ${targetEmployee.lastName}`,
         department: targetEmployee.department,
@@ -581,13 +620,16 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
       });
 
       if (res.success) {
+        setRequestModalError(null);
         showFeedback('success', effectiveMonths === 1
           ? `Advance Salary request submitted (Ref: ${res.loanId}). ${formatCurrency(requestedAmount)} will be auto-deducted from your ${defaultDeductionMonth} salary.`
           : `Advance Salary request submitted (Ref: ${res.loanId}) for ${effectiveMonths} months (${formatCurrency(monthlyEMI)}/mo starting ${defaultDeductionMonth}).`);
         setIsRequestModalOpen(false);
         if (onCloseQuickAdd) onCloseQuickAdd();
       } else {
-        showFeedback('error', res.message);
+        const msg = res.message || 'Unable to submit advance salary request. Please try again.';
+        setRequestModalError(msg);
+        showFeedback('error', msg);
       }
     } finally {
       setIsSubmittingLoan(false);
@@ -788,26 +830,28 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', paddingBottom: '60px' }}>
-      {/* Toast Banner */}
+      {/* Toast Banner (centered below header so it never overlaps top-right notification toasts or hides behind modals) */}
       {feedbackBanner && (
         <div style={{
           position: 'fixed',
           top: '84px',
-          right: '24px',
-          zIndex: 9999,
-          padding: '14px 20px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          zIndex: 30000,
+          maxWidth: 'calc(100vw - 32px)',
+          padding: '12px 20px',
           borderRadius: '12px',
           backgroundColor: feedbackBanner.type === 'success' ? '#ECFDF5' : '#FEF2F2',
           border: `1px solid ${feedbackBanner.type === 'success' ? '#A7F3D0' : '#FECACA'}`,
           color: feedbackBanner.type === 'success' ? '#065F46' : '#991B1B',
-          boxShadow: '0 8px 20px rgba(0,0,0,0.08)',
+          boxShadow: '0 10px 25px rgba(15, 23, 42, 0.14)',
           display: 'flex',
           alignItems: 'center',
           gap: '10px',
-          fontSize: '0.85rem',
+          fontSize: '0.84rem',
           fontWeight: 700
         }}>
-          {feedbackBanner.type === 'success' ? <CheckCircle2 size={18} /> : <AlertCircle size={18} />}
+          {feedbackBanner.type === 'success' ? <CheckCircle2 size={18} style={{ flexShrink: 0 }} /> : <AlertCircle size={18} style={{ flexShrink: 0 }} />}
           <span>{feedbackBanner.message}</span>
         </div>
       )}
@@ -1606,7 +1650,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
           {/* Admin Table adhering to Standard Table Rules */}
           <div className="card" style={{ borderRadius: '16px', overflow: 'hidden' }}>
             <div className="table-responsive advance-salary-desktop-table">
-              <table className="hrms-table">
+              <table className="hrms-table advance-salary-admin-table">
                 <thead>
                   <tr>
                     <th>Employee</th>
@@ -1687,24 +1731,27 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                                 {empInitials}
                               </div>
                               <div style={{ minWidth: 0 }}>
-                                <div style={{ fontWeight: 750, color: 'var(--color-text-primary)', fontSize: '0.86rem' }}>
+                                <div style={{ fontWeight: 750, color: 'var(--color-text-primary)', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>
                                   {record.employeeName}
                                 </div>
-                                <span style={{ fontSize: '0.72rem', color: '#64748B' }}>
+                                <span style={{ fontSize: '0.7rem', color: '#64748B', whiteSpace: 'nowrap', display: 'inline-block' }}>
                                   {record.employeeId} • {record.id}
                                 </span>
                               </div>
                             </div>
                           </td>
                           <td>
-                            <div style={{ fontSize: '0.82rem', fontWeight: 600, color: '#1E293B' }}>{record.department}</div>
-                            <span style={{ fontSize: '0.7rem', color: '#64748B' }}>{record.designation}</span>
+                            <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#1E293B', whiteSpace: 'nowrap' }}>{record.department}</div>
+                            <span style={{ fontSize: '0.7rem', color: '#64748B', whiteSpace: 'nowrap' }}>{record.designation}</span>
                           </td>
                           <td>
                             <span style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              whiteSpace: 'nowrap',
                               padding: '3px 8px',
                               borderRadius: '6px',
-                              fontSize: '0.74rem',
+                              fontSize: '0.72rem',
                               fontWeight: 700,
                               backgroundColor: record.requestType.includes('Advance') ? '#EFF6FF' : '#F5F3FF',
                               color: record.requestType.includes('Advance') ? '#1D4ED8' : '#6D28D9'
@@ -1712,8 +1759,8 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                               {(record.requestType as string) === 'Salary Advance' ? 'Advance Salary' : record.requestType}
                             </span>
                           </td>
-                          <td>
-                            <div style={{ fontWeight: 750, fontSize: '0.86rem', color: '#0F172A' }}>
+                          <td style={{ whiteSpace: 'nowrap' }}>
+                            <div style={{ fontWeight: 750, fontSize: '0.84rem', color: '#0F172A' }}>
                               {formatCurrency(record.requestedAmount)}
                             </div>
                             {record.approvedAmount && record.approvedAmount !== record.requestedAmount && (
@@ -1722,30 +1769,30 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                               </div>
                             )}
                           </td>
-                          <td>
+                          <td style={{ whiteSpace: 'nowrap' }}>
                             <span style={{ fontSize: '0.82rem', color: '#0E7490', fontWeight: 750 }}>
                               {formatCurrency(record.eligibleLimitAmount)}
                             </span>
                           </td>
-                          <td>
-                            <div style={{ fontSize: '0.82rem', fontWeight: 650, color: '#1E293B' }}>
+                          <td style={{ whiteSpace: 'nowrap' }}>
+                            <div style={{ fontSize: '0.8rem', fontWeight: 650, color: '#1E293B' }}>
                               {record.approvedMonths || record.installmentMonths} Mos
                             </div>
-                            <span style={{ fontSize: '0.72rem', color: '#64748B' }}>
+                            <span style={{ fontSize: '0.7rem', color: '#64748B' }}>
                               {formatCurrency(record.monthlyDeduction)}/mo
                             </span>
                           </td>
-                          <td>
-                            <span className="status-pill" style={{ backgroundColor: '#F1F5F9', color: '#334155' }}>
-                              {loanRecords.filter(r => r.employeeId === record.employeeId && (r.status === 'Active' || r.status === 'Disbursed') && toNum(r.outstandingBalance) > 0).length} Active
+                          <td style={{ whiteSpace: 'nowrap' }}>
+                            <span className="status-pill" style={{ backgroundColor: '#F1F5F9', color: '#334155', whiteSpace: 'nowrap' }}>
+                              {loanRecords.filter(r => String(r.employeeId || '').trim().toLowerCase() === String(record.employeeId || '').trim().toLowerCase() && (r.status === 'Active' || r.status === 'Disbursed') && toNum(r.outstandingBalance) > 0).length} Active
                             </span>
                           </td>
                           <td style={{ fontSize: '0.78rem', color: '#64748B', whiteSpace: 'nowrap' }}>
                             {formatDateDDMMYYYY(record.requestedDate)}
                           </td>
-                          <td>{renderStatusBadge(record.status)}</td>
-                          <td style={{ textAlign: 'right' }}>
-                            <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '6px' }}>
+                          <td style={{ whiteSpace: 'nowrap' }}>{renderStatusBadge(record.status)}</td>
+                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '6px', flexWrap: 'nowrap' }}>
                               {/* Pending Review & Accept Action - Strictly HR and CEO only */}
                               {(record.status === 'Pending' || record.status === 'Under Review') && (
                                 isApprovalAuthority ? (
@@ -1754,15 +1801,16 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                                     className="btn btn-primary btn-sm"
                                     onClick={() => openReviewModal(record)}
                                     style={{ 
-                                      padding: '5px 12px', 
-                                      fontSize: '0.74rem', 
+                                      padding: '5px 10px', 
+                                      fontSize: '0.73rem', 
                                       borderRadius: '8px', 
                                       backgroundColor: '#0E7490', 
                                       borderColor: '#0E7490', 
                                       fontWeight: 700,
                                       display: 'inline-flex',
                                       alignItems: 'center',
-                                      gap: '5px'
+                                      gap: '4px',
+                                      whiteSpace: 'nowrap'
                                     }}
                                     title="Review and Accept Request"
                                   >
@@ -2101,6 +2149,29 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
               {/* Scrollable Modal Body */}
               <div className="modal-body" style={{ padding: '20px 24px', overflowY: 'auto', flex: '1 1 auto' }}>
                 <form id="advance-salary-request-form" onSubmit={handleRequestSubmit} onKeyDown={handleFormKeyDown} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+
+                  {/* Submission Error Alert (always visible inside modal above overlay) */}
+                  {requestModalError && (
+                    <div
+                      role="alert"
+                      data-testid="advance-salary-submit-error"
+                      style={{
+                        padding: '12px 16px',
+                        backgroundColor: '#FEF2F2',
+                        border: '1px solid #FECACA',
+                        borderRadius: '10px',
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: '10px',
+                        fontSize: '0.82rem',
+                        fontWeight: 600,
+                        color: '#991B1B'
+                      }}
+                    >
+                      <AlertCircle size={18} style={{ flexShrink: 0, marginTop: '1px' }} />
+                      <span>{requestModalError}</span>
+                    </div>
+                  )}
 
                   {/* Ineligibility Alert */}
                   {!modalElig.isEligible && (

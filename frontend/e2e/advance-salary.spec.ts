@@ -398,4 +398,238 @@ test.describe('BUSINZ HRMS Web — Advance Salary Connectivity, KPIs, Filters & 
     await expect(page.locator('.advance-salary-mobile-cards')).not.toContainText('ADV-2026-PEND01');
     await expect(page.locator('.advance-salary-mobile-kpi')).toContainText('₹9,000.00');
   });
+
+  test('4. Employee applies for Advance Salary on Web -> awaits backend save, surfaces server errors cleanly, and renders in both Employee & CEO views with zero overflow', async ({ page, browser }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const persistedRecords: any[] = [];
+    let failFirstSubmit = true;
+
+    const buildSummary = () => ({
+      totalRecords: persistedRecords.length,
+      pendingReviewsCount: persistedRecords.filter((r) => r.status === 'Pending' || r.status === 'Under Review').length,
+      approvedPendingDisbursementCount: persistedRecords.filter((r) => r.status === 'Approved').length,
+      activeLoanAccountsCount: persistedRecords.filter((r) => (r.status === 'Active' || r.status === 'Disbursed') && r.outstandingBalance > 0).length,
+      closedCount: persistedRecords.filter((r) => r.status === 'Closed').length,
+      rejectedCount: persistedRecords.filter((r) => r.status === 'Rejected').length,
+      totalOutstandingBalance: persistedRecords.reduce((s, r) => s + (r.outstandingBalance || 0), 0),
+      monthlyPayrollDeductionRun: 0,
+    });
+
+    await setupAdvanceSalaryApp(page, EMPLOYEE_USER, async (method, _url, body) => {
+      if (method === 'POST') {
+        if (failFirstSubmit) {
+          failFirstSubmit = false;
+          return {
+            status: 400,
+            body: {
+              success: false,
+              error: { code: 'POLICY_CHECK', message: 'Server rejected request due to policy validation' },
+            },
+          };
+        }
+        const saved = {
+          ...body,
+          id: body?.id || 'ADV-2026-WEB001',
+          companyId: 'company-a',
+          employeeId: 'VRM-027',
+          employeeUuid: EMPLOYEE_USER.id,
+          employeeName: 'Ahilesh K',
+          department: 'DEVELOPER',
+          designation: 'JUNIOR',
+          basicSalary: 18000,
+          eligibleLimitAmount: 18000,
+          requestedAmount: Number(body?.requestedAmount || 3000),
+          installmentMonths: Number(body?.installmentMonths || 1),
+          monthlyDeduction: Number(body?.monthlyDeduction || 3000),
+          outstandingBalance: 0,
+          status: 'Pending',
+          requestedDate: '2026-12-04',
+          repaymentSchedule: body?.repaymentSchedule || [],
+          manualRepayments: [],
+          auditLogs: body?.auditLogs || [],
+        };
+        persistedRecords.unshift(saved);
+        return { status: 201, body: { success: true, data: saved } };
+      }
+      return {
+        status: 200,
+        body: {
+          success: true,
+          data: {
+            records: persistedRecords,
+            summary: buildSummary(),
+            pagination: { page: 1, pageSize: 100, total: persistedRecords.length, totalPages: 1 },
+            policy: {
+              id: 'POL-LOAN-001',
+              policyName: 'Advance Salary',
+              policyType: 'Advance Salary',
+              applicableEmployees: 'ALL',
+              minRepaymentMonths: 1,
+              maxRepaymentMonths: 6,
+              minLoanAmount: 1000,
+              maxLoanAmount: 500000,
+              maxSalaryPercent: 100,
+              minimumEmploymentMonths: 0,
+              allowPreviousPending: true,
+              repaymentType: 'MONTHLY_EMI',
+              deductionStart: 'NEXT_MONTH',
+              requestLimit: 'ONCE_A_MONTH',
+              approvalBy: 'HR_OR_CEO',
+              reasonRequired: true,
+              status: 'Active',
+            },
+          },
+        },
+      };
+    });
+
+    // Also serve employees & company_settings via both REST endpoints and POST /api/v1/data/proxy
+    const mockEmployees = [
+      {
+        id: EMPLOYEE_USER.id,
+        employeeId: 'VRM-027',
+        employee_id: 'VRM-027',
+        firstName: 'Ahilesh',
+        lastName: 'K',
+        first_name: 'Ahilesh',
+        last_name: 'K',
+        email: EMPLOYEE_USER.email,
+        department: 'DEVELOPER',
+        designation: 'JUNIOR',
+        basicSalary: 7200,
+        basic_salary: 7200,
+        grossSalary: 18000,
+        gross_salary: 18000,
+        joiningDate: '2024-01-01',
+        joining_date: '2024-01-01',
+        status: 'Active',
+        companyId: 'company-a',
+        company_id: 'company-a',
+      },
+    ];
+    const mockPolicySettings = [
+      {
+        setting_key: 'loan_policies_data',
+        setting_val: [
+          {
+            id: 'POL-LOAN-001',
+            policyName: 'Advance Salary',
+            policyType: 'Advance Salary',
+            applicableEmployees: 'ALL',
+            minRepaymentMonths: 1,
+            maxRepaymentMonths: 6,
+            minLoanAmount: 1000,
+            maxLoanAmount: 500000,
+            maxSalaryPercent: 100,
+            minimumEmploymentMonths: 0,
+            allowPreviousPending: true,
+            repaymentType: 'MONTHLY_EMI',
+            deductionStart: 'NEXT_MONTH',
+            requestLimit: 'ONCE_A_MONTH',
+            approvalBy: 'HR_OR_CEO',
+            reasonRequired: true,
+            status: 'Active',
+          },
+        ],
+      },
+    ];
+
+    await page.route('**/api/v1/employees**', async (route: any) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: true, data: mockEmployees }),
+      });
+    });
+
+    await page.route('**/api/v1/data/**', async (route: any) => {
+      const req = route.request();
+      const url = req.url();
+      const proxyPath = (() => {
+        try {
+          return String(req.postDataJSON()?.path || '');
+        } catch {
+          return '';
+        }
+      })();
+      if (url.includes('company_settings') || proxyPath.includes('company_settings')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, data: mockPolicySettings }),
+        });
+        return;
+      }
+      if (url.includes('employees') || proxyPath.includes('employees')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: true, data: mockEmployees }),
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: [] }) });
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openAdvanceSalaryPage(page);
+
+    // Open Request Modal
+    await page.getByRole('button', { name: /Request Advance Salary/i }).first().click();
+    await expect(page.getByRole('heading', { name: /Request Advance Salary/i })).toBeVisible({ timeout: 8000 });
+
+    const amountInput = page.locator('#advance-salary-request-form input[inputmode="numeric"]').first();
+    await amountInput.fill('3000');
+    const purposeInput = page.locator('#advance-salary-request-form input[placeholder*="Medical Emergency"]');
+    await purposeInput.fill('Medical bill test');
+
+    // First submit returns 400 -> modal MUST stay open and display exact error message inline (never hidden behind modal or faked as success!)
+    await page.getByRole('button', { name: /Submit Advance Salary Request/i }).click();
+    await expect(page.locator('[data-testid="advance-salary-submit-error"]')).toContainText('Server rejected request due to policy validation', { timeout: 8000 });
+    await expect(page.getByRole('heading', { name: /Request Advance Salary/i })).toBeVisible();
+
+    // Second submit succeeds -> modal closes and new record renders immediately in Employee's table
+    await page.getByRole('button', { name: /Submit Advance Salary Request/i }).click();
+    await expect(page.locator('.advance-salary-desktop-table table')).toContainText('₹3,000.00', { timeout: 10000 });
+    await expect(page.locator('.advance-salary-desktop-table table')).toContainText('Pending');
+
+    await page.screenshot({ path: 'test-results/advance-salary-employee-submitted.png', fullPage: true });
+
+    // Now open a fresh CEO session against the exact same persistedRecords backend state
+    const ceoContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const ceoPage = await ceoContext.newPage();
+    ceoPage.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await setupAdvanceSalaryApp(ceoPage, CEO_USER, async () => ({
+      status: 200,
+      body: {
+        success: true,
+        data: {
+          records: persistedRecords,
+          summary: buildSummary(),
+          pagination: { page: 1, pageSize: 100, total: persistedRecords.length, totalPages: 1 },
+          policy: mockPolicySettings[0].setting_val[0],
+        },
+      },
+    }));
+    await openAdvanceSalaryPage(ceoPage);
+
+    const kpis = ceoPage.locator('.advance-salary-desktop-kpi');
+    await expect(kpis).toContainText('Pending HR/CEO Reviews');
+    await expect(kpis).toContainText('1');
+    const ceoTable = ceoPage.locator('.advance-salary-desktop-table table');
+    await expect(ceoTable).toContainText('Ahilesh K');
+    await expect(ceoTable).toContainText('₹3,000.00');
+    await expect(ceoTable).toContainText('₹18,000.00');
+    await expect(ceoTable).toContainText('Accept / Review');
+
+    const overflow = await ceoPage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow).toBeLessThanOrEqual(2);
+
+    await ceoPage.screenshot({ path: 'test-results/advance-salary-ceo-visible.png', fullPage: true });
+    await ceoContext.close();
+    expect(pageErrors).toEqual([]);
+  });
 });

@@ -274,6 +274,9 @@ export interface TodayFieldEmployeeItem {
   customerSiteName: string;
   dutyTime?: string;
   checkInTime?: string;
+  checkOutTime?: string;
+  punchInAddress?: string;
+  punchOutAddress?: string;
   tripStatus?: 'Not Started' | 'In Progress' | 'Completed';
   currentKm?: number;
   travelKm?: number;

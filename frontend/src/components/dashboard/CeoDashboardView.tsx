@@ -1446,55 +1446,49 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                   <div style={{ fontSize: '0.72rem', color: '#64748B', marginTop: '3px' }}>Upcoming birthdays and work anniversaries will appear here.</div>
                 </div>
               ) : (
-                <>
-                  <div className="ceo-celebrations-list hide-scrollbar">
-                    {celebrations.map((c) => (
-                      <div key={c.id} className="ceo-celebration-row">
-                        <div
-                          style={{
-                            width: '32px',
-                            height: '32px',
-                            borderRadius: '9px',
-                            backgroundColor: c.type === 'Birthday' ? '#FFFBEB' : '#ECFEFF',
-                            border: `1px solid ${c.type === 'Birthday' ? '#FEF3C7' : '#CFFAFE'}`,
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            flexShrink: 0
-                          }}
-                        >
-                          {c.type === 'Birthday' ? <Gift size={15} color="#D97706" /> : <Award size={15} color="#0E7490" />}
-                        </div>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#1E293B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.25 }}>
-                            {c.name}
-                          </div>
-                          <div style={{ fontSize: '0.71rem', color: '#64748B', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.2 }}>
-                            {c.label}
-                          </div>
-                        </div>
-                        <span style={{
-                          fontSize: '0.7rem',
-                          fontWeight: 700,
-                          padding: '3px 9px',
-                          borderRadius: '9999px',
-                          backgroundColor: c.isToday ? '#0E7490' : (c.type === 'Birthday' ? '#FEF3C7' : '#ECFEFF'),
-                          color: c.isToday ? '#FFFFFF' : (c.type === 'Birthday' ? '#B45309' : '#0E7490'),
-                          border: c.isToday ? 'none' : `1px solid ${c.type === 'Birthday' ? '#FDE68A' : '#CFFAFE'}`,
-                          whiteSpace: 'nowrap',
-                          fontVariantNumeric: 'tabular-nums',
+                <div className="ceo-celebrations-list hide-scrollbar">
+                  {celebrations.map((c) => (
+                    <div key={c.id} className="ceo-celebration-row">
+                      <div
+                        style={{
+                          width: '32px',
+                          height: '32px',
+                          borderRadius: '9px',
+                          backgroundColor: c.type === 'Birthday' ? '#FFFBEB' : '#ECFEFF',
+                          border: `1px solid ${c.type === 'Birthday' ? '#FEF3C7' : '#CFFAFE'}`,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
                           flexShrink: 0
-                        }}>
-                          {c.dateStr}
-                        </span>
+                        }}
+                      >
+                        {c.type === 'Birthday' ? <Gift size={15} color="#D97706" /> : <Award size={15} color="#0E7490" />}
                       </div>
-                    ))}
-                  </div>
-                  <div className="ceo-celebration-footer">
-                    <span>Workforce Milestones</span>
-                    <span style={{ fontWeight: 750, color: '#0E7490' }}>{celebrations.length} Active</span>
-                  </div>
-                </>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#1E293B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.25 }}>
+                          {c.name}
+                        </div>
+                        <div style={{ fontSize: '0.71rem', color: '#64748B', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.2 }}>
+                          {c.label}
+                        </div>
+                      </div>
+                      <span style={{
+                        fontSize: '0.7rem',
+                        fontWeight: 700,
+                        padding: '3px 9px',
+                        borderRadius: '9999px',
+                        backgroundColor: c.isToday ? '#0E7490' : (c.type === 'Birthday' ? '#FEF3C7' : '#ECFEFF'),
+                        color: c.isToday ? '#FFFFFF' : (c.type === 'Birthday' ? '#B45309' : '#0E7490'),
+                        border: c.isToday ? 'none' : `1px solid ${c.type === 'Birthday' ? '#FDE68A' : '#CFFAFE'}`,
+                        whiteSpace: 'nowrap',
+                        fontVariantNumeric: 'tabular-nums',
+                        flexShrink: 0
+                      }}>
+                        {c.dateStr}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           </div>

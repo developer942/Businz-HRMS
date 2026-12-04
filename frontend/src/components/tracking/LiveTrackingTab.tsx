@@ -22,17 +22,29 @@ import {
 import { useHRMS } from '../../context/HRMSContext';
 import { FieldAssignment, FieldTripSession } from '../../types/tracking';
 import { TrackingMap, MapMarkerItem } from './TrackingMap';
-import { formatKm, calculateSequentialRouteMetrics } from '../../services/trackingEngine';
+import {
+  formatKm,
+  calculateSequentialRouteMetrics,
+  calculateHaversineMeters,
+} from '../../services/trackingEngine';
+import {
+  formatCompactAddress,
+  getBestKnownAddress,
+  getCachedLocationAddress,
+  isValidCoordinate,
+  resolveLocationAddress,
+} from '../../services/trackingGeocodeService';
 import { EmployeeFieldActivityModal } from './EmployeeFieldActivityModal';
 
 export const LiveTrackingTab: React.FC = () => {
-  const { fieldAssignments, tripSessions, departments } = useHRMS();
+  const { fieldAssignments, tripSessions, departments, attendanceRecords } = useHRMS();
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedDept, setSelectedDept] = useState<string>('All');
   const [selectedDuty, setSelectedDuty] = useState<string>('All');
   const [selectedEmpId, setSelectedEmpId] = useState<string | null>(null);
   const [inspectingAssignment, setInspectingAssignment] = useState<FieldAssignment | null>(null);
+  const [resolvedAddressMap, setResolvedAddressMap] = useState<Record<string, string>>({});
 
   // Responsive state for mobile map & 3-state bottom sheet
   const [isMobile, setIsMobile] = useState<boolean>(() => typeof window !== 'undefined' && window.innerWidth <= 768);
@@ -47,9 +59,14 @@ export const LiveTrackingTab: React.FC = () => {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Extract unique active trips (strictly 1 active trip session per employee)
+  // Extract unique active trips (strictly 1 active trip session per employee, Asia/Kolkata date)
   const activeTripsWithAssignments = useMemo(() => {
-    const today = new Date().toISOString().split('T')[0];
+    let today: string;
+    try {
+      today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    } catch {
+      today = new Date().toISOString().split('T')[0];
+    }
     const seenEmpIds = new Set<string>();
     const result: Array<{
       trip: FieldTripSession;
@@ -57,20 +74,26 @@ export const LiveTrackingTab: React.FC = () => {
       lastPoint: any;
       currentLat: number;
       currentLng: number;
+      punchInAddress: string | null;
+      currentAddress: string | null;
       isStationary: boolean;
       speedKmh: number;
       accuracy: number;
-      heading: number;
+      heading?: number;
     }> = [];
 
     tripSessions
       .filter((trip) => {
         if (trip.status !== 'Active') return false;
-        const isToday =
-          trip.tripStartTime &&
-          (trip.tripStartTime.startsWith(today) ||
-            new Date(trip.tripStartTime).toDateString() === new Date().toDateString());
-        return isToday;
+        let tripDay = '';
+        if (trip.tripStartTime) {
+          try {
+            tripDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(trip.tripStartTime));
+          } catch {
+            tripDay = trip.tripStartTime.substring(0, 10);
+          }
+        }
+        return tripDay === today;
       })
       .forEach((trip) => {
         const empKey = String(trip.employeeId || '').toLowerCase();
@@ -78,31 +101,72 @@ export const LiveTrackingTab: React.FC = () => {
         seenEmpIds.add(empKey);
 
         const assignment = fieldAssignments.find((a) => a.id === trip.assignmentId) || {
-          id: trip.assignmentId,
+          id: trip.assignmentId || trip.id,
           employeeId: trip.employeeId,
           employeeName: trip.employeeName,
           department: trip.department,
           dutyType: trip.dutyType,
           customerSiteName: trip.customerSiteName,
-          siteAddress: 'Assigned Site',
+          siteAddress: trip.startAddress || 'Assigned Site',
+          startDate: today,
+          endDate: today,
           status: 'Active',
-          attendanceType: 'Site Geofence',
+          attendanceType: 'Flexible Field Check-in',
           allowedRadiusMeters: 200,
           trackingRequired: true,
           travelKmRequired: true,
+          isPermanentField: trip.isPermanentField || trip.dutyType === 'Permanent Field',
         } as FieldAssignment;
 
-        const lastPoint =
-          trip.locationPoints && trip.locationPoints.length > 0
-            ? trip.locationPoints[trip.locationPoints.length - 1]
-            : null;
+        const linkedAtt = (attendanceRecords || []).find((a) => {
+          if (trip.attendanceRecordId && a.id === trip.attendanceRecordId) return true;
+          if (a.trackingSessionId && a.trackingSessionId === trip.id) return true;
+          const aEmp = String(a.employeeId || '').trim().toLowerCase();
+          const recDate = (a.date || a.shiftDate || '').substring(0, 10);
+          return aEmp === empKey && recDate === today;
+        });
 
-        const currentLat = lastPoint?.latitude || trip.startLat || 13.0827;
-        const currentLng = lastPoint?.longitude || trip.startLng || 80.2707;
+        const acceptedPts = (trip.locationPoints || []).filter(
+          (p) => !p.isRejected && isValidCoordinate(p.latitude, p.longitude)
+        );
+        const lastPoint =
+          acceptedPts.length > 0
+            ? acceptedPts[acceptedPts.length - 1]
+            : trip.locationPoints && trip.locationPoints.length > 0
+              ? trip.locationPoints[trip.locationPoints.length - 1]
+              : null;
+
+        const currentLat =
+          (lastPoint && isValidCoordinate(lastPoint.latitude, lastPoint.longitude) ? lastPoint.latitude : undefined) ||
+          (isValidCoordinate(trip.startLat, trip.startLng) ? trip.startLat : undefined) ||
+          (isValidCoordinate(linkedAtt?.checkInLat, linkedAtt?.checkInLng) ? linkedAtt!.checkInLat! : undefined) ||
+          13.0827;
+        const currentLng =
+          (lastPoint && isValidCoordinate(lastPoint.latitude, lastPoint.longitude) ? lastPoint.longitude : undefined) ||
+          (isValidCoordinate(trip.startLat, trip.startLng) ? trip.startLng : undefined) ||
+          (isValidCoordinate(linkedAtt?.checkInLat, linkedAtt?.checkInLng) ? linkedAtt!.checkInLng! : undefined) ||
+          80.2707;
         const speedKmh = Math.round(lastPoint?.speed || 0);
         const accuracy = Math.round(lastPoint?.accuracy || 15);
-        const heading = lastPoint?.heading || 0;
         const isStationary = speedKmh < 3;
+        const heading =
+          !isStationary && typeof lastPoint?.heading === 'number' && Number.isFinite(lastPoint.heading) && lastPoint.heading > 0
+            ? lastPoint.heading
+            : undefined;
+
+        const punchInAddress = getBestKnownAddress(
+          trip.startAddress,
+          linkedAtt?.checkInLocation,
+          assignment.siteAddress
+        );
+        const nearStart =
+          isValidCoordinate(trip.startLat, trip.startLng) &&
+          calculateHaversineMeters(trip.startLat, trip.startLng, currentLat, currentLng) < 35;
+        const currentAddress =
+          resolvedAddressMap[trip.id] ||
+          getCachedLocationAddress(currentLat, currentLng) ||
+          (nearStart ? punchInAddress : null) ||
+          punchInAddress;
 
         result.push({
           trip,
@@ -110,6 +174,8 @@ export const LiveTrackingTab: React.FC = () => {
           lastPoint,
           currentLat,
           currentLng,
+          punchInAddress,
+          currentAddress,
           isStationary,
           speedKmh,
           accuracy,
@@ -118,7 +184,29 @@ export const LiveTrackingTab: React.FC = () => {
       });
 
     return result;
-  }, [tripSessions, fieldAssignments]);
+  }, [tripSessions, fieldAssignments, attendanceRecords, resolvedAddressMap]);
+
+  // Background reverse-geocode any active employee whose latest position lacks a resolved street address
+  useEffect(() => {
+    let cancelled = false;
+    activeTripsWithAssignments.forEach(({ trip, currentLat, currentLng, punchInAddress }) => {
+      if (!isValidCoordinate(currentLat, currentLng)) return;
+      const nearStart =
+        isValidCoordinate(trip.startLat, trip.startLng) &&
+        calculateHaversineMeters(trip.startLat, trip.startLng, currentLat, currentLng) < 35;
+      if (nearStart && punchInAddress) return;
+      if (resolvedAddressMap[trip.id]) return;
+
+      resolveLocationAddress(currentLat, currentLng).then((addr) => {
+        if (!cancelled && addr) {
+          setResolvedAddressMap((prev) => (prev[trip.id] === addr ? prev : { ...prev, [trip.id]: addr }));
+        }
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTripsWithAssignments, resolvedAddressMap]);
 
   // Filtered active list
   const filteredActiveList = useMemo(() => {
@@ -167,131 +255,138 @@ export const LiveTrackingTab: React.FC = () => {
     );
   }, [activeFocus]);
 
-  // Map markers: if an employee is selected, focus on their start, live location and stops; otherwise show all active
+  // Map markers: strictly deduplicated (never stack A + employee pin at same point) with rich click-to-address popups
   const markers: MapMarkerItem[] = useMemo(() => {
     if (activeFocus && selectedEmpId) {
       const list: MapMarkerItem[] = [];
-      const { trip, assignment, currentLat, currentLng, lastPoint, speedKmh, accuracy, heading } = activeFocus;
+      const {
+        trip,
+        assignment,
+        currentLat,
+        currentLng,
+        punchInAddress,
+        currentAddress,
+        speedKmh,
+        accuracy,
+        heading,
+      } = activeFocus;
 
-      // Start Marker (Green A)
-      if (trip.startLat && trip.startLng) {
+      const punchInFormatted = (trip.checkInTime || trip.tripStartTime)
+        ? new Date(trip.checkInTime || trip.tripStartTime).toLocaleTimeString('en-US', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true,
+          })
+        : 'Recorded';
+
+      const lastGpsFormatted = trip.lastGpsUpdate
+        ? new Date(trip.lastGpsUpdate).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+        : 'Just now';
+
+      const hasDistinctStart =
+        isValidCoordinate(trip.startLat, trip.startLng) &&
+        calculateHaversineMeters(trip.startLat, trip.startLng, currentLat, currentLng) > 35;
+
+      // Only show separate Green A Start Marker when employee has moved > 35m from Punch In
+      if (hasDistinctStart) {
         list.push({
           id: `start-${trip.id}`,
           lat: trip.startLat,
           lng: trip.startLng,
-          title: 'Tracking Start (Punch In)',
-          subtitle: trip.startAddress || 'Start Location',
+          title: `${assignment.employeeName} · Punch In`,
+          locationLabel: 'Punch In (A)',
+          badge: assignment.department,
+          address: punchInAddress || undefined,
+          recordedAt: `Punch In: ${punchInFormatted}`,
           iconType: 'start',
+          details: [{ label: 'Duty Type', value: assignment.dutyType }],
         });
       }
-
-      // Live Navigation Marker (Blue Navigation with heading arrow and accuracy circle)
-      const lastGpsFormatted = trip.lastGpsUpdate
-        ? new Date(trip.lastGpsUpdate).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })
-        : 'Just now';
-
-      const popupHtml = `
-        <div style="font-family: inherit; min-width: 210px; padding: 4px 0;">
-          <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #E2E8F0; padding-bottom: 6px; margin-bottom: 8px;">
-            <strong style="color: #0F172A; font-size: 13px;">${assignment.employeeName}</strong>
-            <span style="font-size: 10px; background: #ECFEFF; color: #0E7490; font-weight: 700; padding: 2px 6px; border-radius: 9999px;">
-              ${assignment.department}
-            </span>
-          </div>
-          <div style="font-size: 11px; color: #475569; margin-bottom: 3px;">
-            <strong>Duty:</strong> ${assignment.dutyType} · ${assignment.customerSiteName}
-          </div>
-          <div style="font-size: 11px; color: #475569; margin-bottom: 3px;">
-            <strong>Travel KM:</strong> <strong style="color: #0E7490;">${formatKm(selectedTripMetrics?.verifiedKm || trip.totalKm)}</strong>
-          </div>
-          <div style="font-size: 11px; color: #475569; margin-bottom: 3px;">
-            <strong>Speed:</strong> ${speedKmh} km/h · ±${accuracy}m accuracy
-          </div>
-          <div style="font-size: 11px; color: #475569; margin-bottom: 3px;">
-            <strong>Last Update:</strong> ${lastGpsFormatted}
-          </div>
-          <div style="display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; margin-top: 6px; color: ${
-            trip.gpsStatus === 'GPS Active' ? '#16A34A' : '#EF4444'
-          };">
-            ● ${trip.gpsStatus} (${trip.trackingStatus})
-          </div>
-        </div>
-      `;
 
       list.push({
         id: trip.employeeId,
         lat: currentLat,
         lng: currentLng,
         title: assignment.employeeName,
-        subtitle: assignment.customerSiteName,
+        locationLabel: hasDistinctStart ? 'Current Location' : 'Punch In & Live Location',
+        badge: assignment.department,
+        address: currentAddress || punchInAddress || undefined,
+        punchInTime: punchInFormatted,
+        punchInAddress: punchInAddress || undefined,
+        recordedAt: `Last Update: ${lastGpsFormatted}`,
         avatar: assignment.employeeAvatar,
         iconType: 'employee',
         heading,
         speed: speedKmh,
         accuracy,
         pulse: true,
-        popupHtml,
+        details: [
+          { label: 'Duty Type', value: assignment.dutyType },
+          { label: 'Travel KM', value: formatKm(selectedTripMetrics?.verifiedKm || trip.totalKm), color: '#0E7490' },
+          { label: 'Speed · Accuracy', value: `${speedKmh} km/h · ±${accuracy}m` },
+          {
+            label: 'GPS Status',
+            value: `${trip.gpsStatus} (${trip.trackingStatus})`,
+            color: trip.gpsStatus === 'GPS Active' ? '#16A34A' : '#EF4444',
+          },
+        ],
       });
 
       return list;
     }
 
-    // Default: show all active employees across the fleet
-    return activeTripsWithAssignments.map(({ trip, assignment, currentLat, currentLng, speedKmh, accuracy, heading }) => {
-      const isSelected = selectedEmpId === trip.employeeId;
-      const tripStartFormatted = new Date(trip.tripStartTime).toLocaleTimeString('en-US', {
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: true,
-      });
-      const lastGpsFormatted = trip.lastGpsUpdate
-        ? new Date(trip.lastGpsUpdate).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
-        : 'Just now';
+    // Default: show all active employees across the fleet (one crisp clickable pin per employee)
+    return activeTripsWithAssignments.map(
+      ({ trip, assignment, currentLat, currentLng, punchInAddress, currentAddress, speedKmh, accuracy, heading }) => {
+        const tripStartFormatted = new Date(trip.checkInTime || trip.tripStartTime).toLocaleTimeString('en-US', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true,
+        });
+        const lastGpsFormatted = trip.lastGpsUpdate
+          ? new Date(trip.lastGpsUpdate).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+          : 'Just now';
 
-      const popupHtml = `
-        <div style="font-family: inherit; min-width: 210px; padding: 4px 0;">
-          <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #E2E8F0; padding-bottom: 6px; margin-bottom: 8px;">
-            <strong style="color: #0F172A; font-size: 13px;">${assignment.employeeName}</strong>
-            <span style="font-size: 10px; background: #ECFEFF; color: #0E7490; font-weight: 700; padding: 2px 6px; border-radius: 9999px;">
-              ${assignment.department}
-            </span>
-          </div>
-          <div style="font-size: 11px; color: #475569; margin-bottom: 3px;">
-            <strong>Duty:</strong> ${assignment.dutyType} · ${assignment.customerSiteName}
-          </div>
-          <div style="font-size: 11px; color: #475569; margin-bottom: 3px;">
-            <strong>Travel KM:</strong> <strong style="color: #0E7490;">${formatKm(trip.totalKm)}</strong>
-          </div>
-          <div style="font-size: 11px; color: #475569; margin-bottom: 3px;">
-            <strong>Trip Start:</strong> ${tripStartFormatted}
-          </div>
-          <div style="font-size: 11px; color: #475569; margin-bottom: 3px;">
-            <strong>Last Fix:</strong> ${lastGpsFormatted}
-          </div>
-          <div style="display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 700; margin-top: 6px; color: ${
-            trip.gpsStatus === 'GPS Active' ? '#16A34A' : '#EF4444'
-          };">
-            ● ${trip.gpsStatus} (${trip.trackingStatus})
-          </div>
-        </div>
-      `;
-
-      return {
-        id: trip.employeeId,
-        lat: currentLat,
-        lng: currentLng,
-        title: assignment.employeeName,
-        subtitle: assignment.customerSiteName,
-        avatar: assignment.employeeAvatar,
-        iconType: 'employee',
-        heading,
-        speed: speedKmh,
-        accuracy,
-        pulse: true,
-        popupHtml,
-      };
-    });
+        return {
+          id: trip.employeeId,
+          lat: currentLat,
+          lng: currentLng,
+          title: assignment.employeeName,
+          locationLabel: 'Live Location',
+          badge: assignment.department,
+          address: currentAddress || punchInAddress || undefined,
+          punchInTime: tripStartFormatted,
+          punchInAddress: punchInAddress || undefined,
+          recordedAt: `Last Fix: ${lastGpsFormatted}`,
+          avatar: assignment.employeeAvatar,
+          iconType: 'employee',
+          heading,
+          speed: speedKmh,
+          accuracy,
+          pulse: true,
+          details: [
+            { label: 'Duty Type', value: assignment.dutyType },
+            { label: 'Travel KM', value: formatKm(trip.totalKm), color: '#0E7490' },
+            {
+              label: 'GPS Status',
+              value: `${trip.gpsStatus} (${trip.trackingStatus})`,
+              color: trip.gpsStatus === 'GPS Active' ? '#16A34A' : '#EF4444',
+            },
+          ],
+        };
+      }
+    );
   }, [activeTripsWithAssignments, selectedEmpId, activeFocus, selectedTripMetrics]);
+
+  const handleMapMarkerClick = (marker: MapMarkerItem) => {
+    setIsDesktopCardCollapsed(true);
+    if (marker.iconType === 'employee') {
+      const matched = activeTripsWithAssignments.find((x) => x.trip.employeeId === marker.id);
+      if (matched) {
+        setSelectedEmpId(matched.trip.employeeId);
+      }
+    }
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -427,6 +522,7 @@ export const LiveTrackingTab: React.FC = () => {
               zoom={selectedEmpId ? 14 : 12}
               height="100%"
               markers={markers}
+              onMarkerClick={handleMapMarkerClick}
               detailedPoints={selectedEmpId ? activeFocus?.trip?.locationPoints || [] : []}
               segments={selectedEmpId ? selectedTripMetrics?.segments || activeFocus?.trip?.segments : []}
               stops={selectedEmpId ? activeFocus?.trip?.stops || [] : []}
@@ -566,12 +662,15 @@ export const LiveTrackingTab: React.FC = () => {
                 <div style={{ padding: '12px 16px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   {/* Location & Duty Info */}
                   <div style={{ fontSize: '0.78rem', color: '#334155', backgroundColor: '#F8FAFC', padding: '10px 12px', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginBottom: '4px' }}>
-                      <MapPin size={13} color="#0E7490" />
-                      <strong>Site / Visit:</strong> {activeFocus.assignment.customerSiteName}
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', marginBottom: '4px' }}>
+                      <MapPin size={13} color="#0E7490" style={{ flexShrink: 0, marginTop: '2px' }} />
+                      <span style={{ lineHeight: 1.35 }}>
+                        <strong>Location:</strong>{' '}
+                        {activeFocus.currentAddress || activeFocus.punchInAddress || activeFocus.assignment.customerSiteName}
+                      </span>
                     </div>
                     <div style={{ fontSize: '0.72rem', color: '#64748B' }}>
-                      <strong>Duty:</strong> {activeFocus.assignment.dutyType} · <strong>Schedule:</strong> {activeFocus.assignment.startTime || '09:00'} - {activeFocus.assignment.endTime || '18:00'}
+                      <strong>Duty:</strong> {activeFocus.assignment.dutyType}
                     </div>
                   </div>
 
@@ -752,14 +851,15 @@ export const LiveTrackingTab: React.FC = () => {
                   No active field personnel found matching filters.
                 </div>
               ) : (
-                filteredActiveList.map(({ trip, assignment, isStationary, speedKmh }) => {
+                filteredActiveList.map(({ trip, assignment, isStationary, speedKmh, currentAddress, punchInAddress }) => {
                   const isSelected = selectedEmpId === trip.employeeId;
                   const isPermanent = assignment.dutyType === 'Permanent Field' || (assignment as any).isPermanentField;
+                  const shortLoc = formatCompactAddress(currentAddress || punchInAddress, 3);
 
                   return (
                     <div
                       key={trip.id}
-                      onClick={() => setSelectedEmpId(trip.employeeId)}
+                      onClick={() => setSelectedEmpId(isSelected ? null : trip.employeeId)}
                       style={{
                         padding: '12px 14px',
                         borderRadius: '12px',
@@ -823,6 +923,26 @@ export const LiveTrackingTab: React.FC = () => {
                         </span>
                       </div>
 
+                      {shortLoc && (
+                        <div
+                          title={currentAddress || punchInAddress || ''}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: '5px',
+                            fontSize: '0.72rem',
+                            color: '#334155',
+                            marginBottom: '6px',
+                            lineHeight: 1.32,
+                          }}
+                        >
+                          <MapPin size={12} color="#0E7490" style={{ flexShrink: 0, marginTop: '2px' }} />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
+                            {shortLoc}
+                          </span>
+                        </div>
+                      )}
+
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.74rem', marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed #E2E8F0' }}>
                         <span style={{ color: isStationary ? '#64748B' : '#0E7490', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                           <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: isStationary ? '#94A3B8' : '#0E7490' }} />
@@ -858,6 +978,7 @@ export const LiveTrackingTab: React.FC = () => {
               zoom={selectedEmpId ? 14 : 12}
               height="100%"
               markers={markers}
+              onMarkerClick={handleMapMarkerClick}
               detailedPoints={selectedEmpId ? activeFocus?.trip?.locationPoints || [] : []}
               segments={selectedEmpId ? selectedTripMetrics?.segments || activeFocus?.trip?.segments : []}
               stops={selectedEmpId ? activeFocus?.trip?.stops || [] : []}
@@ -872,14 +993,14 @@ export const LiveTrackingTab: React.FC = () => {
                   position: 'absolute',
                   top: '12px',
                   left: '12px',
-                  zIndex: 1000,
+                  zIndex: 500,
                   backgroundColor: 'rgba(255, 255, 255, 0.98)',
                   backdropFilter: 'blur(8px)',
                   borderRadius: '14px',
                   padding: isDesktopCardCollapsed ? '8px 14px' : '12px 16px',
                   border: '1px solid #CBD5E1',
                   boxShadow: '0 6px 18px rgba(15, 23, 42, 0.12)',
-                  maxWidth: '420px',
+                  maxWidth: '370px',
                   transition: 'all 0.2s ease',
                 }}
               >
@@ -965,9 +1086,32 @@ export const LiveTrackingTab: React.FC = () => {
                       </div>
                     </div>
 
-                    <div style={{ marginTop: '8px', paddingTop: '6px', borderTop: '1px dashed #E2E8F0', fontSize: '0.7rem', color: '#64748B', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                      <span>Duty: <strong>{activeFocus.assignment.dutyType}</strong></span>
-                      <span>Site: <strong>{activeFocus.assignment.customerSiteName}</strong></span>
+                    <div
+                      style={{
+                        marginTop: '8px',
+                        paddingTop: '7px',
+                        borderTop: '1px dashed #E2E8F0',
+                        fontSize: '0.72rem',
+                        color: '#334155',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '4px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', lineHeight: 1.35 }}>
+                        <MapPin size={13} color="#0E7490" style={{ flexShrink: 0, marginTop: '1px' }} />
+                        <span title={activeFocus.currentAddress || activeFocus.punchInAddress || ''}>
+                          <strong style={{ color: '#64748B' }}>Location:</strong>{' '}
+                          <strong style={{ color: '#0F172A' }}>
+                            {formatCompactAddress(activeFocus.currentAddress || activeFocus.punchInAddress, 4) ||
+                              activeFocus.assignment.customerSiteName}
+                          </strong>
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.69rem', color: '#64748B' }}>
+                        <span>Duty: <strong>{activeFocus.assignment.dutyType}</strong></span>
+                        <span>Click map pin for full address</span>
+                      </div>
                     </div>
                   </>
                 )}
@@ -981,7 +1125,15 @@ export const LiveTrackingTab: React.FC = () => {
       {inspectingAssignment && (
         <EmployeeFieldActivityModal
           assignment={inspectingAssignment}
-          trip={tripSessions.find((t) => t.assignmentId === inspectingAssignment.id)}
+          trip={
+            tripSessions.find((t) => t.id === inspectingAssignment.id) ||
+            tripSessions.find((t) => t.assignmentId === inspectingAssignment.id) ||
+            tripSessions.find(
+              (t) =>
+                t.employeeId === inspectingAssignment.employeeId &&
+                t.status === 'Active'
+            )
+          }
           onClose={() => setInspectingAssignment(null)}
         />
       )}

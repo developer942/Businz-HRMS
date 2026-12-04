@@ -6,6 +6,7 @@ import { StandardTablePagination } from '../common/StandardTablePagination';
 import { EmployeeFieldActivityModal } from './EmployeeFieldActivityModal';
 import { formatKm, formatTimeAmPm, calculateSequentialRouteMetrics } from '../../services/trackingEngine';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
+import { formatCompactAddress, getBestKnownAddress } from '../../services/trackingGeocodeService';
 
 export const EmployeeHistoryTab: React.FC = () => {
   const { currentUser, fieldAssignments, tripSessions } = useHRMS();
@@ -60,7 +61,9 @@ export const EmployeeHistoryTab: React.FC = () => {
           date: assignment.startDate,
           dutyType: assignment.dutyType,
           customerSiteName: assignment.customerSiteName,
-          siteAddress: assignment.siteAddress,
+          siteAddress: getBestKnownAddress(trip?.startAddress, assignment.siteAddress) || assignment.siteAddress,
+          punchInAddress: getBestKnownAddress(trip?.startAddress, assignment.siteAddress) || undefined,
+          punchOutAddress: getBestKnownAddress(trip?.endAddress) || undefined,
           startTime,
           endTime,
           kmTravelled: metrics ? metrics.verifiedKm : trip?.totalKm || 0,
@@ -84,6 +87,8 @@ export const EmployeeHistoryTab: React.FC = () => {
           trip.segments,
           trip.tripEndTime || trip.checkOutTime
         );
+        const punchInAddress = getBestKnownAddress(trip.startAddress) || undefined;
+        const punchOutAddress = getBestKnownAddress(trip.endAddress) || undefined;
         const syntheticAssignment: FieldAssignment = {
           id: trip.id,
           employeeId: trip.employeeId,
@@ -96,7 +101,7 @@ export const EmployeeHistoryTab: React.FC = () => {
           startTime: '09:00',
           endTime: '18:00',
           customerSiteName: trip.customerSiteName || 'Tracking Field Duty',
-          siteAddress: trip.startAddress || 'Punch In Location',
+          siteAddress: punchInAddress || 'Punch In Location',
           purpose: 'Tracking Field Attendance Session',
           trackingRequired: true,
           travelKmRequired: true,
@@ -114,7 +119,9 @@ export const EmployeeHistoryTab: React.FC = () => {
           date: tripDate,
           dutyType: trip.dutyType || 'Permanent Field',
           customerSiteName: trip.customerSiteName || 'Tracking Field Duty',
-          siteAddress: trip.startAddress || 'Field Route',
+          siteAddress: punchInAddress || 'Field Route',
+          punchInAddress,
+          punchOutAddress,
           startTime,
           endTime,
           kmTravelled: metrics.verifiedKm || trip.totalKm || 0,
@@ -216,12 +223,22 @@ export const EmployeeHistoryTab: React.FC = () => {
                       </div>
                     </td>
 
-                    <td style={{ padding: '14px 16px', color: '#475569' }}>
-                      {rec.startTime}
+                    <td style={{ padding: '14px 16px', color: '#475569', maxWidth: '190px', verticalAlign: 'top' }}>
+                      <div style={{ fontWeight: 700, color: '#0F172A' }}>{rec.startTime}</div>
+                      {rec.punchInAddress && (
+                        <div title={rec.punchInAddress} style={{ fontSize: '0.71rem', color: '#64748B', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          ● {formatCompactAddress(rec.punchInAddress, 2) || rec.punchInAddress}
+                        </div>
+                      )}
                     </td>
 
-                    <td style={{ padding: '14px 16px', color: '#475569' }}>
-                      {rec.endTime}
+                    <td style={{ padding: '14px 16px', color: '#475569', maxWidth: '190px', verticalAlign: 'top' }}>
+                      <div style={{ fontWeight: 700, color: '#0F172A' }}>{rec.endTime}</div>
+                      {rec.punchOutAddress && (
+                        <div title={rec.punchOutAddress} style={{ fontSize: '0.71rem', color: '#64748B', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          ● {formatCompactAddress(rec.punchOutAddress, 2) || rec.punchOutAddress}
+                        </div>
+                      )}
                     </td>
 
                     <td style={{ padding: '14px 16px', fontWeight: 800, color: '#0E7490' }}>

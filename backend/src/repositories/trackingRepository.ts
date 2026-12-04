@@ -20,6 +20,11 @@ import {
   metersToKm,
   deriveAccurateGpsStatus,
 } from '../services/gpsAccuracyEngine.js';
+import {
+  isGenericLocationLabel,
+  isValidGpsCoordinate,
+  reverseGeocodeCoordinates,
+} from '../services/reverseGeocodeService.js';
 
 const isUuid = (val?: string): boolean =>
   Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
@@ -382,6 +387,13 @@ export class TrackingRepository {
       return this.mapTripRow(activeTrip, empInfo);
     }
 
+    const resolvedStartAddress =
+      !isGenericLocationLabel(params.startAddress)
+        ? String(params.startAddress).trim()
+        : (await reverseGeocodeCoordinates(params.startLat, params.startLng)) ||
+          params.startAddress ||
+          'Starting Point';
+
     return withTransaction(async (client) => {
       // Check if employee is permanent field worker
       const empMethodRes = await client.query(
@@ -409,8 +421,8 @@ export class TrackingRepository {
             assignmentUuid,
             empInfo.uuid,
             empInfo.dept,
-            params.startAddress || 'Client Site',
-            params.startAddress || 'Client Location',
+            resolvedStartAddress || 'Client Site',
+            resolvedStartAddress || 'Client Location',
             params.startLat,
             params.startLng,
             isPermanent,
@@ -450,7 +462,7 @@ export class TrackingRepository {
         empInfo.uuid,
         params.startLat,
         params.startLng,
-        params.startAddress || 'Starting Point',
+        resolvedStartAddress,
         isPermanent,
       ]);
       const tripRow = tripRes.rows[0];
@@ -788,6 +800,14 @@ export class TrackingRepository {
     totalKmOverride?: number
   ): Promise<FieldTripSession | null> {
     const resolvedTripId = toDeterministicUuid(tripId);
+    const hasInputEndCoords = isValidGpsCoordinate(endLat, endLng);
+    const resolvedEndAddress =
+      !isGenericLocationLabel(endAddress)
+        ? String(endAddress).trim()
+        : (hasInputEndCoords ? await reverseGeocodeCoordinates(endLat, endLng) : null) ||
+          endAddress ||
+          'Destination Site';
+
     return withTransaction(async (client) => {
       const tripRes = await client.query(
         `SELECT * FROM public.field_trip_sessions WHERE id = $1 FOR UPDATE`,
@@ -864,7 +884,7 @@ export class TrackingRepository {
       const completedRes = await client.query(updateSql, [
         hasValidEndCoords ? endLat : null,
         hasValidEndCoords ? endLng : null,
-        endAddress || 'Destination Site',
+        resolvedEndAddress,
         finalKm,
         resolvedTripId,
       ]);
@@ -971,10 +991,33 @@ export class TrackingRepository {
       }
 
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+      const hasAttLocationCols = await hasDatabaseColumn('attendance_records', 'check_in_address').catch(() => false);
+      const attendanceSelectSql = hasAttLocationCols
+        ? `
+          ar.check_in AS ar_check_in,
+          ar.check_out AS ar_check_out,
+          ar.check_in_lat AS ar_check_in_lat,
+          ar.check_in_lng AS ar_check_in_lng,
+          ar.check_in_address AS ar_check_in_address,
+          ar.check_out_lat AS ar_check_out_lat,
+          ar.check_out_lng AS ar_check_out_lng,
+          ar.check_out_address AS ar_check_out_address,
+        `
+        : `
+          ar.check_in AS ar_check_in,
+          ar.check_out AS ar_check_out,
+          NULL::double precision AS ar_check_in_lat,
+          NULL::double precision AS ar_check_in_lng,
+          NULL::text AS ar_check_in_address,
+          NULL::double precision AS ar_check_out_lat,
+          NULL::double precision AS ar_check_out_lng,
+          NULL::text AS ar_check_out_address,
+        `;
 
       const sql = `
         SELECT 
           ts.*,
+          ${attendanceSelectSql}
           COALESCE(e.employee_id, ts.employee_id::text) AS employee_code,
           TRIM(CONCAT(e.first_name, ' ', e.last_name)) AS employee_name,
           e.avatar_url AS employee_avatar,
@@ -1014,6 +1057,7 @@ export class TrackingRepository {
         LEFT JOIN public.employees e ON e.id = ts.employee_id
         LEFT JOIN public.departments d ON d.id = e.department_id
         LEFT JOIN public.field_duty_assignments fa ON fa.id = ts.assignment_id
+        LEFT JOIN public.attendance_records ar ON ar.id = ts.attendance_record_id
         ${whereClause}
         ORDER BY ts.trip_start_time DESC
       `;
@@ -1083,11 +1127,21 @@ export class TrackingRepository {
               existing.rawPointsCount = existing.locationPoints.length;
               existing.acceptedPointsCount = existing.locationPoints.filter((p: any) => !p.isRejected).length;
             }
-            // Adopt checkout time if existing is null
+            // Adopt better start/end addresses & checkout details if existing is missing or generic
+            if (isGenericLocationLabel(existing.startAddress) && !isGenericLocationLabel(trip.startAddress)) {
+              existing.startAddress = trip.startAddress;
+            }
             if (!existing.checkOutTime && trip.checkOutTime) {
               existing.checkOutTime = trip.checkOutTime;
               existing.tripEndTime = trip.tripEndTime || trip.checkOutTime;
               existing.status = 'Completed';
+            }
+            if ((!existing.endLat || !existing.endLng) && trip.endLat && trip.endLng) {
+              existing.endLat = trip.endLat;
+              existing.endLng = trip.endLng;
+            }
+            if (isGenericLocationLabel(existing.endAddress) && !isGenericLocationLabel(trip.endAddress)) {
+              existing.endAddress = trip.endAddress;
             }
           }
         } else {
@@ -1270,6 +1324,44 @@ export class TrackingRepository {
             acceptedPoints >= 5 ? 'Good GPS Data' : 'Partial GPS Data'
     );
 
+    const resolvedStartLat =
+      row.start_lat !== null && row.start_lat !== undefined
+        ? Number(row.start_lat)
+        : row.ar_check_in_lat !== null && row.ar_check_in_lat !== undefined
+          ? Number(row.ar_check_in_lat)
+          : NaN;
+    const resolvedStartLng =
+      row.start_lng !== null && row.start_lng !== undefined
+        ? Number(row.start_lng)
+        : row.ar_check_in_lng !== null && row.ar_check_in_lng !== undefined
+          ? Number(row.ar_check_in_lng)
+          : NaN;
+    const resolvedStartAddress =
+      !isGenericLocationLabel(row.start_address)
+        ? String(row.start_address).trim()
+        : !isGenericLocationLabel(row.ar_check_in_address)
+          ? String(row.ar_check_in_address).trim()
+          : row.start_address || 'Origin';
+
+    const resolvedEndLat =
+      row.end_lat !== null && row.end_lat !== undefined
+        ? Number(row.end_lat)
+        : row.ar_check_out_lat !== null && row.ar_check_out_lat !== undefined
+          ? Number(row.ar_check_out_lat)
+          : undefined;
+    const resolvedEndLng =
+      row.end_lng !== null && row.end_lng !== undefined
+        ? Number(row.end_lng)
+        : row.ar_check_out_lng !== null && row.ar_check_out_lng !== undefined
+          ? Number(row.ar_check_out_lng)
+          : undefined;
+    const resolvedEndAddress =
+      !isGenericLocationLabel(row.end_address)
+        ? String(row.end_address).trim()
+        : !isGenericLocationLabel(row.ar_check_out_address)
+          ? String(row.ar_check_out_address).trim()
+          : row.end_address || undefined;
+
     return {
       id: row.id,
       assignmentId: row.assignment_id,
@@ -1280,12 +1372,12 @@ export class TrackingRepository {
       customerSiteName: row.customer_site_name || 'Regular Field Duty',
       tripStartTime: row.trip_start_time,
       tripEndTime: row.trip_end_time,
-      startLat: Number(row.start_lat),
-      startLng: Number(row.start_lng),
-      startAddress: row.start_address || 'Origin',
-      endLat: row.end_lat ? Number(row.end_lat) : undefined,
-      endLng: row.end_lng ? Number(row.end_lng) : undefined,
-      endAddress: row.end_address,
+      startLat: resolvedStartLat,
+      startLng: resolvedStartLng,
+      startAddress: resolvedStartAddress,
+      endLat: resolvedEndLat,
+      endLng: resolvedEndLng,
+      endAddress: resolvedEndAddress,
       totalKm: Number(row.total_km) || 0,
       recordedDistanceMeters: Number(row.recorded_distance_meters) || 0,
       roadMatchedDistanceMeters: row.road_matched_distance_meters ? Number(row.road_matched_distance_meters) : undefined,
@@ -1296,8 +1388,8 @@ export class TrackingRepository {
       status: effectiveStatus,
       isPermanentField: Boolean(row.is_permanent_field),
       attendanceRecordId: row.attendance_record_id,
-      checkInTime: row.check_in_time,
-      checkOutTime: row.check_out_time,
+      checkInTime: row.check_in_time || row.ar_check_in || undefined,
+      checkOutTime: row.check_out_time || row.ar_check_out || undefined,
       locationPoints: [],
       childVisits: Array.isArray(row.child_visits_json) ? row.child_visits_json : [],
       childVisitsCount: Array.isArray(row.child_visits_json) ? row.child_visits_json.length : Number(row.child_visits_count || 0),

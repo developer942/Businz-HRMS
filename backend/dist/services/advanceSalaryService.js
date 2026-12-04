@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { advanceSalaryRepository, buildCalendarRepaymentSchedule, computeAdvanceSalarySummary, formatPeriodMonth, normalizeAdvanceStatus, normalizeCompanyId, normalizeRequestType, parsePeriodMonth, roundMoney, toNum, toPayrollPeriodKey, } from '../repositories/advanceSalaryRepository.js';
+import { advanceSalaryRepository, buildCalendarRepaymentSchedule, computeAdvanceSalarySummary, computeEmployeeAdvanceMetrics, formatPeriodMonth, normalizeAdvanceStatus, normalizeCompanyId, normalizeRequestType, parsePeriodMonth, roundMoney, toNum, toPayrollPeriodKey, } from '../repositories/advanceSalaryRepository.js';
 import { employeeRepository } from '../repositories/employeeRepository.js';
 export class AdvanceSalaryError extends Error {
     statusCode;
@@ -220,6 +220,13 @@ export class AdvanceSalaryService {
             startMonth,
             monthlyDeduction,
         });
+        const empMetrics = computeEmployeeAdvanceMetrics(emp, policy);
+        const resolvedBasicSalary = roundMoney(toNum(input.basicSalary) || empMetrics.basicSalary);
+        const resolvedMonthlyCtc = roundMoney(toNum(input.monthlyCtc) || empMetrics.monthlyCtc || resolvedBasicSalary);
+        const resolvedEligibleLimit = roundMoney(toNum(input.eligibleLimitAmount) ||
+            empMetrics.eligibleLimitAmount ||
+            maxPolicyAmt ||
+            requestedAmount);
         const newRecord = {
             id: loanId,
             companyId,
@@ -232,9 +239,9 @@ export class AdvanceSalaryService {
             policyId: String(input.policyId || policy?.id || 'POL-LOAN-001'),
             policyName: String(input.policyName || policy?.policyName || 'Advance Salary'),
             requestType: normalizeRequestType(input.requestType),
-            basicSalary: roundMoney(toNum(input.basicSalary || emp?.basicSalary || 0)),
-            monthlyCtc: roundMoney(toNum(input.monthlyCtc || emp?.salaryDetails?.monthlyCtc || emp?.monthlySalary || 0)),
-            eligibleLimitAmount: roundMoney(toNum(input.eligibleLimitAmount || maxPolicyAmt || requestedAmount)),
+            basicSalary: resolvedBasicSalary,
+            monthlyCtc: resolvedMonthlyCtc,
+            eligibleLimitAmount: resolvedEligibleLimit,
             requestedAmount,
             repaidAmount: 0,
             outstandingBalance: 0, // Strictly 0 until actually disbursed by Accounts

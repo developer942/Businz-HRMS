@@ -1,11 +1,13 @@
 import { Router } from 'express';
-import { getAssignments, createAssignment, updateAssignment, startTrip, recordLocationPoints, endTrip, reportTrackingGap, getTrips, getTripLocationPoints, getAlerts, resolveAlert, getTrackingOverview, streamLiveTracking, } from '../controllers/trackingController.js';
+import { getAssignments, createAssignment, updateAssignment, startTrip, recordLocationPoints, endTrip, reportTrackingGap, getTrips, getTripLocationPoints, getAlerts, resolveAlert, getTrackingOverview, streamLiveTracking, reverseGeocodeLocation, } from '../controllers/trackingController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import { requireRoles } from '../middleware/rbacMiddleware.js';
 export const trackingRouter = Router();
 trackingRouter.use(authenticateToken);
 // Real-Time SSE Telemetry Stream
 trackingRouter.get('/live-stream', streamLiveTracking);
+// Cached Reverse Geocoding for Map Pin Address Popups
+trackingRouter.get('/reverse-geocode', reverseGeocodeLocation);
 // Assignments
 trackingRouter.get('/assignments', getAssignments);
 trackingRouter.post('/assignments', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Department Manager', 'Department Head']), createAssignment);

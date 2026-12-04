@@ -25,6 +25,14 @@ import {
   calculateHaversineMeters,
   matchTripSegmentsToRoads,
 } from '../../services/trackingEngine';
+import {
+  escapeHtmlText,
+  getBestKnownAddress,
+  getCachedLocationAddress,
+  isGenericTrackingAddress,
+  isValidCoordinate,
+  resolveLocationAddress,
+} from '../../services/trackingGeocodeService';
 
 export interface MapMarkerItem {
   id: string;
@@ -32,11 +40,18 @@ export interface MapMarkerItem {
   lng: number;
   title: string;
   subtitle?: string;
+  address?: string;
+  locationLabel?: string;
+  punchInTime?: string;
+  punchInAddress?: string;
+  punchOutTime?: string;
+  punchOutAddress?: string;
+  details?: Array<{ label: string; value: string; color?: string }>;
   avatar?: string;
   badge?: string;
   badgeColor?: string;
   popupHtml?: string;
-  iconType?: 'employee' | 'start' | 'end' | 'site' | 'stale' | 'pin';
+  iconType?: 'employee' | 'start' | 'end' | 'start_end' | 'site' | 'stale' | 'pin';
   heading?: number;
   speed?: number;
   accuracy?: number;
@@ -63,6 +78,9 @@ export interface TrackingMapProps {
   };
   clickable?: boolean;
   onMapClick?: (lat: number, lng: number) => void;
+  onMarkerClick?: (marker: MapMarkerItem) => void;
+  focusMarkerId?: string | null;
+  focusRequestSeq?: number;
   interactive?: boolean;
   showPlaybackControls?: boolean;
   showControls?: boolean;
@@ -98,6 +116,175 @@ function computeBearingDegrees(lat1: number, lng1: number, lat2: number, lng2: n
   return (Math.atan2(y, x) * toDeg + 360) % 360;
 }
 
+function getMarkerBadgeConfig(iconType?: MapMarkerItem['iconType']): { label: string; bg: string; color: string; border: string } {
+  switch (iconType) {
+    case 'start':
+      return { label: 'Punch In (A)', bg: '#DCFCE7', color: '#15803D', border: '#BBF7D0' };
+    case 'end':
+      return { label: 'Punch Out (B)', bg: '#FEE2E2', color: '#B91C1C', border: '#FECACA' };
+    case 'start_end':
+      return { label: 'Punch In & Out (A·B)', bg: '#ECFEFF', color: '#0E7490', border: '#A5F3FC' };
+    case 'site':
+      return { label: 'Site Visit', bg: '#FEF3C7', color: '#B45309', border: '#FDE68A' };
+    case 'stale':
+      return { label: 'Last Known', bg: '#F1F5F9', color: '#475569', border: '#CBD5E1' };
+    default:
+      return { label: 'Live Location', bg: '#EFF6FF', color: '#1D4ED8', border: '#BFDBFE' };
+  }
+}
+
+function buildMarkerPopupHtml(
+  m: MapMarkerItem,
+  resolvedAddress: string | null,
+  isResolving = false
+): string {
+  const badge = getMarkerBadgeConfig(m.iconType);
+  const labelText = m.locationLabel || badge.label;
+  const coordsStr = `${m.lat.toFixed(5)}, ${m.lng.toFixed(5)}`;
+  const gmapsUrl = `https://www.google.com/maps?q=${encodeURIComponent(`${m.lat},${m.lng}`)}`;
+
+  const primaryAddress =
+    resolvedAddress ||
+    getBestKnownAddress(m.address, m.subtitle) ||
+    getCachedLocationAddress(m.lat, m.lng);
+
+  const addressHtml = isResolving
+    ? `<span style="color:#64748B;font-style:italic;">Resolving street address...</span>`
+    : primaryAddress
+      ? `<span style="color:#0F172A;font-weight:600;line-height:1.4;">${escapeHtmlText(primaryAddress)}</span>`
+      : `<span style="color:#475569;">GPS Location (${coordsStr})</span>`;
+
+  const pinSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#0E7490" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;margin-top:2px;"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>`;
+
+  const punchSectionHtml =
+    m.iconType === 'start_end'
+      ? `
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+          <div style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:8px;padding:7px 9px;">
+            <div style="font-size:10px;font-weight:800;color:#15803D;text-transform:uppercase;letter-spacing:0.03em;">
+              Punch In (A)${m.punchInTime ? ` · ${escapeHtmlText(m.punchInTime)}` : ''}
+            </div>
+            <div style="font-size:11.5px;color:#0F172A;font-weight:600;margin-top:2px;line-height:1.35;">
+              ${escapeHtmlText(getBestKnownAddress(m.punchInAddress) || primaryAddress || `GPS (${coordsStr})`)}
+            </div>
+          </div>
+          <div style="background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;padding:7px 9px;">
+            <div style="font-size:10px;font-weight:800;color:#B91C1C;text-transform:uppercase;letter-spacing:0.03em;">
+              Punch Out (B)${m.punchOutTime ? ` · ${escapeHtmlText(m.punchOutTime)}` : ''}
+            </div>
+            <div style="font-size:11.5px;color:#0F172A;font-weight:600;margin-top:2px;line-height:1.35;">
+              ${escapeHtmlText(getBestKnownAddress(m.punchOutAddress) || primaryAddress || `GPS (${coordsStr})`)}
+            </div>
+          </div>
+        </div>
+      `
+      : `
+        <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:9px;padding:8px 10px;margin-top:8px;display:flex;align-items:flex-start;gap:7px;">
+          ${pinSvg}
+          <div style="font-size:11.5px;min-width:0;word-break:break-word;">
+            <div style="font-size:10px;font-weight:700;color:#64748B;text-transform:uppercase;letter-spacing:0.03em;margin-bottom:2px;">
+              Location Address
+            </div>
+            ${addressHtml}
+          </div>
+        </div>
+      `;
+
+  const extraPunchInHtml =
+    m.iconType !== 'start_end' && (m.punchInTime || (!isGenericTrackingAddress(m.punchInAddress) && m.punchInAddress !== primaryAddress))
+      ? `
+        <div style="margin-top:6px;font-size:11px;color:#475569;">
+          <strong style="color:#15803D;">Punch In:</strong>
+          ${m.punchInTime ? escapeHtmlText(m.punchInTime) : ''}
+          ${!isGenericTrackingAddress(m.punchInAddress) && m.punchInAddress !== primaryAddress ? ` — ${escapeHtmlText(m.punchInAddress)}` : ''}
+        </div>
+      `
+      : '';
+
+  const detailsHtml =
+    Array.isArray(m.details) && m.details.length > 0
+      ? `
+        <div style="margin-top:8px;padding-top:7px;border-top:1px dashed #E2E8F0;display:flex;flex-direction:column;gap:3px;">
+          ${m.details
+            .map(
+              (d) => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:11px;">
+                <span style="color:#64748B;font-weight:600;">${escapeHtmlText(d.label)}</span>
+                <strong style="color:${escapeHtmlText(d.color || '#0F172A')};text-align:right;">${escapeHtmlText(d.value)}</strong>
+              </div>
+            `
+            )
+            .join('')}
+        </div>
+      `
+      : '';
+
+  const recordedTimeHtml = m.recordedAt
+    ? `<div style="font-size:10.5px;color:#64748B;margin-top:2px;">${escapeHtmlText(m.recordedAt)}</div>`
+    : '';
+
+  return `
+    <div style="font-family:inherit;min-width:230px;max-width:295px;padding:2px 0;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span style="display:inline-flex;align-items:center;font-size:10px;font-weight:800;padding:2px 8px;border-radius:9999px;background:${badge.bg};color:${badge.color};border:1px solid ${badge.border};">
+          ${escapeHtmlText(labelText)}
+        </span>
+        ${m.badge ? `<span style="font-size:10px;background:#ECFEFF;color:#0E7490;font-weight:700;padding:2px 7px;border-radius:9999px;">${escapeHtmlText(m.badge)}</span>` : ''}
+      </div>
+      <div style="margin-top:6px;">
+        <div style="font-weight:800;font-size:13px;color:#0F172A;line-height:1.25;">${escapeHtmlText(m.title)}</div>
+        ${recordedTimeHtml}
+      </div>
+      ${punchSectionHtml}
+      ${extraPunchInHtml}
+      ${detailsHtml}
+      <div style="margin-top:8px;padding-top:6px;border-top:1px solid #F1F5F9;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10.5px;">
+        <span style="color:#94A3B8;font-family:monospace;">${coordsStr}</span>
+        <a href="${gmapsUrl}" target="_blank" rel="noopener noreferrer" style="color:#0E7490;font-weight:700;text-decoration:none;">Google Maps ↗</a>
+      </div>
+    </div>
+  `;
+}
+
+function buildBreadcrumbPopupHtml(
+  pt: LocationPoint,
+  idx: number,
+  resolvedAddress: string | null,
+  isResolving = false
+): string {
+  const timeStr = pt.recordedAt
+    ? new Date(pt.recordedAt).toLocaleTimeString('en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: true,
+      })
+    : '—';
+  const coordsStr = `${pt.latitude.toFixed(5)}, ${pt.longitude.toFixed(5)}`;
+  const gmapsUrl = `https://www.google.com/maps?q=${encodeURIComponent(`${pt.latitude},${pt.longitude}`)}`;
+  const addressHtml = isResolving
+    ? `<span style="color:#64748B;font-style:italic;">Resolving address...</span>`
+    : resolvedAddress
+      ? `<span style="color:#0F172A;font-weight:600;line-height:1.4;">${escapeHtmlText(resolvedAddress)}</span>`
+      : `<span style="color:#475569;">GPS Point (${coordsStr})</span>`;
+
+  return `
+    <div style="font-family:inherit;min-width:210px;max-width:270px;padding:2px 0;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <strong style="font-size:12px;color:#0F172A;">GPS Fix #${idx + 1}</strong>
+        <span style="font-size:10.5px;color:#64748B;font-weight:600;">${escapeHtmlText(timeStr)}</span>
+      </div>
+      <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:7px 9px;margin-top:6px;font-size:11.5px;">
+        ${addressHtml}
+      </div>
+      <div style="margin-top:6px;display:flex;align-items:center;justify-content:space-between;font-size:10.5px;color:#64748B;">
+        <span>±${Math.round(pt.accuracy || 10)}m${pt.speed ? ` · ${Math.round(pt.speed)} km/h` : ''}</span>
+        <a href="${gmapsUrl}" target="_blank" rel="noopener noreferrer" style="color:#0E7490;font-weight:700;text-decoration:none;">Maps ↗</a>
+      </div>
+    </div>
+  `;
+}
+
 export const TrackingMap: React.FC<TrackingMapProps> = ({
   center,
   zoom = 13,
@@ -110,6 +297,9 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
   circle,
   clickable = false,
   onMapClick,
+  onMarkerClick,
+  focusMarkerId = null,
+  focusRequestSeq = 0,
   showPlaybackControls = false,
   showControls = true,
   essentialControlsOnly = false,
@@ -140,6 +330,12 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
   const leafletLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const leafletTileLayerRef = useRef<L.TileLayer | null>(null);
   const leafletPlaybackMarkerRef = useRef<L.Marker | null>(null);
+  const markerInstancesRef = useRef<Map<string, L.Marker>>(new Map());
+  const activePopupMarkerIdRef = useRef<string | null>(null);
+  const isRebuildingLayersRef = useRef<boolean>(false);
+  const lastBoundsSignatureRef = useRef<string>('');
+  const onMarkerClickRef = useRef(onMarkerClick);
+  onMarkerClickRef.current = onMarkerClick;
   const allBoundsRef = useRef<[number, number][]>([]);
 
   // Automatically road-match contiguous recorded segments via OSRM if not yet road-matched
@@ -422,7 +618,9 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
   useEffect(() => {
     if (!leafletMapRef.current || !leafletLayerGroupRef.current) return;
 
+    isRebuildingLayersRef.current = true;
     leafletLayerGroupRef.current.clearLayers();
+    isRebuildingLayersRef.current = false;
     const allBoundsCoords: [number, number][] = [];
 
     // 1. Draw Road-Matched Segments & Gap Indicators
@@ -465,12 +663,12 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
           const gapBadgeIcon = L.divIcon({
             className: 'vrm-gap-badge-marker',
             html: `
-              <div style="transform: translate(-50%, -50%); background: #FFFBEB; color: #B45309; border: 1.5px solid #FCD34D; padding: 2px 7px; border-radius: 9999px; font-size: 10px; font-weight: 700; white-space: nowrap; box-shadow: 0 2px 4px rgba(0,0,0,0.08);">
+              <div style="background: #FFFBEB; color: #B45309; border: 1.5px solid #FCD34D; padding: 2px 7px; border-radius: 9999px; font-size: 10px; font-weight: 700; white-space: nowrap; box-shadow: 0 2px 4px rgba(0,0,0,0.08); text-align: center;">
                 ⚠ Gap ${gapMins}m
               </div>
             `,
-            iconSize: [80, 20],
-            iconAnchor: [40, 10],
+            iconSize: [86, 22],
+            iconAnchor: [43, 11],
           });
           const gapMarker = L.marker([midLat, midLng], { icon: gapBadgeIcon, interactive: true });
           gapMarker.bindPopup(`
@@ -530,10 +728,10 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
       leafletLayerGroupRef.current?.addLayer(polyline);
     }
 
-    // 2. Recorded GPS Breadcrumb Dots
+    // 2. Recorded GPS Breadcrumb Dots (Clickable to show reverse-geocoded street address)
     if (showBreadcrumbs && detailedPoints && detailedPoints.length > 0) {
       detailedPoints.forEach((pt, idx) => {
-        if (pt.isRejected) return;
+        if (pt.isRejected || !isValidCoordinate(pt.latitude, pt.longitude)) return;
         allBoundsCoords.push([pt.latitude, pt.longitude]);
         const dot = L.circleMarker([pt.latitude, pt.longitude], {
           radius: idx === 0 || idx === detailedPoints.length - 1 ? 5 : 4,
@@ -551,10 +749,24 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
           })
           : '—';
         dot.bindTooltip(
-          `GPS Fix #${idx + 1} • ${timeStr} • ±${Math.round(pt.accuracy || 10)}m${pt.speed ? ` • ${Math.round(pt.speed)} km/h` : ''
-          }`,
+          `GPS Fix #${idx + 1} • ${timeStr} • Click for address`,
           { direction: 'top', offset: [0, -4] }
         );
+        const cachedPtAddr = getCachedLocationAddress(pt.latitude, pt.longitude);
+        dot.bindPopup(
+          buildBreadcrumbPopupHtml(pt, idx, cachedPtAddr, !cachedPtAddr),
+          { closeButton: true, maxWidth: 290, offset: [0, -4] }
+        );
+        dot.on('popupopen', () => {
+          const existing = getCachedLocationAddress(pt.latitude, pt.longitude);
+          if (existing) {
+            dot.setPopupContent(buildBreadcrumbPopupHtml(pt, idx, existing, false));
+            return;
+          }
+          resolveLocationAddress(pt.latitude, pt.longitude).then((addr) => {
+            dot.setPopupContent(buildBreadcrumbPopupHtml(pt, idx, addr, false));
+          });
+        });
         leafletLayerGroupRef.current?.addLayer(dot);
       });
     }
@@ -572,42 +784,114 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
       leafletLayerGroupRef.current?.addLayer(circleLayer);
     }
 
-    // 4. Markers (Green Punch In, Blue Live Navigation with Accuracy Circle, Orange Stops, Red Punch Out, Grey Stale)
-    markers.forEach((m) => {
+    // 4. Deduplicate overlapping pins at the exact same location (< 20m) so 2 pins never stack at 1 point
+    const normalizedMarkers: MapMarkerItem[] = [];
+    for (const rawMarker of markers) {
+      if (!isValidCoordinate(rawMarker.lat, rawMarker.lng)) continue;
+      const existingIdx = normalizedMarkers.findIndex(
+        (existing) =>
+          calculateHaversineMeters(existing.lat, existing.lng, rawMarker.lat, rawMarker.lng) < 20
+      );
+      if (existingIdx === -1) {
+        normalizedMarkers.push({ ...rawMarker });
+        continue;
+      }
+
+      const prev = normalizedMarkers[existingIdx];
+      // Merge Punch In (start) + Punch Out (end) at same point into one combined A·B marker
+      if (
+        (prev.iconType === 'start' && rawMarker.iconType === 'end') ||
+        (prev.iconType === 'end' && rawMarker.iconType === 'start')
+      ) {
+        const startM = prev.iconType === 'start' ? prev : rawMarker;
+        const endM = prev.iconType === 'end' ? prev : rawMarker;
+        normalizedMarkers[existingIdx] = {
+          ...startM,
+          id: `combined-start-end-${startM.id}`,
+          iconType: 'start_end',
+          title: 'Punch In & Punch Out',
+          locationLabel: 'Punch In & Out (A·B)',
+          address: getBestKnownAddress(startM.address, endM.address, startM.subtitle, endM.subtitle) || undefined,
+          punchInTime: startM.punchInTime || startM.recordedAt,
+          punchInAddress: getBestKnownAddress(startM.punchInAddress, startM.address, startM.subtitle) || undefined,
+          punchOutTime: endM.punchOutTime || endM.recordedAt,
+          punchOutAddress: getBestKnownAddress(endM.punchOutAddress, endM.address, endM.subtitle) || undefined,
+        };
+      } else if (prev.iconType === 'start' && rawMarker.iconType === 'employee') {
+        // Employee is still at Punch In point: keep single blue live pin with Punch In context merged in
+        normalizedMarkers[existingIdx] = {
+          ...rawMarker,
+          locationLabel: rawMarker.locationLabel || 'Punch In & Live Location',
+          address: getBestKnownAddress(rawMarker.address, prev.address, prev.subtitle, rawMarker.subtitle) || undefined,
+          punchInTime: rawMarker.punchInTime || prev.punchInTime || prev.recordedAt,
+          punchInAddress: getBestKnownAddress(rawMarker.punchInAddress, prev.punchInAddress, prev.address, prev.subtitle) || undefined,
+        };
+      } else if (prev.iconType === 'employee' && rawMarker.iconType === 'start') {
+        normalizedMarkers[existingIdx] = {
+          ...prev,
+          locationLabel: prev.locationLabel || 'Punch In & Live Location',
+          address: getBestKnownAddress(prev.address, rawMarker.address, rawMarker.subtitle, prev.subtitle) || undefined,
+          punchInTime: prev.punchInTime || rawMarker.punchInTime || rawMarker.recordedAt,
+          punchInAddress: getBestKnownAddress(prev.punchInAddress, rawMarker.punchInAddress, rawMarker.address, rawMarker.subtitle) || undefined,
+        };
+      }
+      // For any other exact-coordinate collision (e.g. duplicate start/site), keep the primary marker without stacking a 2nd pin
+    }
+
+    // 5. Render Markers (Exact Leaflet iconAnchor positioning — zero double CSS translate!)
+    markerInstancesRef.current.clear();
+
+    normalizedMarkers.forEach((m) => {
       allBoundsCoords.push([m.lat, m.lng]);
       let iconHtml = '';
-      let iconSize: [number, number] = [36, 44];
-      let iconAnchor: [number, number] = [18, 44];
+      let iconSize: [number, number] = [36, 46];
+      let iconAnchor: [number, number] = [18, 46];
+      let popupOffsetY = -42;
 
       if (m.iconType === 'start') {
-        // Green Marker: Punch In / Tracking Start
+        // Green Marker: Punch In (A)
         iconHtml = `
-          <div style="position: relative; width: 30px; height: 38px; transform: translate(-15px, -38px);">
-            <div style="background: #16A34A; color: white; font-weight: 800; font-size: 11px; width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 10px rgba(22, 163, 74, 0.4); border: 2.5px solid #FFFFFF;">
+          <div style="position: relative; width: 32px; height: 42px; cursor: pointer; pointer-events: auto;">
+            <div style="background: #16A34A; color: #FFFFFF; font-weight: 800; font-size: 12px; width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 10px rgba(22, 163, 74, 0.42); border: 2.5px solid #FFFFFF; box-sizing: border-box;">
               A
             </div>
-            <div style="position: absolute; bottom: 1px; left: 15px; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 8px solid #16A34A; transform: translateX(-50%);"></div>
+            <div style="position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 11px solid #16A34A; pointer-events: auto;"></div>
           </div>
         `;
-        iconSize = [30, 38];
-        iconAnchor = [15, 38];
+        iconSize = [32, 42];
+        iconAnchor = [16, 42];
+        popupOffsetY = -38;
       } else if (m.iconType === 'end') {
-        // Red Marker: Punch Out / Tracking End
+        // Red Marker: Punch Out (B)
         iconHtml = `
-          <div style="position: relative; width: 30px; height: 38px; transform: translate(-15px, -38px);">
-            <div style="background: #DC2626; color: white; font-weight: 800; font-size: 11px; width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 10px rgba(220, 38, 38, 0.4); border: 2.5px solid #FFFFFF;">
+          <div style="position: relative; width: 32px; height: 42px; cursor: pointer; pointer-events: auto;">
+            <div style="background: #DC2626; color: #FFFFFF; font-weight: 800; font-size: 12px; width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 10px rgba(220, 38, 38, 0.42); border: 2.5px solid #FFFFFF; box-sizing: border-box;">
               B
             </div>
-            <div style="position: absolute; bottom: 1px; left: 15px; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 8px solid #DC2626; transform: translateX(-50%);"></div>
+            <div style="position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 11px solid #DC2626; pointer-events: auto;"></div>
           </div>
         `;
-        iconSize = [30, 38];
-        iconAnchor = [15, 38];
+        iconSize = [32, 42];
+        iconAnchor = [16, 42];
+        popupOffsetY = -38;
+      } else if (m.iconType === 'start_end') {
+        // Combined Green/Red Pin: Punch In & Punch Out at the same location
+        iconHtml = `
+          <div style="position: relative; width: 40px; height: 48px; cursor: pointer; pointer-events: auto;">
+            <div style="background: linear-gradient(135deg, #16A34A 0%, #16A34A 48%, #DC2626 52%, #DC2626 100%); color: #FFFFFF; font-weight: 800; font-size: 10.5px; letter-spacing: 0.02em; width: 38px; height: 38px; margin: 0 auto; border-radius: 50%; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(14, 116, 144, 0.38); border: 2.5px solid #FFFFFF; box-sizing: border-box;">
+              A·B
+            </div>
+            <div style="position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 11px solid #0E7490; pointer-events: auto;"></div>
+          </div>
+        `;
+        iconSize = [40, 48];
+        iconAnchor = [20, 48];
+        popupOffsetY = -44;
       } else if (m.iconType === 'site') {
         // Orange Marker: Customer / Site / Vendor Visit
         iconHtml = `
-          <div style="position: relative; width: 32px; height: 40px; transform: translate(-16px, -40px);">
-            <svg viewBox="0 0 384 512" width="32" height="40" style="filter: drop-shadow(0 3px 6px rgba(0,0,0,0.25));">
+          <div style="position: relative; width: 32px; height: 40px; cursor: pointer; pointer-events: auto;">
+            <svg viewBox="0 0 384 512" width="32" height="40" style="display: block; filter: drop-shadow(0 3px 6px rgba(0,0,0,0.25));">
               <path fill="#D97706" d="M172.268 501.67C26.97 291.031 0 269.413 0 192 0 85.961 85.961 0 192 0s192 85.961 192 192c0 77.413-26.97 99.031-172.268 309.67-9.535 13.774-29.93 13.773-39.464 0z"/>
               <circle cx="192" cy="192" r="74" fill="#FFFFFF" />
               <circle cx="192" cy="192" r="42" fill="#B45309" />
@@ -616,51 +900,57 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
         `;
         iconSize = [32, 40];
         iconAnchor = [16, 40];
+        popupOffsetY = -36;
       } else if (m.iconType === 'stale' || m.isStale) {
-        // Grey Marker: Stale Location / Offline
+        // Grey Marker: Stale Location / Offline / Last Known
         iconHtml = `
-          <div style="position: relative; width: 36px; height: 44px; transform: translate(-18px, -44px);">
-            <div style="width: 34px; height: 34px; border-radius: 50%; background: #64748B; color: #FFFFFF; font-weight: 800; font-size: 11px; display: flex; align-items: center; justify-content: center; border: 2px solid #FFFFFF; box-shadow: 0 3px 8px rgba(100, 116, 139, 0.35);">
+          <div style="position: relative; width: 36px; height: 46px; cursor: pointer; pointer-events: auto;">
+            <div style="width: 34px; height: 34px; margin: 0 auto; border-radius: 50%; background: #64748B; color: #FFFFFF; font-weight: 800; font-size: 10px; display: flex; align-items: center; justify-content: center; border: 2.5px solid #FFFFFF; box-shadow: 0 3px 8px rgba(100, 116, 139, 0.35); box-sizing: border-box;">
               OFF
             </div>
-            <div style="position: absolute; bottom: 2px; left: 18px; width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 8px solid #64748B; transform: translateX(-50%);"></div>
+            <div style="position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 11px solid #64748B; pointer-events: auto;"></div>
           </div>
         `;
-        iconSize = [36, 44];
-        iconAnchor = [18, 44];
+        iconSize = [36, 46];
+        iconAnchor = [18, 46];
+        popupOffsetY = -42;
       } else {
-        // Blue Navigation Marker: Latest Valid Employee Location
+        // Blue Live Navigation Marker: Single clean pin pointer (only show heading arrow when actually moving)
         const pulseEffect =
           m.pulse !== false
-            ? `<div style="position: absolute; inset: -6px; border-radius: 50%; background: rgba(29, 78, 216, 0.25); animation: ping 1.5s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>`
+            ? `<div style="position: absolute; top: 0; left: 1px; width: 38px; height: 38px; border-radius: 50%; background: rgba(29, 78, 216, 0.24); animation: ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite; pointer-events: none;"></div>`
             : '';
 
-        const headingDegree = m.heading !== undefined ? m.heading : 0;
-        const headingArrow =
-          m.heading !== undefined
-            ? `<div style="position: absolute; top: -10px; left: 50%; transform: translateX(-50%) rotate(${headingDegree}deg); width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 9px solid #1D4ED8;"></div>`
-            : '';
+        const isActivelyMoving =
+          typeof m.speed === 'number' &&
+          m.speed >= 3 &&
+          typeof m.heading === 'number' &&
+          Number.isFinite(m.heading) &&
+          m.heading > 0;
+        const headingArrow = isActivelyMoving
+          ? `<div style="position: absolute; top: -9px; left: 50%; transform: translateX(-50%) rotate(${m.heading}deg); transform-origin: 50% 28px; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 8px solid #0E7490; pointer-events: none;"></div>`
+          : '';
 
+        const initial = escapeHtmlText((m.title || 'U').trim().charAt(0).toUpperCase() || 'U');
         const avatarImg = m.avatar
-          ? `<img src="${m.avatar}" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover;" />`
-          : `<div style="width: 32px; height: 32px; border-radius: 50%; background: #1D4ED8; color: #FFFFFF; font-weight: 800; font-size: 12px; display: flex; align-items: center; justify-content: center;">${(
-            m.title || 'U'
-          ).charAt(0)}</div>`;
+          ? `<img src="${escapeHtmlText(m.avatar)}" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover; display: block;" />`
+          : `<div style="width: 32px; height: 32px; border-radius: 50%; background: #1D4ED8; color: #FFFFFF; font-weight: 800; font-size: 13px; display: flex; align-items: center; justify-content: center;">${initial}</div>`;
 
         iconHtml = `
-          <div style="position: relative; width: 38px; height: 46px; transform: translate(-19px, -46px); cursor: pointer;">
+          <div style="position: relative; width: 40px; height: 48px; cursor: pointer; pointer-events: auto;">
             ${pulseEffect}
             ${headingArrow}
-            <div style="position: relative; width: 36px; height: 36px; border-radius: 50%; background: #FFFFFF; box-shadow: 0 4px 12px rgba(29, 78, 216, 0.35); border: 2.5px solid #1D4ED8; display: flex; align-items: center; justify-content: center; z-index: 2;">
+            <div style="position: relative; width: 38px; height: 38px; margin: 0 auto; border-radius: 50%; background: #FFFFFF; box-shadow: 0 4px 12px rgba(29, 78, 216, 0.35); border: 2.5px solid #1D4ED8; display: flex; align-items: center; justify-content: center; z-index: 2; box-sizing: border-box;">
               ${avatarImg}
             </div>
-            <div style="position: absolute; bottom: 2px; left: 19px; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 8px solid #1D4ED8; transform: translateX(-50%);"></div>
+            <div style="position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 11px solid #1D4ED8; z-index: 1; pointer-events: auto;"></div>
           </div>
         `;
-        iconSize = [38, 46];
-        iconAnchor = [19, 46];
+        iconSize = [40, 48];
+        iconAnchor = [20, 48];
+        popupOffsetY = -44;
 
-        // Draw GPS Accuracy Circle around the live blue marker
+        // Draw GPS Accuracy Circle centered accurately on the pin tip
         const accuracyRadius = Math.max(10, Math.min(100, Math.round(m.accuracy || 15)));
         const accCircle = L.circle([m.lat, m.lng], {
           radius: accuracyRadius,
@@ -669,6 +959,7 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
           fillOpacity: 0.14,
           weight: 1,
           dashArray: '3, 4',
+          interactive: false,
         });
         leafletLayerGroupRef.current?.addLayer(accCircle);
       }
@@ -680,58 +971,169 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
         iconAnchor,
       });
 
-      const marker = L.marker([m.lat, m.lng], { icon: customIcon });
-      if (m.popupHtml) {
-        marker.bindPopup(m.popupHtml, { closeButton: false, offset: [0, -32] });
-      } else if (m.title) {
-        marker.bindTooltip(`${m.title}${m.subtitle ? ` • ${m.subtitle}` : ''}`, {
+      const marker = L.marker([m.lat, m.lng], {
+        icon: customIcon,
+        zIndexOffset: m.iconType === 'employee' ? 300 : m.iconType === 'end' || m.iconType === 'start_end' ? 200 : 100,
+      });
+
+      const knownInitialAddr =
+        getBestKnownAddress(m.address, m.punchInAddress, m.punchOutAddress, m.subtitle) ||
+        getCachedLocationAddress(m.lat, m.lng);
+
+      const initialPopupContent = m.popupHtml
+        ? m.popupHtml
+        : buildMarkerPopupHtml(m, knownInitialAddr, !knownInitialAddr);
+
+      marker.bindPopup(initialPopupContent, {
+        closeButton: true,
+        maxWidth: 320,
+        minWidth: 230,
+        offset: [0, popupOffsetY],
+        autoPan: true,
+        autoPanPaddingTopLeft: L.point(24, 56),
+        autoPanPaddingBottomRight: L.point(24, showPlaybackControls ? 115 : 32),
+      });
+
+      // Subtle hover hint so users immediately see pins/arrows are clickable for address
+      if (m.title) {
+        marker.bindTooltip(`${m.title} · Click pin for address`, {
           direction: 'top',
-          offset: [0, -30],
+          offset: [0, popupOffsetY],
+          opacity: 0.92,
         });
       }
+
+      marker.on('click', () => {
+        activePopupMarkerIdRef.current = m.id;
+        marker.closeTooltip();
+        onMarkerClickRef.current?.(m);
+        marker.openPopup();
+      });
+
+      marker.on('popupopen', () => {
+        activePopupMarkerIdRef.current = m.id;
+        marker.closeTooltip();
+        if (m.popupHtml) return;
+        const alreadyKnown =
+          getBestKnownAddress(m.address, m.subtitle) || getCachedLocationAddress(m.lat, m.lng);
+        if (alreadyKnown) {
+          marker.setPopupContent(buildMarkerPopupHtml(m, alreadyKnown, false));
+          return;
+        }
+        resolveLocationAddress(m.lat, m.lng).then((resolved) => {
+          marker.setPopupContent(buildMarkerPopupHtml(m, resolved, false));
+        });
+      });
+
+      marker.on('popupclose', () => {
+        if (!isRebuildingLayersRef.current && activePopupMarkerIdRef.current === m.id) {
+          activePopupMarkerIdRef.current = null;
+        }
+      });
+
+      markerInstancesRef.current.set(m.id, marker);
       leafletLayerGroupRef.current?.addLayer(marker);
+
+      if (activePopupMarkerIdRef.current === m.id) {
+        setTimeout(() => {
+          if (markerInstancesRef.current.get(m.id) === marker) {
+            marker.openPopup();
+          }
+        }, 0);
+      }
     });
 
-    // 5. Customer & Site Visit Stops
+    // 6. Customer & Site Visit Stops
     if (showStops && stops && stops.length > 0) {
       stops.forEach((st, idx) => {
+        if (!isValidCoordinate(st.latitude, st.longitude)) return;
         const stopHtml = `
-          <div style="position: relative; width: 28px; height: 36px; transform: translate(-14px, -36px); cursor: pointer;">
-            <div style="background: #D97706; color: #FFFFFF; font-weight: 800; font-size: 11px; width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 2px solid #FFFFFF; box-shadow: 0 3px 8px rgba(217, 119, 6, 0.45);">
+          <div style="position: relative; width: 28px; height: 38px; cursor: pointer; pointer-events: auto;">
+            <div style="background: #D97706; color: #FFFFFF; font-weight: 800; font-size: 11px; width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; border: 2px solid #FFFFFF; box-shadow: 0 3px 8px rgba(217, 119, 6, 0.45); box-sizing: border-box;">
               ${idx + 1}
             </div>
-            <div style="position: absolute; bottom: 0; left: 14px; width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 8px solid #D97706; transform: translateX(-50%);"></div>
+            <div style="position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 10px solid #D97706; pointer-events: auto;"></div>
           </div>
         `;
         const stopIcon = L.divIcon({
           className: 'vrm-stop-marker',
           html: stopHtml,
-          iconSize: [28, 36],
-          iconAnchor: [14, 36],
+          iconSize: [28, 38],
+          iconAnchor: [14, 38],
         });
         const stopMarker = L.marker([st.latitude, st.longitude], { icon: stopIcon });
         const durationMins = Math.max(1, Math.round((st.durationSeconds || 0) / 60));
-        stopMarker.bindPopup(`
-          <div style="font-family: inherit; font-size: 12px; padding: 4px; min-width: 180px;">
-            <strong style="color: #D97706;">Stop #${idx + 1}: ${st.stopType || 'Site Visit'}</strong><br/>
-            <span style="color: #334155;">${st.address || 'Customer Location'}</span><br/>
+        const renderStopPopup = (addrText: string) => `
+          <div style="font-family: inherit; font-size: 12px; padding: 2px 0; min-width: 210px; max-width: 280px;">
+            <strong style="color: #D97706;">Stop #${idx + 1}: ${escapeHtmlText(st.stopType || 'Site Visit')}</strong>
+            <div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:7px 9px;margin:6px 0;color:#0F172A;font-size:11.5px;font-weight:600;line-height:1.35;">
+              ${escapeHtmlText(addrText)}
+            </div>
             <span style="color: #64748B; font-size: 11px;">Dwell Duration: <strong>${durationMins} mins</strong></span>
           </div>
-        `);
+        `;
+        const initialStopAddr =
+          getBestKnownAddress(st.address) ||
+          getCachedLocationAddress(st.latitude, st.longitude) ||
+          'Resolving location address...';
+        stopMarker.bindPopup(renderStopPopup(initialStopAddr), { closeButton: true, offset: [0, -34] });
+        stopMarker.on('popupopen', () => {
+          const known = getBestKnownAddress(st.address) || getCachedLocationAddress(st.latitude, st.longitude);
+          if (known) {
+            stopMarker.setPopupContent(renderStopPopup(known));
+            return;
+          }
+          resolveLocationAddress(st.latitude, st.longitude).then((addr) => {
+            stopMarker.setPopupContent(
+              renderStopPopup(addr || `GPS (${st.latitude.toFixed(5)}, ${st.longitude.toFixed(5)})`)
+            );
+          });
+        });
         leafletLayerGroupRef.current?.addLayer(stopMarker);
       });
     }
 
     allBoundsRef.current = allBoundsCoords;
 
-    // Auto-fit bounds if requested
-    if (autoFitBounds && allBoundsCoords.length > 1 && leafletMapRef.current && !followLive) {
-      leafletMapRef.current.fitBounds(L.latLngBounds(allBoundsCoords), {
-        padding: [42, 42],
-        maxZoom: 16,
-      });
+    // Auto-fit bounds only when the coordinate set actually changes so clicking pins doesn't fight user zoom
+    const boundsSignature = allBoundsCoords
+      .map(([la, ln]) => `${la.toFixed(4)},${ln.toFixed(4)}`)
+      .join('|');
+    if (autoFitBounds && leafletMapRef.current && !followLive && boundsSignature && boundsSignature !== lastBoundsSignatureRef.current) {
+      lastBoundsSignatureRef.current = boundsSignature;
+      if (allBoundsCoords.length > 1) {
+        leafletMapRef.current.fitBounds(L.latLngBounds(allBoundsCoords), {
+          padding: [46, 46],
+          maxZoom: 16,
+          animate: false,
+        });
+      } else if (allBoundsCoords.length === 1) {
+        leafletMapRef.current.setView(allBoundsCoords[0], Math.max(leafletMapRef.current.getZoom(), 14), {
+          animate: false,
+        });
+      }
     }
-  }, [markers, routePoints, detailedPoints, activeSegments, stops, circle, showBreadcrumbs, showGaps, showStops, autoFitBounds, followLive]);
+  }, [markers, routePoints, detailedPoints, activeSegments, stops, circle, showBreadcrumbs, showGaps, showStops, showPlaybackControls, autoFitBounds, followLive]);
+
+  // Allow parent cards (e.g. Punch In / Punch Out summary cards) to focus a pin and open its address popup
+  useEffect(() => {
+    if (!focusMarkerId || !leafletMapRef.current) return;
+    let target = markerInstancesRef.current.get(focusMarkerId);
+    if (!target) {
+      // Fallback to combined start_end marker when Punch In & Punch Out share a single point
+      for (const [id, mk] of markerInstancesRef.current.entries()) {
+        if (id.includes(focusMarkerId) || id.startsWith('combined-start-end-')) {
+          target = mk;
+          break;
+        }
+      }
+    }
+    if (target) {
+      const latlng = target.getLatLng();
+      leafletMapRef.current.setView(latlng, Math.max(leafletMapRef.current.getZoom(), 15), { animate: true });
+      target.openPopup();
+    }
+  }, [focusMarkerId, focusRequestSeq]);
 
   // Update Moving Playback Marker — only render during active playback so we never duplicate/clutter the Punch In marker
   useEffect(() => {
@@ -749,13 +1151,13 @@ export const TrackingMap: React.FC<TrackingMapProps> = ({
     const isGap = currentFrame.segmentType === 'unverified_gap';
 
     const playbackIconHtml = `
-      <div style="position: relative; width: 38px; height: 38px; transform: translate(-19px, -19px);">
-        <div style="position: absolute; inset: -5px; border-radius: 50%; background: ${isGap ? 'rgba(217, 119, 6, 0.28)' : 'rgba(29, 78, 216, 0.28)'
-      }; animation: ping 1.2s cubic-bezier(0, 0, 0.2, 1) infinite;"></div>
-        <div style="position: absolute; top: -10px; left: 50%; transform: translateX(-50%) rotate(${heading}deg); width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 9px solid ${isGap ? '#D97706' : '#1D4ED8'
-      };"></div>
-        <div style="width: 34px; height: 34px; border-radius: 50%; background: ${isGap ? '#D97706' : '#1D4ED8'
-      }; color: #FFFFFF; border: 2.5px solid #FFFFFF; box-shadow: 0 3px 10px rgba(15, 23, 42, 0.35); display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 800;">
+      <div style="position: relative; width: 38px; height: 38px;">
+        <div style="position: absolute; inset: -4px; border-radius: 50%; background: ${isGap ? 'rgba(217, 119, 6, 0.28)' : 'rgba(29, 78, 216, 0.28)'
+      }; animation: ping 1.2s cubic-bezier(0, 0, 0.2, 1) infinite; pointer-events: none;"></div>
+        <div style="position: absolute; top: -9px; left: 50%; transform: translateX(-50%) rotate(${heading}deg); transform-origin: 50% 28px; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 9px solid ${isGap ? '#D97706' : '#1D4ED8'
+      }; pointer-events: none;"></div>
+        <div style="width: 34px; height: 34px; margin: 2px auto; border-radius: 50%; background: ${isGap ? '#D97706' : '#1D4ED8'
+      }; color: #FFFFFF; border: 2.5px solid #FFFFFF; box-shadow: 0 3px 10px rgba(15, 23, 42, 0.35); display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 800; box-sizing: border-box;">
           ${isGap ? 'GAP' : (currentFrame.speedKmh > 0 ? `${currentFrame.speedKmh}k` : '•')}
         </div>
       </div>

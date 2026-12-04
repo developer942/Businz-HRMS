@@ -37,6 +37,18 @@ function buildHeaders(companyId?: string, idempotencyKey?: string): Record<strin
   return headers;
 }
 
+export class AdvanceSalaryApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'AdvanceSalaryApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function parseApiResponse<T>(res: Response, fallbackMessage: string): Promise<T> {
   const body = await res.json().catch(() => null);
   if (!res.ok) {
@@ -48,10 +60,14 @@ async function parseApiResponse<T>(res: Response, fallbackMessage: string): Prom
         : res.status === 403
           ? 'You do not have permission to access Advance Salary records.'
           : `${fallbackMessage} (HTTP ${res.status})`);
-    throw new Error(msg);
+    throw new AdvanceSalaryApiError(msg, res.status, body?.error?.code);
   }
   if (!body || body.success !== true) {
-    throw new Error(body?.error?.message || body?.message || fallbackMessage);
+    throw new AdvanceSalaryApiError(
+      body?.error?.message || body?.message || fallbackMessage,
+      res.status,
+      body?.error?.code
+    );
   }
   return body.data as T;
 }

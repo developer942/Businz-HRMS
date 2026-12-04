@@ -18,8 +18,9 @@ import {
 } from 'lucide-react';
 import { useHRMS } from '../../context/HRMSContext';
 import { TrackingMap, MapMarkerItem } from './TrackingMap';
-import { formatKm } from '../../services/trackingEngine';
+import { formatKm, calculateHaversineMeters } from '../../services/trackingEngine';
 import { defaultLocationProvider, OfflineTrackingStorage } from '../../services/trackingLocationProvider';
+import { getBestKnownAddress, isValidCoordinate } from '../../services/trackingGeocodeService';
 
 export interface EmployeeTripTabProps {
   onTripEnded?: () => void;
@@ -163,46 +164,80 @@ export const EmployeeTripTab: React.FC<EmployeeTripTabProps> = ({ onTripEnded, o
     );
   }
 
-  const routePoints: [number, number][] = activeTrip.locationPoints.map((pt) => [pt.latitude, pt.longitude]);
-  const lastPoint = activeTrip.locationPoints[activeTrip.locationPoints.length - 1];
+  const acceptedPts = (activeTrip.locationPoints || []).filter(
+    (p) => !p.isRejected && isValidCoordinate(p.latitude, p.longitude)
+  );
+  const routePoints: [number, number][] = acceptedPts.map((pt) => [pt.latitude, pt.longitude]);
+  const lastPoint =
+    acceptedPts.length > 0
+      ? acceptedPts[acceptedPts.length - 1]
+      : activeTrip.locationPoints[activeTrip.locationPoints.length - 1];
   const centerLat = lastPoint?.latitude || activeTrip.startLat;
   const centerLng = lastPoint?.longitude || activeTrip.startLng;
 
-  const markers: MapMarkerItem[] = [
-    {
+  const tripStartTimeFormatted = new Date(activeTrip.checkInTime || activeTrip.tripStartTime).toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+
+  const startAddr = getBestKnownAddress(activeTrip.startAddress, assignment?.siteAddress) || undefined;
+  const hasDistinctStart =
+    isValidCoordinate(activeTrip.startLat, activeTrip.startLng) &&
+    isValidCoordinate(centerLat, centerLng) &&
+    calculateHaversineMeters(activeTrip.startLat, activeTrip.startLng, centerLat, centerLng) > 35;
+
+  const markers: MapMarkerItem[] = [];
+  if (hasDistinctStart) {
+    markers.push({
       id: 'trip-start',
       lat: activeTrip.startLat,
       lng: activeTrip.startLng,
-      title: 'Trip Start',
-      subtitle: activeTrip.startAddress,
-      iconType: 'start'
-    },
-    {
-      id: 'current-pos',
-      lat: centerLat,
-      lng: centerLng,
-      title: currentUser.name,
-      avatar: currentUser.avatar,
-      iconType: 'employee',
-      pulse: true
-    }
-  ];
+      title: 'Punch In (Start)',
+      locationLabel: 'Punch In (A)',
+      address: startAddr,
+      recordedAt: `Punch In: ${tripStartTimeFormatted}`,
+      iconType: 'start',
+    });
+  }
 
-  if (assignment?.siteLat && assignment?.siteLng) {
+  const speedKmh = Math.round(lastPoint?.speed || 0);
+  markers.push({
+    id: 'current-pos',
+    lat: centerLat,
+    lng: centerLng,
+    title: currentUser.name,
+    locationLabel: hasDistinctStart ? 'Current Location' : 'Punch In & Current Location',
+    address: !hasDistinctStart ? startAddr : undefined,
+    punchInTime: tripStartTimeFormatted,
+    punchInAddress: startAddr,
+    avatar: currentUser.avatar,
+    iconType: 'employee',
+    speed: speedKmh,
+    heading: speedKmh >= 3 ? lastPoint?.heading : undefined,
+    accuracy: Math.round(lastPoint?.accuracy || 15),
+    pulse: true,
+    details: [
+      { label: 'Travelled Distance', value: formatKm(activeTrip.totalKm), color: '#0E7490' },
+      { label: 'Speed', value: `${speedKmh} km/h` },
+    ],
+  });
+
+  if (
+    assignment?.siteLat &&
+    assignment?.siteLng &&
+    markers.every((m) => calculateHaversineMeters(m.lat, m.lng, assignment.siteLat!, assignment.siteLng!) > 35)
+  ) {
     markers.push({
       id: 'assigned-site',
       lat: assignment.siteLat,
       lng: assignment.siteLng,
       title: assignment.customerSiteName,
-      iconType: 'site'
+      locationLabel: 'Assigned Site',
+      address: getBestKnownAddress(assignment.siteAddress, assignment.customerSiteName) || undefined,
+      iconType: 'site',
     });
   }
-
-  const tripStartTimeFormatted = new Date(activeTrip.tripStartTime).toLocaleTimeString('en-US', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true
-  });
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', maxWidth: '820px', margin: '0 auto' }}>

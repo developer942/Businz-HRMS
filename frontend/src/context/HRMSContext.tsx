@@ -1263,7 +1263,7 @@ interface HRMSContextType {
   loanRecordsError: string | null;
   loanSummary: AdvanceSalarySummary | null;
   refreshLoanRecords: () => Promise<void>;
-  submitLoanRequest: (request: Omit<LoanRecord, 'id' | 'requestedDate' | 'status' | 'outstandingBalance' | 'repaymentSchedule' | 'auditLogs'>) => { success: boolean; message: string; loanId?: string };
+  submitLoanRequest: (request: Omit<LoanRecord, 'id' | 'requestedDate' | 'status' | 'outstandingBalance' | 'repaymentSchedule' | 'auditLogs'>) => Promise<{ success: boolean; message: string; loanId?: string }>;
   reviewLoanRequest: (id: string, options: {
     action: 'Approve' | 'Reject';
     approvedAmount?: number;
@@ -5278,6 +5278,35 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const result = await fetchAdvanceSalaryData({ companyId: activeCompanyId });
       setLoanRecords(result.records);
       setLoanSummary(result.summary);
+      if (result.policy && typeof result.policy === 'object') {
+        const p = result.policy;
+        setLoanPolicies(prev => {
+          const hasActive = prev.some(item => item.status === 'Active');
+          if (hasActive) return prev;
+          const allowPrevPending = Boolean(p.allowPreviousPending ?? (toNum(p.maxActiveLoans) > 1));
+          return [{
+            ...p,
+            id: p.id || 'POL-LOAN-001',
+            policyName: p.policyName || p.name || 'Advance Salary',
+            policyType: p.policyType || 'Advance Salary',
+            applicableEmployees: p.applicableEmployees || 'ALL',
+            minRepaymentMonths: Math.max(1, toNum(p.minRepaymentMonths) || 1),
+            maxRepaymentMonths: Math.max(1, toNum(p.maxRepaymentMonths) || 6),
+            minLoanAmount: toNum(p.minLoanAmount) || 1000,
+            maxLoanAmount: toNum(p.maxLoanAmount ?? p.maxEligibleFixedAmount) || 500000,
+            maxSalaryPercent: toNum(p.maxSalaryPercent ?? (p.maxLoanLimitType === 'PERCENTAGE_SALARY' ? p.maxLoanLimitValue : 100)) || 100,
+            minimumEmploymentMonths: toNum(p.minimumEmploymentMonths ?? p.minTenureMonthsRequired ?? 3),
+            allowPreviousPending: allowPrevPending,
+            maxActiveLoans: allowPrevPending ? Math.max(toNum(p.maxActiveLoans) || 10, 10) : 1,
+            repaymentType: p.repaymentType || 'MONTHLY_EMI',
+            deductionStart: p.deductionStart || (p.deductionStartRule === 'SPECIFIED_MONTH' ? 'CURRENT_MONTH' : 'NEXT_MONTH'),
+            requestLimit: p.requestLimit || 'ONCE_A_MONTH',
+            approvalBy: p.approvalBy || 'HR_OR_CEO',
+            reasonRequired: p.reasonRequired ?? true,
+            status: p.status || 'Active'
+          } as LoanPolicy];
+        });
+      }
       setLoanRecordsError(null);
     } catch (err: any) {
       const msg = err?.message || 'Unable to load Advance Salary records from the server.';
@@ -5332,11 +5361,29 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   // Dynamic Eligibility Calculator (NO HARDCODING)
   const calculateEmployeeLoanEligibility = (employeeId: string, policyId?: string) => {
-    let emp = employees.find(e => e.employeeId === employeeId || e.id === employeeId || e.email?.toLowerCase() === employeeId?.toLowerCase());
+    const normalizedLookup = String(employeeId || '').trim().toLowerCase();
+    let emp = employees.find(
+      e =>
+        String(e.employeeId || '').trim().toLowerCase() === normalizedLookup ||
+        String(e.id || '').trim().toLowerCase() === normalizedLookup ||
+        String(e.email || '').trim().toLowerCase() === normalizedLookup
+    );
 
     // Match against current user if relevant
-    if (!emp && currentUser && (currentUser.employeeId === employeeId || currentUser.email?.toLowerCase() === employeeId?.toLowerCase())) {
-      emp = employees.find(e => e.employeeId === currentUser.employeeId || e.email === currentUser.email);
+    if (
+      !emp &&
+      currentUser &&
+      (String(currentUser.employeeId || '').trim().toLowerCase() === normalizedLookup ||
+        String(currentUser.id || '').trim().toLowerCase() === normalizedLookup ||
+        String(currentUser.email || '').trim().toLowerCase() === normalizedLookup)
+    ) {
+      const userCodeLower = String(currentUser.employeeId || '').trim().toLowerCase();
+      const userEmailLower = String(currentUser.email || '').trim().toLowerCase();
+      emp = employees.find(
+        e =>
+          (userCodeLower && String(e.employeeId || '').trim().toLowerCase() === userCodeLower) ||
+          (userEmailLower && String(e.email || '').trim().toLowerCase() === userEmailLower)
+      );
     }
 
     const rawPolicy = (policyId ? loanPolicies.find(p => p.id === policyId) : activeLoanPolicy);
@@ -5456,7 +5503,13 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     // 4. Check Active & Pending Loans & Outstanding Balance
-    const empAllLoans = loanRecords.filter(r => r.employeeId === emp.employeeId);
+    const empCodeKey = String(emp.employeeId || '').trim().toLowerCase();
+    const empUuidKey = String(emp.id || '').trim().toLowerCase();
+    const empAllLoans = loanRecords.filter(r => {
+      const recCode = String(r.employeeId || '').trim().toLowerCase();
+      const recUuid = String((r as any).employeeUuid || '').trim().toLowerCase();
+      return (empCodeKey && recCode === empCodeKey) || (empUuidKey && (recUuid === empUuidKey || recCode === empUuidKey));
+    });
     const activeLoans = empAllLoans.filter(
       r => (r.status === 'Active' || r.status === 'Disbursed') && toNum(r.outstandingBalance) > 0
     );
@@ -5566,7 +5619,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     };
   };
 
-  const submitLoanRequest = (requestData: Omit<LoanRecord, 'id' | 'requestedDate' | 'status' | 'outstandingBalance' | 'repaymentSchedule' | 'auditLogs'>) => {
+  const submitLoanRequest = async (
+    requestData: Omit<LoanRecord, 'id' | 'requestedDate' | 'status' | 'outstandingBalance' | 'repaymentSchedule' | 'auditLogs'>
+  ): Promise<{ success: boolean; message: string; loanId?: string }> => {
     const eligibility = calculateEmployeeLoanEligibility(requestData.employeeId, requestData.policyId);
     if (!eligibility.isEligible) {
       return { success: false, message: eligibility.ineligibleReason || 'Not eligible to submit loan request.' };
@@ -5649,25 +5704,42 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     };
 
     lastLoanRecordMutationAtRef.current = Date.now();
-    setLoanRecords(prev => [newRecord, ...prev.filter(r => r.id !== newRecord.id)]);
-    void submitAdvanceSalaryApi(
-      {
-        ...newRecord,
-        companyId: activeCompanyId,
-      },
-      { companyId: activeCompanyId, idempotencyKey: loanId }
-    )
-      .then(() => refreshLoanRecords())
-      .catch(err => {
-        const msg = err?.message || 'Unable to save Advance Salary request to the server.';
-        if (err?.status === 404) {
-          void persistMergedLoanRecords([newRecord], [newRecord, ...loanRecords.filter(r => r.id !== newRecord.id)]);
-        } else {
-          setLoanRecords(prev => prev.filter(r => r.id !== newRecord.id));
-          setLoanRecordsError(msg);
+    let persistedRecord: LoanRecord = newRecord;
+    try {
+      const saved = await submitAdvanceSalaryApi(
+        {
+          ...newRecord,
+          companyId: activeCompanyId,
+        },
+        { companyId: activeCompanyId, idempotencyKey: loanId }
+      );
+      if (saved && saved.id) {
+        persistedRecord = saved;
+      }
+      setLoanRecords(prev => [persistedRecord, ...prev.filter(r => r.id !== persistedRecord.id && r.id !== loanId)]);
+      setLoanRecordsError(null);
+      await refreshLoanRecords();
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to save Advance Salary request to the server.';
+      if (err?.status === 404 || msg.includes('HTTP 404')) {
+        const ok = await persistMergedLoanRecords(
+          [newRecord],
+          [newRecord, ...loanRecords.filter(r => r.id !== newRecord.id)]
+        );
+        if (!ok) {
+          return { success: false, message: 'Unable to save Advance Salary request to the database. Please try again.' };
         }
-      });
-    const applicantEmp = employees.find(e => e.employeeId === requestData.employeeId || e.id === requestData.employeeId);
+      } else {
+        return { success: false, message: msg };
+      }
+    }
+
+    const reqCodeLower = String(requestData.employeeId || '').trim().toLowerCase();
+    const applicantEmp = employees.find(
+      e =>
+        String(e.employeeId || '').trim().toLowerCase() === reqCodeLower ||
+        String(e.id || '').trim().toLowerCase() === reqCodeLower
+    );
     const approvers = resolveApproversForRequest({
       employee: applicantEmp,
       module: 'advance_salary',
@@ -5677,29 +5749,33 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     pushSharedNotification({
       title: 'New Advance / Loan Request',
-      message: `${requestData.employeeName} (${requestData.employeeId}) requested an advance salary of ${formatCurrency(requestData.requestedAmount)} (${months} ${months === 1 ? 'month' : 'months'}). Reason: ${requestData.purpose}`,
+      message: `${persistedRecord.employeeName} (${persistedRecord.employeeId}) requested an advance salary of ${formatCurrency(persistedRecord.requestedAmount)} (${months} ${months === 1 ? 'month' : 'months'}). Reason: ${persistedRecord.purpose}`,
       priority: 'Important',
       category: 'Advance Salary',
       link: 'advance_salary',
       module: 'advance_salary',
-      recordId: loanId,
+      recordId: persistedRecord.id,
       eventType: 'SUBMITTED',
       actionRequired: true,
       actionStatus: 'Pending',
       targetEmployeeIds: approvers.targetEmployeeIds,
       targetRoles: approvers.targetRoles,
-      metadata: { amount: requestData.requestedAmount, months }
+      metadata: { amount: persistedRecord.requestedAmount, months }
     });
 
     notificationToastManager.showToast({
       id: `toast-${Date.now()}`,
       title: 'Advance Salary Requested',
-      message: `Your request for ${formatCurrency(requestData.requestedAmount)} has been submitted for approval (${approvers.approverDescription}).`,
+      message: `Your request for ${formatCurrency(persistedRecord.requestedAmount)} has been submitted for approval (${approvers.approverDescription}).`,
       priority: 'Normal',
       category: 'Advance Salary'
     });
 
-    return { success: true, message: 'Advance Salary / Loan request submitted successfully.', loanId };
+    return {
+      success: true,
+      message: 'Advance Salary / Loan request submitted successfully.',
+      loanId: persistedRecord.id
+    };
   };
 
   const reviewLoanRequest = async (id: string, options: {
@@ -14438,7 +14514,7 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
         } catch (err: any) {
           const msg = err?.message || 'Unable to load Advance Salary records.';
           // Only fall back to legacy company_settings when the new endpoint returns 404 (not deployed yet)
-          if (msg.includes('HTTP 404') && hasSetting('loan_records_data') && Array.isArray(settings.loan_records_data)) {
+          if ((err?.status === 404 || msg.includes('HTTP 404')) && hasSetting('loan_records_data') && Array.isArray(settings.loan_records_data)) {
             const empLookup = new Map<string, any>();
             if (Array.isArray(rawEmployees)) {
               rawEmployees.forEach((e: any) => {

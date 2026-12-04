@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Users,
   Navigation,
@@ -13,7 +13,19 @@ import {
 } from 'lucide-react';
 import { useHRMS } from '../../context/HRMSContext';
 import { FieldAssignment, FieldTripSession, TodayFieldEmployeeItem } from '../../types/tracking';
-import { formatKm, calculateSequentialRouteMetrics, deriveAccurateGpsStatus } from '../../services/trackingEngine';
+import {
+  formatKm,
+  calculateSequentialRouteMetrics,
+  calculateHaversineMeters,
+  deriveAccurateGpsStatus,
+} from '../../services/trackingEngine';
+import {
+  formatCompactAddress,
+  getBestKnownAddress,
+  getCachedLocationAddress,
+  isValidCoordinate,
+  resolveLocationAddress,
+} from '../../services/trackingGeocodeService';
 import { EmployeeFieldActivityModal } from './EmployeeFieldActivityModal';
 
 export interface TrackingOverviewProps {
@@ -39,6 +51,27 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
   const [departmentFilter, setDepartmentFilter] = useState<string>('All');
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [dutyTypeFilter, setDutyTypeFilter] = useState<'All' | 'Permanent Field' | 'Temporary Field'>('All');
+  const [resolvedAddressByKey, setResolvedAddressByKey] = useState<Record<string, string>>({});
+
+  const getIstDate = (val?: string | null): string => {
+    if (!val) return '';
+    try {
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(val));
+    } catch {
+      return String(val).substring(0, 10);
+    }
+  };
+
+  const formatTimeClean = (val?: string | null): string | undefined => {
+    if (!val || val === '--:--') return undefined;
+    if (val.includes('T') || val.includes('-')) {
+      const d = new Date(val);
+      if (!Number.isNaN(d.getTime())) {
+        return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+      }
+    }
+    return val;
+  };
 
   // Compute Today's field assignments (Asia/Kolkata business date, excluding Archived/Cancelled)
   const todayAssignments = useMemo(() => {
@@ -80,37 +113,38 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
         return matches && recDate && recDate.startsWith(todayStr);
       });
 
-      // Find any ongoing ACTIVE trip session today or valid ongoing overnight shift
+      // Find today's active or completed trip session (Asia/Kolkata date)
       const activeTrip = tripSessions.find(t => {
         const tEmp = String(t.employeeId || '').toLowerCase();
         const matches = tEmp === empKey || tEmp === String(emp.employeeId || '').toLowerCase() || tEmp === String(emp.id || '').toLowerCase();
         if (!matches) return false;
-        // Never include previous-day Auto Closed or Closed trips
+        // Never include previous-day Auto Closed or Cancelled trips
         if (t.status === 'Auto Closed' || t.status === 'Cancelled') return false;
-        const isStartedToday = t.tripStartTime && t.tripStartTime.startsWith(todayStr);
-        return (t.status === 'Active' && isStartedToday) || (t.status === 'Active' && todayAtt?.checkIn);
+        const isStartedToday = t.tripStartTime && getIstDate(t.tripStartTime) === todayStr;
+        const linkedToTodayAtt = Boolean(todayAtt?.id && (t.attendanceRecordId === todayAtt.id || todayAtt.trackingSessionId === t.id));
+        return isStartedToday || linkedToTodayAtt || (t.status === 'Active' && Boolean(todayAtt?.checkIn));
       });
 
       // Strict Rule: Permanent Field configuration alone must NOT classify an employee as actively working.
-      // Only display if employee has an active trip today, attendance punch today, or scheduled site visit today.
+      // Only display if employee has an active/today trip, attendance punch today, or scheduled site visit today.
       const isPunchedInToday = Boolean(todayAtt?.checkIn && todayAtt.checkIn !== '--:--');
       if (!isPunchedInToday && !activeTrip && !siteAssign) return;
 
       const trip = activeTrip;
 
-      const checkInFormatted = todayAtt?.checkIn
-        ? (todayAtt.checkIn.includes('T')
-          ? new Date(todayAtt.checkIn).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
-          : todayAtt.checkIn)
-        : trip?.checkInTime
-          ? new Date(trip.checkInTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
-          : undefined;
+      const checkInFormatted =
+        formatTimeClean(trip?.checkInTime || trip?.tripStartTime || todayAtt?.checkIn);
+      const checkOutFormatted =
+        formatTimeClean(trip?.checkOutTime || todayAtt?.checkOut);
 
       const lastUpdatedFormatted = trip?.lastGpsUpdate
         ? calculateRelativeTime(trip.lastGpsUpdate)
         : '—';
 
-      const pointsCount = trip?.locationPoints?.length || 0;
+      const acceptedPts = (trip?.locationPoints || []).filter(
+        (p) => !p.isRejected && isValidCoordinate(p.latitude, p.longitude)
+      );
+      const pointsCount = acceptedPts.length;
       const metrics = trip
         ? calculateSequentialRouteMetrics(
           trip.locationPoints || [],
@@ -120,7 +154,7 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
         : null;
 
       const travelKm = (metrics && pointsCount >= 2) ? metrics.verifiedKm : (trip?.totalKm || 0);
-      const isCheckedOut = Boolean(todayAtt?.checkOut && todayAtt.checkOut !== '--:--') || trip?.status === 'Completed';
+      const isCheckedOut = Boolean(checkOutFormatted) || trip?.status === 'Completed';
 
       const accurate = deriveAccurateGpsStatus({
         tripStatus: isCheckedOut ? 'Completed' : (trip?.status || (isPunchedInToday ? 'Active' : 'Stopped')),
@@ -133,12 +167,55 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
           ? trip.customerSiteName
           : 'Regular Field Duty');
 
-      const lastLocPoint = trip?.locationPoints && trip.locationPoints.length > 0
-        ? trip.locationPoints[trip.locationPoints.length - 1]
-        : null;
+      const lastLocPoint = acceptedPts.length > 0
+        ? acceptedPts[acceptedPts.length - 1]
+        : trip?.locationPoints && trip.locationPoints.length > 0
+          ? trip.locationPoints[trip.locationPoints.length - 1]
+          : null;
+
+      const currentLat =
+        (isCheckedOut && isValidCoordinate(trip?.endLat, trip?.endLng) ? trip!.endLat : undefined) ||
+        (isCheckedOut && isValidCoordinate(todayAtt?.checkOutLat, todayAtt?.checkOutLng) ? todayAtt!.checkOutLat : undefined) ||
+        (lastLocPoint && isValidCoordinate(lastLocPoint.latitude, lastLocPoint.longitude) ? lastLocPoint.latitude : undefined) ||
+        (isValidCoordinate(trip?.startLat, trip?.startLng) ? trip!.startLat : undefined) ||
+        (isValidCoordinate(todayAtt?.checkInLat, todayAtt?.checkInLng) ? todayAtt!.checkInLat : undefined) ||
+        siteAssign?.siteLat;
+
+      const currentLng =
+        (isCheckedOut && isValidCoordinate(trip?.endLat, trip?.endLng) ? trip!.endLng : undefined) ||
+        (isCheckedOut && isValidCoordinate(todayAtt?.checkOutLat, todayAtt?.checkOutLng) ? todayAtt!.checkOutLng : undefined) ||
+        (lastLocPoint && isValidCoordinate(lastLocPoint.latitude, lastLocPoint.longitude) ? lastLocPoint.longitude : undefined) ||
+        (isValidCoordinate(trip?.startLat, trip?.startLng) ? trip!.startLng : undefined) ||
+        (isValidCoordinate(todayAtt?.checkInLat, todayAtt?.checkInLng) ? todayAtt!.checkInLng : undefined) ||
+        siteAssign?.siteLng;
+
+      const punchInAddress =
+        getBestKnownAddress(trip?.startAddress, todayAtt?.checkInLocation, siteAssign?.siteAddress) ||
+        getCachedLocationAddress(trip?.startLat || todayAtt?.checkInLat, trip?.startLng || todayAtt?.checkInLng) ||
+        undefined;
+
+      const punchOutAddress = isCheckedOut
+        ? getBestKnownAddress(trip?.endAddress, todayAtt?.checkOutLocation) ||
+          getCachedLocationAddress(trip?.endLat || todayAtt?.checkOutLat, trip?.endLng || todayAtt?.checkOutLng) ||
+          undefined
+        : undefined;
+
+      const rowId = trip?.id || siteAssign?.id || `perm-${emp.id}-${todayStr}`;
+      const isNearStart =
+        isValidCoordinate(trip?.startLat, trip?.startLng) &&
+        isValidCoordinate(currentLat, currentLng) &&
+        calculateHaversineMeters(trip!.startLat, trip!.startLng, currentLat!, currentLng!) < 35;
+
+      const lastLocation =
+        (isCheckedOut ? punchOutAddress : undefined) ||
+        resolvedAddressByKey[rowId] ||
+        getCachedLocationAddress(currentLat, currentLng) ||
+        (isNearStart ? punchInAddress : undefined) ||
+        punchInAddress ||
+        undefined;
 
       employeeMap.set(empKey, {
-        id: trip?.id || siteAssign?.id || `perm-${emp.id}-${todayStr}`,
+        id: rowId,
         assignmentId: siteAssign?.id || trip?.assignmentId || `perm-assign-${emp.id}-${todayStr}`,
         employeeId: empCode,
         employeeName: `${emp.firstName} ${emp.lastName}`.trim(),
@@ -147,12 +224,16 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
         dutyType: 'Permanent Field',
         customerSiteName,
         checkInTime: checkInFormatted,
+        checkOutTime: checkOutFormatted,
+        punchInAddress,
+        punchOutAddress,
+        lastLocation,
         travelKm,
         gpsStatus: accurate.gpsStatus,
         trackingStatus: accurate.trackingStatus,
         lastUpdated: lastUpdatedFormatted,
-        currentLat: lastLocPoint?.latitude || trip?.startLat || siteAssign?.siteLat,
-        currentLng: lastLocPoint?.longitude || trip?.startLng || siteAssign?.siteLng,
+        currentLat,
+        currentLng,
         activeTripId: trip?.id,
         isPermanentField: true
       });
@@ -212,6 +293,10 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
         dutyType: assignment.dutyType,
         customerSiteName: assignment.customerSiteName,
         checkInTime: checkInFormatted,
+        checkOutTime: formatTimeClean(trip?.checkOutTime),
+        punchInAddress: getBestKnownAddress(trip?.startAddress, assignment.siteAddress) || undefined,
+        punchOutAddress: getBestKnownAddress(trip?.endAddress) || undefined,
+        lastLocation: getBestKnownAddress(trip?.endAddress, trip?.startAddress, assignment.siteAddress) || undefined,
         travelKm,
         gpsStatus: accurate.gpsStatus,
         trackingStatus: accurate.trackingStatus,
@@ -224,15 +309,36 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
     });
 
     return Array.from(employeeMap.values());
-  }, [todayAssignments, tripSessions, employees, attendanceRecords, todayStr]);
+  }, [todayAssignments, tripSessions, employees, attendanceRecords, todayStr, resolvedAddressByKey]);
+
+  // Background reverse-geocode any today row that has coordinates but no resolved street address yet
+  useEffect(() => {
+    let cancelled = false;
+    tableData.forEach((row) => {
+      if (row.lastLocation || resolvedAddressByKey[row.id]) return;
+      if (!isValidCoordinate(row.currentLat, row.currentLng)) return;
+      resolveLocationAddress(row.currentLat, row.currentLng).then((addr) => {
+        if (!cancelled && addr) {
+          setResolvedAddressByKey((prev) => (prev[row.id] === addr ? prev : { ...prev, [row.id]: addr }));
+        }
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tableData, resolvedAddressByKey]);
 
   // Filtered rows
   const filteredRows = useMemo(() => {
     return tableData.filter(row => {
-      const matchSearch = row.employeeName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        row.customerSiteName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        row.department.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        row.employeeId.toLowerCase().includes(searchQuery.toLowerCase());
+      const q = searchQuery.toLowerCase();
+      const matchSearch = row.employeeName.toLowerCase().includes(q) ||
+        row.customerSiteName.toLowerCase().includes(q) ||
+        (row.lastLocation || '').toLowerCase().includes(q) ||
+        (row.punchInAddress || '').toLowerCase().includes(q) ||
+        (row.punchOutAddress || '').toLowerCase().includes(q) ||
+        row.department.toLowerCase().includes(q) ||
+        row.employeeId.toLowerCase().includes(q);
       const matchDept = departmentFilter === 'All' || row.department === departmentFilter;
       const matchStatus =
         statusFilter === 'All' ? true :
@@ -281,23 +387,35 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
   };
 
   const handleOpenDetail = (assignmentId: string) => {
-    const assignment = fieldAssignments.find(a => a.id === assignmentId);
+    const rowMatch = tableData.find(
+      (r) => r.assignmentId === assignmentId || r.id === assignmentId || r.employeeId === assignmentId
+    );
+    const assignment = fieldAssignments.find((a) => a.id === assignmentId);
     if (assignment) {
-      const trip = tripSessions.find(t => t.assignmentId === assignmentId) ||
-        tripSessions.find(t => t.employeeId === assignment.employeeId);
+      const trip =
+        (rowMatch?.activeTripId ? tripSessions.find((t) => t.id === rowMatch.activeTripId) : undefined) ||
+        tripSessions.find((t) => t.assignmentId === assignmentId) ||
+        tripSessions.find(
+          (t) =>
+            t.employeeId === assignment.employeeId &&
+            (t.status === 'Active' || (t.tripStartTime && getIstDate(t.tripStartTime) === todayStr))
+        );
       setSelectedAssignment(assignment);
       setSelectedTrip(trip);
       return;
     }
 
     // Support Permanent Tracking Field sessions without a manual fieldAssignments record
-    const rowMatch = tableData.find(r => r.assignmentId === assignmentId || r.employeeId === assignmentId);
-    const trip = tripSessions.find(
-      t =>
-        t.id === assignmentId ||
-        t.assignmentId === assignmentId ||
-        (rowMatch && t.employeeId === rowMatch.employeeId)
-    );
+    const trip =
+      (rowMatch?.activeTripId ? tripSessions.find((t) => t.id === rowMatch.activeTripId) : undefined) ||
+      tripSessions.find(
+        (t) =>
+          t.id === assignmentId ||
+          t.assignmentId === assignmentId ||
+          (rowMatch &&
+            t.employeeId === rowMatch.employeeId &&
+            (t.status === 'Active' || (t.tripStartTime && getIstDate(t.tripStartTime) === todayStr)))
+      );
     if (!trip && !rowMatch) return;
     const todayIso = new Date().toISOString().split('T')[0];
     const syntheticAssignment: FieldAssignment = {
@@ -694,7 +812,7 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
                 <th style={{ padding: '12px 16px', fontWeight: 700 }}>Department</th>
                 <th style={{ padding: '12px 16px', fontWeight: 700 }}>Field Type</th>
                 <th style={{ padding: '12px 16px', fontWeight: 700 }}>Current / Last Location</th>
-                <th style={{ padding: '12px 16px', fontWeight: 700 }}>Punch In</th>
+                <th style={{ padding: '12px 16px', fontWeight: 700 }}>Punch In / Out</th>
                 <th style={{ padding: '12px 16px', fontWeight: 700 }}>Travel KM</th>
                 <th style={{ padding: '12px 16px', fontWeight: 700 }}>Tracking Status</th>
                 <th style={{ padding: '12px 16px', fontWeight: 700 }}>Last Updated</th>
@@ -806,29 +924,66 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
                         </span>
                       </td>
 
-                      {/* Current or Last Known Location (2-line clamp with tooltip) */}
-                      <td style={{ padding: '14px 16px', maxWidth: '240px' }}>
-                        <div
-                          title={row.customerSiteName}
-                          style={{
-                            display: '-webkit-box',
-                            WebkitLineClamp: 2,
-                            WebkitBoxOrient: 'vertical',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            fontSize: '0.82rem',
-                            fontWeight: 650,
-                            color: '#0F172A',
-                            lineHeight: 1.35
-                          }}
-                        >
-                          {row.customerSiteName}
-                        </div>
+                      {/* Current or Last Known Location (Resolved street/area address) */}
+                      <td style={{ padding: '14px 16px', maxWidth: '280px' }}>
+                        {(() => {
+                          const fullAddr = row.lastLocation || row.punchInAddress;
+                          const compactAddr = formatCompactAddress(fullAddr, 3);
+                          const hasCustomSite =
+                            row.customerSiteName &&
+                            row.customerSiteName !== 'Regular Field Duty' &&
+                            row.customerSiteName !== 'Tracking Field Duty';
+                          return (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                              <div
+                                title={fullAddr || row.customerSiteName}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'flex-start',
+                                  gap: '5px',
+                                  fontSize: '0.8rem',
+                                  fontWeight: 650,
+                                  color: '#0F172A',
+                                  lineHeight: 1.35,
+                                }}
+                              >
+                                <MapPin size={13} color="#0E7490" style={{ flexShrink: 0, marginTop: '2px' }} />
+                                <span
+                                  style={{
+                                    display: '-webkit-box',
+                                    WebkitLineClamp: 2,
+                                    WebkitBoxOrient: 'vertical',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                  }}
+                                >
+                                  {compactAddr || fullAddr || row.customerSiteName}
+                                </span>
+                              </div>
+                              {hasCustomSite && compactAddr && (
+                                <div style={{ fontSize: '0.7rem', color: '#64748B', paddingLeft: '18px' }}>
+                                  {row.customerSiteName}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
-                      {/* Punch In */}
-                      <td style={{ padding: '14px 16px', color: '#475569', fontWeight: 600 }}>
-                        {row.checkInTime || '—'}
+                      {/* Punch In / Punch Out */}
+                      <td style={{ padding: '14px 16px', color: '#475569', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.82rem', color: '#0F172A', fontWeight: 700 }}>
+                            <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#16A34A', flexShrink: 0 }} />
+                            <span>{row.checkInTime || '—'}</span>
+                          </div>
+                          {row.checkOutTime && (
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.74rem', color: '#B91C1C', fontWeight: 650 }}>
+                              <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#DC2626', flexShrink: 0 }} />
+                              <span>Out: {row.checkOutTime}</span>
+                            </div>
+                          )}
+                        </div>
                       </td>
 
                       {/* Travel KM */}
@@ -973,7 +1128,11 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
 
                 <div style={{ fontSize: '0.78rem', color: '#334155', marginBottom: '8px', lineHeight: 1.35 }}>
                   <MapPin size={12} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'middle' }} color="#0E7490" />
-                  <strong>Location:</strong> {row.customerSiteName}
+                  <strong>Location:</strong>{' '}
+                  {formatCompactAddress(row.lastLocation || row.punchInAddress, 3) ||
+                    row.lastLocation ||
+                    row.punchInAddress ||
+                    row.customerSiteName}
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', fontSize: '0.74rem', borderTop: '1px solid #F1F5F9', paddingTop: '8px', marginBottom: '10px' }}>
@@ -981,13 +1140,13 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
                     <span style={{ color: '#64748B' }}>Punch In:</span> <strong>{row.checkInTime || '—'}</strong>
                   </div>
                   <div>
+                    <span style={{ color: '#64748B' }}>Punch Out:</span> <strong>{row.checkOutTime || 'Active'}</strong>
+                  </div>
+                  <div>
                     <span style={{ color: '#64748B' }}>Travel KM:</span> <strong style={{ color: '#0E7490' }}>{formatKm(row.travelKm || 0)}</strong>
                   </div>
                   <div>
                     <span style={{ color: '#64748B' }}>Status:</span> <strong>{row.trackingStatus}</strong>
-                  </div>
-                  <div>
-                    <span style={{ color: '#64748B' }}>Updated:</span> <strong>{row.lastUpdated}</strong>
                   </div>
                 </div>
 

@@ -291,7 +291,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       if (cat.includes('leave')) matched.add('leaves');
       if (cat.includes('task')) matched.add('tasks');
       if (cat.includes('finance') || cat.includes('expense') || cat.includes('allowance') || cat.includes('claim')) matched.add('field_allowance');
-      if (cat.includes('attendance')) matched.add('attendance');
       if (cat.includes('shift')) matched.add('shifts');
       if (cat.includes('payroll')) matched.add('payroll');
       if (cat.includes('salary') || cat.includes('loan')) matched.add('advance_salary');
@@ -301,6 +300,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   }, [notifications]);
 
   const getItemBadge = (id: ModuleName): number | null => {
+    // Do not show sidebar notification badges on Attendance Report
+    if (id === 'attendance') return null;
+
     // If user is currently looking at this module, badge is closed!
     if (effectiveActiveModule === id) return null;
 

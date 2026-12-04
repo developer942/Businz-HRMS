@@ -5,6 +5,7 @@ import { authRepository, scrubProfilePasswordFields } from '../repositories/auth
 import { resolveOvernightAttendanceSession } from '../services/shiftAttendanceEngine.js';
 import { rbacRepository } from '../repositories/rbacRepository.js';
 import { memoryCache } from '../services/cacheService.js';
+import { advanceSalaryRepository } from '../repositories/advanceSalaryRepository.js';
 
 const ALLOWED_TABLES = new Set([
   'employees',
@@ -644,6 +645,7 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
     const method = String(req.body?.method || 'GET').toUpperCase();
     const prefer = req.body?.prefer ? String(req.body.prefer) : undefined;
     let payload = req.body?.body;
+    let mergedLoanRecordsForRelationalSync: any[] | null = null;
 
     if (!rawPath.startsWith('/')) {
       res.status(400).json({
@@ -1085,6 +1087,10 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
             callerUuid,
             callerName,
           });
+          if (!payload.updated_at) {
+            payload.updated_at = new Date().toISOString();
+          }
+          mergedLoanRecordsForRelationalSync = payload.setting_val;
         }
       }
     }
@@ -1128,6 +1134,29 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
         data = JSON.parse(text);
       } catch {
         data = null;
+      }
+    }
+
+    // Immediately write-through any legacy company_settings.loan_records_data writes into
+    // public.advance_salary_requests so Web/CEO/HR and newer Mobile clients see them instantly.
+    if (
+      table === 'company_settings' &&
+      (method === 'POST' || method === 'PATCH' || method === 'PUT') &&
+      Array.isArray(mergedLoanRecordsForRelationalSync)
+    ) {
+      try {
+        const syncResult = await advanceSalaryRepository.syncLegacySettingsIntoRelational(
+          mergedLoanRecordsForRelationalSync,
+          {
+            allowPrivilegedUpdates: isHrAdmin || isFinanceAdmin || isCeoUser,
+            emitNotifications: true,
+          }
+        );
+        if (syncResult.imported.length > 0 || syncResult.updated > 0) {
+          await advanceSalaryRepository.mirrorAllToLegacySettings();
+        }
+      } catch (syncErr) {
+        console.warn('[DataGateway] Advance salary relational sync warning:', (syncErr as Error)?.message || syncErr);
       }
     }
 

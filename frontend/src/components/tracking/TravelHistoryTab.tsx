@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Search, Filter, Calendar, MapPin, Eye, CheckCircle2, Clock, AlertTriangle } from 'lucide-react';
 import { useHRMS } from '../../context/HRMSContext';
 import { FieldAssignment, FieldTripSession, TripStatus } from '../../types/tracking';
@@ -7,9 +7,26 @@ import { EmployeeFieldActivityModal } from './EmployeeFieldActivityModal';
 import { formatKm, formatTimeAmPm, calculateSequentialRouteMetrics } from '../../services/trackingEngine';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { DateInput } from '../common/DateInput';
+import {
+  formatCompactAddress,
+  getBestKnownAddress,
+  getCachedLocationAddress,
+  isValidCoordinate,
+  resolveLocationAddress,
+} from '../../services/trackingGeocodeService';
+
+function getIstDateKey(input?: string | Date | null): string {
+  try {
+    const d = input ? new Date(input) : new Date();
+    if (Number.isNaN(d.getTime())) return '';
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+  } catch {
+    return input ? String(input).substring(0, 10) : new Date().toISOString().split('T')[0];
+  }
+}
 
 export const TravelHistoryTab: React.FC = () => {
-  const { fieldAssignments, tripSessions, employees, trackingAlerts, departments: orgDepartments } = useHRMS();
+  const { fieldAssignments, tripSessions, employees, attendanceRecords, trackingAlerts, departments: orgDepartments } = useHRMS();
 
   // Filters
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -19,6 +36,7 @@ export const TravelHistoryTab: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [startDateFilter, setStartDateFilter] = useState<string>('');
   const [endDateFilter, setEndDateFilter] = useState<string>('');
+  const [resolvedAddressByKey, setResolvedAddressByKey] = useState<Record<string, string>>({});
 
   // Inspection modal
   const [selectedInspection, setSelectedInspection] = useState<{
@@ -44,9 +62,20 @@ export const TravelHistoryTab: React.FC = () => {
 
   // Canonical Tracking Architecture: Exactly 1 row per official tracking session
   const historyRecords = useMemo(() => {
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getIstDateKey();
     const canonicalMap = new Map<string, any>();
     const processedAssignmentIds = new Set<string>();
+
+    const formatClock = (val?: string | null): string => {
+      if (!val || val === '--:--') return '—';
+      if (val.includes('T') || val.includes('-')) {
+        const d = new Date(val);
+        if (!Number.isNaN(d.getTime())) {
+          return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+        }
+      }
+      return val;
+    };
 
     // Helper to merge child visits without duplicate IDs
     const mergeVisits = (target: any[], source: any[]) => {
@@ -82,28 +111,70 @@ export const TravelHistoryTab: React.FC = () => {
       );
 
       const tripDate = trip.tripStartTime
-        ? trip.tripStartTime.split('T')[0]
-        : (trip.createdAt ? trip.createdAt.split('T')[0] : todayStr);
+        ? getIstDateKey(trip.tripStartTime)
+        : (trip.createdAt ? getIstDateKey(trip.createdAt) : todayStr);
 
-      const checkInRaw = trip.checkInTime || trip.tripStartTime;
-      const checkOutRaw = trip.checkOutTime;
+      const linkedAtt = (attendanceRecords || []).find((a) => {
+        if (trip.attendanceRecordId && a.id === trip.attendanceRecordId) return true;
+        if (a.trackingSessionId && a.trackingSessionId === trip.id) return true;
+        const aEmp = String(a.employeeId || '').trim().toUpperCase();
+        const recDate = (a.date || a.shiftDate || '').substring(0, 10);
+        return Boolean(empCode && aEmp === empCode && recDate === tripDate);
+      });
+
+      const checkInRaw = trip.checkInTime || trip.tripStartTime || linkedAtt?.checkIn;
+      const checkOutRaw =
+        trip.checkOutTime ||
+        (linkedAtt?.checkOut && linkedAtt.checkOut !== '--:--' ? linkedAtt.checkOut : undefined);
 
       const isPastDate = tripDate < todayStr;
       const isMissPunchOut = !checkOutRaw && isPastDate;
 
-      const checkInFormatted = checkInRaw
-        ? new Date(checkInRaw).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
-        : '—';
+      const checkInFormatted = formatClock(checkInRaw);
 
       const checkOutFormatted = checkOutRaw
-        ? new Date(checkOutRaw).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+        ? formatClock(checkOutRaw)
         : isMissPunchOut
         ? 'Miss Punch Out'
         : trip.status === 'Auto Closed'
         ? 'Auto Closed (No Punch Out)'
         : '—';
 
-      const pointsCount = trip.locationPoints?.length || trip.rawPointsCount || 0;
+      const acceptedPts = (trip.locationPoints || []).filter(
+        (p) => !p.isRejected && isValidCoordinate(p.latitude, p.longitude)
+      );
+      const startLat = isValidCoordinate(trip.startLat, trip.startLng)
+        ? trip.startLat
+        : linkedAtt?.checkInLat || acceptedPts[0]?.latitude;
+      const startLng = isValidCoordinate(trip.startLat, trip.startLng)
+        ? trip.startLng
+        : linkedAtt?.checkInLng || acceptedPts[0]?.longitude;
+
+      const endLat = checkOutRaw
+        ? (isValidCoordinate(trip.endLat, trip.endLng)
+            ? trip.endLat
+            : linkedAtt?.checkOutLat || acceptedPts[acceptedPts.length - 1]?.latitude)
+        : undefined;
+      const endLng = checkOutRaw
+        ? (isValidCoordinate(trip.endLat, trip.endLng)
+            ? trip.endLng
+            : linkedAtt?.checkOutLng || acceptedPts[acceptedPts.length - 1]?.longitude)
+        : undefined;
+
+      const punchInAddress =
+        getBestKnownAddress(trip.startAddress, linkedAtt?.checkInLocation) ||
+        resolvedAddressByKey[`in:${trip.id}`] ||
+        getCachedLocationAddress(startLat, startLng) ||
+        undefined;
+
+      const punchOutAddress = checkOutRaw
+        ? getBestKnownAddress(trip.endAddress, linkedAtt?.checkOutLocation) ||
+          resolvedAddressByKey[`out:${trip.id}`] ||
+          getCachedLocationAddress(endLat, endLng) ||
+          undefined
+        : undefined;
+
+      const pointsCount = acceptedPts.length || trip.rawPointsCount || 0;
       const metrics = (trip.locationPoints && trip.locationPoints.length >= 2)
         ? calculateSequentialRouteMetrics(
             trip.locationPoints,
@@ -138,7 +209,9 @@ export const TravelHistoryTab: React.FC = () => {
 
       // Session Status: Strict adherence
       let effectiveStatus: TripStatus = trip.status;
-      if (isMissPunchOut) {
+      if (checkOutRaw) {
+        effectiveStatus = 'Completed';
+      } else if (isMissPunchOut) {
         effectiveStatus = 'Miss Punch Out';
       } else if (isPastDate && trip.status === 'Active') {
         effectiveStatus = 'Auto Closed';
@@ -183,12 +256,24 @@ export const TravelHistoryTab: React.FC = () => {
           existing.gpsDataQuality = derivedGpsQuality;
           existing.trip.gpsQuality = derivedGpsQuality;
         }
+        if (!existing.punchInAddress && punchInAddress) {
+          existing.punchInAddress = punchInAddress;
+          existing.trip.startAddress = punchInAddress;
+        }
         if (checkOutRaw && !existing.trip.checkOutTime) {
           existing.checkOut = checkOutFormatted;
           existing.tripEnd = checkOutFormatted;
           existing.trip.checkOutTime = checkOutRaw;
           existing.status = 'Completed';
           existing.trip.status = 'Completed';
+        }
+        if (!existing.punchOutAddress && punchOutAddress) {
+          existing.punchOutAddress = punchOutAddress;
+          existing.trip.endAddress = punchOutAddress;
+        }
+        if (!existing.trip.endLat && endLat && endLng) {
+          existing.trip.endLat = endLat;
+          existing.trip.endLng = endLng;
         }
         return;
       }
@@ -206,7 +291,7 @@ export const TravelHistoryTab: React.FC = () => {
         startTime: checkInRaw ? checkInRaw.substring(11, 16) : '09:00',
         endTime: checkOutRaw ? checkOutRaw.substring(11, 16) : '18:00',
         customerSiteName: siteDisplayName,
-        siteAddress: trip.startAddress || 'Field Location',
+        siteAddress: punchInAddress || trip.startAddress || 'Field Location',
         purpose: isPermanent ? 'Permanent Field Duty & GPS Tracking' : 'Field Duty Visit',
         trackingRequired: true,
         travelKmRequired: true,
@@ -223,6 +308,13 @@ export const TravelHistoryTab: React.FC = () => {
         assignment: assignmentFallback,
         trip: {
           ...trip,
+          startLat: startLat ?? trip.startLat,
+          startLng: startLng ?? trip.startLng,
+          startAddress: punchInAddress || trip.startAddress,
+          endLat: endLat ?? trip.endLat,
+          endLng: endLng ?? trip.endLng,
+          endAddress: punchOutAddress || trip.endAddress,
+          checkOutTime: checkOutRaw || trip.checkOutTime,
           childVisits: uniqueChildVisits,
           childVisitsCount: uniqueChildVisits.length,
           gpsQuality: derivedGpsQuality,
@@ -238,6 +330,13 @@ export const TravelHistoryTab: React.FC = () => {
         date: tripDate,
         checkIn: checkInFormatted,
         checkOut: checkOutFormatted,
+        punchInAddress,
+        punchOutAddress,
+        startLat,
+        startLng,
+        endLat,
+        endLng,
+        hasActualPunchOut: Boolean(checkOutRaw),
         tripStart: checkInFormatted,
         tripEnd: checkOutFormatted,
         kmTravelled: km,
@@ -325,7 +424,7 @@ export const TravelHistoryTab: React.FC = () => {
     });
 
     return Array.from(canonicalMap.values()).sort((a, b) => b.date.localeCompare(a.date));
-  }, [fieldAssignments, tripSessions, employees, trackingAlerts]);
+  }, [fieldAssignments, tripSessions, employees, attendanceRecords, trackingAlerts, resolvedAddressByKey]);
 
   // Filtered
   const filtered = useMemo(() => {
@@ -336,6 +435,8 @@ export const TravelHistoryTab: React.FC = () => {
         rec.employeeName.toLowerCase().includes(q) ||
         rec.employeeId.toLowerCase().includes(q) ||
         rec.customerSiteName.toLowerCase().includes(q) ||
+        (rec.punchInAddress || '').toLowerCase().includes(q) ||
+        (rec.punchOutAddress || '').toLowerCase().includes(q) ||
         rec.department.toLowerCase().includes(q);
       const matchEmp = selectedEmployee === 'All' || rec.employeeId === selectedEmployee;
       const matchDept = selectedDept === 'All' || rec.department === selectedDept;
@@ -381,6 +482,39 @@ export const TravelHistoryTab: React.FC = () => {
     const start = (currentPage - 1) * pageSize;
     return filtered.slice(start, start + pageSize);
   }, [filtered, currentPage, pageSize]);
+
+  // Background reverse-geocode any visible row missing a resolved Punch In or Punch Out street address
+  useEffect(() => {
+    let cancelled = false;
+    paginatedData.forEach((rec) => {
+      if (!rec.punchInAddress && isValidCoordinate(rec.startLat, rec.startLng) && !resolvedAddressByKey[`in:${rec.id}`]) {
+        resolveLocationAddress(rec.startLat, rec.startLng).then((addr) => {
+          if (!cancelled && addr) {
+            setResolvedAddressByKey((prev) =>
+              prev[`in:${rec.id}`] === addr ? prev : { ...prev, [`in:${rec.id}`]: addr }
+            );
+          }
+        });
+      }
+      if (
+        rec.hasActualPunchOut &&
+        !rec.punchOutAddress &&
+        isValidCoordinate(rec.endLat, rec.endLng) &&
+        !resolvedAddressByKey[`out:${rec.id}`]
+      ) {
+        resolveLocationAddress(rec.endLat, rec.endLng).then((addr) => {
+          if (!cancelled && addr) {
+            setResolvedAddressByKey((prev) =>
+              prev[`out:${rec.id}`] === addr ? prev : { ...prev, [`out:${rec.id}`]: addr }
+            );
+          }
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [paginatedData, resolvedAddressByKey]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -613,8 +747,8 @@ export const TravelHistoryTab: React.FC = () => {
                           </div>
                         )}
                         <div>
-                          <div style={{ fontWeight: 700, color: '#0B1A2D' }}>{rec.employeeName}</div>
-                          <div style={{ fontSize: '0.72rem', color: '#64748B' }}>{rec.employeeId} · {rec.department}</div>
+                          <div style={{ fontWeight: 700, color: '#0B1A2D', whiteSpace: 'nowrap' }}>{rec.employeeName}</div>
+                          <div style={{ fontSize: '0.72rem', color: '#64748B', whiteSpace: 'nowrap' }}>{rec.employeeId} · {rec.department}</div>
                         </div>
                       </div>
                     </td>
@@ -643,14 +777,81 @@ export const TravelHistoryTab: React.FC = () => {
                       </span>
                     </td>
 
-                    {/* Punch In */}
-                    <td style={{ padding: '14px 14px', color: '#475569', fontWeight: 600 }}>
-                      {rec.checkIn}
+                    {/* Punch In (Time + Location Address) */}
+                    <td style={{ padding: '14px 14px', maxWidth: '210px', verticalAlign: 'top' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                        <div style={{ color: '#0F172A', fontWeight: 700, fontSize: '0.82rem', whiteSpace: 'nowrap' }}>
+                          {rec.checkIn}
+                        </div>
+                        {rec.punchInAddress && (
+                          <div
+                            title={rec.punchInAddress}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'flex-start',
+                              gap: '4px',
+                              fontSize: '0.71rem',
+                              color: '#475569',
+                              lineHeight: 1.32,
+                            }}
+                          >
+                            <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#16A34A', flexShrink: 0, marginTop: '4px' }} />
+                            <span
+                              style={{
+                                display: '-webkit-box',
+                                WebkitLineClamp: 2,
+                                WebkitBoxOrient: 'vertical',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                              }}
+                            >
+                              {formatCompactAddress(rec.punchInAddress, 2) || rec.punchInAddress}
+                            </span>
+                          </div>
+                        )}
+                      </div>
                     </td>
 
-                    {/* Punch Out */}
-                    <td style={{ padding: '14px 14px', color: '#475569', fontWeight: 600 }}>
-                      {rec.checkOut}
+                    {/* Punch Out (Time + Location Address) */}
+                    <td style={{ padding: '14px 14px', maxWidth: '210px', verticalAlign: 'top' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                        <div
+                          style={{
+                            color: rec.checkOut === 'Miss Punch Out' ? '#B45309' : '#0F172A',
+                            fontWeight: 700,
+                            fontSize: '0.82rem',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {rec.checkOut}
+                        </div>
+                        {rec.hasActualPunchOut && rec.punchOutAddress && (
+                          <div
+                            title={rec.punchOutAddress}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'flex-start',
+                              gap: '4px',
+                              fontSize: '0.71rem',
+                              color: '#475569',
+                              lineHeight: 1.32,
+                            }}
+                          >
+                            <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: '#DC2626', flexShrink: 0, marginTop: '4px' }} />
+                            <span
+                              style={{
+                                display: '-webkit-box',
+                                WebkitLineClamp: 2,
+                                WebkitBoxOrient: 'vertical',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                              }}
+                            >
+                              {formatCompactAddress(rec.punchOutAddress, 2) || rec.punchOutAddress}
+                            </span>
+                          </div>
+                        )}
+                      </div>
                     </td>
 
                     {/* KM Travelled (Verified Road KM) */}
@@ -789,6 +990,7 @@ export const TravelHistoryTab: React.FC = () => {
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: '5px',
+                          whiteSpace: 'nowrap',
                           transition: 'all 0.15s ease'
                         }}
                         onMouseEnter={(e) => {
@@ -834,12 +1036,25 @@ export const TravelHistoryTab: React.FC = () => {
                   <div style={{ fontWeight: 750, color: '#0F172A', fontSize: '0.88rem' }}>{rec.employeeName}</div>
                   <span style={{ fontSize: '0.72rem', color: '#64748B' }}>{formatDateDDMMYYYY(rec.date)}</span>
                 </div>
-                <div style={{ fontSize: '0.78rem', color: '#334155', marginBottom: '8px' }}>
-                  <strong>Site:</strong> {rec.customerSiteName}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '0.74rem', marginBottom: '8px', backgroundColor: '#F8FAFC', padding: '8px 10px', borderRadius: '9px', border: '1px solid #F1F5F9' }}>
+                  <div>
+                    <span style={{ color: '#15803D', fontWeight: 700 }}>● In ({rec.checkIn}):</span>{' '}
+                    <span style={{ color: '#0F172A', fontWeight: 600 }}>
+                      {formatCompactAddress(rec.punchInAddress, 3) || rec.punchInAddress || rec.customerSiteName}
+                    </span>
+                  </div>
+                  <div>
+                    <span style={{ color: rec.hasActualPunchOut ? '#B91C1C' : '#64748B', fontWeight: 700 }}>
+                      ● Out ({rec.checkOut}):
+                    </span>{' '}
+                    <span style={{ color: '#0F172A', fontWeight: 600 }}>
+                      {rec.hasActualPunchOut
+                        ? formatCompactAddress(rec.punchOutAddress, 3) || rec.punchOutAddress || 'Recorded'
+                        : 'Pending / Not Recorded'}
+                    </span>
+                  </div>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', fontSize: '0.74rem', borderTop: '1px solid #F1F5F9', paddingTop: '8px', marginBottom: '10px' }}>
-                  <div><span style={{ color: '#64748B' }}>In:</span> <strong>{rec.checkIn}</strong></div>
-                  <div><span style={{ color: '#64748B' }}>Out:</span> <strong>{rec.checkOut}</strong></div>
                   <div><span style={{ color: '#64748B' }}>KM:</span> <strong style={{ color: '#0E7490' }}>{formatKm(rec.kmTravelled)}</strong></div>
                   <div><span style={{ color: '#64748B' }}>Quality:</span> <strong>{rec.gpsDataQuality}</strong></div>
                 </div>

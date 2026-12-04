@@ -1,4 +1,5 @@
 import { query, withTransaction } from '../config/database.js';
+import { notificationRepository } from './notificationRepository.js';
 import {
   AdvanceAuditLogEntry,
   AdvanceManualRepayment,
@@ -39,7 +40,88 @@ export function toNum(value: unknown, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
-let legacyBackfillDone = false;
+export function computeEmployeeAdvanceMetrics(
+  emp: Record<string, any> | null | undefined,
+  policy: Record<string, any> | null | undefined
+): { basicSalary: number; monthlyCtc: number; eligibleLimitAmount: number } {
+  const profile =
+    emp && typeof emp.profile_data === 'object' && emp.profile_data !== null
+      ? emp.profile_data
+      : {};
+  const salaryDetails = emp?.salaryDetails || profile?.salaryDetails || {};
+  const allowances = emp?.allowances || profile?.allowances || {};
+
+  const rawBasic =
+    toNum(salaryDetails.basicSalary) ||
+    toNum(emp?.basicSalary) ||
+    toNum(emp?.basic_salary) ||
+    toNum(profile?.basicSalary);
+
+  const explicitCtc =
+    toNum(salaryDetails.monthlyCtc) ||
+    toNum(emp?.monthlyCtc) ||
+    toNum(emp?.monthly_ctc) ||
+    toNum(profile?.monthlyCtc) ||
+    toNum(emp?.grossSalary) ||
+    toNum(emp?.gross_salary) ||
+    toNum(profile?.grossSalary);
+
+  const hra = toNum(salaryDetails.hra ?? allowances.hra ?? emp?.allowances_hra ?? emp?.hra);
+  const da = toNum(salaryDetails.da ?? allowances.da ?? emp?.da);
+  const conveyance = toNum(
+    salaryDetails.conveyance ?? allowances.conveyance ?? allowances.transport ?? emp?.allowances_transport ?? emp?.conveyance
+  );
+  const medical = toNum(allowances.medical ?? emp?.allowances_medical);
+  const special = toNum(allowances.special ?? emp?.allowances_special);
+
+  const componentsSum = rawBasic + hra + da + conveyance + medical + special;
+  const derivedCtcFromBasic = rawBasic > 0 ? Math.round(rawBasic / 0.4) : 0;
+  const monthlySalary =
+    explicitCtc > 0
+      ? explicitCtc
+      : derivedCtcFromBasic > 0
+        ? Math.max(componentsSum, derivedCtcFromBasic)
+        : componentsSum;
+
+  const salaryPct = toNum(
+    policy?.maxSalaryPercent ??
+      (policy?.maxLoanLimitType === 'PERCENTAGE_SALARY' ? policy?.maxLoanLimitValue : 100),
+    100
+  );
+
+  let maxEligibleAmount = 0;
+  if (monthlySalary > 0) {
+    if (salaryPct > 0) {
+      maxEligibleAmount = Math.round(monthlySalary * (salaryPct / 100));
+    } else if (policy?.maxLoanLimitType === 'SALARY_MULTIPLIER') {
+      maxEligibleAmount = Math.round(monthlySalary * (toNum(policy?.maxLoanLimitValue, 1) || 1));
+    } else {
+      maxEligibleAmount = monthlySalary;
+    }
+  }
+
+  const maxPolicyAmt = toNum(policy?.maxLoanAmount ?? policy?.maxEligibleFixedAmount, 0);
+  if (maxPolicyAmt > 0 && maxEligibleAmount > 0) {
+    maxEligibleAmount = Math.min(maxEligibleAmount, maxPolicyAmt);
+  }
+
+  return {
+    basicSalary: roundMoney(rawBasic > 0 ? rawBasic : monthlySalary),
+    monthlyCtc: roundMoney(monthlySalary),
+    eligibleLimitAmount: roundMoney(maxEligibleAmount),
+  };
+}
+
+const WORKFLOW_STATUS_RANK: Record<AdvanceSalaryStatus, number> = {
+  Draft: 0,
+  Pending: 1,
+  'Under Review': 2,
+  Approved: 3,
+  Rejected: 3,
+  Disbursed: 4,
+  Active: 4,
+  Closed: 5,
+};
 
 export function normalizeCompanyId(raw?: string | null): string {
   const cleaned = String(raw || '').trim();
@@ -550,11 +632,9 @@ export class AdvanceSalaryRepository {
       return legacy.filter((r) => normalizeCompanyId(r.companyId).toLowerCase() === target);
     }
 
-    // Ensure any legacy records written via data-gateway before cutover are safely mirrored (once per process)
-    if (!legacyBackfillDone) {
-      await this.backfillLegacyIfAny();
-      legacyBackfillDone = true;
-    }
+    // Continuously sync any records written via legacy company_settings.loan_records_data
+    // (e.g. older installed mobile APKs writing via /api/v1/data/proxy) so they never vanish.
+    await this.syncLegacySettingsIntoRelational();
 
     const params: any[] = [];
     const whereClause = companyId ? `WHERE LOWER(r.company_id) = LOWER($1)` : '';
@@ -1038,18 +1118,137 @@ export class AdvanceSalaryRepository {
     return { record: fresh, alreadyRecorded: !inserted };
   }
 
-  private async backfillLegacyIfAny(): Promise<void> {
-    const legacy = await readLegacySettingRecords();
-    if (legacy.length === 0) return;
+  /**
+   * Continuously reconciles legacy company_settings.loan_records_data entries into
+   * public.advance_salary_requests idempotently, enriching missing employee metadata
+   * (employeeUuid, basicSalary, monthlyCtc, eligibleLimitAmount, department, designation, companyId).
+   * Safe to call on every listAll() and directly after dataGatewayController writes.
+   */
+  async syncLegacySettingsIntoRelational(
+    rawLegacyEntries?: any[],
+    options: { allowPrivilegedUpdates?: boolean; emitNotifications?: boolean } = {}
+  ): Promise<{ imported: AdvanceSalaryRecord[]; updated: number }> {
+    const hasRelational = await hasRelationalAdvanceTable();
+    if (!hasRelational) return { imported: [], updated: 0 };
 
-    const existingRes = await query(`SELECT id FROM public.advance_salary_requests`);
-    const existingIds = new Set(existingRes.rows.map((r: any) => String(r.id)));
-    const missing = legacy.filter((r) => !existingIds.has(r.id));
-    if (missing.length === 0) return;
+    const legacy = Array.isArray(rawLegacyEntries)
+      ? rawLegacyEntries.map(mapLegacySettingEntry).filter((r): r is AdvanceSalaryRecord => Boolean(r))
+      : await readLegacySettingRecords();
 
-    for (const rec of missing) {
+    if (legacy.length === 0) return { imported: [], updated: 0 };
+
+    const existingRes = await query(
+      `SELECT id, status, employee_id, employee_uuid, basic_salary, monthly_ctc, eligible_limit_amount
+         FROM public.advance_salary_requests`
+    );
+    const existingById = new Map<string, any>();
+    for (const row of existingRes.rows) {
+      existingById.set(String(row.id), row);
+    }
+
+    const missing = legacy.filter((r) => !existingById.has(r.id));
+    const upgradable = options.allowPrivilegedUpdates
+      ? legacy.filter((r) => {
+          const cur = existingById.get(r.id);
+          if (!cur) return false;
+          const curStatus = normalizeAdvanceStatus(cur.status);
+          const nextStatus = normalizeAdvanceStatus(r.status);
+          return WORKFLOW_STATUS_RANK[nextStatus] > WORKFLOW_STATUS_RANK[curStatus];
+        })
+      : [];
+
+    const unenrichedExisting = legacy.filter((r) => {
+      const cur = existingById.get(r.id);
+      if (!cur) return false;
+      return !cur.employee_uuid || toNum(cur.eligible_limit_amount) <= 0 || toNum(cur.basic_salary) <= 0;
+    });
+
+    if (missing.length === 0 && upgradable.length === 0 && unenrichedExisting.length === 0) {
+      return { imported: [], updated: 0 };
+    }
+
+    const policy = await this.getActivePolicy();
+    const empLookupKeys = Array.from(
+      new Set(
+        [...missing, ...unenrichedExisting]
+          .flatMap((r) => [r.employeeId, r.employeeUuid])
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+
+    const empMap = new Map<string, any>();
+    if (empLookupKeys.length > 0) {
+      try {
+        const empRes = await query(
+          `SELECT e.*, d.name AS department_name
+             FROM public.employees e
+             LEFT JOIN public.departments d ON d.id = e.department_id
+            WHERE LOWER(e.employee_id) = ANY($1::text[])
+               OR LOWER(e.id::text) = ANY($1::text[])`,
+          [empLookupKeys]
+        );
+        for (const empRow of empRes.rows) {
+          if (empRow.employee_id) empMap.set(String(empRow.employee_id).trim().toLowerCase(), empRow);
+          if (empRow.id) empMap.set(String(empRow.id).trim().toLowerCase(), empRow);
+        }
+      } catch {
+        // Non-fatal: continue syncing even if employee lookup is unavailable in minimal mocks
+      }
+    }
+
+    const enrichFromEmployee = (rec: AdvanceSalaryRecord): AdvanceSalaryRecord => {
+      const empRow =
+        empMap.get(String(rec.employeeId || '').trim().toLowerCase()) ||
+        (rec.employeeUuid ? empMap.get(String(rec.employeeUuid).trim().toLowerCase()) : undefined);
+      if (!empRow) return reconcileAdvanceRecord(rec);
+
+      const metrics = computeEmployeeAdvanceMetrics(empRow, policy);
+      const canonicalEmpId = String(empRow.employee_id || rec.employeeId || '').trim();
+      const fullName = `${empRow.first_name || ''} ${empRow.last_name || ''}`.trim();
+      const canonicalDept = String(empRow.department_name || empRow.department || '').trim();
+      const canonicalDesig = String(empRow.designation || '').trim();
+      const canonicalCompany = normalizeCompanyId(empRow.company_id || rec.companyId);
+
+      return reconcileAdvanceRecord({
+        ...rec,
+        companyId: canonicalCompany,
+        company_id: canonicalCompany,
+        employeeId: canonicalEmpId || rec.employeeId,
+        employeeUuid: rec.employeeUuid || (empRow.id ? String(empRow.id) : undefined),
+        employeeName:
+          rec.employeeName && rec.employeeName !== 'Employee' && rec.employeeName !== rec.employeeId
+            ? rec.employeeName
+            : fullName || rec.employeeName,
+        department:
+          rec.department && rec.department !== 'General'
+            ? rec.department
+            : canonicalDept || rec.department,
+        designation:
+          rec.designation && rec.designation !== 'Staff'
+            ? rec.designation
+            : canonicalDesig || rec.designation,
+        policyId: rec.policyId || String(policy?.id || 'POL-LOAN-001'),
+        policyName: rec.policyName || String(policy?.policyName || 'Advance Salary'),
+        basicSalary: toNum(rec.basicSalary) > 0 ? rec.basicSalary : metrics.basicSalary,
+        monthlyCtc: toNum(rec.monthlyCtc) > 0 ? rec.monthlyCtc : metrics.monthlyCtc,
+        eligibleLimitAmount:
+          toNum(rec.eligibleLimitAmount) > 0
+            ? rec.eligibleLimitAmount
+            : metrics.eligibleLimitAmount > 0
+              ? metrics.eligibleLimitAmount
+              : rec.requestedAmount,
+      });
+    };
+
+    const imported: AdvanceSalaryRecord[] = [];
+    let updatedCount = 0;
+
+    for (const rawRec of missing) {
+      const rec = enrichFromEmployee(rawRec);
+      let insertedRow = false;
       await withTransaction(async (client) => {
-        await client.query(
+        const insertRes = await client.query(
           `INSERT INTO public.advance_salary_requests (
             id, company_id, employee_id, employee_uuid, employee_name, department, designation,
             policy_id, policy_name, request_type,
@@ -1069,7 +1268,8 @@ export class AdvanceSalaryRepository {
             $28, $29, $30,
             $31::jsonb, $32::jsonb, $33::jsonb, $34::jsonb, 'company_settings.loan_records_data'
           )
-          ON CONFLICT (id) DO NOTHING`,
+          ON CONFLICT (id) DO NOTHING
+          RETURNING id`,
           [
             rec.id,
             rec.companyId,
@@ -1107,6 +1307,7 @@ export class AdvanceSalaryRepository {
             JSON.stringify(rec.repaymentSchedule),
           ]
         );
+        insertedRow = (insertRes.rows?.length ?? 0) > 0;
 
         if ((rec.status === 'Active' || rec.status === 'Disbursed' || rec.status === 'Closed') && toNum(rec.disbursedAmount) > 0) {
           await client.query(
@@ -1173,10 +1374,155 @@ export class AdvanceSalaryRepository {
           );
         }
       });
+
+      if (insertedRow) {
+        imported.push(rec);
+        if (options.emitNotifications && (rec.status === 'Pending' || rec.status === 'Under Review')) {
+          try {
+            await notificationRepository.createNotification({
+              title: 'New Advance / Loan Request',
+              message: `${rec.employeeName} (${rec.employeeId}) requested an advance salary of ₹${rec.requestedAmount.toLocaleString('en-IN')} (${rec.installmentMonths} ${rec.installmentMonths === 1 ? 'month' : 'months'}). Reason: ${rec.purpose || 'Advance Salary Request'}`,
+              priority: 'Important',
+              category: 'Advance Salary',
+              link: 'advance_salary',
+              module: 'advance_salary',
+              recordId: rec.id,
+              eventType: 'SUBMITTED',
+              dedupKey: `${rec.companyId}:advance_salary:${rec.id}:SUBMITTED:HR,CEO`,
+              actionRequired: true,
+              actionStatus: 'Pending',
+              senderId: rec.employeeUuid || rec.employeeId,
+              senderName: rec.employeeName,
+              targetRoles: ['HR', 'CEO'],
+              companyId: rec.companyId,
+              metadata: { amount: rec.requestedAmount, months: rec.installmentMonths },
+            });
+          } catch {
+            // Non-fatal notification delivery
+          }
+        }
+      }
     }
+
+    for (const rawRec of upgradable) {
+      const rec = enrichFromEmployee(rawRec);
+      await withTransaction(async (client) => {
+        await client.query(
+          `UPDATE public.advance_salary_requests
+              SET status = $2,
+                  approved_amount = COALESCE($3, approved_amount),
+                  approved_months = COALESCE($4, approved_months),
+                  disbursed_amount = GREATEST(COALESCE(disbursed_amount, 0), $5),
+                  repaid_amount = GREATEST(COALESCE(repaid_amount, 0), $6),
+                  outstanding_balance = $7,
+                  monthly_deduction = CASE WHEN $8 > 0 THEN $8 ELSE monthly_deduction END,
+                  deduction_start_month = CASE WHEN $9 <> '' THEN $9 ELSE deduction_start_month END,
+                  internal_hr_notes = COALESCE($10, internal_hr_notes),
+                  employee_visible_notes = COALESCE($11, employee_visible_notes),
+                  rejection_reason = COALESCE($12, rejection_reason),
+                  hr_approval = COALESCE($13::jsonb, hr_approval),
+                  ceo_approval = COALESCE($14::jsonb, ceo_approval),
+                  disbursement_details = COALESCE($15::jsonb, disbursement_details),
+                  repayment_schedule = $16::jsonb,
+                  updated_at = NOW()
+            WHERE id = $1`,
+          [
+            rec.id,
+            rec.status,
+            rec.approvedAmount ?? null,
+            rec.approvedMonths ?? null,
+            rec.disbursedAmount ?? 0,
+            rec.repaidAmount,
+            rec.outstandingBalance,
+            rec.monthlyDeduction,
+            rec.deductionStartMonth,
+            rec.internalHrNotes ?? null,
+            rec.employeeVisibleNotes ?? null,
+            rec.rejectionReason ?? null,
+            rec.hrApproval ? JSON.stringify(rec.hrApproval) : null,
+            rec.ceoApproval ? JSON.stringify(rec.ceoApproval) : null,
+            rec.disbursementDetails ? JSON.stringify(rec.disbursementDetails) : null,
+            JSON.stringify(rec.repaymentSchedule),
+          ]
+        );
+        if ((rec.status === 'Active' || rec.status === 'Disbursed' || rec.status === 'Closed') && toNum(rec.disbursedAmount) > 0) {
+          await client.query(
+            `INSERT INTO public.advance_salary_disbursements (
+              company_id, advance_id, disbursed_amount, disbursed_date,
+              payment_mode, transaction_ref, payment_proof_url, notes, disbursed_by
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            ON CONFLICT (advance_id) DO NOTHING`,
+            [
+              rec.companyId,
+              rec.id,
+              rec.disbursedAmount,
+              formatDateIso(rec.disbursementDetails?.disbursedAt || rec.requestedDate),
+              rec.disbursementDetails?.paymentMode || 'Bank Transfer',
+              rec.disbursementDetails?.transactionRef ?? null,
+              rec.disbursementDetails?.paymentProofUrl ?? null,
+              rec.disbursementDetails?.notes ?? null,
+              rec.disbursementDetails?.disbursedBy || 'Accounts',
+            ]
+          );
+        }
+        for (const log of rec.auditLogs) {
+          await client.query(
+            `INSERT INTO public.advance_salary_audit_logs
+              (id, company_id, advance_id, action, performed_by, performed_by_role, previous_value, new_value, notes)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             ON CONFLICT (id) DO NOTHING`,
+            [
+              log.id,
+              rec.companyId,
+              rec.id,
+              log.action,
+              log.performedBy,
+              log.performedByRole,
+              log.previousValue ?? null,
+              log.newValue ?? null,
+              log.notes ?? null,
+            ]
+          );
+        }
+      });
+      updatedCount += 1;
+    }
+
+    for (const rawRec of unenrichedExisting) {
+      const cur = existingById.get(rawRec.id);
+      if (!cur) continue;
+      const enriched = enrichFromEmployee(rawRec);
+      const nextUuid = cur.employee_uuid || enriched.employeeUuid || null;
+      const nextBasic = toNum(cur.basic_salary) > 0 ? toNum(cur.basic_salary) : enriched.basicSalary;
+      const nextCtc = toNum(cur.monthly_ctc) > 0 ? toNum(cur.monthly_ctc) : toNum(enriched.monthlyCtc);
+      const nextLimit = toNum(cur.eligible_limit_amount) > 0 ? toNum(cur.eligible_limit_amount) : enriched.eligibleLimitAmount;
+
+      if (
+        nextUuid !== (cur.employee_uuid || null) ||
+        nextBasic !== toNum(cur.basic_salary) ||
+        nextCtc !== toNum(cur.monthly_ctc) ||
+        nextLimit !== toNum(cur.eligible_limit_amount)
+      ) {
+        await query(
+          `UPDATE public.advance_salary_requests
+              SET employee_uuid = COALESCE(employee_uuid, $2),
+                  basic_salary = CASE WHEN COALESCE(basic_salary, 0) <= 0 THEN $3 ELSE basic_salary END,
+                  monthly_ctc = CASE WHEN COALESCE(monthly_ctc, 0) <= 0 THEN $4 ELSE monthly_ctc END,
+                  eligible_limit_amount = CASE WHEN COALESCE(eligible_limit_amount, 0) <= 0 THEN $5 ELSE eligible_limit_amount END,
+                  updated_at = NOW()
+            WHERE id = $1`,
+          [rawRec.id, nextUuid, nextBasic, nextCtc, nextLimit]
+        );
+        updatedCount += 1;
+      }
+    }
+
+    return { imported, updated: updatedCount };
   }
 
-  private async mirrorAllToLegacySettings(): Promise<void> {
+  async mirrorAllToLegacySettings(): Promise<void> {
+    // listAll() first syncs any newly arrived legacy mobile records into relational storage,
+    // ensuring mirroring NEVER overwrites or drops concurrent mobile submissions.
     const all = await this.listAll();
     await syncLegacySettingRecords(all);
   }
