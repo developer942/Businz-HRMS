@@ -108,6 +108,11 @@ export function mapDbRowToEmployee(data) {
     const resolvedDa = Number(profile.allowances?.da ?? profile.salaryDetails?.da ?? (derivedCtc > 0 ? Math.round(derivedCtc * 0.20) : 0));
     const resolvedMedical = Number(data.allowances_medical ?? profile.allowances?.medical ?? 0);
     const resolvedSpecial = Number(data.allowances_special ?? profile.allowances?.special ?? 0);
+    // Avoid doubling heavy base64 avatar/document payloads in both top-level and nested profile_data
+    const slimProfileData = { ...profile };
+    delete slimProfileData.avatar;
+    delete slimProfileData.avatar_url;
+    delete slimProfileData.documents;
     const mapped = {
         ...profile,
         id: data.id,
@@ -234,7 +239,7 @@ export function mapDbRowToEmployee(data) {
         lastDrawnSalary: data.last_drawn_salary != null ? Number(data.last_drawn_salary) : (profile.experienceDetails?.lastDrawnSalary || undefined),
         previousCompanyLocation: data.previous_company_location || profile.experienceDetails?.companyLocation || undefined,
         rowVersion: Number(data.row_version ?? profile.rowVersion ?? 1),
-        profile_data: profile,
+        profile_data: slimProfileData,
     };
     // Guarantee zero password/secret exposure on every mapped employee object
     delete mapped.password;

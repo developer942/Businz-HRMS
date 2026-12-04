@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect, useRef } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { CreditCard, IndianRupee, CheckCircle2, FileText, Download, X, Edit3, ShieldAlert, ShieldCheck, Printer, RefreshCw, Eye, Search, Send } from 'lucide-react';
 import { PayrollRecord, Employee } from '../../types/hrms';
@@ -144,6 +144,56 @@ export const PayrollManagement: React.FC = () => {
   const [selectedMonth, setSelectedMonth] = useState<string>(() => currentMonthInfo.monthLong);
   const [selectedYear, setSelectedYear] = useState<number>(() => currentMonthInfo.year);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 1024 : false
+  );
+  const [isProcessingBatch, setIsProcessingBatch] = useState<boolean>(false);
+  const [isRecalculatingBatch, setIsRecalculatingBatch] = useState<boolean>(false);
+  const [isMarkingPaid, setIsMarkingPaid] = useState<boolean>(false);
+  const batchActionLockRef = useRef<boolean>(false);
+  const markPaidLockRef = useRef<boolean>(false);
+  const savingAdvanceLockRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(max-width: 1024px)');
+    const onChange = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches);
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const employeeByKeyMap = useMemo(() => {
+    const map = new Map<string, Employee>();
+    for (const e of employees) {
+      if (e.employeeId) map.set(e.employeeId, e);
+      if (e.id) map.set(e.id, e);
+    }
+    return map;
+  }, [employees]);
+
+  const deptByKeyMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of departments) {
+      if (d.id) map.set(d.id, d.name);
+      if (d.name) map.set(d.name.toLowerCase(), d.name);
+      if (d.code) map.set(d.code.toLowerCase(), d.name);
+    }
+    return map;
+  }, [departments]);
+
+  const approvedOtByEmpKeyMap = useMemo(() => {
+    const map = new Map<string, typeof overtimeRequests>();
+    for (const ot of overtimeRequests || []) {
+      if (ot.status !== 'Approved' && (ot.status as string) !== 'Partially Approved' && ot.status !== 'Paid') continue;
+      if (!ot.employeeId) continue;
+      const arr = map.get(ot.employeeId);
+      if (arr) arr.push(ot);
+      else map.set(ot.employeeId, [ot]);
+    }
+    return map;
+  }, [overtimeRequests]);
 
   const activeBatch = useMemo(() => {
     return {
@@ -175,20 +225,15 @@ export const PayrollManagement: React.FC = () => {
   const resolveDepartmentName = (rawDept?: string, emp?: Employee): string => {
     const candidate = rawDept || emp?.department || emp?.departmentId;
     if (!candidate) return 'General';
-    const matched = departments.find(d =>
-      d.id === candidate ||
-      d.name.toLowerCase() === String(candidate).toLowerCase() ||
-      d.code.toLowerCase() === String(candidate).toLowerCase()
-    );
-    if (matched) return matched.name;
+    const matchedName = deptByKeyMap.get(candidate) || deptByKeyMap.get(String(candidate).toLowerCase());
+    if (matchedName) return matchedName;
     if (emp?.department && !emp.department.includes('-')) return emp.department;
     if (candidate.toLowerCase() === '2fa75c7b-6333-4535-b3a7-ea3f6dee1cec' || candidate.toLowerCase().includes('hr')) return 'HR';
     if (candidate.length >= 32 && candidate.includes('-')) return 'General';
     return String(candidate);
   };
 
-  const getEmployeeForPayroll = (p: PayrollRecord) =>
-    employees.find(e => e.employeeId === p.employeeId || e.id === p.employeeId);
+  const getEmployeeForPayroll = (p: PayrollRecord) => employeeByKeyMap.get(p.employeeId);
 
   const getEmployeeApprovedOt = (p: PayrollRecord) => {
     const recHours = toNum(p.overtimeHours || 0);
@@ -202,7 +247,7 @@ export const PayrollManagement: React.FC = () => {
       };
     }
 
-    const emp = employees.find(e => e.employeeId === p.employeeId || e.id === p.employeeId);
+    const emp = employeeByKeyMap.get(p.employeeId);
     const targetMonthNum = resolveMonthNumber(p.month || activeMonthName);
     const targetYear = Number(p.year || activeYear);
     const monthPrefix = `${targetYear}-${String(targetMonthNum).padStart(2, '0')}`;
@@ -213,13 +258,24 @@ export const PayrollManagement: React.FC = () => {
     let totalAmount = 0;
     let lastRate = 0;
 
-    (overtimeRequests || []).forEach(ot => {
-      if (ot.status !== 'Approved' && (ot.status as string) !== 'Partially Approved' && ot.status !== 'Paid') return;
-      const matchesEmp =
-        ot.employeeId === p.employeeId ||
-        (emp && (ot.employeeId === emp.id || ot.employeeId === emp.employeeId));
-      if (!matchesEmp) return;
+    const candidateOts: typeof overtimeRequests = [];
+    const seenOtObjs = new Set<any>();
+    const addKeyOts = (key?: string) => {
+      if (!key) return;
+      const list = approvedOtByEmpKeyMap.get(key);
+      if (!list) return;
+      for (const item of list) {
+        if (!seenOtObjs.has(item)) {
+          seenOtObjs.add(item);
+          candidateOts.push(item);
+        }
+      }
+    };
+    addKeyOts(p.employeeId);
+    if (emp?.id) addKeyOts(emp.id);
+    if (emp?.employeeId) addKeyOts(emp.employeeId);
 
+    candidateOts.forEach(ot => {
       const isCurrentMonthDate = (ot.date || '').startsWith(monthPrefix) && !ot.isBackdatedArrear;
       const arrearMonthLabel = (
         ot.targetPayrollMonth && ot.targetPayrollYear
@@ -271,7 +327,7 @@ export const PayrollManagement: React.FC = () => {
 
     // Exclude CEO / Owner records and Inactive staff from payroll registers and payouts
     records = records.filter(p => {
-      const emp = employees.find(e => e.employeeId === p.employeeId || e.id === p.employeeId);
+      const emp = employeeByKeyMap.get(p.employeeId);
       if (!emp) return false;
       if (isOwnerOrCEO(emp)) return false;
       if (emp.status && String(emp.status).trim().toLowerCase() !== 'active') return false;
@@ -311,11 +367,11 @@ export const PayrollManagement: React.FC = () => {
 
     let dedupedList = Array.from(dedupedMap.values());
 
-    // 4. Filter by search query (Name, Employee ID, Department, Designation, Status)
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
+    // 4. Filter by search query (Name, Employee ID, Department, Designation, Status) using deferred value
+    if (deferredSearchQuery.trim()) {
+      const q = deferredSearchQuery.toLowerCase().trim();
       dedupedList = dedupedList.filter(p => {
-        const emp = employees.find(e => e.employeeId === p.employeeId || e.id === p.employeeId);
+        const emp = employeeByKeyMap.get(p.employeeId);
         const deptName = resolveDepartmentName(p.department, emp).toLowerCase();
         const empName = String(p.employeeName || '').toLowerCase();
         const fullName = `${emp?.firstName || ''} ${emp?.lastName || ''}`.trim().toLowerCase();
@@ -334,7 +390,7 @@ export const PayrollManagement: React.FC = () => {
     }
 
     return dedupedList;
-  }, [payrollRecords, canViewAllPayroll, myEmployeeId, currentUser.name, activeBatch, searchQuery, employees, departments]);
+  }, [payrollRecords, canViewAllPayroll, myEmployeeId, currentUser.name, activeBatch, deferredSearchQuery, employeeByKeyMap, deptByKeyMap]);
 
   const unpaidVisibleIds = visibleRecords
     .filter(p => p.status !== 'Paid' && p.status !== 'Sent to Accounts')
@@ -342,18 +398,50 @@ export const PayrollManagement: React.FC = () => {
   const sentToAccountsCount = visibleRecords.filter(p => p.status === 'Sent to Accounts').length;
   const selectedUnpaidIds = selectedPayslipIds.filter(id => unpaidVisibleIds.includes(id));
 
+  const handleProcessPayroll = async () => {
+    if (batchActionLockRef.current || isProcessingBatch || isRecalculatingBatch) return;
+    batchActionLockRef.current = true;
+    setIsProcessingBatch(true);
+    try {
+      await processPayrollBatch(activeMonthName, activeYear);
+    } finally {
+      batchActionLockRef.current = false;
+      setIsProcessingBatch(false);
+    }
+  };
+
+  const handleRecalculatePayroll = async () => {
+    if (batchActionLockRef.current || isProcessingBatch || isRecalculatingBatch) return;
+    batchActionLockRef.current = true;
+    setIsRecalculatingBatch(true);
+    try {
+      await recalculatePayrollBatch(activeMonthName, activeYear);
+    } finally {
+      batchActionLockRef.current = false;
+      setIsRecalculatingBatch(false);
+    }
+  };
+
   const handleMarkPaid = (ids: string[]) => {
-    if (!canMarkPaid || ids.length === 0) return;
-    // Forward salary records to Accounts Payment Disbursement queue (only Accounts distributes the amount)
-    sendPayrollRecordsToAccounts(ids);
-    setSelectedPayslipIds(prev => prev.filter(id => !ids.includes(id)));
+    if (!canMarkPaid || ids.length === 0 || markPaidLockRef.current) return;
+    markPaidLockRef.current = true;
+    setIsMarkingPaid(true);
+    try {
+      // Forward salary records to Accounts Payment Disbursement queue (only Accounts distributes the amount)
+      sendPayrollRecordsToAccounts(ids);
+      setSelectedPayslipIds(prev => prev.filter(id => !ids.includes(id)));
+    } finally {
+      window.setTimeout(() => {
+        markPaidLockRef.current = false;
+        setIsMarkingPaid(false);
+      }, 600);
+    }
   };
 
   const totalEntries = visibleRecords.length;
   const startIndex = (currentPage - 1) * pageSize;
   const paginatedRecords = visibleRecords.slice(startIndex, startIndex + pageSize);
-  const isMobileScreen = typeof window !== 'undefined' && window.innerWidth <= 1024;
-  const displayedRecords = (isEmployeeRole || isMobileScreen) ? visibleRecords : paginatedRecords;
+  const displayedRecords = (isEmployeeRole || isMobileViewport) ? visibleRecords : paginatedRecords;
 
   const totalPayout = visibleRecords.reduce((acc, curr) => acc + toNum(curr.netSalary), 0);
   const totalStaffIncluded = new Set(
@@ -398,12 +486,16 @@ export const PayrollManagement: React.FC = () => {
   };
 
   const handleSaveAdvanceDeduction = () => {
-    if (editingAdvance) {
+    if (!editingAdvance || savingAdvanceLockRef.current) return;
+    savingAdvanceLockRef.current = true;
+    try {
       updatePayrollRecordAdvanceDeduction(editingAdvance.recordId, advanceInputVal);
       if (selectedPayslip && selectedPayslip.id === editingAdvance.recordId) {
         setSelectedPayslip(prev => prev ? { ...prev, advanceDeduction: advanceInputVal } : null);
       }
       setEditingAdvance(null);
+    } finally {
+      window.setTimeout(() => { savingAdvanceLockRef.current = false; }, 400);
     }
   };
 
@@ -758,32 +850,32 @@ export const PayrollManagement: React.FC = () => {
       format: XlsxColumnFormat;
       minWidth: number;
     }> = [
-      { key: 'employeeName', label: 'Employee Name', align: 'left', format: 'text', minWidth: 24 },
-      { key: 'bankName', label: 'Bank Name', align: 'left', format: 'text', minWidth: 18 },
-      { key: 'accountNumber', label: 'Account Number', align: 'center', format: 'text', minWidth: 22 },
-      { key: 'ifscCode', label: 'IFSC Code', align: 'center', format: 'text', minWidth: 15 },
-      { key: 'employeeCtc', label: 'Employee CTC', align: 'right', format: 'currency', minWidth: 15 },
-      { key: 'overallWorkingDays', label: 'Overall Working Days', align: 'center', format: 'number', minWidth: 20 },
-      { key: 'presentDays', label: 'Present Days', align: 'center', format: 'number', minWidth: 14 },
-      { key: 'absentDays', label: 'Absent Days', align: 'center', format: 'number', minWidth: 13 },
-      { key: 'weekOff', label: 'Week Off', align: 'center', format: 'number', minWidth: 11 },
-      { key: 'holiday', label: 'Holiday', align: 'center', format: 'number', minWidth: 11 },
-      { key: 'paidLeave', label: 'Paid Leave', align: 'center', format: 'number', minWidth: 12 },
-      { key: 'salaryDays', label: 'Salary Days', align: 'center', format: 'number', minWidth: 13 },
-      { key: 'otTotalTime', label: 'OT Total Time', align: 'center', format: 'text', minWidth: 15 },
-      { key: 'otAmount', label: 'OT Amount', align: 'right', format: 'currency', minWidth: 14 },
-      { key: 'basic', label: 'Basic', align: 'right', format: 'currency', minWidth: 14 },
-      { key: 'da', label: 'DA', align: 'right', format: 'currency', minWidth: 13 },
-      { key: 'conv', label: 'Conv', align: 'right', format: 'currency', minWidth: 12 },
-      { key: 'hra', label: 'HRA', align: 'right', format: 'currency', minWidth: 14 },
-      { key: 'gross', label: 'Gross', align: 'right', format: 'currency', minWidth: 15 },
-      { key: 'esic', label: 'ESIC', align: 'right', format: 'currency', minWidth: 12 },
-      { key: 'pf', label: 'PF', align: 'right', format: 'currency', minWidth: 13 },
-      { key: 'lateDed', label: 'Late Ded', align: 'right', format: 'currency', minWidth: 13 },
-      { key: 'salaryAdvanceEmi', label: 'Salary Advance / EMI', align: 'right', format: 'currency', minWidth: 21 },
-      { key: 'totalOverallDed', label: 'Total Overall Ded', align: 'right', format: 'currency', minWidth: 18 },
-      { key: 'netSalary', label: 'Net Salary', align: 'right', format: 'currency', minWidth: 16 }
-    ];
+        { key: 'employeeName', label: 'Employee Name', align: 'left', format: 'text', minWidth: 24 },
+        { key: 'bankName', label: 'Bank Name', align: 'left', format: 'text', minWidth: 18 },
+        { key: 'accountNumber', label: 'Account Number', align: 'center', format: 'text', minWidth: 22 },
+        { key: 'ifscCode', label: 'IFSC Code', align: 'center', format: 'text', minWidth: 15 },
+        { key: 'employeeCtc', label: 'Employee CTC', align: 'right', format: 'currency', minWidth: 15 },
+        { key: 'overallWorkingDays', label: 'Overall Working Days', align: 'center', format: 'number', minWidth: 20 },
+        { key: 'presentDays', label: 'Present Days', align: 'center', format: 'number', minWidth: 14 },
+        { key: 'absentDays', label: 'Absent Days', align: 'center', format: 'number', minWidth: 13 },
+        { key: 'weekOff', label: 'Week Off', align: 'center', format: 'number', minWidth: 11 },
+        { key: 'holiday', label: 'Holiday', align: 'center', format: 'number', minWidth: 11 },
+        { key: 'paidLeave', label: 'Paid Leave', align: 'center', format: 'number', minWidth: 12 },
+        { key: 'salaryDays', label: 'Salary Days', align: 'center', format: 'number', minWidth: 13 },
+        { key: 'otTotalTime', label: 'OT Total Time', align: 'center', format: 'text', minWidth: 15 },
+        { key: 'otAmount', label: 'OT Amount', align: 'right', format: 'currency', minWidth: 14 },
+        { key: 'basic', label: 'Basic', align: 'right', format: 'currency', minWidth: 14 },
+        { key: 'da', label: 'DA', align: 'right', format: 'currency', minWidth: 13 },
+        { key: 'conv', label: 'Conv', align: 'right', format: 'currency', minWidth: 12 },
+        { key: 'hra', label: 'HRA', align: 'right', format: 'currency', minWidth: 14 },
+        { key: 'gross', label: 'Gross', align: 'right', format: 'currency', minWidth: 15 },
+        { key: 'esic', label: 'ESIC', align: 'right', format: 'currency', minWidth: 12 },
+        { key: 'pf', label: 'PF', align: 'right', format: 'currency', minWidth: 13 },
+        { key: 'lateDed', label: 'Late Ded', align: 'right', format: 'currency', minWidth: 13 },
+        { key: 'salaryAdvanceEmi', label: 'Salary Advance / EMI', align: 'right', format: 'currency', minWidth: 21 },
+        { key: 'totalOverallDed', label: 'Total Overall Ded', align: 'right', format: 'currency', minWidth: 18 },
+        { key: 'netSalary', label: 'Net Salary', align: 'right', format: 'currency', minWidth: 16 }
+      ];
 
     const columns = columnDefs.map(({ key, label }) => ({ key, label }));
     let totalEligibleOtHours = 0;
@@ -988,16 +1080,22 @@ export const PayrollManagement: React.FC = () => {
         <div className="header-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           {canProcessPayroll && (
             <>
-              <button className="btn btn-primary" onClick={() => processPayrollBatch(activeMonthName, activeYear)}>
-                <CreditCard size={16} /> Process {activeMonthName} {activeYear} Payroll Batch
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={isProcessingBatch || isRecalculatingBatch}
+                onClick={handleProcessPayroll}
+              >
+                <CreditCard size={16} /> {isProcessingBatch ? 'Processing...' : `Process ${activeMonthName} ${activeYear} Payroll Batch`}
               </button>
               <button
                 type="button"
                 className="btn btn-secondary"
-                onClick={() => recalculatePayrollBatch(activeMonthName, activeYear)}
+                disabled={isProcessingBatch || isRecalculatingBatch}
+                onClick={handleRecalculatePayroll}
                 title="Recalculate unpaid Processed payroll using latest Payroll Settings, OT policies, and corrected attendance (preserves Paid records)"
               >
-                <Clock size={15} /> Recalculate / Revise Payroll
+                <Clock size={15} /> {isRecalculatingBatch ? 'Recalculating...' : 'Recalculate / Revise Payroll'}
               </button>
             </>
           )}
@@ -1006,12 +1104,12 @@ export const PayrollManagement: React.FC = () => {
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={unpaidVisibleIds.length === 0}
+                disabled={unpaidVisibleIds.length === 0 || isMarkingPaid}
                 onClick={() => handleMarkPaid(unpaidVisibleIds)}
-                style={{ backgroundColor: '#0E7490', borderColor: '#0E7490', opacity: unpaidVisibleIds.length === 0 ? 0.6 : 1 }}
+                style={{ backgroundColor: '#0E7490', borderColor: '#0E7490', opacity: (unpaidVisibleIds.length === 0 || isMarkingPaid) ? 0.6 : 1 }}
                 title="Send all unpaid salary records to Accounts for payment distribution"
               >
-                <IndianRupee size={16} /> Mark All as Paid ({unpaidVisibleIds.length})
+                <IndianRupee size={16} /> {isMarkingPaid ? 'Sending...' : `Mark All as Paid (${unpaidVisibleIds.length})`}
               </button>
             </>
           )}
@@ -1410,7 +1508,8 @@ export const PayrollManagement: React.FC = () => {
           </table>
         </div>
 
-        {/* Mobile Payslip Cards */}
+        {/* Mobile Payslip Cards (Mounted only on Mobile/Tablet <= 1024px) */}
+        {isMobileViewport && (
         <div className="payroll-mobile-cards" style={{ padding: '12px' }}>
           {displayedRecords.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '36px 16px', background: '#FFFFFF', borderRadius: '14px', border: '1px solid #E2E8F0' }}>
@@ -1420,7 +1519,7 @@ export const PayrollManagement: React.FC = () => {
             </div>
           ) : (
             displayedRecords.map(p => {
-              const emp = employees.find(e => e.employeeId === p.employeeId || e.id === p.employeeId);
+              const emp = employeeByKeyMap.get(p.employeeId);
               const basic = toNum(p.basicSalary);
               const advance = toNum(p.advanceDeduction || 0);
               const statutoryTax = toNum(p.epfDeduction || 0) + toNum(p.esiDeduction || 0) + toNum(p.professionalTax || 0);
@@ -1519,6 +1618,7 @@ export const PayrollManagement: React.FC = () => {
             })
           )}
         </div>
+        )}
 
         {/* Standardized Table Pagination */}
         {!isEmployeeRole && (

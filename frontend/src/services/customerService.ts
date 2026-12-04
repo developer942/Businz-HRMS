@@ -219,6 +219,7 @@ export const customerService = {
     page?: number;
     pageSize?: number;
     companyId?: string;
+    signal?: AbortSignal;
   }): Promise<{ customers: CustomerContact[]; total: number; page: number; pageSize: number; totalPages: number }> {
     try {
       const q = new URLSearchParams();
@@ -232,20 +233,24 @@ export const customerService = {
       if (params.companyId) q.append('companyId', params.companyId);
 
       const res = await fetch(`${getApiBase()}/customers?${q.toString()}`, {
-        headers: getHeaders()
+        headers: getHeaders(),
+        signal: params.signal
       });
 
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
       const body = await res.json();
       if (!body.success) throw new Error(body.error?.message || 'Failed to fetch customers');
 
-      // Update local storage cache
-      if (body.data?.customers && Array.isArray(body.data.customers)) {
+      // Update local storage cache only for unfiltered base fetches
+      if (!params.search && body.data?.customers && Array.isArray(body.data.customers)) {
         saveLocalCustomers(body.data.customers);
       }
 
       return body.data;
-    } catch {
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || params.signal?.aborted) {
+        throw err;
+      }
       // Local fallback filter
       let all = getLocalCustomers();
       if (params.search) {

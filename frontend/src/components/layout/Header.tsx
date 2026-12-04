@@ -1,11 +1,11 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
-import { 
-  Bell, 
-  Plus, 
-  ChevronDown, 
-  Menu, 
-  LogOut, 
+import {
+  Bell,
+  Plus,
+  ChevronDown,
+  Menu,
+  LogOut,
   User,
   UserPlus,
   Camera,
@@ -28,26 +28,25 @@ interface HeaderProps {
   onOpenQuickAdd: (type: QuickAddType) => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({
+export const Header: React.FC<HeaderProps> = React.memo(({
   toggleSidebar,
   onLogout,
   onOpenQuickAdd
 }) => {
-  const { 
-    currentUser, 
+  const hrmsCtx = useHRMS();
+  const {
+    currentUser,
     activeModule,
     businessSettings,
-    notifications, 
-    markNotificationRead, 
+    notifications,
+    markNotificationRead,
     markAllNotificationsRead,
-    searchQuery, 
-    setSearchQuery,
     setActiveModule,
     setActiveSettingsTab,
     resetToDashboard,
     hasPermission
-  } = useHRMS();
-  const { setSelectedGlobalTaskId } = useHRMS() as any;
+  } = hrmsCtx;
+  const setSelectedGlobalTaskId = (hrmsCtx as any).setSelectedGlobalTaskId;
 
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
@@ -87,20 +86,20 @@ export const Header: React.FC<HeaderProps> = ({
 
   // Role resolution for Quick Add options
   const userRole = (currentUser?.role as string) || '';
-  const isSuperAdminOrCEO = 
-    userRole === 'Super Admin' || 
-    userRole === 'CEO' || 
-    userRole === 'Management' || 
+  const isSuperAdminOrCEO =
+    userRole === 'Super Admin' ||
+    userRole === 'CEO' ||
+    userRole === 'Management' ||
     userRole === 'ERP Administrator' ||
-    currentUser?.designation === 'CEO' || 
+    currentUser?.designation === 'CEO' ||
     currentUser?.employeeId === 'EMP-000' ||
-    (currentUser?.designation && currentUser.designation.toLowerCase().includes('ceo')) || 
+    (currentUser?.designation && currentUser.designation.toLowerCase().includes('ceo')) ||
     (currentUser?.designation && currentUser.designation.toLowerCase().includes('director'));
 
-  const isHR = 
-    userRole === 'HR Admin' || 
-    userRole === 'HR Manager' || 
-    userRole === 'HR' || 
+  const isHR =
+    userRole === 'HR Admin' ||
+    userRole === 'HR Manager' ||
+    userRole === 'HR' ||
     (currentUser?.department && currentUser.department.toLowerCase().includes('hr')) ||
     (currentUser?.designation && currentUser.designation.toLowerCase().includes('hr'));
 
@@ -109,13 +108,13 @@ export const Header: React.FC<HeaderProps> = ({
     (currentUser?.department && (currentUser.department.toLowerCase().includes('account') || currentUser.department.toLowerCase().includes('finance'))) ||
     (currentUser?.designation && (currentUser.designation.toLowerCase().includes('account') || currentUser.designation.toLowerCase().includes('finance')));
 
-  const isManager = 
+  const isManager =
     !isAccountsStaff && (
-      userRole === 'Manager' || 
-      userRole === 'Department Manager' || 
-      userRole === 'Department Head' || 
-      userRole === 'Team Lead' || 
-      userRole.toLowerCase().includes('manager') || 
+      userRole === 'Manager' ||
+      userRole === 'Department Manager' ||
+      userRole === 'Department Head' ||
+      userRole === 'Team Lead' ||
+      userRole.toLowerCase().includes('manager') ||
       userRole.toLowerCase().includes('lead')
     );
 
@@ -123,7 +122,7 @@ export const Header: React.FC<HeaderProps> = ({
   const isGeneralEmployee = !isAdminOrHR && !isManager;
   const isEmployeeOrAccounts = (currentUser.role === 'Employee' || isAccountsStaff) && !isAdminOrHR;
 
-  const unreadCount = notifications.filter(n => !n.read).length;
+  const unreadCount = useMemo(() => (notifications || []).filter((n: any) => !n.read).length, [notifications]);
 
   useEffect(() => {
     if (showNotifications && unreadCount > 0) {
@@ -167,7 +166,7 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <header className="hrms-header">
       <div className="header-left">
-        <button 
+        <button
           className="sidebar-toggle-btn"
           onClick={toggleSidebar}
           title="Toggle Sidebar"
@@ -184,7 +183,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Mobile Centered Brand Logo (Visible on mobile < 768px) */}
-        <div 
+        <div
           className="header-mobile-brand"
           onClick={() => {
             resetToDashboard?.();
@@ -192,9 +191,9 @@ export const Header: React.FC<HeaderProps> = ({
           }}
           style={{ cursor: 'pointer' }}
         >
-          <img 
-            src={businessSettings?.logoUrl || "/logo.png"} 
-            alt="Logo" 
+          <img
+            src={businessSettings?.logoUrl || "/logo.png"}
+            alt="Logo"
             className="header-mobile-logo-img"
           />
           <span className="header-mobile-brand-title">
@@ -206,7 +205,7 @@ export const Header: React.FC<HeaderProps> = ({
       <div className="header-right">
         {/* Quick Add Menu (Desktop) */}
         <div ref={quickAddRef} className="header-quick-add-wrapper" style={{ position: 'relative' }}>
-          <button 
+          <button
             className="header-quick-add-btn"
             title="Quick Add"
             aria-label="Quick Add"
@@ -229,9 +228,9 @@ export const Header: React.FC<HeaderProps> = ({
 
           {showQuickAddMenu && (
             <>
-              <div 
-                style={{ position: 'fixed', inset: 0, zIndex: 40 }} 
-                onClick={() => setShowQuickAddMenu(false)} 
+              <div
+                style={{ position: 'fixed', inset: 0, zIndex: 40 }}
+                onClick={() => setShowQuickAddMenu(false)}
               />
               <div className="header-dropdown-menu header-quick-add-dropdown" style={{
                 position: 'absolute',
@@ -255,10 +254,10 @@ export const Header: React.FC<HeaderProps> = ({
                     <button
                       type="button"
                       className="dropdown-menu-item"
-                      onClick={(e) => { 
-                        e.stopPropagation(); 
-                        onOpenQuickAdd('employee'); 
-                        setShowQuickAddMenu(false); 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenQuickAdd('employee');
+                        setShowQuickAddMenu(false);
                       }}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '26px', height: '26px', borderRadius: '6px', backgroundColor: '#ECFEFF', color: '#0E7490', flexShrink: 0 }}>
@@ -270,10 +269,10 @@ export const Header: React.FC<HeaderProps> = ({
                     <button
                       type="button"
                       className="dropdown-menu-item"
-                      onClick={(e) => { 
-                        e.stopPropagation(); 
-                        onOpenQuickAdd('shift'); 
-                        setShowQuickAddMenu(false); 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenQuickAdd('shift');
+                        setShowQuickAddMenu(false);
                       }}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '26px', height: '26px', borderRadius: '6px', backgroundColor: '#FEF3C7', color: '#D97706', flexShrink: 0 }}>
@@ -285,10 +284,10 @@ export const Header: React.FC<HeaderProps> = ({
                     <button
                       type="button"
                       className="dropdown-menu-item"
-                      onClick={(e) => { 
-                        e.stopPropagation(); 
-                        onOpenQuickAdd('task'); 
-                        setShowQuickAddMenu(false); 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenQuickAdd('task');
+                        setShowQuickAddMenu(false);
                       }}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '26px', height: '26px', borderRadius: '6px', backgroundColor: '#EFF6FF', color: '#2563EB', flexShrink: 0 }}>
@@ -305,10 +304,10 @@ export const Header: React.FC<HeaderProps> = ({
                     <button
                       type="button"
                       className="dropdown-menu-item"
-                      onClick={(e) => { 
-                        e.stopPropagation(); 
-                        onOpenQuickAdd('task'); 
-                        setShowQuickAddMenu(false); 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenQuickAdd('task');
+                        setShowQuickAddMenu(false);
                       }}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '26px', height: '26px', borderRadius: '6px', backgroundColor: '#EFF6FF', color: '#2563EB', flexShrink: 0 }}>
@@ -320,10 +319,10 @@ export const Header: React.FC<HeaderProps> = ({
                     <button
                       type="button"
                       className="dropdown-menu-item"
-                      onClick={(e) => { 
-                        e.stopPropagation(); 
-                        onOpenQuickAdd('shift'); 
-                        setShowQuickAddMenu(false); 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenQuickAdd('shift');
+                        setShowQuickAddMenu(false);
                       }}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '26px', height: '26px', borderRadius: '6px', backgroundColor: '#FEF3C7', color: '#D97706', flexShrink: 0 }}>
@@ -335,10 +334,10 @@ export const Header: React.FC<HeaderProps> = ({
                     <button
                       type="button"
                       className="dropdown-menu-item"
-                      onClick={(e) => { 
-                        e.stopPropagation(); 
-                        onOpenQuickAdd('leave'); 
-                        setShowQuickAddMenu(false); 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenQuickAdd('leave');
+                        setShowQuickAddMenu(false);
                       }}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '26px', height: '26px', borderRadius: '6px', backgroundColor: '#ECFDF5', color: '#059669', flexShrink: 0 }}>
@@ -350,10 +349,10 @@ export const Header: React.FC<HeaderProps> = ({
                     <button
                       type="button"
                       className="dropdown-menu-item"
-                      onClick={(e) => { 
-                        e.stopPropagation(); 
-                        onOpenQuickAdd('advance_salary'); 
-                        setShowQuickAddMenu(false); 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenQuickAdd('advance_salary');
+                        setShowQuickAddMenu(false);
                       }}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '26px', height: '26px', borderRadius: '6px', backgroundColor: '#F0FDF4', color: '#16A34A', flexShrink: 0 }}>
@@ -365,10 +364,10 @@ export const Header: React.FC<HeaderProps> = ({
                     <button
                       type="button"
                       className="dropdown-menu-item"
-                      onClick={(e) => { 
-                        e.stopPropagation(); 
-                        onOpenQuickAdd('expense'); 
-                        setShowQuickAddMenu(false); 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenQuickAdd('expense');
+                        setShowQuickAddMenu(false);
                       }}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '26px', height: '26px', borderRadius: '6px', backgroundColor: '#FAF5FF', color: '#9333EA', flexShrink: 0 }}>
@@ -385,10 +384,10 @@ export const Header: React.FC<HeaderProps> = ({
                     <button
                       type="button"
                       className="dropdown-menu-item"
-                      onClick={(e) => { 
-                        e.stopPropagation(); 
-                        onOpenQuickAdd('leave'); 
-                        setShowQuickAddMenu(false); 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenQuickAdd('leave');
+                        setShowQuickAddMenu(false);
                       }}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '26px', height: '26px', borderRadius: '6px', backgroundColor: '#ECFDF5', color: '#059669', flexShrink: 0 }}>
@@ -400,10 +399,10 @@ export const Header: React.FC<HeaderProps> = ({
                     <button
                       type="button"
                       className="dropdown-menu-item"
-                      onClick={(e) => { 
-                        e.stopPropagation(); 
-                        onOpenQuickAdd('shift'); 
-                        setShowQuickAddMenu(false); 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenQuickAdd('shift');
+                        setShowQuickAddMenu(false);
                       }}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '26px', height: '26px', borderRadius: '6px', backgroundColor: '#FEF3C7', color: '#D97706', flexShrink: 0 }}>
@@ -415,10 +414,10 @@ export const Header: React.FC<HeaderProps> = ({
                     <button
                       type="button"
                       className="dropdown-menu-item"
-                      onClick={(e) => { 
-                        e.stopPropagation(); 
-                        onOpenQuickAdd('advance_salary'); 
-                        setShowQuickAddMenu(false); 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenQuickAdd('advance_salary');
+                        setShowQuickAddMenu(false);
                       }}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '26px', height: '26px', borderRadius: '6px', backgroundColor: '#F0FDF4', color: '#16A34A', flexShrink: 0 }}>
@@ -430,10 +429,10 @@ export const Header: React.FC<HeaderProps> = ({
                     <button
                       type="button"
                       className="dropdown-menu-item"
-                      onClick={(e) => { 
-                        e.stopPropagation(); 
-                        onOpenQuickAdd('expense'); 
-                        setShowQuickAddMenu(false); 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenQuickAdd('expense');
+                        setShowQuickAddMenu(false);
                       }}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '26px', height: '26px', borderRadius: '6px', backgroundColor: '#FAF5FF', color: '#9333EA', flexShrink: 0 }}>
@@ -445,10 +444,10 @@ export const Header: React.FC<HeaderProps> = ({
                     <button
                       type="button"
                       className="dropdown-menu-item"
-                      onClick={(e) => { 
-                        e.stopPropagation(); 
-                        onOpenQuickAdd('task'); 
-                        setShowQuickAddMenu(false); 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenQuickAdd('task');
+                        setShowQuickAddMenu(false);
                       }}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '26px', height: '26px', borderRadius: '6px', backgroundColor: '#EFF6FF', color: '#2563EB', flexShrink: 0 }}>
@@ -462,10 +461,10 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   className="dropdown-menu-item"
-                  onClick={(e) => { 
-                    e.stopPropagation(); 
+                  onClick={(e) => {
+                    e.stopPropagation();
                     setActiveModule('customer_data');
-                    setShowQuickAddMenu(false); 
+                    setShowQuickAddMenu(false);
                   }}
                 >
                   <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '26px', height: '26px', borderRadius: '6px', backgroundColor: '#ECFEFF', color: '#0E7490', flexShrink: 0 }}>
@@ -481,8 +480,8 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* Notifications Circle Action Button (Matches Reference Bell Icon Button) */}
         <div ref={notificationsRef} style={{ position: 'relative' }}>
-          <button 
-            className="header-action-circle-btn" 
+          <button
+            className="header-action-circle-btn"
             onClick={() => {
               const next = !showNotifications;
               setShowNotifications(next);
@@ -570,7 +569,7 @@ export const Header: React.FC<HeaderProps> = ({
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   {notifications.map(n => (
-                    <div 
+                    <div
                       key={n.id}
                       onClick={() => {
                         markNotificationRead(n.id);
@@ -643,8 +642,8 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* User Profile Pill with White Avatar (Matches Reference Header) */}
         <div ref={profileMenuRef} style={{ position: 'relative' }}>
-          <div 
-            className="user-profile-btn" 
+          <div
+            className="user-profile-btn"
             onClick={() => {
               setShowProfileMenu(prev => !prev);
               setShowQuickAddMenu(false);
@@ -669,9 +668,9 @@ export const Header: React.FC<HeaderProps> = ({
 
           {showProfileMenu && (
             <>
-              <div 
-                style={{ position: 'fixed', inset: 0, zIndex: 40 }} 
-                onClick={() => setShowProfileMenu(false)} 
+              <div
+                style={{ position: 'fixed', inset: 0, zIndex: 40 }}
+                onClick={() => setShowProfileMenu(false)}
               />
               <div className="header-dropdown-menu header-profile-dropdown" style={{
                 position: 'absolute',
@@ -695,9 +694,9 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   className="dropdown-menu-item"
-                  onClick={() => { 
-                    setActiveModule('profile'); 
-                    setShowProfileMenu(false); 
+                  onClick={() => {
+                    setActiveModule('profile');
+                    setShowProfileMenu(false);
                   }}
                 >
                   <User size={16} /> My Profile
@@ -707,11 +706,11 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   className="dropdown-menu-item danger"
-                  onClick={() => { 
-                    setShowProfileMenu(false); 
+                  onClick={() => {
+                    setShowProfileMenu(false);
                     resetToDashboard?.();
                     setActiveModule('dashboard');
-                    if (onLogout) onLogout(); 
+                    if (onLogout) onLogout();
                   }}
                 >
                   <LogOut size={16} /> Log Out
@@ -723,4 +722,4 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
     </header>
   );
-};
+});

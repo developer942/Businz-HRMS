@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useDeferredValue } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { FilterReportsModal, FilterReportsState, initialFilterReportsState } from '../common/FilterReportsModal';
 import { DateInput } from '../common/DateInput';
@@ -148,22 +148,46 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
   const [toDate, setToDate] = useState<string>(currentMonthInfo.today);
   const [selectedReportType, setSelectedReportType] = useState<ReportTypeKey>('muster');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [reportSortMode, setReportSortMode] = useState<'day_then_emp' | 'emp_then_day'>('day_then_emp');
+
+  // O(1) employee lookup & code/numeric-key cache (eliminates O(N^2 log N) scans inside sort comparators)
+  const employeeLookup = useMemo(() => {
+    const byKey = new Map<string, (typeof employees)[number]>();
+    const codeByKey = new Map<string, string>();
+    const numByCode = new Map<string, number>();
+    for (let i = 0; i < employees.length; i++) {
+      const e = employees[i];
+      const code = String(e.employeeId || '').trim();
+      const codeLow = code.toLowerCase();
+      const idLow = String(e.id || '').trim().toLowerCase();
+      if (codeLow) {
+        byKey.set(codeLow, e);
+        codeByKey.set(codeLow, code);
+      }
+      if (idLow) {
+        byKey.set(idLow, e);
+        codeByKey.set(idLow, code || String(e.id || '').trim());
+      }
+      if (code && !numByCode.has(code)) {
+        const parsed = parseInt(code.replace(/\D+/g, ''), 10);
+        numByCode.set(code, isNaN(parsed) ? Number.MAX_SAFE_INTEGER : parsed);
+      }
+    }
+    return { byKey, codeByKey, numByCode };
+  }, [employees]);
 
   const resolveEmployeeCode = (empIdOrCode?: string): string => {
     if (!empIdOrCode) return '';
     const clean = String(empIdOrCode).trim();
-    const matched = employees.find(
-      e => (e.employeeId || '').toLowerCase() === clean.toLowerCase() || (e.id || '').toLowerCase() === clean.toLowerCase()
-    );
-    return matched?.employeeId || clean;
+    return employeeLookup.codeByKey.get(clean.toLowerCase()) || clean;
   };
 
   const compareEmpCodes = (idA?: string, idB?: string): number => {
     const codeA = resolveEmployeeCode(idA);
     const codeB = resolveEmployeeCode(idB);
-    const numA = parseInt(codeA.replace(/\D+/g, ''), 10);
-    const numB = parseInt(codeB.replace(/\D+/g, ''), 10);
+    const numA = employeeLookup.numByCode.get(codeA) ?? parseInt(codeA.replace(/\D+/g, ''), 10);
+    const numB = employeeLookup.numByCode.get(codeB) ?? parseInt(codeB.replace(/\D+/g, ''), 10);
     if (!isNaN(numA) && !isNaN(numB) && numA !== numB) {
       return numA - numB;
     }
@@ -293,8 +317,8 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
       }
 
       // Search
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
+      if (deferredSearchQuery.trim()) {
+        const q = deferredSearchQuery.toLowerCase();
         const fullName = `${emp.firstName} ${emp.lastName}`.toLowerCase();
         if (!fullName.includes(q) && !emp.employeeId.toLowerCase().includes(q) && !emp.department.toLowerCase().includes(q)) {
           return false;
@@ -303,7 +327,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
 
       return true;
     }).sort((a, b) => compareEmpCodes(a.employeeId, b.employeeId));
-  }, [employees, activeFilters, searchQuery, shifts]);
+  }, [employees, activeFilters, deferredSearchQuery, shifts, employeeLookup]);
 
   // Attendance Records inside date range & matching employees
   const filteredAttendance = useMemo(() => {
@@ -314,18 +338,29 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
     const normTo = normalizeToYYYYMMDD(toDate) || '2099-12-31';
     const [startStr, endStr] = normFrom <= normTo ? [normFrom, normTo] : [normTo, normFrom];
 
-    return attendanceRecords.filter(r => {
+    const matched: { rec: AttendanceRecord; dateKey: string; code: string; num: number }[] = [];
+    for (let i = 0; i < attendanceRecords.length; i++) {
+      const r = attendanceRecords[i];
       const rDate = normalizeToYYYYMMDD(r.date || r.shiftDate);
-      if (!rDate) return false;
-      const inRange = rDate >= startStr && rDate <= endStr;
-      if (!inRange) return false;
-
+      if (!rDate || rDate < startStr || rDate > endStr) continue;
       const rEmp = (r.employeeId || '').toLowerCase().trim();
-      return validEmpCodes.has(rEmp) || validEmpUids.has(rEmp);
-    }).sort((a, b) =>
-      compareDateAndEmp(a.date || a.shiftDate, a.employeeId, b.date || b.shiftDate, b.employeeId, reportSortMode)
-    );
-  }, [attendanceRecords, fromDate, toDate, filteredEmployees, reportSortMode]);
+      if (!validEmpCodes.has(rEmp) && !validEmpUids.has(rEmp)) continue;
+      const code = employeeLookup.codeByKey.get(rEmp) || String(r.employeeId || '').trim();
+      const num = employeeLookup.numByCode.get(code) ?? Number.MAX_SAFE_INTEGER;
+      matched.push({ rec: r, dateKey: rDate, code, num });
+    }
+    matched.sort((a, b) => {
+      if (reportSortMode === 'emp_then_day') {
+        if (a.num !== b.num) return a.num - b.num;
+        if (a.code !== b.code) return a.code < b.code ? -1 : 1;
+        return a.dateKey < b.dateKey ? -1 : a.dateKey > b.dateKey ? 1 : 0;
+      }
+      if (a.dateKey !== b.dateKey) return a.dateKey < b.dateKey ? -1 : 1;
+      if (a.num !== b.num) return a.num - b.num;
+      return a.code < b.code ? -1 : a.code > b.code ? 1 : 0;
+    });
+    return matched.map(m => m.rec);
+  }, [attendanceRecords, fromDate, toDate, filteredEmployees, reportSortMode, employeeLookup]);
 
   // Filtered Leave Requests based on Scope Filters, Search Query, and Date Range
   const filteredLeaveRequests = useMemo(() => {
@@ -377,8 +412,8 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
       }
 
       // Search Query filter (matches employee name, ID, department, leave type, reason, or status)
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
+      if (deferredSearchQuery.trim()) {
+        const q = deferredSearchQuery.toLowerCase().trim();
         const matchesName = (l.employeeName || '').toLowerCase().includes(q);
         const matchesId = (l.employeeId || '').toLowerCase().includes(q);
         const matchesDept = (l.department || '').toLowerCase().includes(q);
@@ -393,7 +428,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
 
       // Date Range overlap check (leave overlaps [fromDate, toDate])
       // Only enforce date boundary if user isn't searching for a specific employee
-      if (fromDate && toDate && !searchQuery.trim()) {
+      if (fromDate && toDate && !deferredSearchQuery.trim()) {
         const normFrom = normalizeToYYYYMMDD(fromDate);
         const normTo = normalizeToYYYYMMDD(toDate);
         const [startStr, endStr] = normFrom <= normTo ? [normFrom, normTo] : [normTo, normFrom];
@@ -408,7 +443,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
     }).sort((a, b) =>
       compareDateAndEmp(a.startDate, a.employeeId, b.startDate, b.employeeId, reportSortMode)
     );
-  }, [leaveRequests, activeFilters, searchQuery, fromDate, toDate, filteredEmployees, reportSortMode]);
+  }, [leaveRequests, activeFilters, deferredSearchQuery, fromDate, toDate, filteredEmployees, reportSortMode, employeeLookup]);
 
   // Format date display (e.g. 01/09/2026)
   const formatDateDisplay = (isoStr: string) => {
@@ -503,11 +538,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
   const evaluateOvertimeReportRow = (r: AttendanceRecord) => {
     if (r.status === 'Absent' || r.status === 'Holiday' || r.status === 'Week Off') return null;
     const recDate = normalizeToYYYYMMDD(r.date || r.shiftDate);
-    const empObj = employees.find(
-      e =>
-        String(e.employeeId || '').toLowerCase() === String(r.employeeId || '').toLowerCase() ||
-        String(e.id || '').toLowerCase() === String(r.employeeId || '').toLowerCase()
-    );
+    const empObj = employeeLookup.byKey.get(String(r.employeeId || '').trim().toLowerCase());
     if (empObj && isOwnerOrCEO(empObj)) return null;
 
     const elig = resolveEmployeeOtEligibility(
@@ -600,54 +631,62 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
     };
   };
 
-  // Helper to get employee shift details (checks shift assignments + workShift, defaults to 9h standard shift)
-  const getEmployeeShift = (empId?: string) => {
-    const cleanId = (empId || '').toLowerCase().trim();
-    const emp = employees.find(
-      e => (e.id || '').toLowerCase().trim() === cleanId || (e.employeeId || '').toLowerCase().trim() === cleanId
-    );
-    const empCode = (emp?.employeeId || cleanId).toLowerCase().trim();
-    const empUid = (emp?.id || cleanId).toLowerCase().trim();
-    const rawShiftName = (emp?.workShift || '').trim();
-    const cleanShiftName = (rawShiftName.includes('(') ? rawShiftName.split('(')[0] : rawShiftName).toLowerCase().trim();
-
-    const byAssignment = shifts.find(s =>
-      s.assignments?.some(a => {
+  // O(1) pre-indexed employee shift lookup (eliminates repeated employees.find + shifts.find per report row)
+  const employeeShiftCache = useMemo(() => {
+    const map = new Map<string, { name: string; startTime: string; endTime: string; gracePeriodMins: number; totalHours: number }>();
+    const shiftByAssignedEmp = new Map<string, (typeof shifts)[number]>();
+    for (let i = 0; i < shifts.length; i++) {
+      const s = shifts[i];
+      const assigns = s.assignments || [];
+      for (let j = 0; j < assigns.length; j++) {
+        const a = assigns[j];
         const aId = (typeof a === 'string' ? a : a?.employeeId || '').toLowerCase().trim();
         const isActive = typeof a === 'string' || a?.status !== 'INACTIVE';
-        return isActive && aId && (aId === empCode || (empUid && aId === empUid));
-      })
-    );
+        if (isActive && aId && !shiftByAssignedEmp.has(aId)) {
+          shiftByAssignedEmp.set(aId, s);
+        }
+      }
+    }
+    for (let i = 0; i < employees.length; i++) {
+      const emp = employees[i];
+      const empCode = (emp.employeeId || '').toLowerCase().trim();
+      const empUid = (emp.id || '').toLowerCase().trim();
+      const rawShiftName = (emp.workShift || '').trim();
+      const cleanShiftName = (rawShiftName.includes('(') ? rawShiftName.split('(')[0] : rawShiftName).toLowerCase().trim();
+      const byAssignment = (empCode ? shiftByAssignedEmp.get(empCode) : undefined) || (empUid ? shiftByAssignedEmp.get(empUid) : undefined);
+      const byName = !byAssignment && cleanShiftName
+        ? shifts.find(s => {
+            const sId = (s.id || '').toLowerCase().trim();
+            const sName = (s.shiftName || '').toLowerCase().trim();
+            return sId === cleanShiftName || sName === cleanShiftName || sName === rawShiftName.toLowerCase() || sName.includes(cleanShiftName) || cleanShiftName.includes(sName);
+          })
+        : undefined;
+      const matchedShift = byAssignment || byName;
+      const resolvedHours =
+        Number(matchedShift?.workingHours) > 0
+          ? Number(matchedShift?.workingHours)
+          : rawShiftName.toLowerCase().includes('9:30-6') || rawShiftName.includes('09:30 - 18:00')
+          ? 8.5
+          : 9;
+      const info = {
+        name: matchedShift?.shiftName || rawShiftName || 'General Shift',
+        startTime: matchedShift?.startTime || '09:00 AM',
+        endTime: matchedShift?.endTime || '06:00 PM',
+        gracePeriodMins: matchedShift?.gracePeriodMins ?? 15,
+        totalHours: resolvedHours,
+      };
+      if (empCode) map.set(empCode, info);
+      if (empUid) map.set(empUid, info);
+    }
+    return map;
+  }, [employees, shifts]);
 
-    const byName = cleanShiftName
-      ? shifts.find(s => {
-          const sId = (s.id || '').toLowerCase().trim();
-          const sName = (s.shiftName || '').toLowerCase().trim();
-          return (
-            sId === cleanShiftName ||
-            sName === cleanShiftName ||
-            sName === rawShiftName.toLowerCase() ||
-            sName.includes(cleanShiftName) ||
-            cleanShiftName.includes(sName)
-          );
-        })
-      : undefined;
+  const DEFAULT_SHIFT_INFO = { name: 'General Shift', startTime: '09:00 AM', endTime: '06:00 PM', gracePeriodMins: 15, totalHours: 9 };
 
-    const matchedShift = byAssignment || byName;
-    const resolvedHours =
-      Number(matchedShift?.workingHours) > 0
-        ? Number(matchedShift?.workingHours)
-        : rawShiftName.toLowerCase().includes('9:30-6') || rawShiftName.includes('09:30 - 18:00')
-        ? 8.5
-        : 9;
-
-    return {
-      name: matchedShift?.shiftName || rawShiftName || 'General Shift',
-      startTime: matchedShift?.startTime || '09:00 AM',
-      endTime: matchedShift?.endTime || '06:00 PM',
-      gracePeriodMins: matchedShift?.gracePeriodMins ?? 15,
-      totalHours: resolvedHours
-    };
+  // Helper to get employee shift details (O(1) lookup)
+  const getEmployeeShift = (empId?: string) => {
+    const cleanId = (empId || '').toLowerCase().trim();
+    return (cleanId && employeeShiftCache.get(cleanId)) || DEFAULT_SHIFT_INFO;
   };
 
   const hasCompletedPunchOut = (record: AttendanceRecord): boolean =>
@@ -1698,7 +1737,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
         {/* Dynamic Table Content based on Report Type */}
         {selectedReportType === 'muster' ? (
           <MusterRollModule 
-            searchQueryProp={searchQuery}
+            searchQueryProp={deferredSearchQuery}
             fromDateProp={fromDate}
             toDateProp={toDate}
           />

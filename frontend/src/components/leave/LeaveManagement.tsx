@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useDeferredValue } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { getEmployeeLeaveTypeBalances, getEmployeeTotalLeaveSummary } from '../../services/leaveQuotaService';
 import { 
@@ -105,7 +105,16 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
   const isManagerRole = currentUser.role === 'Department Manager' && !isAccountsStaff;
   const isPrivileged = currentUser.role === 'Super Admin' || currentUser.role === 'HR Admin' || currentUser.role === 'HR Manager' || currentUser.role === 'CEO' || currentUser.role === 'Management';
   const canApprove = isCEO || isHRApprover;
-  const currentEmployee = employees.find(emp => {
+  const employeeByKeyMap = useMemo(() => {
+    const map = new Map<string, (typeof employees)[number]>();
+    for (const emp of employees) {
+      if (emp.employeeId) map.set(emp.employeeId, emp);
+      if (emp.id) map.set(emp.id, emp);
+    }
+    return map;
+  }, [employees]);
+
+  const currentEmployee = useMemo(() => employees.find(emp => {
     const fullName = `${emp.firstName} ${emp.lastName}`.trim().toLowerCase();
     return (
       Boolean(currentUser.employeeId && emp.employeeId === currentUser.employeeId) ||
@@ -113,7 +122,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
       Boolean(currentUser.email && emp.email?.toLowerCase() === currentUser.email.toLowerCase()) ||
       Boolean(currentUser.name && fullName === currentUser.name.trim().toLowerCase())
     );
-  });
+  }), [employees, currentUser.employeeId, currentUser.id, currentUser.email, currentUser.name]);
   const currentEmployeeId = currentEmployee?.employeeId || currentUser.employeeId || currentUser.id || 'EMP-001';
   const currentEmployeeName = currentEmployee
     ? `${currentEmployee.firstName} ${currentEmployee.lastName}`.trim()
@@ -140,6 +149,30 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
   };
   const [isSubmittingLeave, setIsSubmittingLeave] = useState(false);
   const [isSubmittingWfh, setIsSubmittingWfh] = useState(false);
+  const submittingLeaveRef = useRef(false);
+  const submittingWfhRef = useRef(false);
+  const leaveActionLockRef = useRef(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 1024 : false
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(max-width: 1024px)');
+    const onChange = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches);
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const runGuardedLeaveAction = (fn: () => void) => {
+    if (leaveActionLockRef.current) return;
+    leaveActionLockRef.current = true;
+    try {
+      fn();
+    } finally {
+      window.setTimeout(() => { leaveActionLockRef.current = false; }, 500);
+    }
+  };
   const [leaveReasonError, setLeaveReasonError] = useState<string | null>(null);
   const [wfhReasonError, setWfhReasonError] = useState<string | null>(null);
   const leaveReasonRef = useRef<HTMLTextAreaElement>(null);
@@ -176,16 +209,18 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
     setInspectRemarks(l.comment || '');
   };
 
-  // Role-based data scoping for leave applications
-  const roleScopedLeaves = isEmployeeRole
-    ? leaveRequests.filter(l => (
-        l.employeeId === currentEmployeeId ||
-        l.employeeId === currentEmployee?.id ||
-        l.employeeName?.trim().toLowerCase() === currentEmployeeName.trim().toLowerCase()
-      ))
-    : isManagerRole
-    ? leaveRequests.filter(l => l.department === currentUser.department)
-    : leaveRequests;
+  // Role-based data scoping for leave applications (memoized)
+  const roleScopedLeaves = useMemo(() => (
+    isEmployeeRole
+      ? leaveRequests.filter(l => (
+          l.employeeId === currentEmployeeId ||
+          l.employeeId === currentEmployee?.id ||
+          l.employeeName?.trim().toLowerCase() === currentEmployeeName.trim().toLowerCase()
+        ))
+      : isManagerRole
+      ? leaveRequests.filter(l => l.department === currentUser.department)
+      : leaveRequests
+  ), [leaveRequests, isEmployeeRole, isManagerRole, currentEmployeeId, currentEmployee?.id, currentEmployeeName, currentUser.department]);
 
   const [showWfhModal, setShowWfhModal] = useState<boolean>(false);
   const [wfhForm, setWfhForm] = useState({
@@ -236,11 +271,12 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
       return;
     }
 
-    if (isSubmittingWfh) return;
+    if (isSubmittingWfh || submittingWfhRef.current) return;
+    submittingWfhRef.current = true;
     setIsSubmittingWfh(true);
 
     try {
-      applyLeave({
+      await applyLeave({
         employeeId: targetEmpId,
         employeeName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : currentEmployeeName,
         department: emp?.department || currentUser.department || 'General',
@@ -260,6 +296,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
         reason: ''
       }));
     } finally {
+      submittingWfhRef.current = false;
       setIsSubmittingWfh(false);
     }
   };
@@ -275,6 +312,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
   // Status Filter Tab & Search State
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'Pending' | 'Approved' | 'Rejected' | 'WFH'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
 
   const getInitials = (name?: string) => {
     if (!name) return 'EM';
@@ -349,8 +387,8 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
         if (!isWfh) return false;
       }
 
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
+      if (deferredSearchQuery.trim()) {
+        const q = deferredSearchQuery.toLowerCase().trim();
         const matchName = (l.employeeName || '').toLowerCase().includes(q);
         const matchId = (l.employeeId || '').toLowerCase().includes(q);
         const matchDept = (l.department || '').toLowerCase().includes(q);
@@ -361,7 +399,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
 
       return true;
     });
-  }, [roleScopedLeaves, statusFilter, searchQuery]);
+  }, [roleScopedLeaves, statusFilter, deferredSearchQuery]);
 
   const displayedLeaves = filteredLeaves;
 
@@ -371,15 +409,15 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [statusFilter, searchQuery]);
+  }, [statusFilter, deferredSearchQuery]);
 
   const paginatedLeaves = useMemo(() => {
-    if (isEmployeeRole || (typeof window !== 'undefined' && window.innerWidth <= 1024)) {
+    if (isEmployeeRole || isMobileViewport) {
       return displayedLeaves;
     }
     const startIndex = (currentPage - 1) * pageSize;
     return displayedLeaves.slice(startIndex, startIndex + pageSize);
-  }, [displayedLeaves, currentPage, pageSize, isEmployeeRole]);
+  }, [displayedLeaves, currentPage, pageSize, isEmployeeRole, isMobileViewport]);
 
   const [form, setForm] = useState<{
     employeeId: string;
@@ -430,10 +468,11 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
   };
 
   const targetEmpId = form.employeeId || currentEmployeeId;
-  const selectedApplicant = employees.find(e => e.employeeId === targetEmpId || e.id === targetEmpId) || currentEmployee;
+  const selectedApplicant = employeeByKeyMap.get(targetEmpId) || currentEmployee;
   const applicantName = selectedApplicant ? `${selectedApplicant.firstName} ${selectedApplicant.lastName}`.trim() : (isEmployeeRole ? currentUser.name : '');
 
   const applicantLeaveBalances = useMemo(() => {
+    if (!showModal && !isEmployeeRole) return [];
     return getEmployeeLeaveTypeBalances(
       targetEmpId,
       applicantName,
@@ -442,9 +481,21 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
       leaveRequests,
       selectedApplicant
     );
-  }, [targetEmpId, applicantName, masterLeavePolicies, leavePolicies, leaveRequests, selectedApplicant]);
+  }, [showModal, isEmployeeRole, targetEmpId, applicantName, masterLeavePolicies, leavePolicies, leaveRequests, selectedApplicant]);
 
-  const myLeaveSummary = useMemo(() => {
+  const myLeaveSummary = useMemo<ReturnType<typeof getEmployeeTotalLeaveSummary>>(() => {
+    if (!isEmployeeRole) {
+      return {
+        totalAllocated: 0,
+        totalUsed: 0,
+        totalRemaining: 0,
+        paidLeavesTaken: 0,
+        unpaidLeavesTaken: 0,
+        lopDays: 0,
+        yearlyBreakdown: [],
+        balances: []
+      } as unknown as ReturnType<typeof getEmployeeTotalLeaveSummary>;
+    }
     return getEmployeeTotalLeaveSummary(
       currentEmployeeId,
       currentEmployeeName,
@@ -455,11 +506,11 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
       attendanceRecords,
       holidayPolicies
     );
-  }, [currentEmployeeId, currentEmployeeName, masterLeavePolicies, leavePolicies, leaveRequests, currentEmployee, attendanceRecords, holidayPolicies]);
+  }, [isEmployeeRole, currentEmployeeId, currentEmployeeName, masterLeavePolicies, leavePolicies, leaveRequests, currentEmployee, attendanceRecords, holidayPolicies]);
 
   const inspectApplicantSummary = useMemo(() => {
     if (!inspectLeave) return null;
-    const emp = employees.find(e => e.employeeId === inspectLeave.employeeId || e.id === inspectLeave.employeeId);
+    const emp = employeeByKeyMap.get(inspectLeave.employeeId);
     return getEmployeeTotalLeaveSummary(
       emp?.employeeId || inspectLeave.employeeId,
       inspectLeave.employeeName,
@@ -470,7 +521,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
       attendanceRecords,
       holidayPolicies
     );
-  }, [inspectLeave, employees, masterLeavePolicies, leavePolicies, leaveRequests, attendanceRecords, holidayPolicies]);
+  }, [inspectLeave, employeeByKeyMap, masterLeavePolicies, leavePolicies, leaveRequests, attendanceRecords, holidayPolicies]);
 
   // Synchronize form.leaveType default to first available balance type
   useEffect(() => {
@@ -540,8 +591,9 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
     }
   }, [currentEmployeeId]);
 
-  // Live Dynamic Sandwich Calculation for the active application modal
+  // Live Dynamic Sandwich Calculation for the active application modal (only computed when modal is open)
   const liveCalculation: SandwichCalculationResult | null = useMemo(() => {
+    if (!showModal) return null;
     const targetEmpId = isEmployeeRole ? currentEmployeeId : form.employeeId;
     if (!targetEmpId || !form.startDate || !form.endDate) return null;
 
@@ -556,7 +608,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
       console.error('Error calculating sandwich preview', e);
       return null;
     }
-  }, [computeSandwichCalculation, isEmployeeRole, currentUser.employeeId, form.employeeId, form.leaveType, form.startDate, form.endDate]);
+  }, [showModal, computeSandwichCalculation, isEmployeeRole, currentEmployeeId, form.employeeId, form.leaveType, form.startDate, form.endDate]);
 
   // Live Dynamic Sandwich Calculation for the active inspection modal
   const inspectCalculation: SandwichCalculationResult | null = useMemo(() => {
@@ -609,7 +661,8 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
       return;
     }
 
-    if (isSubmittingLeave) return;
+    if (isSubmittingLeave || submittingLeaveRef.current) return;
+    submittingLeaveRef.current = true;
     setIsSubmittingLeave(true);
 
     try {
@@ -646,6 +699,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
     } catch (err: any) {
       alert(`Submission failed: ${err?.message || 'Please check your connection and try again.'}`);
     } finally {
+      submittingLeaveRef.current = false;
       setIsSubmittingLeave(false);
     }
   };
@@ -664,16 +718,16 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
   const handleSaveOverride = (e: React.FormEvent) => {
     e.preventDefault();
     if (!overrideLeave || !overrideForm.internalReason.trim()) return;
-
-    overrideSandwichCalculation(overrideLeave.id, {
-      excludedDates: overrideForm.excludedDates,
-      includedDates: overrideForm.includedDates,
-      adjustedPayType: overrideForm.adjustedPayType,
-      adjustedDaysCount: Number(overrideForm.adjustedDaysCount),
-      internalReason: overrideForm.internalReason.trim()
+    runGuardedLeaveAction(() => {
+      overrideSandwichCalculation(overrideLeave.id, {
+        excludedDates: overrideForm.excludedDates,
+        includedDates: overrideForm.includedDates,
+        adjustedPayType: overrideForm.adjustedPayType,
+        adjustedDaysCount: Number(overrideForm.adjustedDaysCount),
+        internalReason: overrideForm.internalReason.trim()
+      });
+      setOverrideLeave(null);
     });
-
-    setOverrideLeave(null);
   };
 
   const toggleOverrideExcludeDate = (dateStr: string) => {
@@ -687,9 +741,9 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
     });
   };
 
-  const pendingCount = roleScopedLeaves.filter(l => l.status === 'Pending').length;
-  const approvedCount = roleScopedLeaves.filter(l => l.status === 'Approved').length;
-  const rejectedCount = roleScopedLeaves.filter(l => l.status === 'Rejected').length;
+  const pendingCount = tabCounts.pending;
+  const approvedCount = tabCounts.approved;
+  const rejectedCount = tabCounts.rejected;
 
   // Leave Export Handlers
   const getLeaveExportData = () => {
@@ -1435,7 +1489,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
                               <>
                                 <button 
                                   type="button"
-                                  onClick={() => approveLeave(l.id, reviewerName)}
+                                  onClick={() => runGuardedLeaveAction(() => approveLeave(l.id, reviewerName))}
                                   style={{ 
                                     height: '28px',
                                     padding: '0 12px', 
@@ -1503,7 +1557,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
                             {l.status === 'Rejected' && canApprove && !isPastLeaveRequest(l) && (
                               <button
                                 type="button"
-                                onClick={() => approveLeave(l.id, reviewerName)}
+                                onClick={() => runGuardedLeaveAction(() => approveLeave(l.id, reviewerName))}
                                 style={{
                                   height: '28px',
                                   padding: '0 12px',
@@ -1613,7 +1667,8 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
           </table>
         </div>
 
-        {/* Mobile Leave Cards */}
+        {/* Mobile Leave Cards (Mounted only on Mobile/Tablet <= 1024px) */}
+        {isMobileViewport && (
         <div className="leave-mobile-cards">
           {paginatedLeaves.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '32px 16px', background: '#FFFFFF', borderRadius: '12px', border: '1px solid #E2E8F0' }}>
@@ -1705,7 +1760,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
                         <>
                           <button
                             type="button"
-                            onClick={() => approveLeave(l.id, reviewerName)}
+                            onClick={() => runGuardedLeaveAction(() => approveLeave(l.id, reviewerName))}
                             style={{
                               padding: '4px 10px',
                               fontSize: '0.72rem',
@@ -1763,6 +1818,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
             })
           )}
         </div>
+        )}
 
         {/* Standard Pagination Footer strictly [5, 10] - hidden in employee page view */}
         {!isEmployeeRole && (
@@ -1791,10 +1847,10 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
                 <button
                   type="button"
                   className="action-bar-btn"
-                  onClick={() => {
+                  onClick={() => runGuardedLeaveAction(() => {
                     selectedLeaveIds.forEach(id => approveLeave(id, reviewerName));
                     setSelectedLeaveIds([]);
-                  }}
+                  })}
                   style={{ color: '#86EFAC' }}
                 >
                   Approve ({selectedLeaveIds.length})
@@ -1802,10 +1858,10 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
                 <button
                   type="button"
                   className="action-bar-btn danger"
-                  onClick={() => {
+                  onClick={() => runGuardedLeaveAction(() => {
                     selectedLeaveIds.forEach(id => rejectLeave(id, reviewerName));
                     setSelectedLeaveIds([]);
-                  }}
+                  })}
                 >
                   Reject ({selectedLeaveIds.length})
                 </button>

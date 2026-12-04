@@ -84,6 +84,9 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
+  const fetchSeqRef = useRef(0);
+  const fetchAbortRef = useRef<AbortController | null>(null);
   const [employeeFilter] = useState('');
   const [consentFilter, setConsentFilter] = useState('');
   const [dateFrom, setDateFrom] = useState('');
@@ -205,19 +208,42 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
     setDateMenuOpen(false);
   };
 
-  const fetchRecords = async () => {
+  // Debounce server-backed search by 250ms; immediately restore full list on clear
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setDebouncedSearchQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(trimmed);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  const fetchRecords = async (overrideSearch?: string) => {
+    const seq = ++fetchSeqRef.current;
+    if (fetchAbortRef.current) {
+      fetchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
     try {
       setLoading(true);
       const res = await customerService.getCustomers({
-        search: searchQuery,
+        search: overrideSearch !== undefined ? overrideSearch : debouncedSearchQuery,
         employeeName: employeeFilter,
         consentStatus: consentFilter,
         collectedFrom: dateFrom,
         collectedTo: dateTo,
         page,
         pageSize,
-        companyId
+        companyId,
+        signal: controller.signal
       });
+
+      if (seq !== fetchSeqRef.current || controller.signal.aborted) return;
 
       const list = res.customers || [];
       const total = res.total ?? list.length;
@@ -226,16 +252,24 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
       setCustomers(list);
       setTotalRecords(total);
       setTotalPages(computedPages);
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || controller.signal.aborted) return;
       console.error('Failed to fetch customers:', err);
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     fetchRecords();
-  }, [searchQuery, employeeFilter, consentFilter, dateFrom, dateTo, page, pageSize, refreshTrigger]);
+    return () => {
+      if (fetchAbortRef.current) {
+        fetchAbortRef.current.abort();
+      }
+    };
+  }, [debouncedSearchQuery, employeeFilter, consentFilter, dateFrom, dateTo, page, pageSize, refreshTrigger]);
 
   // Close Download & Date Filter dropdowns on click outside / Escape
   useEffect(() => {
@@ -2359,8 +2393,8 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                   {deleting
                     ? 'Deleting...'
                     : deleteTargets.length === 1
-                    ? 'Delete Contact'
-                    : `Delete (${deleteTargets.length})`}
+                      ? 'Delete Contact'
+                      : `Delete (${deleteTargets.length})`}
                 </span>
               </button>
             </div>

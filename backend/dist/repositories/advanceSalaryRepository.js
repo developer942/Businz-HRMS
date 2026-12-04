@@ -26,6 +26,7 @@ export function toNum(value, fallback = 0) {
     const n = Number(value);
     return Number.isFinite(n) ? n : fallback;
 }
+let legacyBackfillDone = false;
 export function normalizeCompanyId(raw) {
     const cleaned = String(raw || '').trim();
     return cleaned || 'company-a';
@@ -499,8 +500,11 @@ export class AdvanceSalaryRepository {
             const target = normalizeCompanyId(companyId).toLowerCase();
             return legacy.filter((r) => normalizeCompanyId(r.companyId).toLowerCase() === target);
         }
-        // Ensure any legacy records written via data-gateway before cutover are safely mirrored
-        await this.backfillLegacyIfAny();
+        // Ensure any legacy records written via data-gateway before cutover are safely mirrored (once per process)
+        if (!legacyBackfillDone) {
+            await this.backfillLegacyIfAny();
+            legacyBackfillDone = true;
+        }
         const params = [];
         const whereClause = companyId ? `WHERE LOWER(r.company_id) = LOWER($1)` : '';
         if (companyId)

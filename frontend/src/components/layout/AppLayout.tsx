@@ -1,7 +1,8 @@
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, Suspense, useCallback, useTransition, useRef } from 'react';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { useHRMS } from '../../context/HRMSContext';
+import { ModuleName } from '../../types/hrms';
 
 // Dashboard stays eager; all feature routes load on demand to keep mobile startup lean.
 import { Dashboard } from '../dashboard/Dashboard';
@@ -44,6 +45,97 @@ interface AppLayoutProps {
     onLogout?: () => void;
 }
 
+type QuickAddModalType = 'employee' | 'leave' | 'wfh' | 'task' | 'expense' | 'overtime' | 'shift' | 'advance_salary' | null;
+
+interface ModuleViewportProps {
+    activeModule: ModuleName;
+    quickAddModal: QuickAddModalType;
+    onCloseQuickAdd: () => void;
+    onLogout?: () => void;
+    hasPermission: (module: ModuleName, action: 'view' | 'create' | 'edit' | 'delete' | 'approve') => boolean;
+}
+
+// Memoized viewport prevents Sidebar hover expand/collapse from re-rendering the entire active module!
+const MemoizedModuleViewport: React.FC<ModuleViewportProps> = React.memo(({
+    activeModule,
+    quickAddModal,
+    onCloseQuickAdd,
+    onLogout,
+    hasPermission
+}) => {
+    if (!hasPermission(activeModule, 'view')) {
+        return (
+            <div className="card" style={{ textAlign: 'center', padding: '60px 20px' }}>
+                <h2 style={{ fontSize: '1.4rem', color: 'var(--accent-rose)', marginBottom: '12px' }}>Access Restricted</h2>
+                <p style={{ color: 'var(--text-muted)' }}>
+                    Your current role does not have permission to view the <strong>{activeModule}</strong> module.
+                </p>
+                <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: '8px' }}>
+                    Use the <strong>Role Switcher</strong> in the top header to change your role (e.g. to Super Admin) to access this page.
+                </p>
+            </div>
+        );
+    }
+
+    switch (activeModule) {
+        case 'dashboard':
+            return <Dashboard />;
+        case 'employees':
+            return <EmployeeList openAddModal={quickAddModal === 'employee'} onCloseQuickAdd={onCloseQuickAdd} />;
+        case 'face_attendance':
+            return <FaceAttendance key="daily" mode="daily" />;
+        case 'attendance_log':
+            return <FaceAttendance key="log" mode="log" />;
+        case 'attendance':
+            return <AttendanceReportsView title="Attendance Report" subtitle="Real-time attendance logs, muster roll verification, and departmental reports." />;
+        case 'gps_geofence':
+            return <GpsGeofencePortal />;
+        case 'leaves':
+            return <LeaveManagement openApplyModal={quickAddModal === 'leave'} openWfhModal={quickAddModal === 'wfh'} onCloseQuickAdd={onCloseQuickAdd} />;
+        case 'shifts':
+            return <ShiftManagement openAddModal={quickAddModal === 'shift'} onCloseQuickAdd={onCloseQuickAdd} />;
+        case 'overtime':
+            return <OvertimeManagementModule openRequestModal={quickAddModal === 'overtime'} onCloseQuickAdd={onCloseQuickAdd} />;
+        case 'performance':
+            return <PerformanceTracking />;
+        case 'tasks':
+            return <TaskManagement openAddModal={quickAddModal === 'task'} onCloseQuickAdd={onCloseQuickAdd} />;
+        case 'recruitment':
+            return <RecruitmentPipeline />;
+        case 'finance':
+        case 'field_allowance':
+            return <FieldAllowanceModule />;
+        case 'payroll':
+            return <PayrollManagement />;
+        case 'advance_salary':
+            return <AdvanceSalaryManagement openAddModal={quickAddModal === 'advance_salary'} onCloseQuickAdd={onCloseQuickAdd} />;
+        case 'petty_cash':
+            return <PettyCashManagement />;
+        case 'accounts_payment':
+            return <AccountsPaymentDashboard />;
+        case 'reports':
+            return <AttendanceReportsView />;
+        case 'organization':
+            return <Organization />;
+        case 'assets':
+            return <AssetManagement />;
+        case 'settings':
+            return <Settings onLogout={onLogout} />;
+        case 'profile':
+            return <UserProfile onLogout={onLogout} isEmbedded={false} />;
+        case 'tracking':
+            return <TrackingModule />;
+        case 'customer_data':
+            return <CustomerModule />;
+        case 'whatsapp_crm':
+            return <WhatsAppCRMModule />;
+        case 'notifications':
+            return <NotificationCenter />;
+        default:
+            return <Dashboard />;
+    }
+});
+
 export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
     // Folded by default: expands automatically on cursor hover, folds on mouse leave
     const [isPinned, setIsPinned] = useState(false);
@@ -54,20 +146,30 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
     );
     const { activeModule, setActiveModule, hasPermission, currentUser, switchRole } = useHRMS();
 
+    // Concurrent navigation transition: paints active sidebar highlight + loading feedback on the first frame
+    // (< 20ms) while heavy target modules mount/hydrate without blocking pointer/input events.
+    const [isNavPending, startNavTransition] = useTransition();
+    const [pendingModule, setPendingModule] = useState<ModuleName | null>(null);
+    const isMobileRef = useRef(isMobile);
+    isMobileRef.current = isMobile;
+
+    useEffect(() => {
+        if (pendingModule && pendingModule === activeModule) {
+            setPendingModule(null);
+        }
+    }, [activeModule, pendingModule]);
+
     // AI Assistant restricted strictly to HR / CEO roles (Super Admin, CEO, HR)
     const isHrOrCeo = isCeoOrHrUser(currentUser);
     const showChatBot = isHrOrCeo;
 
     // Quick Add modal states
-    const [quickAddModal, setQuickAddModal] = useState<'employee' | 'leave' | 'wfh' | 'task' | 'expense' | 'overtime' | 'shift' | 'advance_salary' | null>(null);
+    const [quickAddModal, setQuickAddModal] = useState<QuickAddModalType>(null);
 
     useEffect(() => {
         (window as any).__setModule = (mod: string) => setActiveModule(mod as any);
         (window as any).__switchRole = (role: string) => switchRole(role as any);
     }, [setActiveModule, switchRole]);
-
-    // Modules load lazily on demand (via lazyWithRetry) so initial startup never
-    // competes with Dashboard API calls for mobile bandwidth or CPU.
 
     // Monitor viewport resize for responsive mobile detection
     useEffect(() => {
@@ -82,100 +184,46 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
         return () => window.removeEventListener('resize', handleResize);
     }, []);
 
-    // Close mobile sidebar on module change
-    const handleSelectModule = (mod: any) => {
-        setActiveModule(mod);
-        if (isMobile) {
+    // Close mobile sidebar on module change and transition target module cleanly
+    const handleSelectModule = useCallback((mod: ModuleName) => {
+        setPendingModule(mod);
+        startNavTransition(() => {
+            setActiveModule(mod);
+        });
+        if (isMobileRef.current) {
             setIsMobileOpen(false);
         }
-    };
+    }, [setActiveModule, startNavTransition]);
 
-    const toggleSidebar = () => {
-        if (isMobile) {
+    const toggleSidebar = useCallback(() => {
+        if (isMobileRef.current) {
             setIsMobileOpen(prev => !prev);
         } else {
             setIsPinned(prev => !prev);
         }
-    };
+    }, []);
+
+    const handleCloseMobile = useCallback(() => setIsMobileOpen(false), []);
+    const handleTogglePin = useCallback(() => setIsPinned(prev => !prev), []);
+    const handleHoverChange = useCallback((hovered: boolean) => {
+        if (!isMobileRef.current) setIsHovered(hovered);
+    }, []);
+    const handleCloseQuickAdd = useCallback(() => setQuickAddModal(null), []);
+    const handleOpenQuickAdd = useCallback((type: any) => {
+        if (type === 'employee') handleSelectModule('employees');
+        if (type === 'leave') handleSelectModule('leaves');
+        if (type === 'shift') handleSelectModule('shifts');
+        if (type === 'task') handleSelectModule('tasks');
+        if (type === 'expense') handleSelectModule('finance');
+        if (type === 'overtime') handleSelectModule('overtime');
+        if (type === 'advance_salary') handleSelectModule('advance_salary');
+        setQuickAddModal(type);
+    }, [handleSelectModule]);
+    const handleResetToDashboard = useCallback(() => setActiveModule('dashboard'), [setActiveModule]);
+    const handleToastNavigate = useCallback((mod: string) => handleSelectModule(mod as ModuleName), [handleSelectModule]);
+    const handleOpenSidebarMobile = useCallback(() => setIsMobileOpen(true), []);
 
     const isExpanded = isMobile ? isMobileOpen : (isPinned || isHovered);
-
-    const renderModuleView = () => {
-        // RBAC Security Check
-        if (!hasPermission(activeModule, 'view')) {
-            return (
-                <div className="card" style={{ textAlign: 'center', padding: '60px 20px' }}>
-                    <h2 style={{ fontSize: '1.4rem', color: 'var(--accent-rose)', marginBottom: '12px' }}>Access Restricted</h2>
-                    <p style={{ color: 'var(--text-muted)' }}>
-                        Your current role does not have permission to view the <strong>{activeModule}</strong> module.
-                    </p>
-                    <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: '8px' }}>
-                        Use the <strong>Role Switcher</strong> in the top header to change your role (e.g. to Super Admin) to access this page.
-                    </p>
-                </div>
-            );
-        }
-
-        switch (activeModule) {
-            case 'dashboard':
-                return <Dashboard />;
-            case 'employees':
-                return <EmployeeList openAddModal={quickAddModal === 'employee'} onCloseQuickAdd={() => setQuickAddModal(null)} />;
-            case 'face_attendance':
-                return <FaceAttendance key="daily" mode="daily" />;
-            case 'attendance_log':
-                return <FaceAttendance key="log" mode="log" />;
-            case 'attendance':
-                return <AttendanceReportsView title="Attendance Report" subtitle="Real-time attendance logs, muster roll verification, and departmental reports." />;
-            case 'gps_geofence':
-                return <GpsGeofencePortal />;
-            case 'leaves':
-                return <LeaveManagement openApplyModal={quickAddModal === 'leave'} openWfhModal={quickAddModal === 'wfh'} onCloseQuickAdd={() => setQuickAddModal(null)} />;
-            case 'shifts':
-                return <ShiftManagement openAddModal={quickAddModal === 'shift'} onCloseQuickAdd={() => setQuickAddModal(null)} />;
-            case 'overtime':
-                return <OvertimeManagementModule openRequestModal={quickAddModal === 'overtime'} onCloseQuickAdd={() => setQuickAddModal(null)} />;
-            case 'performance':
-                return <PerformanceTracking />;
-            case 'tasks':
-                return <TaskManagement openAddModal={quickAddModal === 'task'} onCloseQuickAdd={() => setQuickAddModal(null)} />;
-            case 'recruitment':
-                return <RecruitmentPipeline />;
-            case 'finance':
-            case 'field_allowance':
-                return <FieldAllowanceModule />;
-            case 'payroll':
-                return <PayrollManagement />;
-            case 'advance_salary':
-                return <AdvanceSalaryManagement openAddModal={quickAddModal === 'advance_salary'} onCloseQuickAdd={() => setQuickAddModal(null)} />;
-            case 'petty_cash':
-                return <PettyCashManagement />;
-            case 'field_allowance':
-                return <FieldAllowanceModule />;
-            case 'accounts_payment':
-                return <AccountsPaymentDashboard />;
-            case 'reports':
-                return <AttendanceReportsView />;
-            case 'organization':
-                return <Organization />;
-            case 'assets':
-                return <AssetManagement />;
-            case 'settings':
-                return <Settings onLogout={onLogout} />;
-            case 'profile':
-                return <UserProfile onLogout={onLogout} isEmbedded={false} />;
-            case 'tracking':
-                return <TrackingModule />;
-            case 'customer_data':
-                return <CustomerModule />;
-            case 'whatsapp_crm':
-                return <WhatsAppCRMModule />;
-            case 'notifications':
-                return <NotificationCenter />;
-            default:
-                return <Dashboard />;
-        }
-    };
 
     return (
         <div className="hrms-layout">
@@ -183,7 +231,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
             {isMobile && isMobileOpen && (
                 <div
                     className="sidebar-backdrop"
-                    onClick={() => setIsMobileOpen(false)}
+                    onClick={handleCloseMobile}
                     aria-label="Close Sidebar Overlay"
                 />
             )}
@@ -192,13 +240,13 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
                 isCollapsed={!isExpanded}
                 isPinned={isPinned}
                 isMobileOpen={isMobileOpen}
-                onCloseMobile={() => setIsMobileOpen(false)}
-                onTogglePin={() => setIsPinned(prev => !prev)}
-                onHoverChange={(hovered) => {
-                    if (!isMobile) setIsHovered(hovered);
-                }}
+                onCloseMobile={handleCloseMobile}
+                onTogglePin={handleTogglePin}
+                onHoverChange={handleHoverChange}
                 toggleSidebar={toggleSidebar}
                 onLogout={onLogout}
+                pendingModule={pendingModule}
+                onSelectModule={handleSelectModule}
             />
 
             <div className={`hrms-main-wrapper ${!isExpanded ? 'sidebar-collapsed' : ''}`}>
@@ -206,22 +254,37 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
                     toggleSidebar={toggleSidebar}
                     isSidebarCollapsed={!isExpanded}
                     onLogout={onLogout}
-                    onOpenQuickAdd={(type) => {
-                        if (type === 'employee') handleSelectModule('employees');
-                        if (type === 'leave') handleSelectModule('leaves');
-                        if (type === 'shift') handleSelectModule('shifts');
-                        if (type === 'task') handleSelectModule('tasks');
-                        if (type === 'expense') handleSelectModule('finance');
-                        if (type === 'overtime') handleSelectModule('overtime');
-                        if (type === 'advance_salary') handleSelectModule('advance_salary');
-                        setQuickAddModal(type);
-                    }}
+                    onOpenQuickAdd={handleOpenQuickAdd}
                 />
 
+                {/* Subtle top transition bar for immediate visual feedback during module transitions */}
+                {(isNavPending || (pendingModule && pendingModule !== activeModule)) && (
+                    <div
+                        role="progressbar"
+                        aria-label="Loading module"
+                        style={{
+                            position: 'fixed',
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            height: '3px',
+                            background: 'linear-gradient(90deg, #0E7490 0%, #06B6D4 50%, #0E7490 100%)',
+                            zIndex: 99999,
+                            pointerEvents: 'none'
+                        }}
+                    />
+                )}
+
                 <main className={`hrms-content ${activeModule === 'whatsapp_crm' ? 'hrms-content-app-view' : ''}`}>
-                    <ErrorBoundary fallbackTitle={`Error loading ${activeModule}`} onReset={() => setActiveModule('dashboard')}>
+                    <ErrorBoundary fallbackTitle={`Error loading ${activeModule}`} onReset={handleResetToDashboard}>
                         <Suspense fallback={<ModuleLoadingFallback />}>
-                            {renderModuleView()}
+                            <MemoizedModuleViewport
+                                activeModule={activeModule}
+                                quickAddModal={quickAddModal}
+                                onCloseQuickAdd={handleCloseQuickAdd}
+                                onLogout={onLogout}
+                                hasPermission={hasPermission}
+                            />
                         </Suspense>
                     </ErrorBoundary>
                 </main>
@@ -235,10 +298,10 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
             )}
 
             {/* Global Enterprise Toast Container (Deduplicated Across Tabs) */}
-            <GlobalToastContainer onNavigate={(mod) => handleSelectModule(mod as any)} />
+            <GlobalToastContainer onNavigate={handleToastNavigate} />
 
             {/* Role-based Mobile Bottom Navigation (Hidden on desktop > 1024px via CSS) */}
-            <MobileBottomNav onOpenSidebar={() => setIsMobileOpen(true)} />
+            <MobileBottomNav onOpenSidebar={handleOpenSidebarMobile} />
         </div>
     );
 };

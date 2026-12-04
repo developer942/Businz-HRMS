@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useDeferredValue, useRef, useCallback } from 'react';
 import { DateInput } from '../common/DateInput';
 import {
   CalendarCheck,
@@ -102,10 +102,12 @@ export const AttendanceManagementModule: React.FC = () => {
 
   // Filters
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [selectedDept, setSelectedDept] = useState<string>('All');
   const [selectedStatus, setSelectedStatus] = useState<string>('All');
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [filterOtOnly, setFilterOtOnly] = useState<boolean>(false);
+  const quickPunchLockRef = useRef<boolean>(false);
 
   // Pagination (Restricted strictly to [5, 10] per design system)
   const [pageSize, setPageSize] = useState<number>(10);
@@ -141,17 +143,57 @@ export const AttendanceManagementModule: React.FC = () => {
     currentUser?.role === 'HR Manager' ||
     currentUser?.role === 'HR Admin';
 
-  const isCeoOrExemptEmp = (empId: string) => {
-    const emp = employees.find(e => e.employeeId === empId || e.id === empId);
-    return isAttendanceExemptEmployee(emp) || isOwnerOrCEO(emp);
-  };
+  const { employeeByKeyMap, exemptEmpKeySet } = useMemo(() => {
+    const byKey = new Map<string, (typeof employees)[number]>();
+    const exemptKeys = new Set<string>();
+    for (const e of employees) {
+      const isExempt = isAttendanceExemptEmployee(e) || isOwnerOrCEO(e);
+      if (e.employeeId) {
+        byKey.set(e.employeeId, e);
+        byKey.set(e.employeeId.toLowerCase(), e);
+        if (isExempt) exemptKeys.add(e.employeeId);
+      }
+      if (e.id) {
+        byKey.set(e.id, e);
+        byKey.set(e.id.toLowerCase(), e);
+        if (isExempt) exemptKeys.add(e.id);
+      }
+    }
+    return { employeeByKeyMap: byKey, exemptEmpKeySet: exemptKeys };
+  }, [employees]);
 
-  // KPI Calculations
+  const isCeoOrExemptEmp = useCallback((empId: string) => {
+    return exemptEmpKeySet.has(empId);
+  }, [exemptEmpKeySet]);
+
+  // KPI Calculations (single-pass O(A))
   const stats = useMemo(() => {
     const total = attendanceRecords.length || 1;
-    const presentCount = attendanceRecords.filter(r => r.status === 'Present').length;
-    const onTimeCount = attendanceRecords.filter(r => r.status === 'Present' && (!r.lateStatus || r.lateStatus === 'On Time')).length;
-    const lateCount = attendanceRecords.filter(r => r.lateStatus && r.lateStatus !== 'On Time' && r.lateStatus !== 'N/A').length;
+    let presentCount = 0;
+    let onTimeCount = 0;
+    let lateCount = 0;
+    let halfDayCount = 0;
+    let leaveCount = 0;
+    let wfhCount = 0;
+    let missingCheckOutCount = 0;
+    let totalOtHours = 0;
+
+    for (const r of attendanceRecords) {
+      if (r.status === 'Present') {
+        presentCount++;
+        if (!r.lateStatus || r.lateStatus === 'On Time') onTimeCount++;
+        if (r.checkIn && !r.checkOut && !exemptEmpKeySet.has(r.employeeId)) missingCheckOutCount++;
+      } else if (r.status === 'Half Day') {
+        halfDayCount++;
+      } else if (r.status === 'On Leave') {
+        leaveCount++;
+      } else if (r.status === 'Work From Home') {
+        wfhCount++;
+      }
+      if (r.lateStatus && r.lateStatus !== 'On Time' && r.lateStatus !== 'N/A') lateCount++;
+      totalOtHours += r.approvedOtHours || r.otHours || 0;
+    }
+
     const todayReport = buildAttendanceReport({
       currentUser,
       role: currentUser?.role,
@@ -165,15 +207,7 @@ export const AttendanceManagementModule: React.FC = () => {
       date: getLocalDateStr()
     });
     const absentCount = todayReport.absent.length;
-    const halfDayCount = attendanceRecords.filter(r => r.status === 'Half Day').length;
-    const leaveCount = attendanceRecords.filter(r => r.status === 'On Leave').length;
-    const wfhCount = attendanceRecords.filter(r => r.status === 'Work From Home').length;
-    
-    // Missing check-outs: checked in but no check out on a day
-    const missingCheckOutCount = attendanceRecords.filter(r => r.checkIn && !r.checkOut && r.status === 'Present' && !isCeoOrExemptEmp(r.employeeId)).length;
 
-    // OT metrics
-    const totalOtHours = attendanceRecords.reduce((acc, r) => acc + (r.approvedOtHours || r.otHours || 0), 0);
     const pendingRequestsCount = missedPunchRequests.filter(r => r.status === 'Pending').length;
     const pendingOtClaimsCount = overtimeRequests.filter(r => r.status === 'Pending Approval').length;
     const approvedOtPayout = overtimeRequests
@@ -195,10 +229,11 @@ export const AttendanceManagementModule: React.FC = () => {
       pendingOtClaimsCount,
       approvedOtPayout: Math.round(approvedOtPayout)
     };
-  }, [attendanceRecords, employees, currentUser, leaveRequests, shifts, weeklySchedules, holidayPolicies, fieldAssignments, missedPunchRequests, overtimeRequests]);
+  }, [attendanceRecords, employees, exemptEmpKeySet, currentUser, leaveRequests, shifts, weeklySchedules, holidayPolicies, fieldAssignments, missedPunchRequests, overtimeRequests]);
 
-  // Filtered attendance records for Register
+  // Filtered attendance records for Register (uses deferredSearchQuery for lag-free typing)
   const filteredRecords = useMemo(() => {
+    const query = deferredSearchQuery.trim().toLowerCase();
     return attendanceRecords.filter(rec => {
       if (isCeoOrExemptEmp(rec.employeeId) || rec.employeeId === 'VRM-001' || rec.employeeName?.toLowerCase().includes('velmurugan')) return false;
       if (selectedStatus !== 'All' && rec.status !== selectedStatus) return false;
@@ -206,8 +241,7 @@ export const AttendanceManagementModule: React.FC = () => {
       if (selectedDate && rec.date !== selectedDate) return false;
       if (filterOtOnly && !(rec.otHours && rec.otHours > 0)) return false;
 
-      if (searchQuery.trim()) {
-        const query = searchQuery.toLowerCase();
+      if (query) {
         const matchName = rec.employeeName.toLowerCase().includes(query);
         const matchId = rec.employeeId.toLowerCase().includes(query);
         const matchDept = rec.department?.toLowerCase().includes(query);
@@ -216,7 +250,7 @@ export const AttendanceManagementModule: React.FC = () => {
 
       return true;
     });
-  }, [attendanceRecords, selectedStatus, selectedDept, selectedDate, filterOtOnly, searchQuery]);
+  }, [attendanceRecords, isCeoOrExemptEmp, selectedStatus, selectedDept, selectedDate, filterOtOnly, deferredSearchQuery]);
 
   // Pagination calculations
   const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
@@ -252,18 +286,25 @@ export const AttendanceManagementModule: React.FC = () => {
     }
   };
 
-  const isAllPageSelected = paginatedRecords.length > 0 && paginatedRecords.every(r => selectedRowIds.includes(r.id));
+  const selectedRowIdSet = useMemo(() => new Set(selectedRowIds), [selectedRowIds]);
+  const isAllPageSelected = paginatedRecords.length > 0 && paginatedRecords.every(r => selectedRowIdSet.has(r.id));
 
-  // Quick punch simulation
+  // Quick punch simulation (with synchronous duplicate-click guard)
   const handleQuickPunch = () => {
-    const empId = currentUser?.employeeId || currentUser?.id || 'EMP001';
-    markAttendance(empId, 'Present', 'Manual Punch');
-    addNotification({
-      title: 'Punch Registered',
-      message: `Checked in successfully for ${currentUser?.name || 'User'} via terminal.`,
-      priority: 'Normal',
-      category: 'Attendance'
-    });
+    if (quickPunchLockRef.current) return;
+    quickPunchLockRef.current = true;
+    try {
+      const empId = currentUser?.employeeId || currentUser?.id || 'EMP001';
+      markAttendance(empId, 'Present', 'Manual Punch');
+      addNotification({
+        title: 'Punch Registered',
+        message: `Checked in successfully for ${currentUser?.name || 'User'} via terminal.`,
+        priority: 'Normal',
+        category: 'Attendance'
+      });
+    } finally {
+      window.setTimeout(() => { quickPunchLockRef.current = false; }, 1000);
+    }
   };
 
   // Export Handlers (Excel, PDF, CSV)
@@ -283,11 +324,7 @@ export const AttendanceManagementModule: React.FC = () => {
     ];
     const data = filteredRecords.map(r => {
       const otHrs = Number(r.approvedOtHours ?? r.overtimeHours ?? r.otHours ?? 0);
-      const empObj = employees.find(
-        e =>
-          String(e.employeeId || '').toLowerCase() === String(r.employeeId || '').toLowerCase() ||
-          String(e.id || '').toLowerCase() === String(r.employeeId || '').toLowerCase()
-      );
+      const empObj = employeeByKeyMap.get(String(r.employeeId || '').toLowerCase());
       const otCalc = otHrs > 0
         ? calculateEnterpriseOvertimeRateAndAmount({
             employee: empObj || { employeeId: r.employeeId, department: r.department },

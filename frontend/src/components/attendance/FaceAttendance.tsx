@@ -1,5 +1,7 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useDeferredValue } from 'react';
+import { StandardTablePagination } from '../common/StandardTablePagination';
 import { useHRMS } from '../../context/HRMSContext';
+import type { AttendanceRecord } from '../../types/hrms';
 import {
   acquireHighAccuracyGps,
   acquireGpsWithBoundedRetry,
@@ -481,12 +483,13 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     };
   }, [serverShiftStatus, selectedEmp, selectedEmpId, currentUser]);
 
-  // Lightweight ticker for shift window & 1-hour delay evaluation (15s interval to avoid UI lag)
+  // Lightweight ticker for shift window & 1-hour delay evaluation (only needed in live daily punch mode)
   const [ticker, setTicker] = useState<number>(0);
   useEffect(() => {
+    if (mode !== 'daily') return;
     const t = setInterval(() => setTicker(prev => prev + 1), 15000);
     return () => clearInterval(t);
-  }, []);
+  }, [mode]);
 
   const todayAttendance = useMemo(() => {
     const candidateIds = new Set(
@@ -2001,12 +2004,12 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
 
       const configuredFallbackAddress = isFieldDutyAuthorized
         ? (!isGenericPlaceholderAddress(fieldAssignment?.siteAddress)
-            ? String(fieldAssignment?.siteAddress || '')
-            : (!isGenericPlaceholderAddress(fieldAssignment?.customerSiteName)
-                ? String(fieldAssignment?.customerSiteName || '')
-                : ''))
+          ? String(fieldAssignment?.siteAddress || '')
+          : (!isGenericPlaceholderAddress(fieldAssignment?.customerSiteName)
+            ? String(fieldAssignment?.customerSiteName || '')
+            : ''))
         : ((geofenceConfig.address && !isGenericPlaceholderAddress(geofenceConfig.address) ? geofenceConfig.address : '') ||
-           (geofenceConfig.officeName && !isGenericPlaceholderAddress(geofenceConfig.officeName) ? geofenceConfig.officeName : ''));
+          (geofenceConfig.officeName && !isGenericPlaceholderAddress(geofenceConfig.officeName) ? geofenceConfig.officeName : ''));
 
       let resolvedHumanAddress =
         (activePunchGps && !isGenericPlaceholderAddress(activePunchGps.address) ? activePunchGps.address : '') ||
@@ -2082,23 +2085,23 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       const savedInLocation =
         type === 'Check-In'
           ? (resolvedHumanAddress !== 'Location pending'
-              ? resolvedHumanAddress
-              : (!isGenericPlaceholderAddress(serverRecord.checkInLocation || serverRecord.locationAddress)
-                  ? String(serverRecord.checkInLocation || serverRecord.locationAddress)
-                  : (configuredFallbackAddress || 'Location pending')))
+            ? resolvedHumanAddress
+            : (!isGenericPlaceholderAddress(serverRecord.checkInLocation || serverRecord.locationAddress)
+              ? String(serverRecord.checkInLocation || serverRecord.locationAddress)
+              : (configuredFallbackAddress || 'Location pending')))
           : ((todayAttendance as any)?.checkInLocation && !isGenericPlaceholderAddress((todayAttendance as any).checkInLocation)
-              ? String((todayAttendance as any).checkInLocation)
-              : (!isGenericPlaceholderAddress(serverRecord.checkInLocation)
-                  ? String(serverRecord.checkInLocation)
-                  : (resolvedHumanAddress !== 'Location pending' ? resolvedHumanAddress : (configuredFallbackAddress || 'Location pending'))));
+            ? String((todayAttendance as any).checkInLocation)
+            : (!isGenericPlaceholderAddress(serverRecord.checkInLocation)
+              ? String(serverRecord.checkInLocation)
+              : (resolvedHumanAddress !== 'Location pending' ? resolvedHumanAddress : (configuredFallbackAddress || 'Location pending'))));
 
       const savedOutLocation =
         type === 'Check-Out'
           ? (resolvedHumanAddress !== 'Location pending'
-              ? resolvedHumanAddress
-              : (!isGenericPlaceholderAddress(serverRecord.checkOutLocation || serverRecord.locationAddress)
-                  ? String(serverRecord.checkOutLocation || serverRecord.locationAddress)
-                  : (configuredFallbackAddress || 'Location pending')))
+            ? resolvedHumanAddress
+            : (!isGenericPlaceholderAddress(serverRecord.checkOutLocation || serverRecord.locationAddress)
+              ? String(serverRecord.checkOutLocation || serverRecord.locationAddress)
+              : (configuredFallbackAddress || 'Location pending')))
           : undefined;
 
       const resolvedMethodLabel =
@@ -2212,7 +2215,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
           if (serverRecord?.id) {
             void supabaseDirect.updateAttendanceRecord(serverRecord.id, {
               location_address: lateReadable
-            }).catch(() => {});
+            }).catch(() => { });
           }
         });
       }
@@ -2414,8 +2417,8 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         canPunch: canPunchHere,
         reason: allowAnyGps
           ? (canPunchHere
-              ? `${effectiveAttendanceMethodInfo.label} • GPS verified from your current location (±${Math.round(reading.accuracy)}m)`
-              : `GPS accuracy ±${Math.round(reading.accuracy)}m is too weak (required ≤${maxAcc}m). Please retry in open sky.`)
+            ? `${effectiveAttendanceMethodInfo.label} • GPS verified from your current location (±${Math.round(reading.accuracy)}m)`
+            : `GPS accuracy ±${Math.round(reading.accuracy)}m is too weak (required ≤${maxAcc}m). Please retry in open sky.`)
           : evaluation.userMessage,
         address: `Live GPS (${reading.latitude.toFixed(4)}, ${reading.longitude.toFixed(4)})`,
         timestamp: reading.timestamp,
@@ -2803,9 +2806,12 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
   }, [attendanceRecords, faceLogs, todayStr, employees]);
 
   const [monthPhotosMap, setMonthPhotosMap] = useState<Record<string, { checkInPhoto?: string; checkOutPhoto?: string }>>({});
+  const fetchedPhotoMonthsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (mode !== 'log' || !selectedMonth) return;
+    if (fetchedPhotoMonthsRef.current.has(selectedMonth)) return;
+    fetchedPhotoMonthsRef.current.add(selectedMonth);
     let cancelled = false;
     supabaseDirect.getAttendancePhotosByMonth(selectedMonth).then(rows => {
       if (cancelled || !Array.isArray(rows)) return;
@@ -2818,14 +2824,43 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
           };
         }
       });
-      setMonthPhotosMap(prev => ({ ...prev, ...nextMap }));
-    }).catch(() => { });
+      if (Object.keys(nextMap).length > 0) {
+        setMonthPhotosMap(prev => ({ ...prev, ...nextMap }));
+      }
+    }).catch(() => {
+      fetchedPhotoMonthsRef.current.delete(selectedMonth);
+    });
     return () => {
       cancelled = true;
     };
-  }, [mode, selectedMonth, attendanceRecords.length]);
+  }, [mode, selectedMonth]);
 
-  // Photo resolution helper for attendance records and face logs
+  // Pre-index face log photos by (empKey, date, type) for O(1) lookup
+  const faceLogPhotoIndex = useMemo(() => {
+    const map = new Map<string, string>();
+    const logs = faceLogs || [];
+    for (let i = 0; i < logs.length; i++) {
+      const l = logs[i];
+      if (!l?.photoUrl) continue;
+      const logDate = normalizeToYYYYMMDD(l.timestamp);
+      if (!logDate) continue;
+      const photo = normalizeImageDataUri(l.photoUrl);
+      if (!photo) continue;
+      const lEmpId = String(l.employeeId || '').toLowerCase();
+      const lEmpName = String(l.employeeName || '').toLowerCase();
+      if (lEmpId) {
+        const k = `id:${lEmpId}::${logDate}::${l.type}`;
+        if (!map.has(k)) map.set(k, photo);
+      }
+      if (lEmpName) {
+        const k = `name:${lEmpName}::${logDate}::${l.type}`;
+        if (!map.has(k)) map.set(k, photo);
+      }
+    }
+    return map;
+  }, [faceLogs]);
+
+  // Photo resolution helper for attendance records and face logs (O(1))
   const getRecordPhoto = (record: any, type: 'Check-In' | 'Check-Out'): string | null => {
     const cachedPhoto = record?.id ? monthPhotosMap[record.id] : undefined;
     if (type === 'Check-In' && (record.checkInPhoto || cachedPhoto?.checkInPhoto)) {
@@ -2839,16 +2874,11 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     const empId = String(record.employeeId || '').toLowerCase();
     const empName = String(record.employeeName || '').toLowerCase();
 
-    const matchedLog = (faceLogs || []).find(l => {
-      const logDate = normalizeToYYYYMMDD(l.timestamp);
-      const lEmpId = String(l.employeeId || '').toLowerCase();
-      const lEmpName = String(l.employeeName || '').toLowerCase();
-      const matchEmp = (empId && (lEmpId === empId || lEmpName === empName)) || (empName && lEmpName === empName);
-      return matchEmp && logDate === recDate && l.type === type && l.photoUrl;
-    });
-
-    if (matchedLog?.photoUrl) return normalizeImageDataUri(matchedLog.photoUrl) || null;
-    return null;
+    return (
+      (empId ? faceLogPhotoIndex.get(`id:${empId}::${recDate}::${type}`) : undefined) ||
+      (empName ? faceLogPhotoIndex.get(`name:${empName}::${recDate}::${type}`) : undefined) ||
+      null
+    );
   };
 
   const [geocodedTick, setGeocodedTick] = useState<number>(0);
@@ -2881,12 +2911,14 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     if (pendingCoords.size === 0) return;
 
     (async () => {
+      let resolvedCount = 0;
       for (const { lat, lng } of pendingCoords.values()) {
         if (!active) break;
         const resolved = await reverseGeocodeCoordinates(lat, lng, undefined, 2500);
-        if (resolved && active) {
-          setGeocodedTick(t => t + 1);
-        }
+        if (resolved) resolvedCount++;
+      }
+      if (resolvedCount > 0 && active) {
+        setGeocodedTick(t => t + 1);
       }
     })();
 
@@ -3144,22 +3176,46 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     return 0;
   };
 
+  // O(1) lookup maps for employees and approved OT requests (eliminates O(R * (E + O)) scans during rendering)
+  const employeeByKeyMap = useMemo(() => {
+    const map = new Map<string, (typeof employees)[number]>();
+    for (let i = 0; i < employees.length; i++) {
+      const e = employees[i];
+      const code = String(e.employeeId || '').trim().toLowerCase();
+      const id = String(e.id || '').trim().toLowerCase();
+      if (code) map.set(code, e);
+      if (id) map.set(id, e);
+    }
+    return map;
+  }, [employees]);
+
+  const approvedOtByEmpDateMap = useMemo(() => {
+    const map = new Map<string, (typeof overtimeRequests)[number]>();
+    const reqs = overtimeRequests || [];
+    for (let i = 0; i < reqs.length; i++) {
+      const req = reqs[i];
+      const isApproved = req.status === 'Approved' || req.status === 'Partially Approved' || req.status === 'Paid';
+      if (!isApproved) continue;
+      const rEmpId = String(req.employeeId || '').trim().toLowerCase();
+      const rDate = normalizeToYYYYMMDD(req.date);
+      if (rEmpId && rDate) {
+        map.set(`${rEmpId}::${rDate}`, req);
+      }
+    }
+    return map;
+  }, [overtimeRequests]);
+
   const getRecordDailyOt = (rec: any): { otHrs: number; otAmount: number } => {
-    const empMatch = employees.find(
-      e =>
-        String(e.employeeId || '').toLowerCase() === String(rec?.employeeId || '').toLowerCase() ||
-        String(e.id || '').toLowerCase() === String(rec?.employeeId || '').toLowerCase()
-    ) || currentUserEmp || currentUser;
+    const recEmpKey = String(rec?.employeeId || '').trim().toLowerCase();
+    const empMatch = (recEmpKey ? employeeByKeyMap.get(recEmpKey) : undefined) || currentUserEmp || currentUser;
     if (!empMatch || isOwnerOrCEO(empMatch)) return { otHrs: 0, otAmount: 0 };
     if (rec?.otApprovalStatus === 'Rejected' || rec?.otStatus === 'Rejected') return { otHrs: 0, otAmount: 0 };
 
     const recDate = normalizeToYYYYMMDD(rec?.date || rec?.shiftDate);
-    const matchedOtReq = (overtimeRequests || []).find(req => {
-      const rEmpId = String(req.employeeId || '').trim().toLowerCase();
-      const recEmpId = String(rec?.employeeId || (empMatch as any).employeeId || '').trim().toLowerCase();
-      const isApproved = req.status === 'Approved' || req.status === 'Partially Approved' || req.status === 'Paid';
-      return isApproved && rEmpId === recEmpId && normalizeToYYYYMMDD(req.date) === recDate;
-    });
+    const empCodeKey = String((empMatch as any).employeeId || '').trim().toLowerCase();
+    const matchedOtReq =
+      (recEmpKey ? approvedOtByEmpDateMap.get(`${recEmpKey}::${recDate}`) : undefined) ||
+      (empCodeKey && empCodeKey !== recEmpKey ? approvedOtByEmpDateMap.get(`${empCodeKey}::${recDate}`) : undefined);
 
     const elig = resolveEmployeeOtEligibility(
       empMatch as any,
@@ -3176,19 +3232,19 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     const explicitOtMins =
       matchedOtReq
         ? (typeof matchedOtReq.approvedOtMinutes === 'number' && matchedOtReq.approvedOtMinutes > 0
-            ? Math.round(matchedOtReq.approvedOtMinutes)
-            : Math.round(Number(matchedOtReq.approvedOtHours || (matchedOtReq as any).otHours || matchedOtReq.requestedOtHours || 0) * 60))
+          ? Math.round(matchedOtReq.approvedOtMinutes)
+          : Math.round(Number(matchedOtReq.approvedOtHours || (matchedOtReq as any).otHours || matchedOtReq.requestedOtHours || 0) * 60))
         : (rec?.approvedOtHours !== undefined && Number(rec.approvedOtHours) > 0
           ? Math.round(Number(rec.approvedOtHours) * 60)
           : 0);
 
     const autoDailyOt = elig.isEligible
       ? calculateDailyOvertimeFromWorkedMinutes({
-          workedMinutes: workedMins,
-          paidWorkingMinutes: elig.paidWorkingMinutes,
-          eligibilityMinutes: elig.otEligibleAfterMinutes,
-          roundToNearest30Minutes: elig.roundOtToNearest30Mins,
-        })
+        workedMinutes: workedMins,
+        paidWorkingMinutes: elig.paidWorkingMinutes,
+        eligibilityMinutes: elig.otEligibleAfterMinutes,
+        roundToNearest30Minutes: elig.roundOtToNearest30Mins,
+      })
       : { otMinutes: 0, otHours: 0 };
 
     const otMinutes = explicitOtMins > 0 ? explicitOtMins : autoDailyOt.otMinutes;
@@ -3212,6 +3268,21 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       otHrs,
       otAmount: calc.overtimeAmount
     };
+  };
+
+  // Per-record WeakMap cache invalidated strictly when policy/OT/month inputs change — eliminates repeated OT math on every keystroke/clear
+  const dailyOtMemoCache = useMemo(
+    () => new WeakMap<object, { otHrs: number; otAmount: number }>(),
+    [employeeByKeyMap, approvedOtByEmpDateMap, overtimePolicy, departmentOtPolicies, employeeOtPolicies, payrollSettingsConfig, selectedMonth, currentUserEmp, currentUser]
+  );
+
+  const getCachedRecordDailyOt = (rec: any): { otHrs: number; otAmount: number } => {
+    if (!rec || typeof rec !== 'object') return { otHrs: 0, otAmount: 0 };
+    const cached = dailyOtMemoCache.get(rec);
+    if (cached) return cached;
+    const computed = getRecordDailyOt(rec);
+    dailyOtMemoCache.set(rec, computed);
+    return computed;
   };
 
   // Monthly summary stats for current user
@@ -3251,8 +3322,19 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     };
   }, [myMonthlyRecords, employees, currentUserEmp, currentUser, overtimeRequests, selectedMonth, payrollSettingsConfig, overtimePolicy, departmentOtPolicies, employeeOtPolicies]);
 
-  // All Staff Monthly records (Consolidated & deduplicated per employee per date using shared calendar engine)
+  const showAllEmployeesView = (isCEO || isHrOrAdmin) && activityViewTab === 'all';
+  const deferredStaffSearchQuery = useDeferredValue(staffSearchQuery);
+  const [logCurrentPage, setLogCurrentPage] = useState<number>(1);
+  const [logPageSize, setLogPageSize] = useState<number>(25);
+
+  useEffect(() => {
+    setLogCurrentPage(1);
+  }, [deferredStaffSearchQuery, selectedDeptFilter, selectedEmpFilter, selectedStatusFilter, selectedMonth, activityViewTab]);
+
+  // All Staff Monthly records (Consolidated & deduplicated per employee per date using pre-indexed O(A + L) grouping)
   const allStaffMonthlyRecords = useMemo(() => {
+    if (!showAllEmployeesView) return [];
+
     const activeEmps = employees.filter(e => {
       if (isOwnerOrCEO(e) || isAttendanceExemptEmployee(e)) return false;
       const st = String(e.status || '').toLowerCase().trim();
@@ -3264,10 +3346,44 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       return true;
     });
 
+    // Pre-group attendance & leaves by employee key in a single O(A + L) pass (avoids E × (A + L) repeated scans)
+    const monthPrefix = String(selectedMonth || '').slice(0, 7);
+    const attByEmpKey = new Map<string, AttendanceRecord[]>();
+    for (let i = 0; i < attendanceRecords.length; i++) {
+      const r = attendanceRecords[i];
+      const d = normalizeToYYYYMMDD(r.date || r.shiftDate);
+      if (monthPrefix && d && !d.startsWith(monthPrefix)) continue;
+      const k = String(r.employeeId || '').trim().toLowerCase();
+      if (!k) continue;
+      const list = attByEmpKey.get(k);
+      if (list) list.push(r);
+      else attByEmpKey.set(k, [r]);
+    }
+    const leavesByEmpKey = new Map<string, (typeof leaveRequests)[number][]>();
+    for (let i = 0; i < leaveRequests.length; i++) {
+      const l = leaveRequests[i];
+      const k = String(l.employeeId || '').trim().toLowerCase();
+      if (!k) continue;
+      const list = leavesByEmpKey.get(k);
+      if (list) list.push(l);
+      else leavesByEmpKey.set(k, [l]);
+    }
+
     const combinedRows: any[] = [];
-    activeEmps.forEach(emp => {
+    for (let i = 0; i < activeEmps.length; i++) {
+      const emp = activeEmps[i];
       const empCode = emp.employeeId || emp.id || '';
       const empUuid = emp.id || '';
+      const codeKey = empCode.trim().toLowerCase();
+      const uuidKey = empUuid.trim().toLowerCase();
+      const empAtt = [
+        ...(codeKey ? (attByEmpKey.get(codeKey) || []) : []),
+        ...(uuidKey && uuidKey !== codeKey ? (attByEmpKey.get(uuidKey) || []) : []),
+      ];
+      const empLeaves = [
+        ...(codeKey ? (leavesByEmpKey.get(codeKey) || []) : []),
+        ...(uuidKey && uuidKey !== codeKey ? (leavesByEmpKey.get(uuidKey) || []) : []),
+      ];
       const empName = `${emp.firstName || ''} ${emp.lastName || ''}`.trim() || 'Employee';
       const cal = buildEmployeeMonthlyAttendanceCalendar({
         month: selectedMonth,
@@ -3283,20 +3399,23 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         weeklySchedules,
         holidays: holidayPolicies,
         employeeLocation: emp.workLocation || (emp as any).branch,
-        attendanceRecords,
-        leaveRequests,
+        attendanceRecords: empAtt,
+        leaveRequests: empLeaves,
       });
-      combinedRows.push(...cal.rows);
-    });
+      for (let j = 0; j < cal.rows.length; j++) {
+        combinedRows.push(cal.rows[j]);
+      }
+    }
 
     return combinedRows.sort((a, b) => {
-      const da = normalizeToYYYYMMDD(a.date || a.shiftDate);
-      const db = normalizeToYYYYMMDD(b.date || b.shiftDate);
-      const cmp = String(db).localeCompare(String(da));
-      if (cmp !== 0) return cmp;
-      return String(a.employeeName || '').localeCompare(String(b.employeeName || ''));
+      const da = String(a.date || a.shiftDate || '').slice(0, 10);
+      const db = String(b.date || b.shiftDate || '').slice(0, 10);
+      if (db !== da) return db < da ? -1 : 1;
+      const na = String(a.employeeName || '');
+      const nb = String(b.employeeName || '');
+      return na < nb ? -1 : na > nb ? 1 : 0;
     });
-  }, [attendanceRecords, leaveRequests, selectedMonth, todayStr, employees, holidayPolicies, weeklySchedules]);
+  }, [showAllEmployeesView, attendanceRecords, leaveRequests, selectedMonth, todayStr, employees, holidayPolicies, weeklySchedules]);
 
   const availableDepartments = useMemo(() => {
     const depts = new Set<string>();
@@ -3316,30 +3435,34 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       .sort((a, b) => `${a.firstName} ${a.lastName}`.localeCompare(`${b.firstName} ${b.lastName}`));
   }, [employees, selectedDeptFilter]);
 
-  // Filtered all staff monthly by search, department, employee, and status
+  // Filtered all staff monthly by deferred search, department, employee, and status
   const filteredAllStaffMonthlyRecords = useMemo(() => {
-    const q = staffSearchQuery.toLowerCase().trim();
-    return allStaffMonthlyRecords.filter(r => {
-      if (selectedDeptFilter !== 'all' && String(r.department || '').trim().toLowerCase() !== selectedDeptFilter.toLowerCase()) {
-        return false;
-      }
-      if (selectedEmpFilter !== 'all' && String(r.employeeId || '').trim().toLowerCase() !== selectedEmpFilter.toLowerCase()) {
-        return false;
-      }
-      const effStatus = resolveEffectiveRecordStatus(r);
-      if (selectedStatusFilter !== 'all' && effStatus.toLowerCase() !== selectedStatusFilter.toLowerCase()) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        (r.employeeName && r.employeeName.toLowerCase().includes(q)) ||
-        (r.employeeId && r.employeeId.toLowerCase().includes(q)) ||
-        (r.department && r.department.toLowerCase().includes(q))
-      );
-    });
-  }, [allStaffMonthlyRecords, staffSearchQuery, selectedDeptFilter, selectedEmpFilter, selectedStatusFilter]);
+    const q = deferredStaffSearchQuery.toLowerCase().trim();
+    const deptFilterLow = selectedDeptFilter !== 'all' ? selectedDeptFilter.toLowerCase() : '';
+    const empFilterLow = selectedEmpFilter !== 'all' ? selectedEmpFilter.toLowerCase() : '';
+    const statusFilterLow = selectedStatusFilter !== 'all' ? selectedStatusFilter.toLowerCase() : '';
 
-  const showAllEmployeesView = (isCEO || isHrOrAdmin) && activityViewTab === 'all';
+    return allStaffMonthlyRecords.filter(r => {
+      if (deptFilterLow && String(r.department || '').trim().toLowerCase() !== deptFilterLow) {
+        return false;
+      }
+      if (empFilterLow && String(r.employeeId || '').trim().toLowerCase() !== empFilterLow) {
+        return false;
+      }
+      if (q) {
+        const matchName = r.employeeName && r.employeeName.toLowerCase().includes(q);
+        const matchId = r.employeeId && r.employeeId.toLowerCase().includes(q);
+        const matchDept = r.department && r.department.toLowerCase().includes(q);
+        if (!matchName && !matchId && !matchDept) return false;
+      }
+      if (statusFilterLow) {
+        const effStatus = resolveEffectiveRecordStatus(r);
+        if (effStatus.toLowerCase() !== statusFilterLow) return false;
+      }
+      return true;
+    });
+  }, [allStaffMonthlyRecords, deferredStaffSearchQuery, selectedDeptFilter, selectedEmpFilter, selectedStatusFilter]);
+
   const activeLogRecords = showAllEmployeesView ? filteredAllStaffMonthlyRecords : myMonthlyRecords;
   const totalScopeEmployees = availableFilterEmployees.length;
 
@@ -3647,12 +3770,29 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       );
     }
 
-    const totalViewOtHours = Math.round(
-      records.reduce((sum, r) => sum + getRecordDailyOt(r).otHrs, 0) * 100
-    ) / 100;
-    const totalViewOtAmount = Math.round(
-      records.reduce((sum, r) => sum + getRecordDailyOt(r).otAmount, 0) * 100
-    ) / 100;
+    // Paginate large log lists cleanly so thousands of DOM rows never block typing/clearing
+    const totalLogEntries = records.length;
+    const safePage = Math.min(logCurrentPage, Math.max(1, Math.ceil(totalLogEntries / logPageSize)));
+    const pageStart = (safePage - 1) * logPageSize;
+    const visibleRecords =
+      totalLogEntries > logPageSize
+        ? records.slice(pageStart, pageStart + logPageSize)
+        : records;
+
+    // Single-pass daily OT calculation (reused for both totals and visible rows — eliminates 3× redundant calls)
+    const dailyOtByVisibleIdx: { otHrs: number; otAmount: number }[] = new Array(visibleRecords.length);
+    let totalViewOtHoursRaw = 0;
+    let totalViewOtAmountRaw = 0;
+    for (let i = 0; i < records.length; i++) {
+      const ot = getCachedRecordDailyOt(records[i]);
+      totalViewOtHoursRaw += ot.otHrs;
+      totalViewOtAmountRaw += ot.otAmount;
+      if (i >= pageStart && i < pageStart + visibleRecords.length) {
+        dailyOtByVisibleIdx[i - pageStart] = ot;
+      }
+    }
+    const totalViewOtHours = Math.round(totalViewOtHoursRaw * 100) / 100;
+    const totalViewOtAmount = Math.round(totalViewOtAmountRaw * 100) / 100;
 
     if (isMobileViewport) {
       return (
@@ -3665,7 +3805,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
             overflow: 'hidden'
           }}
         >
-          {records.map((rec, idx) => {
+          {visibleRecords.map((rec, idx) => {
             const recDate = rec.date || rec.shiftDate;
             const recordKey = rec.id || `${rec.employeeId}_${recDate}`;
             const isExpanded = expandedRecordId === recordKey;
@@ -3683,7 +3823,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
             const checkOutDisplay = hasOut ? formatAttendanceTime(rec.checkOut) : (hasIn ? 'In Progress' : '—');
             const recDurations = formatRecordWorkingAndOtDurations(rec, { overtimePolicy });
             const workHrsDisplay = recDurations.workingMinutes > 0 ? recDurations.workingDuration : (hasIn && !hasOut ? 'In Progress' : '—');
-            const dailyOt = getRecordDailyOt(rec);
+            const dailyOt = dailyOtByVisibleIdx[idx] || { otHrs: 0, otAmount: 0 };
 
             return (
               <div
@@ -4114,7 +4254,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
               </tr>
             </thead>
             <tbody>
-              {records.map(rec => {
+              {visibleRecords.map((rec, idx) => {
                 const recDate = rec.date || rec.shiftDate;
                 const inPhoto = getRecordPhoto(rec, 'Check-In');
                 const outPhoto = getRecordPhoto(rec, 'Check-Out');
@@ -4123,7 +4263,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                 const effStatus = resolveEffectiveRecordStatus(rec);
                 const personName = showEmployeeCol ? (rec.employeeName || 'Employee') : (currentUser.name || 'You');
                 const hasIn = Boolean(rec.checkIn && rec.checkIn !== '--:--' && String(rec.checkIn).trim() !== '');
-                const dailyOt = getRecordDailyOt(rec);
+                const dailyOt = dailyOtByVisibleIdx[idx] || { otHrs: 0, otAmount: 0 };
 
                 return (
                   <tr
@@ -4353,6 +4493,16 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
             </tfoot>
           </table>
         </div>
+        {totalLogEntries > 25 && (
+          <StandardTablePagination
+            currentPage={safePage}
+            totalEntries={totalLogEntries}
+            pageSize={logPageSize}
+            onPageChange={setLogCurrentPage}
+            onPageSizeChange={setLogPageSize}
+            pageSizeOptions={[10, 25, 50]}
+          />
+        )}
       </div>
     );
   };
@@ -5680,13 +5830,12 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                         : effectiveAttendanceMethodInfo.isFlexible
                           ? '#4338CA'
                           : '#475569',
-                      border: `1px solid ${
-                        effectiveAttendanceMethodInfo.isTrackingField
+                      border: `1px solid ${effectiveAttendanceMethodInfo.isTrackingField
                           ? '#A5F3FC'
                           : effectiveAttendanceMethodInfo.isFlexible
                             ? '#C7D2FE'
                             : '#E2E8F0'
-                      }`
+                        }`
                     }}
                   >
                     <Navigation size={13} style={{ flexShrink: 0 }} />
@@ -5717,13 +5866,12 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                             : liveTrackingRuntimeState.status === 'paused_background'
                               ? '#FFFBEB'
                               : '#FEF2F2',
-                        border: `1px solid ${
-                          liveTrackingRuntimeState.status === 'active'
+                        border: `1px solid ${liveTrackingRuntimeState.status === 'active'
                             ? '#A5F3FC'
                             : liveTrackingRuntimeState.status === 'paused_background'
                               ? '#FDE68A'
                               : '#FECACA'
-                        }`,
+                          }`,
                         color:
                           liveTrackingRuntimeState.status === 'active'
                             ? '#0E7490'

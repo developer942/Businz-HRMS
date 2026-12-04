@@ -32,13 +32,15 @@ const canViewAllTracking = (req: Request): boolean => {
 
 async function callerOwnsTrip(req: Request, tripId: string): Promise<boolean> {
   if (canViewAllTracking(req)) return true;
-  const employeeId = req.user?.employeeId || req.user?.id;
-  if (!employeeId) return false;
-  const normalizedTarget = toDeterministicUuid(tripId);
-  const trips = await trackingRepository.getTrips({ employeeId });
-  return trips.some(
-    (trip) => String(trip.id) === String(tripId) || String(trip.id) === normalizedTarget
+  const callerIds = new Set(
+    [req.user?.employeeId, req.user?.id]
+      .filter(Boolean)
+      .map((v) => String(v).trim().toLowerCase())
   );
+  if (callerIds.size === 0) return false;
+  const owner = await trackingRepository.getTripOwnerIdentifiers(tripId);
+  if (!owner) return false;
+  return callerIds.has(owner.employeeUuid) || callerIds.has(owner.employeeCode);
 }
 
 function denyTrackingAccess(res: Response): void {

@@ -11,7 +11,7 @@ import {
   submitAdvanceSalaryApi,
 } from '../services/advanceSalaryService';
 import { resolveApproversForRequest } from '../utils/approvalRoutingUtils';
-import React, { createContext, useContext, useState, useEffect, useRef, useMemo, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback, ReactNode } from 'react';
 import {
   Role,
   ModuleName,
@@ -1490,14 +1490,14 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
     return 'dashboard';
   });
-  const setActiveModule = (mod: ModuleName) => {
+  const setActiveModule = useCallback((mod: ModuleName) => {
     setActiveModuleState(mod);
     if (typeof window !== 'undefined' && window.sessionStorage) {
       try {
         window.sessionStorage.setItem('vrm_active_module', mod);
       } catch {}
     }
-  };
+  }, []);
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsSubTab>('company_details');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isInitialDataLoading, setIsInitialDataLoading] = useState<boolean>(true);
@@ -1518,6 +1518,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [workflowFormat, setWorkflowFormat] = useState<ApprovalWorkflowFormat>('HR_ONLY');
   const isCloudInitialized = useRef(false);
   const isSyncingFromCloud = useRef(false);
+  const isTier2SyncingRef = useRef(false);
+  const payrollBatchLockRef = useRef(false);
   const pendingCloudSyncRef = useRef(false);
   const fullAttendanceLoadedRef = useRef(false);
   const fullAttendanceLoadingRef = useRef(false);
@@ -2064,14 +2066,20 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   });
 
   useEffect(() => {
-    try {
-      const compactRecords = attendanceRecords.map(r => ({
-        ...r,
-        checkInPhoto: r.checkInPhoto?.startsWith('data:') ? undefined : r.checkInPhoto,
-        checkOutPhoto: r.checkOutPhoto?.startsWith('data:') ? undefined : r.checkOutPhoto,
-      }));
-      localStorage.setItem('vrm_hrms_attendance_records_persistent', JSON.stringify(compactRecords));
-    } catch { }
+    if (attendanceRecords.length === 0) return;
+    const timer = window.setTimeout(() => {
+      try {
+        // Persist a compact recent window (<= 600 rows) asynchronously so large histories never stall UI commits
+        const recentSlice = attendanceRecords.length > 600 ? attendanceRecords.slice(0, 600) : attendanceRecords;
+        const compactRecords = recentSlice.map(r => ({
+          ...r,
+          checkInPhoto: r.checkInPhoto?.startsWith('data:') ? undefined : r.checkInPhoto,
+          checkOutPhoto: r.checkOutPhoto?.startsWith('data:') ? undefined : r.checkOutPhoto,
+        }));
+        localStorage.setItem('vrm_hrms_attendance_records_persistent', JSON.stringify(compactRecords));
+      } catch { }
+    }, 800);
+    return () => window.clearTimeout(timer);
   }, [attendanceRecords]);
 
   const [attendanceAuditLogs, setAttendanceAuditLogs] = useState<AttendanceAuditLog[]>(INITIAL_ATTENDANCE_AUDIT_LOGS);
@@ -4543,13 +4551,15 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return [];
   });
 
-  // Keep enhancedTasks backed up in localStorage
+  // Keep enhancedTasks backed up in localStorage asynchronously so syncs never block input
   useEffect(() => {
-    if (enhancedTasks && enhancedTasks.length > 0) {
+    if (!enhancedTasks || enhancedTasks.length === 0) return;
+    const timer = window.setTimeout(() => {
       try {
         localStorage.setItem('vrm_hrms_enhanced_tasks', JSON.stringify(enhancedTasks));
       } catch (e) { }
-    }
+    }, 800);
+    return () => window.clearTimeout(timer);
   }, [enhancedTasks]);
   const [taskMasters, setTaskMasters] = useState<TaskMasterItem[]>(INITIAL_TASK_MASTERS);
   const [momMeetings, setMOMMeetings] = useState<MOMMeeting[]>([]);
@@ -4802,40 +4812,55 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const myKey = myKeys[0];
     const matchedIds: string[] = [];
 
-    // 1. Mark local notifications matching module
-    setNotifications(prev => prev.map(n => {
-      if (doesNotificationMatchModule(n, mod)) {
+    // 1. Mark local notifications matching module (no-op if none are unread so tab switches never trigger extra renders)
+    let hasLocalUnreadMatch = false;
+    for (const n of notifications) {
+      if (!n.read && doesNotificationMatchModule(n, mod)) {
+        hasLocalUnreadMatch = true;
         matchedIds.push(n.id);
-        return { ...n, read: true };
       }
-      return n;
-    }));
+    }
+    if (hasLocalUnreadMatch) {
+      setNotifications(prev => {
+        let changed = false;
+        const next = prev.map(n => {
+          if (!n.read && doesNotificationMatchModule(n, mod)) {
+            changed = true;
+            return { ...n, read: true };
+          }
+          return n;
+        });
+        return changed ? next : prev;
+      });
+    }
 
     // 2. Mark shared notifications matching module
     if (!myKey) {
-      savePersistedReadNotifIds(matchedIds);
+      if (matchedIds.length > 0) savePersistedReadNotifIds(matchedIds);
       return;
     }
     const toUpdate: NotificationItem[] = [];
+    let hasSharedChange = false;
     const updatedShared = sharedNotifications.map(n => {
       const isForMe = isSharedNotificationForMe(n);
       const isRead = (n.readBy || []).some(k => myKeys.includes(String(k).toLowerCase()));
       const match = doesNotificationMatchModule(n, mod);
 
-      if (isForMe && match) {
+      if (isForMe && match && !isRead) {
         matchedIds.push(n.id);
-        if (!isRead) {
-          const updated = { ...n, readBy: [...(n.readBy || []), myKey] };
-          toUpdate.push(updated);
-          return updated;
-        }
+        hasSharedChange = true;
+        const updated = { ...n, readBy: [...(n.readBy || []), myKey] };
+        toUpdate.push(updated);
+        return updated;
       }
       return n;
     });
 
-    savePersistedReadNotifIds(matchedIds);
+    if (matchedIds.length > 0) {
+      savePersistedReadNotifIds(matchedIds);
+    }
 
-    if (toUpdate.length > 0) {
+    if (hasSharedChange && toUpdate.length > 0) {
       setSharedNotifications(updatedShared);
       persistSharedNotifications(toUpdate);
     }
@@ -11483,6 +11508,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, [currentUser, enhancedTasks]);
 
   const processPayrollBatch = async (targetMonth?: string, targetYear?: number) => {
+    if (payrollBatchLockRef.current) return;
+    payrollBatchLockRef.current = true;
+    try {
     const activeAttPolicy = masterAttendancePolicies.find(p => p.status === 'Active');
     const currentMonthInfo = getMonthInfo();
     const batchMonthName = targetMonth || currentMonthInfo.monthLong;
@@ -11864,6 +11892,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       priority: 'Important',
       category: 'Payroll'
     });
+    } finally {
+      payrollBatchLockRef.current = false;
+    }
   };
 
   const recalculatePayrollBatch = async (
@@ -11871,6 +11902,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     targetYear?: number,
     forceApproved = false
   ) => {
+    if (payrollBatchLockRef.current) return;
+    payrollBatchLockRef.current = true;
+    try {
     const activeAttPolicy = masterAttendancePolicies.find(p => p.status === 'Active');
     const currentMonthInfo = getMonthInfo();
     const batchMonthName = targetMonth || currentMonthInfo.monthLong;
@@ -12054,6 +12088,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       priority: 'Important',
       category: 'Payroll',
     });
+    } finally {
+      payrollBatchLockRef.current = false;
+    }
   };
 
   const updateEmployeeSalaryScheme = (employeeId: string, withPf: boolean) => {
@@ -12935,7 +12972,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   useEffect(() => {
     try {
-      if (isCloudInitialized.current && !isSyncingFromCloud.current) {
+      if (isCloudInitialized.current && !isSyncingFromCloud.current && !isTier2SyncingRef.current) {
         supabaseDirect.saveCompanySetting('field_assignments_data', fieldAssignments);
       }
     } catch (e) {
@@ -12945,7 +12982,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   useEffect(() => {
     try {
-      if (isCloudInitialized.current && !isSyncingFromCloud.current) {
+      if (isCloudInitialized.current && !isSyncingFromCloud.current && !isTier2SyncingRef.current) {
         supabaseDirect.saveCompanySetting('trip_sessions_data', tripSessions);
       }
     } catch (e) {
@@ -12955,7 +12992,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   useEffect(() => {
     try {
-      if (isCloudInitialized.current && !isSyncingFromCloud.current) {
+      if (isCloudInitialized.current && !isSyncingFromCloud.current && !isTier2SyncingRef.current) {
         supabaseDirect.saveCompanySetting('tracking_alerts_data', trackingAlerts);
       }
     } catch (e) {
@@ -13716,6 +13753,27 @@ const getRecentAttendanceSinceDate = (daysBack = 45): string => {
 
 const computeLightweightFingerprint = (value: unknown): string => {
   try {
+    if (Array.isArray(value) && value.length > 80) {
+      // Fast O(N) structural digest for large arrays (avoids megabyte JSON.stringify pauses on main thread)
+      let hash = value.length;
+      const parts: string[] = [String(value.length)];
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i] as any;
+        if (!item || typeof item !== 'object') {
+          parts.push(String(item));
+          continue;
+        }
+        const sig = `${item.id ?? item.employeeId ?? i}|${item.status ?? ''}|${item.updated_at ?? item.updatedAt ?? item.rowVersion ?? ''}|${item.checkIn ?? item.check_in ?? ''}|${item.checkOut ?? item.check_out ?? ''}|${item.workingHours ?? item.working_hours ?? ''}|${item.netSalary ?? item.net_salary ?? ''}|${item.read ?? ''}`;
+        for (let j = 0; j < sig.length; j++) {
+          hash = ((hash << 5) - hash + sig.charCodeAt(j)) | 0;
+        }
+        if (i < 3 || i >= value.length - 3) {
+          parts.push(sig);
+        }
+      }
+      parts.push(String(hash));
+      return parts.join('#');
+    }
     return JSON.stringify(value);
   } catch {
     return String(Date.now());
@@ -14110,217 +14168,11 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
       try { localStorage.removeItem('vrm_hrms_leave_requests_persistent'); } catch { }
     }
 
-    // 5. Synchronize Attendance (diff-guarded; preserves older loaded months if date-scoped)
+    // 5. Synchronize Attendance (O(A) indexed mapping; preserves older loaded months if date-scoped)
     if (Array.isArray(rawAttendance) && rawAttendance.length > 0) {
-      const mappedAttendance: AttendanceRecord[] = rawAttendance.map((a: any) => {
-        const empRel = Array.isArray(a.employees) ? a.employees[0] : (a.employees || a.employee);
-        const emp = empPool.find(e => e.id === a.employee_id || e.employeeId === empRel?.employee_id || e.employeeId === a.employee_id);
-        const fullName = empRel ? `${empRel.first_name || ''} ${empRel.last_name || ''}`.trim() : (emp ? `${emp.firstName} ${emp.lastName}` : 'Staff');
-        const empCode = empRel?.employee_id || emp?.employeeId || a.employee_id;
-        const recDate = normalizeToYYYYMMDD(a.date) || a.date;
-        const recShiftDate = normalizeToYYYYMMDD(a.shift_date || recDate) || recDate;
-
-        const approvedWfh = hydratedLeaves.find(l => {
-          if (l.status !== 'Approved') return false;
-          const isWfh = l.leaveType === 'Work From Home' ||
-            (l.leaveType && l.leaveType.toLowerCase().includes('work from home')) ||
-            (l.leaveType && l.leaveType.toLowerCase() === 'wfh');
-          if (!isWfh) return false;
-          const matchEmp = l.employeeId === empCode || (emp?.id && l.employeeId === emp.id) || (fullName && l.employeeName?.toLowerCase() === fullName.toLowerCase());
-          return matchEmp && recDate >= l.startDate && recDate <= l.endDate;
-        });
-
-        let parsedNotes: any = null;
-        if (a.notes && typeof a.notes === 'string' && a.notes.trim().startsWith('{')) {
-          try {
-            parsedNotes = JSON.parse(a.notes);
-          } catch {
-            parsedNotes = null;
-          }
-        }
-        const resolvedBaseAddress = approvedWfh ? 'Work From Home (Approved)' : (a.location_address || 'Plant HQ');
-        const checkInTimeVal = dbTimestampToLocalHHMM(a.check_in);
-        const checkOutTimeVal = dbTimestampToLocalHHMM(a.check_out);
-        let safeWorkingHours = Number(a.working_hours ?? 0);
-        let safeCalculatedOtHours = Number(a.calculated_ot_hours ?? a.ot_hours ?? 0);
-        if (safeWorkingHours <= 0 && a.check_in && a.check_out) {
-          const resolvedDbSession = resolveOvernightAttendanceSession({
-            attendanceDate: recShiftDate || recDate,
-            checkIn: a.check_in,
-            checkOut: a.check_out,
-            allowAutoRollSameDateIsoCheckOut: true,
-          });
-          safeWorkingHours = resolvedDbSession.isValid ? resolvedDbSession.workingHours : 0;
-          if (safeCalculatedOtHours <= 0 && resolvedDbSession.isValid) {
-            safeCalculatedOtHours = resolvedDbSession.otHours;
-          }
-        } else if (safeWorkingHours < 0) {
-          safeWorkingHours = 0;
-        }
-
-        return {
-          id: a.id,
-          employeeId: empCode,
-          employeeName: fullName,
-          department: emp?.department || 'General',
-          date: recDate,
-          shiftId: a.shift_id,
-          shiftDate: recShiftDate,
-          checkIn: checkInTimeVal,
-          checkOut: checkOutTimeVal,
-          workingHours: safeWorkingHours,
-          otHours: a.ot_hours !== undefined && a.ot_hours !== null ? Number(a.ot_hours) : (safeCalculatedOtHours > 0 ? safeCalculatedOtHours : undefined),
-          calculatedOtHours: safeCalculatedOtHours > 0 ? safeCalculatedOtHours : undefined,
-          status: approvedWfh ? 'Work From Home' : (a.status || 'Present'),
-          wfhSource: approvedWfh ? 'Approved WFH Request' : undefined,
-          wfhReason: approvedWfh ? (approvedWfh.reason || 'Work From Home Approved') : undefined,
-          lateStatus: a.late_status || 'On Time',
-          method: a.method || 'Face Scan',
-          attendanceMethod: a.attendance_method_used || a.attendanceMethod || parsedNotes?.attendanceMethod || emp?.attendanceMethod || 'Face Attendance',
-          canonicalAttendanceMethod: a.canonicalAttendanceMethod || parsedNotes?.canonicalAttendanceMethod,
-          location: {
-            lat: typeof a.location_lat === 'number' ? a.location_lat : (typeof a.check_in_lat === 'number' ? a.check_in_lat : 0),
-            lng: typeof a.location_lng === 'number' ? a.location_lng : (typeof a.check_in_lng === 'number' ? a.check_in_lng : 0),
-            address: resolvedBaseAddress,
-            inGeofence: a.in_geofence ?? true,
-          },
-          checkInLocation: a.check_in_address || a.check_in_location || a.checkInLocation || parsedNotes?.checkInLocation || (checkInTimeVal ? resolvedBaseAddress : undefined),
-          checkOutLocation: a.check_out_address || a.check_out_location || a.checkOutLocation || parsedNotes?.checkOutLocation || (checkOutTimeVal ? resolvedBaseAddress : undefined),
-          checkInLat: typeof a.check_in_lat === 'number' ? a.check_in_lat : parsedNotes?.checkInLat,
-          checkInLng: typeof a.check_in_lng === 'number' ? a.check_in_lng : parsedNotes?.checkInLng,
-          checkOutLat: typeof a.check_out_lat === 'number' ? a.check_out_lat : parsedNotes?.checkOutLat,
-          checkOutLng: typeof a.check_out_lng === 'number' ? a.check_out_lng : parsedNotes?.checkOutLng,
-          trackingSessionId: a.tracking_session_id || a.trackingSessionId || undefined,
-          travelKm: typeof a.travelKm === 'number' ? a.travelKm : undefined,
-          trackingSessionStatus: a.trackingSessionStatus || undefined,
-          trackingStatus: a.trackingStatus || undefined,
-          gpsQuality: a.gpsQuality || undefined,
-          gpsStatus: a.gpsStatus || undefined,
-          trackingGapsCount: typeof a.trackingGapsCount === 'number' ? a.trackingGapsCount : undefined,
-          faceVerified: a.face_verified ?? false,
-          checkInPhoto: normalizeImageDataUri(a.check_in_photo),
-          checkOutPhoto: normalizeImageDataUri(a.check_out_photo),
-        };
-      });
-
+      const mappedAttendance = mapRawAttendanceRows(rawAttendance, empPool, hydratedLeaves);
       if (hasSliceChanged('attendance', mappedAttendance)) {
-        setAttendanceRecords(prev => {
-          const prevById = new Map<string, AttendanceRecord>();
-          const prevByKey = new Map<string, AttendanceRecord>();
-          prev.forEach(p => {
-            if (p.id) prevById.set(p.id, p);
-            const k = `${String(p.employeeId || '').trim().toLowerCase()}_${normalizeToYYYYMMDD(p.shiftDate || p.date) || p.shiftDate || p.date}`;
-            if (k) prevByKey.set(k, p);
-          });
-
-          const nowMs = Date.now();
-          const RECENT_TTL_MS = 12 * 60 * 60 * 1000;
-          const seenRecentKeys = new Set<string>();
-
-          const merged = mappedAttendance.map(rec => {
-            const empLower = String(rec.employeeId || '').trim().toLowerCase();
-            const dKey = normalizeToYYYYMMDD(rec.shiftDate || rec.date) || rec.shiftDate || rec.date;
-            const compKey = `${empLower}_${dKey}`;
-            const prevRec = (rec.id && prevById.get(rec.id)) || prevByKey.get(compKey);
-            const recentEntry = (rec.id && recentServerPunchesRef.current.get(rec.id)) || recentServerPunchesRef.current.get(compKey);
-            const isRecentValid = Boolean(recentEntry && (nowMs - recentEntry.committedAt) < RECENT_TTL_MS);
-            if (isRecentValid) {
-              if (rec.id) seenRecentKeys.add(rec.id);
-              seenRecentKeys.add(compKey);
-            }
-            const recentRec = isRecentValid ? recentEntry!.record : undefined;
-            const isPlaceholderLoc = (val?: string | null) => {
-              if (!val) return true;
-              const low = String(val).trim().toLowerCase();
-              return (
-                !low ||
-                low === 'hq office' ||
-                low === 'plant hq' ||
-                low === 'main plant hq' ||
-                low === 'verified office geofence' ||
-                low === 'daily field work (gps verified)' ||
-                low === 'daily field work (flexible attendance)' ||
-                low === 'field work (gps)' ||
-                low === 'field work' ||
-                low === 'location pending' ||
-                low.startsWith('live gps (')
-              );
-            };
-            const pickRealLoc = (...vals: Array<string | undefined | null>) => {
-              const real = vals.find(v => v && !isPlaceholderLoc(v));
-              return real || vals.find(Boolean) || undefined;
-            };
-
-            const resolvedStatus = recentRec?.status || rec.status;
-            const isExplicitNonWorking =
-              resolvedStatus === 'Absent' ||
-              resolvedStatus === 'Holiday' ||
-              resolvedStatus === 'Week Off' ||
-              resolvedStatus === 'On Leave';
-            const isExplicitMissingPunch = resolvedStatus === 'Missing Punch';
-
-            const mergedCheckIn = isExplicitNonWorking
-              ? null
-              : isExplicitMissingPunch
-                ? (recentRec ? (recentRec.checkIn ?? null) : (rec.checkIn ?? null))
-                : (recentRec ? (recentRec.checkIn ?? null) : (rec.checkIn || prevRec?.checkIn || null));
-            const mergedCheckOut = isExplicitNonWorking
-              ? null
-              : isExplicitMissingPunch
-                ? (recentRec ? (recentRec.checkOut ?? null) : (rec.checkOut ?? null))
-                : (recentRec ? (recentRec.checkOut ?? null) : (rec.checkOut || prevRec?.checkOut || null));
-            const mergedWorkingHours = isExplicitNonWorking || isExplicitMissingPunch
-              ? 0
-              : Math.max(Number(rec.workingHours || 0), Number(recentRec?.workingHours || 0), Number(prevRec?.workingHours || 0));
-
-            return {
-              ...rec,
-              status: resolvedStatus,
-              method: recentRec?.method || rec.method,
-              reason: recentRec?.reason || prevRec?.reason || rec.reason,
-              checkIn: mergedCheckIn,
-              checkOut: mergedCheckOut,
-              checkInPhoto: rec.checkInPhoto || recentRec?.checkInPhoto || prevRec?.checkInPhoto,
-              checkOutPhoto: rec.checkOutPhoto || recentRec?.checkOutPhoto || prevRec?.checkOutPhoto,
-              checkInLocation: pickRealLoc(rec.checkInLocation, recentRec?.checkInLocation, prevRec?.checkInLocation),
-              checkOutLocation: pickRealLoc(rec.checkOutLocation, recentRec?.checkOutLocation, prevRec?.checkOutLocation),
-              workingHours: mergedWorkingHours,
-            };
-          });
-
-          const extraRecent: AttendanceRecord[] = [];
-          const addedIds = new Set(merged.map(m => m.id));
-          const addedCompKeys = new Set(
-            merged.map(m => `${String(m.employeeId || '').trim().toLowerCase()}_${normalizeToYYYYMMDD(m.shiftDate || m.date) || m.shiftDate || m.date}`)
-          );
-          recentServerPunchesRef.current.forEach((entry, key) => {
-            if ((nowMs - entry.committedAt) >= RECENT_TTL_MS) {
-              recentServerPunchesRef.current.delete(key);
-              return;
-            }
-            const r = entry.record;
-            const compKey = `${String(r.employeeId || '').trim().toLowerCase()}_${normalizeToYYYYMMDD(r.shiftDate || r.date) || r.shiftDate || r.date}`;
-            if ((r.id && addedIds.has(r.id)) || addedCompKeys.has(compKey) || seenRecentKeys.has(compKey)) {
-              return;
-            }
-            if (r.id) addedIds.add(r.id);
-            addedCompKeys.add(compKey);
-            extraRecent.push(r);
-          });
-
-          // If date-scoped fetch ran while older historical records are already in state, preserve them
-          const olderPreserved: AttendanceRecord[] = [];
-          if (attendanceOptions?.sinceDate) {
-            for (const p of prev) {
-              const pDate = normalizeToYYYYMMDD(p.shiftDate || p.date) || p.date;
-              if (pDate && pDate < attendanceOptions.sinceDate && (!p.id || !addedIds.has(p.id))) {
-                olderPreserved.push(p);
-              }
-            }
-          }
-
-          return [...extraRecent, ...merged, ...olderPreserved];
-        });
+        mergeMappedAttendanceIntoState(mappedAttendance, attendanceOptions?.sinceDate);
       }
     } else if (isInitial) {
       setAttendanceRecords(prev => {
@@ -15065,7 +14917,8 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
             setPayrollRecords([]);
           }
 
-          // Field Duty & Tracking
+          // Field Duty & Tracking (guard with isTier2SyncingRef so downloaded rows are never echoed back to company_settings)
+          isTier2SyncingRef.current = true;
           const nextAssignments = (dbAssignments && dbAssignments.length > 0)
             ? dbAssignments
             : (Array.isArray(mergedHeavy.field_assignments_data) ? mergedHeavy.field_assignments_data : []);
@@ -15110,6 +14963,9 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
           console.warn('[HRMSContext] Tier 2 deferred sync notice:', tier2Err);
         } finally {
           secondarySyncInFlightRef.current = false;
+          setTimeout(() => {
+            isTier2SyncingRef.current = false;
+          }, 150);
         }
       };
 
@@ -15133,9 +14989,251 @@ const syncAllModulesFromDatabase = async (isInitial = false) => {
   }
 };
 
+// Fast O(A) raw attendance row mapper & state merger (reused by both syncAllModulesFromDatabase and ensureFullAttendanceHistory)
+const mapRawAttendanceRows = (
+  rawRows: any[],
+  empPool: Employee[],
+  leaveList: LeaveRequest[]
+): AttendanceRecord[] => {
+  const empByKey = new Map<string, Employee>();
+  for (const e of empPool) {
+    if (e.id) empByKey.set(e.id, e);
+    if (e.employeeId) empByKey.set(e.employeeId, e);
+  }
+  const approvedWfhByKey = new Map<string, LeaveRequest[]>();
+  const approvedWfhByName = new Map<string, LeaveRequest[]>();
+  for (const l of leaveList) {
+    if (l.status !== 'Approved') continue;
+    const lt = (l.leaveType || '').toLowerCase();
+    if (l.leaveType !== 'Work From Home' && !lt.includes('work from home') && lt !== 'wfh') continue;
+    if (l.employeeId) {
+      const arr = approvedWfhByKey.get(l.employeeId);
+      if (arr) arr.push(l);
+      else approvedWfhByKey.set(l.employeeId, [l]);
+    }
+    if (l.employeeName) {
+      const nl = l.employeeName.toLowerCase();
+      const arr = approvedWfhByName.get(nl);
+      if (arr) arr.push(l);
+      else approvedWfhByName.set(nl, [l]);
+    }
+  }
+
+  return rawRows.map((a: any) => {
+    const empRel = Array.isArray(a.employees) ? a.employees[0] : (a.employees || a.employee);
+    const emp = empByKey.get(a.employee_id) || (empRel?.employee_id ? empByKey.get(empRel.employee_id) : undefined);
+    const fullName = empRel ? `${empRel.first_name || ''} ${empRel.last_name || ''}`.trim() : (emp ? `${emp.firstName} ${emp.lastName}` : 'Staff');
+    const empCode = empRel?.employee_id || emp?.employeeId || a.employee_id;
+    const recDate = normalizeToYYYYMMDD(a.date) || a.date;
+    const recShiftDate = normalizeToYYYYMMDD(a.shift_date || recDate) || recDate;
+
+    let approvedWfh: LeaveRequest | undefined;
+    const wfhCandidates =
+      approvedWfhByKey.get(empCode) ||
+      (emp?.id ? approvedWfhByKey.get(emp.id) : undefined) ||
+      (fullName ? approvedWfhByName.get(fullName.toLowerCase()) : undefined);
+    if (wfhCandidates) {
+      approvedWfh = wfhCandidates.find(l => recDate >= l.startDate && recDate <= l.endDate);
+    }
+
+    let parsedNotes: any = null;
+    if (a.notes && typeof a.notes === 'string' && a.notes.trim().startsWith('{')) {
+      try {
+        parsedNotes = JSON.parse(a.notes);
+      } catch {
+        parsedNotes = null;
+      }
+    }
+    const resolvedBaseAddress = approvedWfh ? 'Work From Home (Approved)' : (a.location_address || 'Plant HQ');
+    const checkInTimeVal = dbTimestampToLocalHHMM(a.check_in);
+    const checkOutTimeVal = dbTimestampToLocalHHMM(a.check_out);
+    let safeWorkingHours = Number(a.working_hours ?? 0);
+    let safeCalculatedOtHours = Number(a.calculated_ot_hours ?? a.ot_hours ?? 0);
+    if (safeWorkingHours <= 0 && a.check_in && a.check_out) {
+      const resolvedDbSession = resolveOvernightAttendanceSession({
+        attendanceDate: recShiftDate || recDate,
+        checkIn: a.check_in,
+        checkOut: a.check_out,
+        allowAutoRollSameDateIsoCheckOut: true,
+      });
+      safeWorkingHours = resolvedDbSession.isValid ? resolvedDbSession.workingHours : 0;
+      if (safeCalculatedOtHours <= 0 && resolvedDbSession.isValid) {
+        safeCalculatedOtHours = resolvedDbSession.otHours;
+      }
+    } else if (safeWorkingHours < 0) {
+      safeWorkingHours = 0;
+    }
+
+    return {
+      id: a.id,
+      employeeId: empCode,
+      employeeName: fullName,
+      department: emp?.department || 'General',
+      date: recDate,
+      shiftId: a.shift_id,
+      shiftDate: recShiftDate,
+      checkIn: checkInTimeVal,
+      checkOut: checkOutTimeVal,
+      workingHours: safeWorkingHours,
+      otHours: a.ot_hours !== undefined && a.ot_hours !== null ? Number(a.ot_hours) : (safeCalculatedOtHours > 0 ? safeCalculatedOtHours : undefined),
+      calculatedOtHours: safeCalculatedOtHours > 0 ? safeCalculatedOtHours : undefined,
+      status: approvedWfh ? 'Work From Home' : (a.status || 'Present'),
+      wfhSource: approvedWfh ? 'Approved WFH Request' : undefined,
+      wfhReason: approvedWfh ? (approvedWfh.reason || 'Work From Home Approved') : undefined,
+      lateStatus: a.late_status || 'On Time',
+      method: a.method || 'Face Scan',
+      attendanceMethod: a.attendance_method_used || a.attendanceMethod || parsedNotes?.attendanceMethod || emp?.attendanceMethod || 'Face Attendance',
+      canonicalAttendanceMethod: a.canonicalAttendanceMethod || parsedNotes?.canonicalAttendanceMethod,
+      location: {
+        lat: typeof a.location_lat === 'number' ? a.location_lat : (typeof a.check_in_lat === 'number' ? a.check_in_lat : 0),
+        lng: typeof a.location_lng === 'number' ? a.location_lng : (typeof a.check_in_lng === 'number' ? a.check_in_lng : 0),
+        address: resolvedBaseAddress,
+        inGeofence: a.in_geofence ?? true,
+      },
+      checkInLocation: a.check_in_address || a.check_in_location || a.checkInLocation || parsedNotes?.checkInLocation || (checkInTimeVal ? resolvedBaseAddress : undefined),
+      checkOutLocation: a.check_out_address || a.check_out_location || a.checkOutLocation || parsedNotes?.checkOutLocation || (checkOutTimeVal ? resolvedBaseAddress : undefined),
+      checkInLat: typeof a.check_in_lat === 'number' ? a.check_in_lat : parsedNotes?.checkInLat,
+      checkInLng: typeof a.check_in_lng === 'number' ? a.check_in_lng : parsedNotes?.checkInLng,
+      checkOutLat: typeof a.check_out_lat === 'number' ? a.check_out_lat : parsedNotes?.checkOutLat,
+      checkOutLng: typeof a.check_out_lng === 'number' ? a.check_out_lng : parsedNotes?.checkOutLng,
+      trackingSessionId: a.tracking_session_id || a.trackingSessionId || undefined,
+      travelKm: typeof a.travelKm === 'number' ? a.travelKm : undefined,
+      trackingSessionStatus: a.trackingSessionStatus || undefined,
+      trackingStatus: a.trackingStatus || undefined,
+      gpsQuality: a.gpsQuality || undefined,
+      gpsStatus: a.gpsStatus || undefined,
+      trackingGapsCount: typeof a.trackingGapsCount === 'number' ? a.trackingGapsCount : undefined,
+      faceVerified: a.face_verified ?? false,
+      checkInPhoto: normalizeImageDataUri(a.check_in_photo),
+      checkOutPhoto: normalizeImageDataUri(a.check_out_photo),
+    };
+  });
+};
+
+const mergeMappedAttendanceIntoState = (mappedAttendance: AttendanceRecord[], sinceDate?: string) => {
+  setAttendanceRecords(prev => {
+    const prevById = new Map<string, AttendanceRecord>();
+    const prevByKey = new Map<string, AttendanceRecord>();
+    prev.forEach(p => {
+      if (p.id) prevById.set(p.id, p);
+      const k = `${String(p.employeeId || '').trim().toLowerCase()}_${normalizeToYYYYMMDD(p.shiftDate || p.date) || p.shiftDate || p.date}`;
+      if (k) prevByKey.set(k, p);
+    });
+
+    const nowMs = Date.now();
+    const RECENT_TTL_MS = 12 * 60 * 60 * 1000;
+    const seenRecentKeys = new Set<string>();
+
+    const isPlaceholderLoc = (val?: string | null) => {
+      if (!val) return true;
+      const low = String(val).trim().toLowerCase();
+      return (
+        !low ||
+        low === 'hq office' ||
+        low === 'plant hq' ||
+        low === 'main plant hq' ||
+        low === 'verified office geofence' ||
+        low === 'daily field work (gps verified)' ||
+        low === 'daily field work (flexible attendance)' ||
+        low === 'field work (gps)' ||
+        low === 'field work' ||
+        low === 'location pending' ||
+        low.startsWith('live gps (')
+      );
+    };
+    const pickRealLoc = (...vals: Array<string | undefined | null>) => {
+      const real = vals.find(v => v && !isPlaceholderLoc(v));
+      return real || vals.find(Boolean) || undefined;
+    };
+
+    const merged = mappedAttendance.map(rec => {
+      const empLower = String(rec.employeeId || '').trim().toLowerCase();
+      const dKey = normalizeToYYYYMMDD(rec.shiftDate || rec.date) || rec.shiftDate || rec.date;
+      const compKey = `${empLower}_${dKey}`;
+      const prevRec = (rec.id && prevById.get(rec.id)) || prevByKey.get(compKey);
+      const recentEntry = (rec.id && recentServerPunchesRef.current.get(rec.id)) || recentServerPunchesRef.current.get(compKey);
+      const isRecentValid = Boolean(recentEntry && (nowMs - recentEntry.committedAt) < RECENT_TTL_MS);
+      if (isRecentValid) {
+        if (rec.id) seenRecentKeys.add(rec.id);
+        seenRecentKeys.add(compKey);
+      }
+      const recentRec = isRecentValid ? recentEntry!.record : undefined;
+
+      const resolvedStatus = recentRec?.status || rec.status;
+      const isExplicitNonWorking =
+        resolvedStatus === 'Absent' ||
+        resolvedStatus === 'Holiday' ||
+        resolvedStatus === 'Week Off' ||
+        resolvedStatus === 'On Leave';
+      const isExplicitMissingPunch = resolvedStatus === 'Missing Punch';
+
+      const mergedCheckIn = isExplicitNonWorking
+        ? null
+        : isExplicitMissingPunch
+          ? (recentRec ? (recentRec.checkIn ?? null) : (rec.checkIn ?? null))
+          : (recentRec ? (recentRec.checkIn ?? null) : (rec.checkIn || prevRec?.checkIn || null));
+      const mergedCheckOut = isExplicitNonWorking
+        ? null
+        : isExplicitMissingPunch
+          ? (recentRec ? (recentRec.checkOut ?? null) : (rec.checkOut ?? null))
+          : (recentRec ? (recentRec.checkOut ?? null) : (rec.checkOut || prevRec?.checkOut || null));
+      const mergedWorkingHours = isExplicitNonWorking || isExplicitMissingPunch
+        ? 0
+        : Math.max(Number(rec.workingHours || 0), Number(recentRec?.workingHours || 0), Number(prevRec?.workingHours || 0));
+
+      return {
+        ...rec,
+        status: resolvedStatus,
+        method: recentRec?.method || rec.method,
+        reason: recentRec?.reason || prevRec?.reason || rec.reason,
+        checkIn: mergedCheckIn,
+        checkOut: mergedCheckOut,
+        checkInPhoto: rec.checkInPhoto || recentRec?.checkInPhoto || prevRec?.checkInPhoto,
+        checkOutPhoto: rec.checkOutPhoto || recentRec?.checkOutPhoto || prevRec?.checkOutPhoto,
+        checkInLocation: pickRealLoc(rec.checkInLocation, recentRec?.checkInLocation, prevRec?.checkInLocation),
+        checkOutLocation: pickRealLoc(rec.checkOutLocation, recentRec?.checkOutLocation, prevRec?.checkOutLocation),
+        workingHours: mergedWorkingHours,
+      };
+    });
+
+    const extraRecent: AttendanceRecord[] = [];
+    const addedIds = new Set(merged.map(m => m.id));
+    const addedCompKeys = new Set(
+      merged.map(m => `${String(m.employeeId || '').trim().toLowerCase()}_${normalizeToYYYYMMDD(m.shiftDate || m.date) || m.shiftDate || m.date}`)
+    );
+    recentServerPunchesRef.current.forEach((entry, key) => {
+      if ((nowMs - entry.committedAt) >= RECENT_TTL_MS) {
+        recentServerPunchesRef.current.delete(key);
+        return;
+      }
+      const r = entry.record;
+      const compKey = `${String(r.employeeId || '').trim().toLowerCase()}_${normalizeToYYYYMMDD(r.shiftDate || r.date) || r.shiftDate || r.date}`;
+      if ((r.id && addedIds.has(r.id)) || addedCompKeys.has(compKey) || seenRecentKeys.has(compKey)) {
+        return;
+      }
+      if (r.id) addedIds.add(r.id);
+      addedCompKeys.add(compKey);
+      extraRecent.push(r);
+    });
+
+    const olderPreserved: AttendanceRecord[] = [];
+    if (sinceDate) {
+      for (const p of prev) {
+        const pDate = normalizeToYYYYMMDD(p.shiftDate || p.date) || p.date;
+        if (pDate && pDate < sinceDate && (!p.id || !addedIds.has(p.id))) {
+          olderPreserved.push(p);
+        }
+      }
+    }
+
+    return [...extraRecent, ...merged, ...olderPreserved];
+  });
+};
+
 /**
  * Lazily hydrates full historical attendance records (beyond the fast 45-day Dashboard window)
  * once when entering Attendance Log, Attendance Reports, Payroll, or Overtime modules.
+ * Directly hydrates the fetched attendance slice without firing a redundant full 18-endpoint sync.
  */
 const ensureFullAttendanceHistory = async () => {
   if (fullAttendanceLoadedRef.current || fullAttendanceLoadingRef.current || !authService.getToken()) {
@@ -15144,9 +15242,14 @@ const ensureFullAttendanceHistory = async () => {
   fullAttendanceLoadingRef.current = true;
   try {
     const allRaw = await supabaseDirect.getAttendanceRecords();
+    fullAttendanceLoadedRef.current = true;
     if (Array.isArray(allRaw) && allRaw.length > 0) {
-      fullAttendanceLoadedRef.current = true;
-      await syncAllModulesFromDatabase(false);
+      const mapped = mapRawAttendanceRows(allRaw, employees, leaveRequests);
+      const nextFp = computeLightweightFingerprint(mapped);
+      if (lastSyncFingerprintRef.current['attendance'] !== nextFp) {
+        lastSyncFingerprintRef.current['attendance'] = nextFp;
+        mergeMappedAttendanceIntoState(mapped);
+      }
     }
   } catch (err) {
     console.warn('[HRMSContext] ensureFullAttendanceHistory notice:', err);
@@ -15235,9 +15338,9 @@ const visibleEmployees = useMemo(() => {
 }, [employees, activeCompanyId]);
 
 const visiblePayrollRecords = useMemo(() => {
-  // Performance optimization: only run full per-employee payroll calculation when viewing
-  // modules that consume live calculated payroll figures (Payroll, Accounts Payment, Reports, Advance Salary).
-  // Dashboard, Attendance, Tasks, Directory, and Leave avoid redundant O(N*30) recalculation on every sync.
+  // Pre-indexed O(P + A + L + O) payroll calculation:
+  // Groups attendance, leaves, loans, rewards, and OT by employee ONCE before the loop
+  // and does NOT depend on activeModule, so sidebar tab switches incur 0ms recalculation.
   const companyFiltered = payrollRecords.filter(rec => {
     const recCId = rec.company_id || rec.companyId;
     if (activeCompanyId === 'company-b') {
@@ -15246,20 +15349,65 @@ const visiblePayrollRecords = useMemo(() => {
     return recCId === 'company-a' || !recCId;
   });
 
-  if (
-    activeModule !== 'payroll' &&
-    activeModule !== 'dashboard' &&
-    activeModule !== 'accounts_payment' &&
-    activeModule !== 'reports' &&
-    activeModule !== 'advance_salary'
-  ) {
-    return companyFiltered;
+  if (companyFiltered.length === 0) return companyFiltered;
+
+  const empByKey = new Map<string, Employee>();
+  for (const e of employees) {
+    if (e.employeeId) empByKey.set(e.employeeId, e);
+    if (e.id) empByKey.set(e.id, e);
   }
 
+  const groupByEmpKeys = <T extends { employeeId?: string }>(items: T[]): Map<string, T[]> => {
+    const map = new Map<string, T[]>();
+    for (const item of items) {
+      const k = String(item.employeeId || '').trim().toLowerCase();
+      if (!k) continue;
+      const arr = map.get(k);
+      if (arr) arr.push(item);
+      else map.set(k, [item]);
+    }
+    return map;
+  };
+
+  const getEmpSlice = <T,>(map: Map<string, T[]>, emp: Employee | undefined, fallbackEmpId: string): T[] => {
+    const k1 = String(emp?.employeeId || fallbackEmpId || '').trim().toLowerCase();
+    const k2 = String(emp?.id || '').trim().toLowerCase();
+    const a1 = k1 ? map.get(k1) : undefined;
+    const a2 = k2 && k2 !== k1 ? map.get(k2) : undefined;
+    if (a1 && a2) return [...a1, ...a2];
+    return a1 || a2 || [];
+  };
+
+  const attByEmp = groupByEmpKeys(attendanceRecords);
+  const leavesByEmp = groupByEmpKeys(leaveRequests);
+  const loansByEmp = groupByEmpKeys(loanRecords);
+  const rewardsByEmp = groupByEmpKeys(employeeRewardRecords);
+  const otByEmp = groupByEmpKeys(overtimeRequests);
+
   const activeAttPolicy = masterAttendancePolicies.find(p => p.status === 'Active');
+  const activeDefaultLeavePolicy = masterLeavePolicies.find(p => p.status === 'Active');
+  const provisionalLeavePolicy =
+    masterLeavePolicies.find(p =>
+      p.status === 'Active' && (
+        p.applicableEmploymentType === 'Provisional' ||
+        p.id === 'LP-MASTER-PROVISIONAL' ||
+        p.policyName.toLowerCase().includes('provisional') ||
+        p.policyName.toLowerCase().includes('probation')
+      )
+    ) || activeDefaultLeavePolicy;
+  const confirmedLeavePolicy =
+    masterLeavePolicies.find(p =>
+      p.status === 'Active' && (
+        p.applicableEmploymentType === 'Confirmed' ||
+        p.id === 'LP-MASTER-CONFIRMED' ||
+        (!p.policyName.toLowerCase().includes('provisional') &&
+          !p.policyName.toLowerCase().includes('probation'))
+      )
+    ) || activeDefaultLeavePolicy;
+
   return companyFiltered
     .filter(rec => {
-      const emp = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
+      const emp = empByKey.get(rec.employeeId);
       if (emp) {
         if (isOwnerOrCEO(emp)) return false;
         if (emp.status && String(emp.status).trim().toLowerCase() !== 'active') return false;
@@ -15267,9 +15415,11 @@ const visiblePayrollRecords = useMemo(() => {
       return true;
     })
     .map(rec => {
-      const emp = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
+      const emp = empByKey.get(rec.employeeId);
       const recMonthNum = resolveMonthNumber(rec.month);
       const recYearNum = Number(rec.year) || 2026;
+      const empAtt = getEmpSlice(attByEmp, emp, rec.employeeId);
+      const empLeaves = getEmpSlice(leavesByEmp, emp, rec.employeeId);
 
       // Preserve Paid and Locked payroll records without modifying their financial amounts
       if (rec.status === 'Paid' || rec.isLocked) {
@@ -15286,8 +15436,8 @@ const visiblePayrollRecords = useMemo(() => {
           employeeId: rec.employeeId,
           department: emp?.department || rec.department,
           holidays: holidayPolicies,
-          attendanceRecords,
-          leaveRequests,
+          attendanceRecords: empAtt,
+          leaveRequests: empLeaves,
           sandwichPolicies,
           explicitLopDays: rec.lopDays ?? rec.unpaidLeaves,
           explicitPaidLeaveDays: rec.paidLeaveDays ?? rec.paidLeaves,
@@ -15308,9 +15458,6 @@ const visiblePayrollRecords = useMemo(() => {
         };
       }
 
-      // For all non-Paid, non-Locked records, dynamically recalculate from live attendance,
-      // leaves, holidays, weekly schedules, and salary policies so current/elapsed month
-      // attendance is always reflected accurately for every employee.
       if (!emp) {
         return rec;
       }
@@ -15319,34 +15466,17 @@ const visiblePayrollRecords = useMemo(() => {
         (emp.employmentType as string) === 'Provisional' ||
         (emp.employmentType as string) === 'Probation' ||
         (emp as any).status === 'Probation';
-      const empLeavePolicy =
-        masterLeavePolicies.find(p => {
-          if (p.status !== 'Active') return false;
-          if (isEmpProvisional) {
-            return (
-              p.applicableEmploymentType === 'Provisional' ||
-              p.id === 'LP-MASTER-PROVISIONAL' ||
-              p.policyName.toLowerCase().includes('provisional') ||
-              p.policyName.toLowerCase().includes('probation')
-            );
-          }
-          return (
-            p.applicableEmploymentType === 'Confirmed' ||
-            p.id === 'LP-MASTER-CONFIRMED' ||
-            (!p.policyName.toLowerCase().includes('provisional') &&
-              !p.policyName.toLowerCase().includes('probation'))
-          );
-        }) || masterLeavePolicies.find(p => p.status === 'Active');
+      const empLeavePolicy = isEmpProvisional ? provisionalLeavePolicy : confirmedLeavePolicy;
 
       const resolvedAttPolicy =
         resolveEffectiveLatePolicy(emp, masterAttendancePolicies).policy || activeAttPolicy;
 
       const calc = calculateEmployeePayroll(
         emp,
-        attendanceRecords,
-        leaveRequests,
-        loanRecords,
-        employeeRewardRecords,
+        empAtt,
+        empLeaves,
+        getEmpSlice(loansByEmp, emp, rec.employeeId),
+        getEmpSlice(rewardsByEmp, emp, rec.employeeId),
         resolvedAttPolicy,
         empLeavePolicy,
         payrollSettingsConfig,
@@ -15354,7 +15484,7 @@ const visiblePayrollRecords = useMemo(() => {
         recYearNum,
         shifts,
         {
-          overtimeRequests,
+          overtimeRequests: getEmpSlice(otByEmp, emp, rec.employeeId),
           departmentOtPolicies,
           employeeOtPolicies,
           overtimePolicy,
@@ -15430,7 +15560,6 @@ const visiblePayrollRecords = useMemo(() => {
   holidayPolicies,
   weeklySchedules,
   sandwichPolicies,
-  activeModule,
 ]);
 
 // Bell feed: shared notifications addressed to this user + this session's local notifications

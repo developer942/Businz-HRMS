@@ -466,6 +466,10 @@ export class AttendanceRepository {
                 params.push(filters.date);
                 conditions.push(`(ar.date = $${params.length}::date OR ar.shift_date = $${params.length}::date)`);
             }
+            if (filters?.sinceDate) {
+                params.push(filters.sinceDate);
+                conditions.push(`(ar.date >= $${params.length}::date OR ar.shift_date >= $${params.length}::date)`);
+            }
             if (filters?.status) {
                 params.push(filters.status);
                 conditions.push(`ar.status::text = $${params.length}`);
@@ -666,6 +670,8 @@ export class AttendanceRepository {
         const emp = (await employeeRepository.getEmployeeById(employeeId)) ||
             (await employeeRepository.findByEmployeeId(employeeId));
         const canonicalEmpCode = emp?.employeeId || employeeId;
+        const windowStartDate = new Date(wallClockNow.getTime() - 2 * 24 * 60 * 60 * 1000);
+        const recentSinceDate = toDateStr(windowStartDate);
         const [assignedShift, policies, allLogs, holidayAndLeave] = await Promise.all([
             shiftRepository.resolveEmployeeShift({
                 id: emp?.id,
@@ -673,7 +679,7 @@ export class AttendanceRepository {
                 workShift: emp?.workShift,
             }, todayStr),
             loadActiveLatePoliciesFromDb(),
-            this.getAll({ employeeId: canonicalEmpCode }),
+            this.getAll({ employeeId: canonicalEmpCode, sinceDate: recentSinceDate }),
             this.getHolidayAndLeaveContext(emp?.id, canonicalEmpCode, todayStr),
         ]);
         const effectivePolicy = resolveEffectiveLatePolicyForEmployee(policies, {

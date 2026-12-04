@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, useDeferredValue, useEffect, useRef } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { isOwnerOrCEO, isAttendanceExemptEmployee } from '../../data/hrmsInitialData';
 import { AttendanceRecord } from '../../types/hrms';
@@ -34,6 +34,7 @@ import { AttendanceAuditLogModal } from './AttendanceAuditLogModal';
 import { AttendanceTimePickerModal } from './AttendanceTimePickerModal';
 import { ReviewOvertimeView } from './ReviewOvertimeView';
 import { StandardFloatingActionBar } from '../common/StandardFloatingActionBar';
+import { StandardTablePagination } from '../common/StandardTablePagination';
 
 interface AttendanceListProps {
   onBackToInsights?: () => void;
@@ -53,20 +54,17 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
 
   // Multi-row selection state for attendance table
   const [selectedAttendanceIds, setSelectedAttendanceIds] = useState<string[]>([]);
+  const selectedAttendanceIdSet = useMemo(() => new Set(selectedAttendanceIds), [selectedAttendanceIds]);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(10);
+  const submittingCorrectionRef = useRef<boolean>(false);
+  const quickPunchLockRef = useRef<boolean>(false);
+  const pillLockRef = useRef<boolean>(false);
 
   const handleToggleAttendance = (id: string) => {
     setSelectedAttendanceIds(prev => 
       prev.includes(id) ? prev.filter(aId => aId !== id) : [...prev, id]
     );
-  };
-
-  const handleToggleSelectAll = () => {
-    if (filteredRecords.length > 0 && filteredRecords.every(r => selectedAttendanceIds.includes(r.id))) {
-      setSelectedAttendanceIds(prev => prev.filter(id => !filteredRecords.some(r => r.id === id)));
-    } else {
-      const pageIds = filteredRecords.map(r => r.id);
-      setSelectedAttendanceIds(prev => Array.from(new Set([...prev, ...pageIds])));
-    }
   };
 
   // Navigation sub-tabs: 'cards' | 'review_ot' | 'table' | 'calendar'
@@ -78,6 +76,7 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
   const [selectedStatus, setSelectedStatus] = useState<string>('All');
   const [selectedDept, setSelectedDept] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [filterOtOnly, setFilterOtOnly] = useState<boolean>(false);
 
   // Modal & Picker target states
@@ -98,28 +97,34 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
 
   const handleCorrectionSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const targetEmpId = currentUser.employeeId || 'EMP-001';
-    const emp = employees.find(e => e.employeeId === targetEmpId) || employees[0];
-    submitAttendanceCorrection({
-      employeeId: targetEmpId,
-      employeeName: emp ? `${emp.firstName} ${emp.lastName}` : currentUser.name,
-      department: emp?.department || currentUser.department || 'Engineering',
-      date: correctionForm.date,
-      missingType: correctionForm.missingType,
-      requestedCheckIn: correctionForm.requestedCheckIn,
-      requestedCheckOut: correctionForm.requestedCheckOut,
-      reason: correctionForm.reason || 'Missed punch adjustment',
-      supportingDocUrl: correctionForm.supportingDocUrl
-    });
-    setShowCorrectionModal(false);
-    setCorrectionForm({
-      date: new Date().toISOString().split('T')[0],
-      missingType: 'Full Attendance',
-      requestedCheckIn: '09:30 AM',
-      requestedCheckOut: '06:30 PM',
-      reason: '',
-      supportingDocUrl: ''
-    });
+    if (submittingCorrectionRef.current) return;
+    submittingCorrectionRef.current = true;
+    try {
+      const targetEmpId = currentUser.employeeId || 'EMP-001';
+      const emp = employeeByKeyMap.get(targetEmpId) || employees[0];
+      submitAttendanceCorrection({
+        employeeId: targetEmpId,
+        employeeName: emp ? `${emp.firstName} ${emp.lastName}` : currentUser.name,
+        department: emp?.department || currentUser.department || 'Engineering',
+        date: correctionForm.date,
+        missingType: correctionForm.missingType,
+        requestedCheckIn: correctionForm.requestedCheckIn,
+        requestedCheckOut: correctionForm.requestedCheckOut,
+        reason: correctionForm.reason || 'Missed punch adjustment',
+        supportingDocUrl: correctionForm.supportingDocUrl
+      });
+      setShowCorrectionModal(false);
+      setCorrectionForm({
+        date: new Date().toISOString().split('T')[0],
+        missingType: 'Full Attendance',
+        requestedCheckIn: '09:30 AM',
+        requestedCheckOut: '06:30 PM',
+        reason: '',
+        supportingDocUrl: ''
+      });
+    } finally {
+      window.setTimeout(() => { submittingCorrectionRef.current = false; }, 600);
+    }
   };
 
   const isEmployeeRole = currentUser.role === 'Employee';
@@ -133,14 +138,24 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
     currentUser.role === 'Manager' ||
     currentUser.role === 'Department Manager';
 
+  // O(1) employee lookup map (eliminates O(A * E) scans inside filters)
+  const employeeByKeyMap = useMemo(() => {
+    const map = new Map<string, (typeof employees)[number]>();
+    for (const e of employees) {
+      if (e.employeeId) map.set(e.employeeId, e);
+      if (e.id) map.set(e.id, e);
+    }
+    return map;
+  }, [employees]);
+
   // Consolidate unique departments
-  const uniqueDepartments = Array.from(
+  const uniqueDepartments = useMemo(() => Array.from(
     new Set([
       ...departments.map(d => d.name),
       ...employees.map(e => e.department),
       ...attendanceRecords.map(a => a.department)
     ].filter(Boolean))
-  );
+  ), [departments, employees, attendanceRecords]);
 
   const isDepartmentMatch = (recordDept: string, targetDept: string) => {
     if (!targetDept || targetDept === 'All') return true;
@@ -153,32 +168,33 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
     return r.includes(t) || t.includes(r);
   };
 
-  const roleScopedAttendance = (
-    isEmployeeRole
+  const roleScopedAttendance = useMemo(() => {
+    const scoped = isEmployeeRole
       ? attendanceRecords.filter(a => a.employeeId === (currentUser.employeeId || 'EMP-001'))
       : isManagerRole
       ? attendanceRecords.filter(a => isDepartmentMatch(a.department, currentUser.department))
-      : attendanceRecords
-  ).filter(a => {
-    if (a.employeeId === 'EMP-000' || a.employeeId === 'VRM-001') return false;
-    if (a.employeeName?.toLowerCase().includes('velmurugan')) return false;
-    if (a.department?.toLowerCase() === 'ceo') return false;
-    const targetEmp = employees.find(e => e.employeeId === a.employeeId || e.id === a.employeeId);
-    if (targetEmp) {
-      const s = (targetEmp.status || '').toLowerCase().trim();
-      const as = ((targetEmp as any).accountStatus || '').toLowerCase().trim();
-      const ps = ((targetEmp as any).profile_data?.status || '').toLowerCase().trim();
-      if (s === 'inactive' || s === 'terminated' || as === 'deactivated' || as === 'disabled' || ps === 'inactive' || (targetEmp as any).isActive === false) {
-        return false;
+      : attendanceRecords;
+
+    return scoped.filter(a => {
+      if (a.employeeId === 'EMP-000' || a.employeeId === 'VRM-001') return false;
+      if (a.employeeName?.toLowerCase().includes('velmurugan')) return false;
+      if (a.department?.toLowerCase() === 'ceo') return false;
+      const targetEmp = employeeByKeyMap.get(a.employeeId);
+      if (targetEmp) {
+        const s = (targetEmp.status || '').toLowerCase().trim();
+        const as = ((targetEmp as any).accountStatus || '').toLowerCase().trim();
+        const ps = ((targetEmp as any).profile_data?.status || '').toLowerCase().trim();
+        if (s === 'inactive' || s === 'terminated' || as === 'deactivated' || as === 'disabled' || ps === 'inactive' || (targetEmp as any).isActive === false) {
+          return false;
+        }
       }
-    }
-    return true;
-  });
+      return true;
+    });
+  }, [attendanceRecords, isEmployeeRole, isManagerRole, currentUser.employeeId, currentUser.department, employeeByKeyMap]);
 
-  const todayStr = new Date().toISOString().split('T')[0];
-  const targetDateRecords = roleScopedAttendance.filter(a => !selectedDate || a.date === selectedDate);
+  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
 
-  const countTotal = employees.filter(e => 
+  const countTotal = useMemo(() => employees.filter(e => 
     e.employeeId !== 'EMP-000' && 
     e.email?.toLowerCase() !== 'admin@businz.com' && 
     e.email?.toLowerCase() !== 'developer@businz.com' && 
@@ -191,36 +207,87 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
     (e as any).accountStatus?.toLowerCase() !== 'disabled' &&
     (e as any).profile_data?.status?.toLowerCase() !== 'inactive' &&
     (e as any).isActive !== false
-  ).length;
-  const countPresent = targetDateRecords.filter(a => a.status === 'Present' || a.status === 'Late').length;
-  const countLate = targetDateRecords.filter(a => a.status === 'Late').length;
-  const countAbsent = targetDateRecords.filter(a => a.status === 'Absent').length;
-  const countHalfDay = targetDateRecords.filter(a => a.status === 'Half Day').length;
-  const countLeave = targetDateRecords.filter(a => a.status === 'On Leave' || (a.status as string) === 'Leave').length;
-  const countWfh = targetDateRecords.filter(a => a.status === 'Work From Home' || (a.status as string) === 'WFH').length;
-  const countMissingPunch = targetDateRecords.filter(a => a.status === 'Missing Punch' || (!a.checkOut && a.checkIn && a.date !== todayStr)).length;
-  const countOt = targetDateRecords.filter(a => (a.otHours && a.otHours > 0) || (a.workingHours && a.workingHours > 8.5)).length;
+  ).length, [employees]);
 
-  const filteredRecords = roleScopedAttendance.filter(a => {
-    const matchesDate = !selectedDate || a.date === selectedDate;
-    const matchesStatus = selectedStatus === 'All' 
-      ? true 
-      : selectedStatus === 'Leave' 
-      ? (a.status === 'On Leave' || (a.status as string) === 'Leave')
-      : selectedStatus === 'WFH'
-      ? (a.status === 'Work From Home' || (a.status as string) === 'WFH')
-      : a.status === selectedStatus;
-    
-    const matchesDept = (isManagerRole || selectedDept === 'All') ? true : isDepartmentMatch(a.department, selectedDept);
-    const matchesSearch = !searchQuery.trim() || 
-      a.employeeName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      a.employeeId.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      a.department.toLowerCase().includes(searchQuery.toLowerCase());
+  const { countPresent, countLate, countAbsent, countHalfDay, countLeave, countWfh, countMissingPunch, countOt } = useMemo(() => {
+    let present = 0;
+    let late = 0;
+    let absent = 0;
+    let halfDay = 0;
+    let leave = 0;
+    let wfh = 0;
+    let missing = 0;
+    let ot = 0;
 
-    const matchesOt = !filterOtOnly || (a.otHours && a.otHours > 0) || (a.workingHours && a.workingHours > 8.5);
+    for (const a of roleScopedAttendance) {
+      if (selectedDate && a.date !== selectedDate) continue;
+      if (a.status === 'Present' || a.status === 'Late') present++;
+      if (a.status === 'Late') late++;
+      if (a.status === 'Absent') absent++;
+      if (a.status === 'Half Day') halfDay++;
+      if (a.status === 'On Leave' || (a.status as string) === 'Leave') leave++;
+      if (a.status === 'Work From Home' || (a.status as string) === 'WFH') wfh++;
+      if (a.status === 'Missing Punch' || (!a.checkOut && a.checkIn && a.date !== todayStr)) missing++;
+      if ((a.otHours && a.otHours > 0) || (a.workingHours && a.workingHours > 8.5)) ot++;
+    }
+    return {
+      countPresent: present,
+      countLate: late,
+      countAbsent: absent,
+      countHalfDay: halfDay,
+      countLeave: leave,
+      countWfh: wfh,
+      countMissingPunch: missing,
+      countOt: ot
+    };
+  }, [roleScopedAttendance, selectedDate, todayStr]);
 
-    return matchesDate && matchesStatus && matchesDept && matchesSearch && matchesOt;
-  });
+  const filteredRecords = useMemo(() => {
+    const q = deferredSearchQuery.trim().toLowerCase();
+    return roleScopedAttendance.filter(a => {
+      if (selectedDate && a.date !== selectedDate) return false;
+      if (selectedStatus !== 'All') {
+        if (selectedStatus === 'Leave') {
+          if (a.status !== 'On Leave' && (a.status as string) !== 'Leave') return false;
+        } else if (selectedStatus === 'WFH') {
+          if (a.status !== 'Work From Home' && (a.status as string) !== 'WFH') return false;
+        } else if (a.status !== selectedStatus) {
+          return false;
+        }
+      }
+      if (!isManagerRole && selectedDept !== 'All' && !isDepartmentMatch(a.department, selectedDept)) return false;
+      if (q) {
+        const matches =
+          a.employeeName.toLowerCase().includes(q) ||
+          a.employeeId.toLowerCase().includes(q) ||
+          (a.department || '').toLowerCase().includes(q);
+        if (!matches) return false;
+      }
+      if (filterOtOnly && !((a.otHours && a.otHours > 0) || (a.workingHours && a.workingHours > 8.5))) return false;
+      return true;
+    });
+  }, [roleScopedAttendance, selectedDate, selectedStatus, isManagerRole, selectedDept, deferredSearchQuery, filterOtOnly]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [deferredSearchQuery, selectedDate, selectedStatus, selectedDept, filterOtOnly, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedRecords = useMemo(() => {
+    const start = (safeCurrentPage - 1) * pageSize;
+    return filteredRecords.slice(start, start + pageSize);
+  }, [filteredRecords, safeCurrentPage, pageSize]);
+
+  const handleToggleSelectAll = () => {
+    if (paginatedRecords.length > 0 && paginatedRecords.every(r => selectedAttendanceIdSet.has(r.id))) {
+      const pageIdSet = new Set(paginatedRecords.map(r => r.id));
+      setSelectedAttendanceIds(prev => prev.filter(id => !pageIdSet.has(id)));
+    } else {
+      const pageIds = paginatedRecords.map(r => r.id);
+      setSelectedAttendanceIds(prev => Array.from(new Set([...prev, ...pageIds])));
+    }
+  };
 
   const handlePillStatusClick = (record: AttendanceRecord, targetStatus: string) => {
     if (targetStatus === 'P') {
@@ -228,19 +295,25 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
     } else if (targetStatus === 'OT') {
       setActiveTab('review_ot');
     } else {
-      const statusMap: Record<string, AttendanceRecord['status']> = {
-        'HD': 'Half Day',
-        'A': 'Absent',
-        'L': 'On Leave',
-        'F': 'Present'
-      };
-      const st = statusMap[targetStatus] || 'Present';
-      correctAttendanceRecord({
-        attendanceId: record.id,
-        status: st,
-        reason: `Quick Pill Status override to ${st}`,
-        changedBy: `${currentUser.name} (${currentUser.role})`
-      });
+      if (pillLockRef.current) return;
+      pillLockRef.current = true;
+      try {
+        const statusMap: Record<string, AttendanceRecord['status']> = {
+          'HD': 'Half Day',
+          'A': 'Absent',
+          'L': 'On Leave',
+          'F': 'Present'
+        };
+        const st = statusMap[targetStatus] || 'Present';
+        correctAttendanceRecord({
+          attendanceId: record.id,
+          status: st,
+          reason: `Quick Pill Status override to ${st}`,
+          changedBy: `${currentUser.name} (${currentUser.role})`
+        });
+      } finally {
+        window.setTimeout(() => { pillLockRef.current = false; }, 500);
+      }
     }
   };
 
@@ -281,7 +354,15 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
           </button>
           <button 
             className="btn btn-primary btn-sm"
-            onClick={() => markAttendance(currentUser.employeeId || 'EMP-001', 'Present', 'Manual Punch')}
+            onClick={() => {
+              if (quickPunchLockRef.current) return;
+              quickPunchLockRef.current = true;
+              try {
+                markAttendance(currentUser.employeeId || 'EMP-001', 'Present', 'Manual Punch');
+              } finally {
+                window.setTimeout(() => { quickPunchLockRef.current = false; }, 1000);
+              }
+            }}
             style={{ backgroundColor: '#2563EB', borderColor: '#2563EB' }}
           >
             <Clock size={16} /> Quick Check-In Punch
@@ -516,7 +597,7 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
               No attendance records found matching filters.
             </div>
           ) : (
-            filteredRecords.map(record => {
+            paginatedRecords.map(record => {
               const inVal = record.checkIn || '9:59 AM';
               const outVal = record.checkOut || '6:35 PM';
               const isPresent = record.status === 'Present' || record.status === 'Late';
@@ -701,6 +782,16 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
               );
             })
           )}
+          {filteredRecords.length > 0 && (
+            <StandardTablePagination
+              currentPage={safeCurrentPage}
+              totalEntries={filteredRecords.length}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={setPageSize}
+              pageSizeOptions={[5, 10]}
+            />
+          )}
         </div>
       ) : (
         /* TAB CONTENT: STANDARD DETAILED LOG TABLE */
@@ -744,7 +835,7 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
                     <th style={{ width: '40px', minWidth: '40px', textAlign: 'center', padding: '14px 16px' }}>
                       <input
                         type="checkbox"
-                        checked={filteredRecords.length > 0 && filteredRecords.every(r => selectedAttendanceIds.includes(r.id))}
+                        checked={paginatedRecords.length > 0 && paginatedRecords.every(r => selectedAttendanceIdSet.has(r.id))}
                         onChange={handleToggleSelectAll}
                         style={{ accentColor: '#0E7490', cursor: 'pointer', width: '16px', height: '16px' }}
                         aria-label="Select all attendance records"
@@ -762,8 +853,8 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredRecords.map(rec => {
-                    const isSelected = selectedAttendanceIds.includes(rec.id);
+                  {paginatedRecords.map(rec => {
+                    const isSelected = selectedAttendanceIdSet.has(rec.id);
 
                     return (
                       <tr 
@@ -807,6 +898,14 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
                 </tbody>
               </table>
             </div>
+            <StandardTablePagination
+              currentPage={safeCurrentPage}
+              totalEntries={filteredRecords.length}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={setPageSize}
+              pageSizeOptions={[5, 10]}
+            />
           </div>
 
           {/* Floating Action Bar per AGENTS.md */}

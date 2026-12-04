@@ -540,7 +540,7 @@ export class AttendanceRepository {
     return { authorized: false };
   }
 
-  async getAll(filters?: { date?: string; employeeId?: string; status?: string }): Promise<AttendanceLogRecord[]> {
+  async getAll(filters?: { date?: string; sinceDate?: string; employeeId?: string; status?: string }): Promise<AttendanceLogRecord[]> {
     // 1. Fast direct PostgreSQL query (avoids pulling entire attendance_records table with base64 photos over PostgREST)
     try {
       const conditions: string[] = [];
@@ -549,6 +549,10 @@ export class AttendanceRepository {
       if (filters?.date) {
         params.push(filters.date);
         conditions.push(`(ar.date = $${params.length}::date OR ar.shift_date = $${params.length}::date)`);
+      }
+      if (filters?.sinceDate) {
+        params.push(filters.sinceDate);
+        conditions.push(`(ar.date >= $${params.length}::date OR ar.shift_date >= $${params.length}::date)`);
       }
       if (filters?.status) {
         params.push(filters.status);
@@ -782,6 +786,8 @@ export class AttendanceRepository {
       (await employeeRepository.findByEmployeeId(employeeId));
 
     const canonicalEmpCode = emp?.employeeId || employeeId;
+    const windowStartDate = new Date(wallClockNow.getTime() - 2 * 24 * 60 * 60 * 1000);
+    const recentSinceDate = toDateStr(windowStartDate);
     const [assignedShift, policies, allLogs, holidayAndLeave] = await Promise.all([
       shiftRepository.resolveEmployeeShift(
         {
@@ -792,7 +798,7 @@ export class AttendanceRepository {
         todayStr
       ),
       loadActiveLatePoliciesFromDb(),
-      this.getAll({ employeeId: canonicalEmpCode }),
+      this.getAll({ employeeId: canonicalEmpCode, sinceDate: recentSinceDate }),
       this.getHolidayAndLeaveContext(emp?.id, canonicalEmpCode, todayStr),
     ]);
 

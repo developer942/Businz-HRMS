@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useDeferredValue, useRef } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { OvertimeRequest, OvertimeMultiplierType } from '../../types/attendanceEnterprise';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
@@ -57,12 +57,23 @@ export const OvertimeManagementModule: React.FC<OvertimeManagementModuleProps> =
     addNotification
   } = useHRMS();
 
+  const employeeByKeyMap = useMemo(() => {
+    const map = new Map<string, (typeof employees)[number]>();
+    for (const e of employees) {
+      if (e.employeeId) map.set(e.employeeId, e);
+      if (e.id) map.set(e.id, e);
+    }
+    return map;
+  }, [employees]);
+
+  const otActionLockRef = useRef<boolean>(false);
+
   const getRequestCalculatedOt = (
     req: OvertimeRequest,
     overrideHours?: number,
     overrideMultiplier?: OvertimeMultiplierType
   ) => {
-    const emp = employees.find(e => e.employeeId === req.employeeId || e.id === req.employeeId);
+    const emp = employeeByKeyMap.get(req.employeeId);
     const isApprovedReq =
       req.status === 'Approved' || (req.status as string) === 'Partially Approved' || req.status === 'Paid';
     const hrs =
@@ -115,6 +126,7 @@ export const OvertimeManagementModule: React.FC<OvertimeManagementModuleProps> =
 
   // Filter & Search states
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [selectedDept, setSelectedDept] = useState<string>('All');
   const [statusTab, setStatusTab] = useState<string>('All');
 
@@ -175,12 +187,12 @@ export const OvertimeManagementModule: React.FC<OvertimeManagementModuleProps> =
     });
   }, [overtimeRequests, isEmployee, isDepartmentManager, currentEmpId, currentUser.department]);
 
-  // Filtered list based on Search, Department, and Status Tab
+  // Filtered list based on Search, Department, and Status Tab (uses deferredSearchTerm)
   const filteredList = useMemo(() => {
+    const q = deferredSearchTerm.trim().toLowerCase();
     return roleFilteredList.filter(req => {
       // Search
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
+      if (q) {
         const matchName = req.employeeName.toLowerCase().includes(q);
         const matchId = req.employeeId.toLowerCase().includes(q);
         const matchReason = req.reason.toLowerCase().includes(q);
@@ -213,14 +225,29 @@ export const OvertimeManagementModule: React.FC<OvertimeManagementModuleProps> =
 
       return true;
     });
-  }, [roleFilteredList, searchTerm, selectedDept, statusTab]);
+  }, [roleFilteredList, deferredSearchTerm, selectedDept, statusTab]);
 
-  // Metrics calculation
-  const totalCount = roleFilteredList.length;
-  const pendingCount = roleFilteredList.filter(r => (r.status as string) === 'Pending' || (r.status as string) === 'Pending Approval').length;
-  const approvedCount = roleFilteredList.filter(r => r.status === 'Approved' || (r.status as string) === 'Partially Approved' || r.status === 'Paid').length;
-  const rejectedCount = roleFilteredList.filter(r => r.status === 'Rejected').length;
-  const manualCount = roleFilteredList.filter(r => (r.source as string) === 'Manual OT' || r.source === 'Manual Request').length;
+  // Metrics calculation (single-pass memoized)
+  const { totalCount, pendingCount, approvedCount, rejectedCount, manualCount } = useMemo(() => {
+    let pending = 0;
+    let approved = 0;
+    let rejected = 0;
+    let manual = 0;
+    for (const r of roleFilteredList) {
+      const s = String(r.status || '');
+      if (s === 'Pending' || s === 'Pending Approval') pending++;
+      else if (s === 'Approved' || s === 'Partially Approved' || s === 'Paid') approved++;
+      else if (s === 'Rejected') rejected++;
+      if ((r.source as string) === 'Manual OT' || r.source === 'Manual Request') manual++;
+    }
+    return {
+      totalCount: roleFilteredList.length,
+      pendingCount: pending,
+      approvedCount: approved,
+      rejectedCount: rejected,
+      manualCount: manual
+    };
+  }, [roleFilteredList]);
 
   const totalApprovedHours = useMemo(() => {
     return Math.round(
@@ -268,29 +295,34 @@ export const OvertimeManagementModule: React.FC<OvertimeManagementModuleProps> =
     setReviewError('');
   };
 
-  // Submit Review Approval
+  // Submit Review Approval (with synchronous duplicate-click guard)
   const handleConfirmApproval = () => {
-    if (!reviewingRequest) return;
+    if (!reviewingRequest || otActionLockRef.current) return;
     if (approvedHours <= 0) {
       setReviewError('Approved hours must be greater than 0.');
       return;
     }
 
-    const reqHrs = (reviewingRequest as any).requestedOtHours ?? reviewingRequest.otHours ?? approvedHours;
-    const reviewerTag = `${currentUser.name} (${currentUser.role})`;
-    const defaultRemark = approvedHours < reqHrs
-      ? `Approved ${approvedHours}h of ${reqHrs}h requested (${selectedMultiplier})`
-      : `Approved ${approvedHours}h (${selectedMultiplier})`;
+    otActionLockRef.current = true;
+    try {
+      const reqHrs = (reviewingRequest as any).requestedOtHours ?? reviewingRequest.otHours ?? approvedHours;
+      const reviewerTag = `${currentUser.name} (${currentUser.role})`;
+      const defaultRemark = approvedHours < reqHrs
+        ? `Approved ${approvedHours}h of ${reqHrs}h requested (${selectedMultiplier})`
+        : `Approved ${approvedHours}h (${selectedMultiplier})`;
 
-    approveOtRequest(
-      reviewingRequest.id,
-      approvedHours,
-      reviewerTag,
-      reviewRemarks.trim() || defaultRemark,
-      selectedMultiplier
-    );
+      approveOtRequest(
+        reviewingRequest.id,
+        approvedHours,
+        reviewerTag,
+        reviewRemarks.trim() || defaultRemark,
+        selectedMultiplier
+      );
 
-    setReviewingRequest(null);
+      setReviewingRequest(null);
+    } finally {
+      window.setTimeout(() => { otActionLockRef.current = false; }, 500);
+    }
   };
 
   // Open Reject Modal
@@ -300,52 +332,71 @@ export const OvertimeManagementModule: React.FC<OvertimeManagementModuleProps> =
     setReviewError('');
   };
 
-  // Confirm Reject
+  // Confirm Reject (with synchronous duplicate-click guard)
   const handleConfirmReject = () => {
-    if (!rejectingRequest) return;
+    if (!rejectingRequest || otActionLockRef.current) return;
     if (!rejectRemarks.trim()) {
       setReviewError('Please provide a reason for rejecting this overtime request.');
       return;
     }
 
-    const reviewerTag = `${currentUser.name} (${currentUser.role})`;
-    rejectOtRequest(rejectingRequest.id, reviewerTag, rejectRemarks.trim());
-    setRejectingRequest(null);
+    otActionLockRef.current = true;
+    try {
+      const reviewerTag = `${currentUser.name} (${currentUser.role})`;
+      rejectOtRequest(rejectingRequest.id, reviewerTag, rejectRemarks.trim());
+      setRejectingRequest(null);
+    } finally {
+      window.setTimeout(() => { otActionLockRef.current = false; }, 500);
+    }
   };
 
-  // Bulk Actions
+  // Bulk Actions (with synchronous duplicate-click guard)
   const handleBulkApprove = () => {
-    const reviewerTag = `${currentUser.name} (${currentUser.role})`;
-    selectedRowIds.forEach(id => {
-      const target = overtimeRequests.find(r => r.id === id);
-      if (target && ((target.status as string) === 'Pending' || (target.status as string) === 'Pending Approval') && !target.isLocked) {
-        approveOtRequest(id, (target as any).requestedOtHours ?? target.otHours ?? 0, reviewerTag, `Bulk approved by ${reviewerTag}`, (target as any).multiplier || target.rateType);
-      }
-    });
-    setSelectedRowIds([]);
-    addNotification({
-      title: 'Bulk Approval Complete',
-      message: `Approved ${selectedRowIds.length} overtime requests.`,
-      priority: 'Normal',
-      category: 'Attendance'
-    });
+    if (otActionLockRef.current || selectedRowIds.length === 0) return;
+    otActionLockRef.current = true;
+    try {
+      const reviewerTag = `${currentUser.name} (${currentUser.role})`;
+      const count = selectedRowIds.length;
+      selectedRowIds.forEach(id => {
+        const target = overtimeRequests.find(r => r.id === id);
+        if (target && ((target.status as string) === 'Pending' || (target.status as string) === 'Pending Approval') && !target.isLocked) {
+          approveOtRequest(id, (target as any).requestedOtHours ?? target.otHours ?? 0, reviewerTag, `Bulk approved by ${reviewerTag}`, (target as any).multiplier || target.rateType);
+        }
+      });
+      setSelectedRowIds([]);
+      addNotification({
+        title: 'Bulk Approval Complete',
+        message: `Approved ${count} overtime requests.`,
+        priority: 'Normal',
+        category: 'Attendance'
+      });
+    } finally {
+      window.setTimeout(() => { otActionLockRef.current = false; }, 600);
+    }
   };
 
   const handleBulkReject = () => {
-    const reviewerTag = `${currentUser.name} (${currentUser.role})`;
-    selectedRowIds.forEach(id => {
-      const target = overtimeRequests.find(r => r.id === id);
-      if (target && target.status === 'Pending Approval') {
-        rejectOtRequest(id, reviewerTag, `Bulk rejected by ${reviewerTag}`);
-      }
-    });
-    setSelectedRowIds([]);
-    addNotification({
-      title: 'Bulk Rejection Complete',
-      message: `Rejected ${selectedRowIds.length} overtime requests.`,
-      priority: 'Urgent',
-      category: 'Attendance'
-    });
+    if (otActionLockRef.current || selectedRowIds.length === 0) return;
+    otActionLockRef.current = true;
+    try {
+      const reviewerTag = `${currentUser.name} (${currentUser.role})`;
+      const count = selectedRowIds.length;
+      selectedRowIds.forEach(id => {
+        const target = overtimeRequests.find(r => r.id === id);
+        if (target && target.status === 'Pending Approval') {
+          rejectOtRequest(id, reviewerTag, `Bulk rejected by ${reviewerTag}`);
+        }
+      });
+      setSelectedRowIds([]);
+      addNotification({
+        title: 'Bulk Rejection Complete',
+        message: `Rejected ${count} overtime requests.`,
+        priority: 'Urgent',
+        category: 'Attendance'
+      });
+    } finally {
+      window.setTimeout(() => { otActionLockRef.current = false; }, 600);
+    }
   };
 
   // Overtime Export Data & Handlers

@@ -1019,14 +1019,31 @@ export class TrackingRepository {
       `;
 
       const result = await query(sql, values);
+      const validRows = result.rows.filter(
+        (row) => row.status !== 'Cancelled' && row.tracking_status !== 'Merged into canonical session'
+      );
+
+      // Batch-fetch all GPS breadcrumbs in ONE query instead of N+1 per-trip queries
+      const pointsByTripId = new Map<string, LocationPoint[]>();
+      const tripIds = validRows.map((row) => row.id).filter(Boolean);
+      if (tripIds.length > 0) {
+        const ptsRes = await query(
+          `SELECT * FROM public.field_location_points WHERE trip_id = ANY($1::uuid[]) ORDER BY trip_id, recorded_at ASC`,
+          [tripIds]
+        );
+        for (const p of ptsRes.rows) {
+          const tid = String(p.trip_id);
+          const list = pointsByTripId.get(tid);
+          const mappedPoint = this.mapLocationPointRow(p);
+          if (list) list.push(mappedPoint);
+          else pointsByTripId.set(tid, [mappedPoint]);
+        }
+      }
+
       const trips: FieldTripSession[] = [];
       const permanentDateMap = new Map<string, FieldTripSession>();
 
-      for (const row of result.rows) {
-        if (row.status === 'Cancelled' || row.tracking_status === 'Merged into canonical session') {
-          continue;
-        }
-
+      for (const row of validRows) {
         const trip = this.mapTripRow(row, {
           uuid: row.employee_id,
           code: row.employee_code,
@@ -1034,12 +1051,7 @@ export class TrackingRepository {
           dept: row.department,
         });
 
-        // Fetch location points for this trip
-        const ptsRes = await query(
-          `SELECT * FROM public.field_location_points WHERE trip_id = $1 ORDER BY recorded_at ASC`,
-          [row.id]
-        );
-        trip.locationPoints = ptsRes.rows.map((p) => this.mapLocationPointRow(p));
+        trip.locationPoints = pointsByTripId.get(String(row.id)) || [];
 
         const tripDate = trip.tripStartTime ? String(trip.tripStartTime).substring(0, 10) : '';
         const empKey = String(trip.employeeId || '').trim().toLowerCase();
@@ -1087,6 +1099,27 @@ export class TrackingRepository {
     } catch (err) {
       console.error('[TrackingRepository] getTrips error:', err);
       return [];
+    }
+  }
+
+  async getTripOwnerIdentifiers(tripId: string): Promise<{ employeeUuid: string; employeeCode: string } | null> {
+    try {
+      const normalizedTarget = toDeterministicUuid(tripId);
+      const res = await query(
+        `SELECT ts.employee_id AS employee_uuid, COALESCE(e.employee_id, ts.employee_id::text) AS employee_code
+           FROM public.field_trip_sessions ts
+           LEFT JOIN public.employees e ON e.id = ts.employee_id
+          WHERE ts.id = $1 OR ts.id::text = $2
+          LIMIT 1`,
+        [normalizedTarget, String(tripId)]
+      );
+      if (!res.rows[0]) return null;
+      return {
+        employeeUuid: String(res.rows[0].employee_uuid || '').trim().toLowerCase(),
+        employeeCode: String(res.rows[0].employee_code || '').trim().toLowerCase(),
+      };
+    } catch {
+      return null;
     }
   }
 

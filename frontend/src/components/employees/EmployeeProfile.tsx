@@ -215,6 +215,11 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
 
   const [currentEmp, setCurrentEmp] = useState<Employee>(employee);
   const [isEditing, setIsEditing] = useState<boolean>(false);
+  const [showSecondarySections, setShowSecondarySections] = useState<boolean>(false);
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => setShowSecondarySections(true));
+    return () => window.cancelAnimationFrame(raf);
+  }, []);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const savingRef = useRef<boolean>(false);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -249,10 +254,28 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
   const [showResetConfirmModal, setShowResetConfirmModal] = useState<boolean>(false);
   const [showStatusConfirmModal, setShowStatusConfirmModal] = useState<boolean>(false);
   const [statusToSet, setStatusToSet] = useState<'ACTIVE' | 'DEACTIVATED' | 'DISABLED'>('DEACTIVATED');
+  const resolveDialCode = (raw?: string): string => {
+    if (raw?.startsWith('+')) {
+      const matched = COUNTRY_CODES.find(c => raw.startsWith(c.dialCode));
+      if (matched) return matched.dialCode;
+    }
+    return '+91';
+  };
+
   const [isProcessingAction, setIsProcessingAction] = useState<boolean>(false);
-  const [profilePhoneCountryCode, setProfilePhoneCountryCode] = useState('+91');
-  const [profileEmergencyCountryCode, setProfileEmergencyCountryCode] = useState('+91');
-  const [profileAltEmergencyCountryCode, setProfileAltEmergencyCountryCode] = useState('+91');
+  const actionLockRef = useRef<boolean>(false);
+  const [profilePhoneCountryCode, setProfilePhoneCountryCode] = useState(() => resolveDialCode(employee.phone));
+  const [profileEmergencyCountryCode, setProfileEmergencyCountryCode] = useState(() => resolveDialCode(employee.emergencyContact?.mobile));
+  const [profileAltEmergencyCountryCode, setProfileAltEmergencyCountryCode] = useState(() => resolveDialCode(employee.emergencyContact?.alternateMobile));
+
+  const employeeByKeyMap = useMemo(() => {
+    const map = new Map<string, Employee>();
+    for (const e of employees) {
+      if (e.id) map.set(e.id, e);
+      if (e.employeeId) map.set(e.employeeId, e);
+    }
+    return map;
+  }, [employees]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const avatarInputRef = useRef<HTMLInputElement>(null);
@@ -352,10 +375,14 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     }
   };
 
-  const lastEmployeeKeyRef = useRef<string | null>(null);
+  const lastEmployeeKeyRef = useRef<string | null>(employee.id || employee.employeeId);
+  const lastPropEmployeeRef = useRef<Employee>(employee);
 
   // Sync internal state if prop employee updates — strict isolation when switching employees
   useEffect(() => {
+    if (employee === lastPropEmployeeRef.current) return;
+    lastPropEmployeeRef.current = employee;
+
     const currentKey = employee.id || employee.employeeId;
     const isNewEmployee = lastEmployeeKeyRef.current !== currentKey;
     lastEmployeeKeyRef.current = currentKey;
@@ -577,8 +604,8 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     };
   };
 
-  const [formData, setFormData] = useState(getInitialFormData(currentEmp));
-  const baselineFormRef = useRef(getInitialFormData(currentEmp));
+  const [formData, setFormData] = useState(() => getInitialFormData(currentEmp));
+  const baselineFormRef = useRef(formData);
   const [salaryInputDrafts, setSalaryInputDrafts] = useState<Record<string, string>>({});
   const [isCustomDegree, setIsCustomDegree] = useState<boolean>(() => {
     const d = currentEmp.educationalDetails?.degreeName;
@@ -606,18 +633,30 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     });
   };
 
-  // Sync permanent address when sameAsCurrent changes
+  // Sync permanent address when sameAsCurrent changes (skip no-op updates on mount)
   useEffect(() => {
     if (formData.sameAsCurrent) {
-      setFormData(prev => ({
-        ...prev,
-        permanentLine1: prev.currentLine1,
-        permanentLine2: prev.currentLine2,
-        permanentCity: prev.currentCity,
-        permanentState: prev.currentState,
-        permanentCountry: prev.currentCountry,
-        permanentPincode: prev.currentPincode
-      }));
+      setFormData(prev => {
+        if (
+          prev.permanentLine1 === prev.currentLine1 &&
+          prev.permanentLine2 === prev.currentLine2 &&
+          prev.permanentCity === prev.currentCity &&
+          prev.permanentState === prev.currentState &&
+          prev.permanentCountry === prev.currentCountry &&
+          prev.permanentPincode === prev.currentPincode
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          permanentLine1: prev.currentLine1,
+          permanentLine2: prev.currentLine2,
+          permanentCity: prev.currentCity,
+          permanentState: prev.currentState,
+          permanentCountry: prev.currentCountry,
+          permanentPincode: prev.currentPincode
+        };
+      });
     }
   }, [formData.sameAsCurrent, formData.currentLine1, formData.currentLine2, formData.currentCity, formData.currentState, formData.currentCountry, formData.currentPincode]);
 
@@ -848,7 +887,16 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       customComponents: configuredSalaryBreakdown.customComponents || formData.customComponents || {},
       grossSalary: gross
     };
-  }, [activeEarnings.length, configuredSalaryBreakdown, formData]);
+  }, [
+    activeEarnings.length,
+    configuredSalaryBreakdown,
+    formData.basicSalary,
+    formData.da,
+    formData.conveyance,
+    formData.hra,
+    formData.customComponents,
+    formData.monthlyCtc
+  ]);
 
   // Dynamic statutory and configured deduction calculations (from Settings)
   const statutoryCalc = useMemo(() => {
@@ -1650,6 +1698,8 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
 
   // Reset Credentials Action (strictly separated from profile saves; backend hashes & emails securely)
   const handleConfirmResetLogin = async () => {
+    if (actionLockRef.current || isProcessingAction) return;
+    actionLockRef.current = true;
     setIsProcessingAction(true);
     try {
       const destEmail = (currentEmp.personalEmail || currentEmp.email).toLowerCase();
@@ -1678,6 +1728,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       console.error(err);
       setValidationError(err?.message || 'Failed to reset credentials.');
     } finally {
+      actionLockRef.current = false;
       setIsProcessingAction(false);
       setShowResetConfirmModal(false);
       setTimeout(() => setSaveNotice(null), 6000);
@@ -1686,6 +1737,8 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
 
   // Toggle Login Account Status (Activate vs Deactivate)
   const handleConfirmStatusToggle = async () => {
+    if (actionLockRef.current || isProcessingAction) return;
+    actionLockRef.current = true;
     setIsProcessingAction(true);
     try {
       const isDeactivating = statusToSet === 'DEACTIVATED' || statusToSet === 'DISABLED';
@@ -1711,6 +1764,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       console.error(err);
       setSaveNotice('Failed to update account status.');
     } finally {
+      actionLockRef.current = false;
       setIsProcessingAction(false);
       setShowStatusConfirmModal(false);
       setTimeout(() => setSaveNotice(null), 6000);
@@ -2225,7 +2279,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
               value={formData.reportingManagerId}
               onChange={(e) => {
                 const selId = e.target.value;
-                const m = employees.find(emp => emp.employeeId === selId || emp.id === selId);
+                const m = employeeByKeyMap.get(selId);
                 setFormData(prev => ({
                   ...prev,
                   reportingManagerId: selId,
@@ -2249,7 +2303,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
               {(() => {
                 const rawId = formData.reportingManagerId || currentEmp.reportingManagerId;
                 if (!rawId) return null;
-                const mgr = employees.find(e => e.id === rawId || e.employeeId === rawId);
+                const mgr = employeeByKeyMap.get(rawId);
                 const code = mgr?.employeeId || (!rawId.includes('-') ? rawId : '');
                 return code ? (
                   <span style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 500, marginLeft: '6px' }}>
@@ -4133,7 +4187,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                     value={formData.reportingManagerId}
                     onChange={(e) => {
                       const selId = e.target.value;
-                      const m = employees.find(emp => emp.employeeId === selId || emp.id === selId);
+                      const m = employeeByKeyMap.get(selId);
                       setFormData(prev => ({
                         ...prev,
                         reportingManagerId: selId,
@@ -4154,7 +4208,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                     {(() => {
                       const rawId = formData.reportingManagerId || currentEmp.reportingManagerId;
                       if (!rawId) return null;
-                      const mgr = employees.find(e => e.id === rawId || e.employeeId === rawId);
+                      const mgr = employeeByKeyMap.get(rawId);
                       const code = mgr?.employeeId || (!rawId.includes('-') ? rawId : '');
                       return code ? (
                         <span style={{ fontSize: '0.74rem', color: '#64748B', marginLeft: '6px' }}>
@@ -4375,8 +4429,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         right: 0,
         bottom: 0,
         zIndex: 20000,
-        backgroundColor: 'rgba(15, 23, 42, 0.75)',
-        backdropFilter: 'blur(8px)',
+        backgroundColor: 'rgba(15, 23, 42, 0.78)',
         display: 'flex',
         flexDirection: 'column'
       }}
@@ -4626,7 +4679,6 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                 alignItems: 'center',
                 justifyContent: 'center',
                 cursor: 'pointer',
-                backdropFilter: 'blur(10px)',
                 boxShadow: '0 2px 10px rgba(0, 0, 0, 0.15)',
                 transition: 'all 0.18s ease',
                 flexShrink: 0
@@ -4664,7 +4716,6 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                 cursor: 'pointer',
                 transition: 'all 0.18s ease',
                 flexShrink: 0,
-                backdropFilter: 'blur(10px)',
                 boxShadow: '0 2px 10px rgba(0, 0, 0, 0.15)'
               }}
               onMouseEnter={(e) => {
@@ -4802,17 +4853,21 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
           )}
 
 
-          {/* RENDER SECTIONS ONE BY ONE */}
+          {/* RENDER ABOVE-THE-FOLD SECTIONS IMMEDIATELY, REVEAL BELOW-FOLD ON NEXT FRAME */}
           {renderPersonalSection()}
           {renderEmploymentSection()}
-          {renderAddressSection()}
-          {renderEducationSection()}
-          {renderExperienceSection()}
-          {renderSalarySection()}
-          {renderShiftPolicySection()}
-          {renderDocumentsSection()}
-          {renderSystemAccessSection()}
-          {renderAuditHistorySection()}
+          {showSecondarySections && (
+            <>
+              {renderAddressSection()}
+              {renderEducationSection()}
+              {renderExperienceSection()}
+              {renderSalarySection()}
+              {renderShiftPolicySection()}
+              {renderDocumentsSection()}
+              {renderSystemAccessSection()}
+              {renderAuditHistorySection()}
+            </>
+          )}
         </div>
       </div>
 

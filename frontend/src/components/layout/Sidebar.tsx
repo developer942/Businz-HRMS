@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { ModuleName } from '../../types/hrms';
 import {
@@ -45,6 +45,8 @@ interface SidebarProps {
   onTogglePin?: () => void;
   onHoverChange?: (hovered: boolean) => void;
   onLogout?: () => void;
+  pendingModule?: ModuleName | null;
+  onSelectModule?: (mod: ModuleName) => void;
 }
 
 interface MenuItem {
@@ -54,7 +56,7 @@ interface MenuItem {
   section: string;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   isCollapsed = true,
   toggleSidebar,
   isPinned = false,
@@ -62,7 +64,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
   onTogglePin,
   onHoverChange,
-  onLogout
+  onLogout,
+  pendingModule = null,
+  onSelectModule
 }) => {
   const [isHovered, setIsHovered] = useState(false);
   const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -101,19 +105,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
     hasPermission,
     currentUser,
     businessSettings,
-    tasks = [],
-    enhancedTasks = [],
-    notifications = [],
-    markModuleNotificationsRead,
-    leaveRequests = [],
-    loanRecords = [],
-    expenses = [],
-    overtimeRequests = [],
-    missedPunchRequests = [],
-    shiftRequests = [],
-    candidates = [],
-    trackingAlerts = []
+    notifications = []
   } = useHRMS();
+
+  const effectiveActiveModule = pendingModule || activeModule;
+
+  const navigateToModule = useCallback((mod: ModuleName) => {
+    if (onSelectModule) {
+      onSelectModule(mod);
+    } else {
+      setActiveModule(mod);
+    }
+    onCloseMobile?.();
+  }, [onSelectModule, setActiveModule, onCloseMobile]);
 
   const [searchFilter, setSearchFilter] = useState<string>('');
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -188,8 +192,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     currentUser.employeeId === 'EMP-000' ||
     currentUser.employeeId === 'VRM-001';
 
-  // Standardized VRM Enterprise Sidebar Menu
-  const menuStructure: MenuItem[] = [
+  // Standardized VRM Enterprise Sidebar Menu (memoized)
+  const menuStructure: MenuItem[] = useMemo(() => [
     // Organization & Staffing
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, section: 'ORGANIZATION' },
     { id: 'employees', label: 'Employee Directory', icon: Users, section: 'ORGANIZATION' },
@@ -270,160 +274,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
     // System & Config
     { id: 'settings', label: 'Settings', icon: SettingsIcon, section: 'SYSTEM & CONFIG' },
-  ];
+  ], [currentUser.role, isAccountsStaff, isHRorAdmin, isCEO]);
 
-  const myEmpId = (currentUser.employeeId || currentUser.id || '').trim().toLowerCase();
-  const myEmail = (currentUser.email || '').trim().toLowerCase();
-  const isDeptManager = currentUser.role === 'Department Manager' || currentUser.role === 'Department Head';
+  // Single-pass O(N) unread notification counts by module (replaces 9 dead filters + per-item scans)
+  const { unreadNotificationsCount, unreadByModuleMap } = useMemo(() => {
+    let totalUnread = 0;
+    const byMod = new Map<string, number>();
+    const bump = (modId: string) => byMod.set(modId, (byMod.get(modId) || 0) + 1);
 
-  // Dynamic live count calculations for badges across Tasks, Requests & Operations
-  // 1. Tasks: Unfinished/active tasks (assigned to user, or company-wide for management)
-  const allAvailableTasks = (enhancedTasks && enhancedTasks.length > 0) ? enhancedTasks : (tasks as any[]);
-  const pendingTasksCount = (() => {
-    if (!allAvailableTasks || allAvailableTasks.length === 0) return 0;
-    if (isCEO || currentUser.role === 'Super Admin' || isHRorAdmin) {
-      return allAvailableTasks.filter(t => {
-        const status = (t as any).overallStatus || (t as any).status || '';
-        return status !== 'Completed' && status !== 'COMPLETED' && status !== 'CLOSED' && status !== 'Cancelled' && status !== 'CANCELLED';
-      }).length;
+    for (const n of notifications || []) {
+      if (n.read) continue;
+      totalUnread++;
+      const matched = new Set<string>();
+      if (n.link) matched.add(n.link);
+      const cat = String(n.category || '').toLowerCase();
+      if (cat.includes('leave')) matched.add('leaves');
+      if (cat.includes('task')) matched.add('tasks');
+      if (cat.includes('finance') || cat.includes('expense') || cat.includes('allowance') || cat.includes('claim')) matched.add('field_allowance');
+      if (cat.includes('attendance')) matched.add('attendance');
+      if (cat.includes('shift')) matched.add('shifts');
+      if (cat.includes('payroll')) matched.add('payroll');
+      if (cat.includes('salary') || cat.includes('loan')) matched.add('advance_salary');
+      matched.forEach(bump);
     }
-    if (isDeptManager && currentUser.department) {
-      const myDept = currentUser.department.toLowerCase();
-      return allAvailableTasks.filter(t => {
-        const status = (t as any).overallStatus || (t as any).status || '';
-        const matchesDept = ((t as any).department || '').toLowerCase() === myDept || (t as any).responsiblePersonId?.toLowerCase() === myEmpId;
-        return matchesDept && status !== 'Completed' && status !== 'COMPLETED' && status !== 'CLOSED';
-      }).length;
-    }
-    // Employee role: Tasks where user is an assignee or responsible person
-    return allAvailableTasks.filter(t => {
-      const status = (t as any).overallStatus || (t as any).status || '';
-      if (status === 'Completed' || status === 'COMPLETED' || status === 'CLOSED' || status === 'CANCELLED') return false;
-      const isResponsible = (t as any).responsiblePersonId?.toLowerCase() === myEmpId;
-      const isAssignee = (t as any).assignees?.some((a: any) =>
-        (a.employeeId?.toLowerCase() === myEmpId || a.employeeEmail?.toLowerCase() === myEmail) &&
-        a.individualStatus !== 'Completed'
-      );
-      const isLegacyAssigned = (t as any).assignedEmployeeId?.toLowerCase() === myEmpId || (t as any).assignedTo?.toLowerCase() === myEmpId;
-      return isResponsible || isAssignee || isLegacyAssigned;
-    }).length;
-  })();
-
-  // 2. Leaves: Pending leave requests requiring action / awaiting decision
-  const pendingLeavesCount = (() => {
-    if (!leaveRequests || leaveRequests.length === 0) return 0;
-    if (isCEO || currentUser.role === 'Super Admin' || isHRorAdmin) {
-      return leaveRequests.filter(l => l.status === 'Pending').length;
-    }
-    if (isDeptManager && currentUser.department) {
-      const myDept = currentUser.department.toLowerCase();
-      return leaveRequests.filter(l =>
-        l.status === 'Pending' &&
-        ((l.department || '').toLowerCase() === myDept || (l as any).reportingManagerId?.toLowerCase() === myEmpId)
-      ).length;
-    }
-    // Employee: their own pending submitted requests
-    return leaveRequests.filter(l =>
-      l.status === 'Pending' &&
-      (l.employeeId?.toLowerCase() === myEmpId || (l as any).employeeEmail?.toLowerCase() === myEmail)
-    ).length;
-  })();
-
-  // 3. Attendance: Pending attendance regularisations (missed punch) + overtime claims
-  const pendingAttendanceCount = (() => {
-    const pendingMissed = (missedPunchRequests || []).filter(r => r.status === 'Pending');
-    const pendingOt = (overtimeRequests || []).filter(r => r.status === 'Pending Approval');
-
-    if (isCEO || currentUser.role === 'Super Admin' || isHRorAdmin) {
-      return pendingMissed.length + pendingOt.length;
-    }
-    if (isDeptManager && currentUser.department) {
-      const myDept = currentUser.department.toLowerCase();
-      return pendingMissed.filter(r => (r.department || '').toLowerCase() === myDept).length +
-        pendingOt.filter(r => (r.department || '').toLowerCase() === myDept).length;
-    }
-    return pendingMissed.filter(r => r.employeeId?.toLowerCase() === myEmpId).length +
-      pendingOt.filter(r => r.employeeId?.toLowerCase() === myEmpId).length;
-  })();
-
-  // 4. Shifts: Pending shift change / swap requests
-  const pendingShiftsCount = (() => {
-    if (!shiftRequests || shiftRequests.length === 0) return 0;
-    if (isCEO || currentUser.role === 'Super Admin' || isHRorAdmin) {
-      return shiftRequests.filter(s => s.status === 'Pending').length;
-    }
-    return shiftRequests.filter(s => s.status === 'Pending' && s.employeeId?.toLowerCase() === myEmpId).length;
-  })();
-
-  // 5. Finance & Expenses: Pending expense claims
-  const pendingExpensesCount = (() => {
-    if (!expenses || expenses.length === 0) return 0;
-    if (isCEO || currentUser.role === 'Super Admin' || isAccountsStaff || isHRorAdmin) {
-      return expenses.filter(e =>
-        e.status === 'Pending Manager' ||
-        e.status === 'Pending Finance'
-      ).length;
-    }
-    if (isDeptManager && currentUser.department) {
-      const myDept = currentUser.department.toLowerCase();
-      return expenses.filter(e =>
-        e.status === 'Pending Manager' &&
-        (e.department || '').toLowerCase() === myDept
-      ).length;
-    }
-    return expenses.filter(e =>
-      (e.status === 'Pending Manager' || e.status === 'Pending Finance') &&
-      e.employeeId?.toLowerCase() === myEmpId
-    ).length;
-  })();
-
-  // 6. Payment Disbursement: Approved claims/loans awaiting disbursement (Accounts only)
-  const pendingDisbursementsCount = (isAccountsStaff && !isCEO)
-    ? (
-      (expenses || []).filter(e => e.status === 'Approved').length +
-      (loanRecords || []).filter(l => l.status === 'Approved').length
-    )
-    : 0;
-
-  // 7. Advance Salary: Pending loan/advance requests
-  const pendingLoansCount = (() => {
-    if (!loanRecords || loanRecords.length === 0) return 0;
-    if (isCEO || currentUser.role === 'Super Admin' || isHRorAdmin || isAccountsStaff) {
-      return loanRecords.filter(l => l.status === 'Pending').length;
-    }
-    return loanRecords.filter(l => l.status === 'Pending' && l.employeeId?.toLowerCase() === myEmpId).length;
-  })();
-
-  // 8. Recruitment: Active candidates in pipeline (applied/screening/interview)
-  const pendingRecruitmentCount = (isCEO || currentUser.role === 'Super Admin' || isHRorAdmin)
-    ? (candidates || []).filter(c => c.stage === 'Applied' || c.stage === 'Screening' || c.stage === 'Interview').length
-    : 0;
-
-  // 9. Tracking: Open tracking alerts
-  const openTrackingAlertsCount = (trackingAlerts || []).filter(a => a.status === 'Open').length;
-
-  const unreadNotificationsCount = notifications.filter(n => !n.read).length;
+    return { unreadNotificationsCount: totalUnread, unreadByModuleMap: byMod };
+  }, [notifications]);
 
   const getItemBadge = (id: ModuleName): number | null => {
     // If user is currently looking at this module, badge is closed!
-    if (activeModule === id) return null;
+    if (effectiveActiveModule === id) return null;
 
-    // Check for unread notifications for this specific module
-    const unreadModuleNotifs = (notifications || []).filter(n => {
-      if (n.read) return false;
-      const linkMatch = n.link === id;
-      const cat = String(n.category || '').toLowerCase();
-      const catMatch =
-        (id === 'leaves' && cat.includes('leave')) ||
-        (id === 'tasks' && cat.includes('task')) ||
-        (id === 'field_allowance' && (cat.includes('finance') || cat.includes('expense') || cat.includes('allowance') || cat.includes('claim'))) ||
-        (id === 'attendance' && cat.includes('attendance')) ||
-        (id === 'shifts' && cat.includes('shift')) ||
-        (id === 'payroll' && cat.includes('payroll')) ||
-        (id === 'advance_salary' && (cat.includes('salary') || cat.includes('loan')));
-      return linkMatch || catMatch;
-    }).length;
-
+    const unreadModuleNotifs = unreadByModuleMap.get(id) || 0;
     if (unreadModuleNotifs > 0) return unreadModuleNotifs;
 
     // Notifications bell/center item
@@ -432,55 +313,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return null;
   };
 
-  // Filter menu items by search query and RBAC permissions
-  const filteredItems = menuStructure.filter(item => {
-    // CEO and Super Admin have unrestricted access to all modules except the employee face punching station
-    // and the Accounts-only Payment Disbursement desk.
-    if (isCEO) {
-      if (item.id === 'face_attendance' || item.id === 'accounts_payment') return false;
-      if (!searchFilter.trim()) return true;
-      const query = searchFilter.toLowerCase().trim();
-      return item.label.toLowerCase().includes(query) || item.section.toLowerCase().includes(query);
-    }
-
-    // Hide Employee directory and Attendance Report modules for standard Employee role AND Accounts role
-    if ((currentUser.role === 'Employee' || isAccountsStaff) && !isHRorAdmin && (item.id === 'employees' || item.id === 'attendance')) {
-      return false;
-    }
-
-    // Accounts role: Normal employee features + payment disbursement desk + Contact Card Scanner & WhatsApp CRM.
-    // STRICTLY NO access to Employee Directory, Attendance Report, Executive Reports, or HRMS Settings
-    if (isAccountsStaff && !isCEO) {
-      if (['employees', 'attendance', 'reports', 'settings'].includes(item.id)) {
-        return false;
-      }
-    }
-
-    // Restrict Accounts Payment Disbursement strictly to Accounts staff only
-    if (item.id === 'accounts_payment' && (!isAccountsStaff || isCEO)) {
-      return false;
-    }
-
-    // Restrict Petty Cash exclusively to CEO, Accounts, and the assigned Custodian
-    if (item.id === 'petty_cash') {
-      const isCustodian =
-        Boolean(activeCustodianId) &&
-        (currentUser.id === activeCustodianId || currentUser.employeeId === activeCustodianId);
-      if (!(isCEO || isAccountsStaff || isCustodian)) {
-        return false;
-      }
-    }
-
-    // Check RBAC permission for this module
-    if (!hasPermission(item.id, 'view')) {
-      return false;
-    }
-
-    if (!searchFilter.trim()) return true;
-
+  // Filter menu items by search query and RBAC permissions (memoized)
+  const filteredItems = useMemo(() => {
     const query = searchFilter.toLowerCase().trim();
-    return item.label.toLowerCase().includes(query) || item.section.toLowerCase().includes(query);
-  });
+    return menuStructure.filter(item => {
+      // CEO and Super Admin have unrestricted access to all modules except the employee face punching station
+      // and the Accounts-only Payment Disbursement desk.
+      if (isCEO) {
+        if (item.id === 'face_attendance' || item.id === 'accounts_payment') return false;
+        if (!query) return true;
+        return item.label.toLowerCase().includes(query) || item.section.toLowerCase().includes(query);
+      }
+
+      // Hide Employee directory and Attendance Report modules for standard Employee role AND Accounts role
+      if ((currentUser.role === 'Employee' || isAccountsStaff) && !isHRorAdmin && (item.id === 'employees' || item.id === 'attendance')) {
+        return false;
+      }
+
+      // Accounts role: Normal employee features + payment disbursement desk + Contact Card Scanner & WhatsApp CRM.
+      // STRICTLY NO access to Employee Directory, Attendance Report, Executive Reports, or HRMS Settings
+      if (isAccountsStaff && !isCEO) {
+        if (['employees', 'attendance', 'reports', 'settings'].includes(item.id)) {
+          return false;
+        }
+      }
+
+      // Restrict Accounts Payment Disbursement strictly to Accounts staff only
+      if (item.id === 'accounts_payment' && (!isAccountsStaff || isCEO)) {
+        return false;
+      }
+
+      // Restrict Petty Cash exclusively to CEO, Accounts, and the assigned Custodian
+      if (item.id === 'petty_cash') {
+        const isCustodian =
+          Boolean(activeCustodianId) &&
+          (currentUser.id === activeCustodianId || currentUser.employeeId === activeCustodianId);
+        if (!(isCEO || isAccountsStaff || isCustodian)) {
+          return false;
+        }
+      }
+
+      // Check RBAC permission for this module
+      if (!hasPermission(item.id, 'view')) {
+        return false;
+      }
+
+      if (!query) return true;
+
+      return item.label.toLowerCase().includes(query) || item.section.toLowerCase().includes(query);
+    });
+  }, [menuStructure, searchFilter, isCEO, currentUser.role, currentUser.id, currentUser.employeeId, isAccountsStaff, isHRorAdmin, activeCustodianId, hasPermission]);
 
   // Track sections to place thin divider lines between categories
   let renderedSections = new Set<string>();
@@ -593,7 +475,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <nav className="sidebar-mobile-nav">
             {filteredItems.map((item) => {
               const IconComponent = item.icon;
-              const isActive = activeModule === item.id;
+              const isActive = effectiveActiveModule === item.id;
               const badgeCount = getItemBadge(item.id);
 
               return (
@@ -601,11 +483,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   key={item.id}
                   type="button"
                   className={`sidebar-mobile-nav-item ${isActive ? 'active' : ''}`}
-                  onClick={() => {
-                    setActiveModule(item.id);
-                    markModuleNotificationsRead?.(item.id);
-                    onCloseMobile?.();
-                  }}
+                  onClick={() => navigateToModule(item.id)}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0 }}>
                     <IconComponent size={19} strokeWidth={isActive ? 2.5 : 2} />
@@ -812,7 +690,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           }
 
           const IconComponent = item.icon;
-          const isActive = activeModule === item.id;
+          const isActive = effectiveActiveModule === item.id;
           const badgeCount = getItemBadge(item.id);
 
           return (
@@ -827,9 +705,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className={`nav-item ${isActive ? 'active' : ''}`}
                 onClick={(e) => {
                   e.preventDefault();
-                  setActiveModule(item.id);
-                  markModuleNotificationsRead?.(item.id);
-                  onCloseMobile?.();
+                  navigateToModule(item.id);
                 }}
                 title={effectiveCollapsed ? item.label : undefined}
               >
@@ -859,4 +735,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </nav>
     </aside>
   );
-};
+});

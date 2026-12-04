@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useDeferredValue, useCallback, useRef } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { Employee } from '../../types/hrms';
 import { isOwnerOrCEO } from '../../data/hrmsInitialData';
@@ -46,8 +46,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
     deleteMultipleEmployees,
     refreshEmployees,
     canDeleteEmployee,
-    searchQuery,
-    setSearchQuery,
+    searchQuery: initialContextSearchQuery,
     departments,
     designations,
     branches,
@@ -55,6 +54,21 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
     orgStructure,
     currentUser
   } = useHRMS();
+
+  // Keep Employee Directory search strictly local + deferred so typing NEVER triggers an app-wide HRMSContext broadcast
+  const [searchQuery, setSearchQuery] = useState<string>(() => initialContextSearchQuery || '');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 768 : false
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 768px)');
+    const onChange = () => setIsMobileViewport(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  const deletingRef = useRef<boolean>(false);
   const [selectedDepartment, setSelectedDepartment] = useState<string>('All');
   const [selectedDesignation, setSelectedDesignation] = useState<string>('All');
   const [selectedLocation, setSelectedLocation] = useState<string>('All');
@@ -80,16 +94,18 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
 
   // Multi-row selection state
   const [selectedEmpIds, setSelectedEmpIds] = useState<string[]>([]);
+  const selectedEmpIdSet = useMemo(() => new Set(selectedEmpIds), [selectedEmpIds]);
 
-  const handleToggleEmp = (id: string) => {
+  const handleToggleEmp = useCallback((id: string) => {
     setSelectedEmpIds(prev =>
       prev.includes(id) ? prev.filter(eId => eId !== id) : [...prev, id]
     );
-  };
+  }, []);
 
   const handleToggleSelectAll = () => {
-    if (paginatedEmployees.length > 0 && paginatedEmployees.every(e => selectedEmpIds.includes(e.id))) {
-      setSelectedEmpIds(prev => prev.filter(id => !paginatedEmployees.some(e => e.id === id)));
+    if (paginatedEmployees.length > 0 && paginatedEmployees.every(e => selectedEmpIdSet.has(e.id))) {
+      const pageIdSet = new Set(paginatedEmployees.map(e => e.id));
+      setSelectedEmpIds(prev => prev.filter(id => !pageIdSet.has(id)));
     } else {
       const pageIds = paginatedEmployees.map(e => e.id);
       setSelectedEmpIds(prev => Array.from(new Set([...prev, ...pageIds])));
@@ -98,6 +114,8 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
 
   const [isAddModalOpen, setIsAddModalOpen] = useState<boolean>(openAddModal || false);
   const [activeProfileEmp, setActiveProfileEmp] = useState<Employee | null>(null);
+  const handleCloseProfile = useCallback(() => setActiveProfileEmp(null), []);
+  const handleUpdateProfile = useCallback((updatedEmp: Employee) => setActiveProfileEmp(updatedEmp), []);
   const [showOfferLetterModal, setShowOfferLetterModal] = useState<boolean>(false);
   const [offerLetterEmp, setOfferLetterEmp] = useState<Employee | null>(null);
 
@@ -118,18 +136,48 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
     currentUser.designation === 'CEO' ||
     currentUser.employeeId === 'EMP-000';
 
-  // Workforce Directory Scoping:
-  // All authenticated company staff can browse company colleagues in the directory
-  // Management actions (Add, Delete, Offer Letter, Checkboxes) are guarded by isCEO
-  const roleScopedEmployees = employees.filter(e =>
-    e.employeeId !== 'EMP-000' &&
-    e.email?.toLowerCase() !== 'admin@businz.com' &&
-    e.email?.toLowerCase() !== 'developer@businz.com' &&
-    e.designation !== 'Super Administrator' &&
-    !isOwnerOrCEO(e)
+  // Workforce Directory Scoping (memoized so downstream filter/sort memoization stays intact)
+  const roleScopedEmployees = useMemo(
+    () =>
+      employees.filter(e =>
+        e.employeeId !== 'EMP-000' &&
+        e.email?.toLowerCase() !== 'admin@businz.com' &&
+        e.email?.toLowerCase() !== 'developer@businz.com' &&
+        e.designation !== 'Super Administrator' &&
+        !isOwnerOrCEO(e)
+      ),
+    [employees]
   );
 
-  const getEmployeeDepartmentDisplay = (emp: Employee): string => {
+  const { activeWorkforceCount, inactiveWorkforceCount } = useMemo(() => {
+    let active = 0;
+    let inactive = 0;
+    for (let i = 0; i < roleScopedEmployees.length; i++) {
+      const st = roleScopedEmployees[i].status;
+      if (st === 'Active') active++;
+      else if (st === 'Inactive' || st === 'Terminated') inactive++;
+    }
+    return { activeWorkforceCount: active, inactiveWorkforceCount: inactive };
+  }, [roleScopedEmployees]);
+
+  const deptByLowerNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (let i = 0; i < departments.length; i++) {
+      const name = departments[i].name;
+      if (name) map.set(name.toLowerCase(), name);
+    }
+    return map;
+  }, [departments]);
+
+  const defaultOwnerManagerName = useMemo(() => {
+    const owner = employees.find(e => {
+      const ownerDesignation = (e.designation || '').trim().toLowerCase();
+      return ownerDesignation === 'ceo' || ownerDesignation.includes('chief executive') || ownerDesignation.includes('owner');
+    });
+    return owner ? `${owner.firstName} ${owner.lastName}`.trim() : currentUser.name || '-';
+  }, [employees, currentUser.name]);
+
+  const getEmployeeDepartmentDisplay = useCallback((emp: Employee): string => {
     const dept = (emp.department || '').trim();
     if (dept && dept.toLowerCase() !== 'general') return dept;
 
@@ -141,12 +189,12 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
             designation.includes('account') || designation.includes('finance') ? 'Accounts' :
               '';
     if (inferred) {
-      return departments.find(d => d.name.toLowerCase() === inferred.toLowerCase())?.name || inferred;
+      return deptByLowerNameMap.get(inferred.toLowerCase()) || inferred;
     }
     return dept || 'General';
-  };
+  }, [deptByLowerNameMap]);
 
-  const getReportingManagerDisplay = (emp: Employee): string => {
+  const getReportingManagerDisplay = useCallback((emp: Employee): string => {
     if (emp.reportingManagerName?.trim()) return emp.reportingManagerName;
 
     const designation = (emp.designation || '').trim().toLowerCase();
@@ -154,13 +202,8 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
       return 'Self / Board of Directors';
     }
 
-    const owner = employees.find(e => {
-      const ownerDesignation = (e.designation || '').trim().toLowerCase();
-      return ownerDesignation === 'ceo' || ownerDesignation.includes('chief executive') || ownerDesignation.includes('owner');
-    });
-
-    return owner ? `${owner.firstName} ${owner.lastName}`.trim() : currentUser.name || '-';
-  };
+    return defaultOwnerManagerName;
+  }, [defaultOwnerManagerName]);
 
   const getEmployeeProfileCompletion = (emp: Employee): { pct: number; filled: number; total: number } => {
     const raw: any = emp || {};
@@ -231,11 +274,38 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
     }
   }, [openAddModal]);
 
-  // Filter scoped employees by search, dept, designation, location, status, and sort by Employee Code (1, 2, 3, 4...)
+  // Filter scoped employees by deferred search, dept, designation, location, status, and sort by Employee Code (1, 2, 3, 4...)
   const filteredEmployees = useMemo(() => {
-    const cleanQuery = String(searchQuery || '').trim().toLowerCase();
+    const cleanQuery = String(deferredSearchQuery || '').trim().toLowerCase();
     const managerDept = String(currentUser.department || '').trim().toLowerCase();
+    const selDeptLow = selectedDepartment.toLowerCase();
+    const selLocLow = selectedLocation.toLowerCase();
     return roleScopedEmployees.filter(emp => {
+      const departmentDisplay = getEmployeeDepartmentDisplay(emp);
+      const deptLow = departmentDisplay.toLowerCase();
+
+      const matchesDept = isManagerRole
+        ? (!managerDept || deptLow === managerDept)
+        : (selectedDepartment === 'All' || deptLow === selDeptLow);
+      if (!matchesDept) return false;
+
+      if (selectedDesignation !== 'All' && emp.designation !== selectedDesignation) return false;
+
+      if (selectedLocation !== 'All') {
+        const matchesLocation =
+          (emp.workLocation && emp.workLocation.toLowerCase().includes(selLocLow)) ||
+          (emp.address && emp.address.toLowerCase().includes(selLocLow));
+        if (!matchesLocation) return false;
+      }
+
+      if (selectedStatus !== 'All') {
+        const matchesStatus = selectedStatus === 'Inactive'
+          ? (emp.status === 'Inactive' || emp.status === 'Terminated' || emp.accountStatus === 'DEACTIVATED')
+          : emp.status === selectedStatus;
+        if (!matchesStatus) return false;
+      }
+
+      if (!cleanQuery) return true;
       const first = String(emp.firstName || '').trim().toLowerCase();
       const last = String(emp.lastName || '').trim().toLowerCase();
       const fullName = `${first} ${last}`.trim();
@@ -243,29 +313,15 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
       const empCode = String(emp.employeeId || '').trim().toLowerCase();
       const desig = String(emp.designation || '').trim().toLowerCase();
 
-      const matchesSearch = !cleanQuery ||
+      return (
         fullName.includes(cleanQuery) ||
         first.includes(cleanQuery) ||
         last.includes(cleanQuery) ||
         email.includes(cleanQuery) ||
         empCode.includes(cleanQuery) ||
-        desig.includes(cleanQuery);
-
-      const departmentDisplay = getEmployeeDepartmentDisplay(emp);
-      const matchesDept = isManagerRole
-        ? (!managerDept || departmentDisplay.toLowerCase() === managerDept)
-        : (selectedDepartment === 'All' || departmentDisplay.toLowerCase() === selectedDepartment.toLowerCase());
-      const matchesDesignation = selectedDesignation === 'All' || emp.designation === selectedDesignation;
-      const matchesLocation = selectedLocation === 'All' ||
-        (emp.workLocation && emp.workLocation.toLowerCase().includes(selectedLocation.toLowerCase())) ||
-        (emp.address && emp.address.toLowerCase().includes(selectedLocation.toLowerCase()));
-      const matchesStatus = selectedStatus === 'All'
-        ? true
-        : selectedStatus === 'Inactive'
-          ? (emp.status === 'Inactive' || emp.status === 'Terminated' || emp.accountStatus === 'DEACTIVATED')
-          : emp.status === selectedStatus;
-
-      return matchesSearch && matchesDept && matchesDesignation && matchesLocation && matchesStatus;
+        desig.includes(cleanQuery) ||
+        deptLow.includes(cleanQuery)
+      );
     }).sort((a, b) => {
       const codeA = (a.employeeId || '').trim();
       const codeB = (b.employeeId || '').trim();
@@ -274,12 +330,12 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
       if (!codeB) return -1;
       return codeA.localeCompare(codeB, undefined, { numeric: true, sensitivity: 'base' });
     });
-  }, [roleScopedEmployees, searchQuery, isManagerRole, currentUser.department, selectedDepartment, selectedDesignation, selectedLocation, selectedStatus, departments]);
+  }, [roleScopedEmployees, deferredSearchQuery, isManagerRole, currentUser.department, selectedDepartment, selectedDesignation, selectedLocation, selectedStatus, getEmployeeDepartmentDisplay]);
 
   // Reset pagination when filters change
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, selectedDepartment, selectedDesignation, selectedLocation, selectedStatus, pageSize]);
+  }, [deferredSearchQuery, selectedDepartment, selectedDesignation, selectedLocation, selectedStatus, pageSize]);
 
   const totalPages = Math.max(1, Math.ceil(filteredEmployees.length / pageSize));
   const safeCurrentPage = Math.min(currentPage, totalPages);
@@ -391,7 +447,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
       <div className="employee-mobile-summary-bar">
         <span>{filteredEmployees.length} of {roleScopedEmployees.length} Employees</span>
         <span style={{ color: '#0E7490', fontWeight: 700 }}>
-          {roleScopedEmployees.filter(e => e.status === 'Active').length} Active
+          {activeWorkforceCount} Active
         </span>
       </div>
 
@@ -591,7 +647,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
             <div className="kpi-icon-wrapper emerald"><UserCheck size={16} /></div>
           </div>
           <div className="kpi-card-body">
-            <div className="kpi-value">{roleScopedEmployees.filter(e => e.status === 'Active').length}</div>
+            <div className="kpi-value">{activeWorkforceCount}</div>
           </div>
         </div>
 
@@ -601,7 +657,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
             <div className="kpi-icon-wrapper rose"><UserX size={16} /></div>
           </div>
           <div className="kpi-card-body">
-            <div className="kpi-value">{roleScopedEmployees.filter(e => e.status === 'Inactive' || e.status === 'Terminated').length}</div>
+            <div className="kpi-value">{inactiveWorkforceCount}</div>
           </div>
         </div>
 
@@ -865,7 +921,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
                   <th style={{ width: '40px', minWidth: '40px', textAlign: 'center' }}>
                     <input
                       type="checkbox"
-                      checked={paginatedEmployees.length > 0 && paginatedEmployees.every(e => selectedEmpIds.includes(e.id))}
+                      checked={paginatedEmployees.length > 0 && paginatedEmployees.every(e => selectedEmpIdSet.has(e.id))}
                       onChange={handleToggleSelectAll}
                       style={{ accentColor: '#0E7490', cursor: 'pointer', width: '16px', height: '16px' }}
                       aria-label="Select all employees on page"
@@ -903,7 +959,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
                 </tr>
               ) : (
                 paginatedEmployees.map(emp => {
-                  const isSelected = selectedEmpIds.includes(emp.id);
+                  const isSelected = selectedEmpIdSet.has(emp.id);
 
                   return (
                     <tr
@@ -1121,83 +1177,85 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
         </div>
       </div>
 
-      {/* Mobile Card List View (Visible on Mobile < 768px, Matches Reference Image 5) */}
-      <div className="employee-mobile-card-list">
-        {isEmployeesLoading && roleScopedEmployees.length === 0 ? (
-          <div className="card" style={{ textAlign: 'center', padding: '40px 20px', color: '#64748B', borderRadius: '16px' }}>
-            Loading employee directory from database...
-          </div>
-        ) : employeesError && roleScopedEmployees.length === 0 ? (
-          <div className="card" style={{ textAlign: 'center', padding: '40px 20px', color: '#B91C1C', borderRadius: '16px' }}>
-            Failed to load employee records. Tap Retry Sync above to reconnect.
-          </div>
-        ) : filteredEmployees.length === 0 ? (
-          <div className="card" style={{ textAlign: 'center', padding: '40px 20px', color: '#64748B', borderRadius: '16px' }}>
-            No employees found matching your criteria.
-          </div>
-        ) : (
-          filteredEmployees.map((emp, index) => {
-            const avatarColorPalettes = [
-              { bg: '#DBEAFE', color: '#1D4ED8' },
-              { bg: '#FEF3C7', color: '#D97706' },
-              { bg: '#EDE9FE', color: '#7C3AED' },
-              { bg: '#CFFAFE', color: '#0E7490' },
-              { bg: '#E0F2FE', color: '#0284C7' },
-              { bg: '#DCFCE7', color: '#16A34A' }
-            ];
-            const palette = avatarColorPalettes[index % avatarColorPalettes.length];
-            const initials = `${emp.firstName?.[0] || ''}${emp.lastName?.[0] || ''}`.toUpperCase();
+      {/* Mobile Card List View (Mounted only on Mobile < 768px to avoid hidden DOM bloat on Desktop) */}
+      {isMobileViewport && (
+        <div className="employee-mobile-card-list">
+          {isEmployeesLoading && roleScopedEmployees.length === 0 ? (
+            <div className="card" style={{ textAlign: 'center', padding: '40px 20px', color: '#64748B', borderRadius: '16px' }}>
+              Loading employee directory from database...
+            </div>
+          ) : employeesError && roleScopedEmployees.length === 0 ? (
+            <div className="card" style={{ textAlign: 'center', padding: '40px 20px', color: '#B91C1C', borderRadius: '16px' }}>
+              Failed to load employee records. Tap Retry Sync above to reconnect.
+            </div>
+          ) : filteredEmployees.length === 0 ? (
+            <div className="card" style={{ textAlign: 'center', padding: '40px 20px', color: '#64748B', borderRadius: '16px' }}>
+              No employees found matching your criteria.
+            </div>
+          ) : (
+            filteredEmployees.map((emp, index) => {
+              const avatarColorPalettes = [
+                { bg: '#DBEAFE', color: '#1D4ED8' },
+                { bg: '#FEF3C7', color: '#D97706' },
+                { bg: '#EDE9FE', color: '#7C3AED' },
+                { bg: '#CFFAFE', color: '#0E7490' },
+                { bg: '#E0F2FE', color: '#0284C7' },
+                { bg: '#DCFCE7', color: '#16A34A' }
+              ];
+              const palette = avatarColorPalettes[index % avatarColorPalettes.length];
+              const initials = `${emp.firstName?.[0] || ''}${emp.lastName?.[0] || ''}`.toUpperCase();
 
-            return (
-              <div
-                key={emp.id}
-                className="employee-mobile-card"
-                onClick={() => setActiveProfileEmp(emp)}
-              >
+              return (
                 <div
-                  className="employee-mobile-avatar"
-                  style={{ backgroundColor: palette.bg, color: palette.color }}
+                  key={emp.id}
+                  className="employee-mobile-card"
+                  onClick={() => setActiveProfileEmp(emp)}
                 >
-                  {emp.avatar ? (
-                    <img src={emp.avatar} alt={emp.firstName} style={{ width: '100%', height: '100%', borderRadius: '9999px', objectFit: 'cover' }} />
-                  ) : (
-                    <span>{initials}</span>
-                  )}
-                </div>
+                  <div
+                    className="employee-mobile-avatar"
+                    style={{ backgroundColor: palette.bg, color: palette.color }}
+                  >
+                    {emp.avatar ? (
+                      <img src={emp.avatar} alt={emp.firstName} style={{ width: '100%', height: '100%', borderRadius: '9999px', objectFit: 'cover' }} />
+                    ) : (
+                      <span>{initials}</span>
+                    )}
+                  </div>
 
-                <div className="employee-mobile-details">
-                  <div className="employee-mobile-name">{emp.firstName} {emp.lastName}</div>
-                  <div className="employee-mobile-sub">
-                    {emp.employeeId} | {getEmployeeDepartmentDisplay(emp)}
+                  <div className="employee-mobile-details">
+                    <div className="employee-mobile-name">{emp.firstName} {emp.lastName}</div>
+                    <div className="employee-mobile-sub">
+                      {emp.employeeId} | {getEmployeeDepartmentDisplay(emp)}
+                    </div>
+                  </div>
+
+                  <div className="employee-mobile-meta">
+                    {(() => {
+                      const { pct } = getEmployeeProfileCompletion(emp);
+                      return (
+                        <span
+                          style={{
+                            fontSize: '0.73rem',
+                            fontWeight: 700,
+                            padding: '3px 9px',
+                            borderRadius: '999px',
+                            backgroundColor: '#ECFEFF',
+                            color: '#0E7490',
+                            border: '1px solid #CFFAFE'
+                          }}
+                        >
+                          {pct}%
+                        </span>
+                      );
+                    })()}
+                    <ChevronRight size={18} color="#94A3B8" />
                   </div>
                 </div>
-
-                <div className="employee-mobile-meta">
-                  {(() => {
-                    const { pct } = getEmployeeProfileCompletion(emp);
-                    return (
-                      <span
-                        style={{
-                          fontSize: '0.73rem',
-                          fontWeight: 700,
-                          padding: '3px 9px',
-                          borderRadius: '999px',
-                          backgroundColor: '#ECFEFF',
-                          color: '#0E7490',
-                          border: '1px solid #CFFAFE'
-                        }}
-                      >
-                        {pct}%
-                      </span>
-                    );
-                  })()}
-                  <ChevronRight size={18} color="#94A3B8" />
-                </div>
-              </div>
-            );
-          })
-        )}
-      </div>
+              );
+            })
+          )}
+        </div>
+      )}
 
       {/* Floating Action Bar per AGENTS.md */}
       {isCEO && (
@@ -1210,7 +1268,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
           } : undefined}
           onDelete={() => {
             if (selectedEmpIds.length > 0) {
-              const emps = filteredEmployees.filter(e => selectedEmpIds.includes(e.id));
+              const emps = filteredEmployees.filter(e => selectedEmpIdSet.has(e.id));
               setDeleteTargetEmps(emps);
             }
           }}
@@ -1259,8 +1317,8 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
           <EmployeeProfile
             key={liveEmp.id || liveEmp.employeeId}
             employee={liveEmp}
-            onClose={() => setActiveProfileEmp(null)}
-            onUpdate={(updatedEmp) => setActiveProfileEmp(updatedEmp)}
+            onClose={handleCloseProfile}
+            onUpdate={handleUpdateProfile}
           />
         );
       })()}
@@ -1285,7 +1343,8 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
         const isSingle = deleteTargetEmps.length === 1;
 
         const handleConfirmDeletion = async () => {
-          if (eligibleEmps.length === 0 || isDeleting) return;
+          if (eligibleEmps.length === 0 || isDeleting || deletingRef.current) return;
+          deletingRef.current = true;
           setIsDeleting(true);
           setDeleteError(null);
           try {
@@ -1306,6 +1365,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
             console.error('Deactivation action failed:', delErr);
             setDeleteError(delErr?.message || 'Deactivation failed due to a network error.');
           } finally {
+            deletingRef.current = false;
             setIsDeleting(false);
           }
         };

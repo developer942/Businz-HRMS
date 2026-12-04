@@ -39,6 +39,8 @@ export function toNum(value: unknown, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+let legacyBackfillDone = false;
+
 export function normalizeCompanyId(raw?: string | null): string {
   const cleaned = String(raw || '').trim();
   return cleaned || 'company-a';
@@ -548,8 +550,11 @@ export class AdvanceSalaryRepository {
       return legacy.filter((r) => normalizeCompanyId(r.companyId).toLowerCase() === target);
     }
 
-    // Ensure any legacy records written via data-gateway before cutover are safely mirrored
-    await this.backfillLegacyIfAny();
+    // Ensure any legacy records written via data-gateway before cutover are safely mirrored (once per process)
+    if (!legacyBackfillDone) {
+      await this.backfillLegacyIfAny();
+      legacyBackfillDone = true;
+    }
 
     const params: any[] = [];
     const whereClause = companyId ? `WHERE LOWER(r.company_id) = LOWER($1)` : '';

@@ -1,26 +1,27 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useDeferredValue, useRef } from 'react';
+import { StandardTablePagination } from '../common/StandardTablePagination';
 import { useHRMS } from '../../context/HRMSContext';
 import { isOwnerOrCEO, isAttendanceExemptEmployee } from '../../data/hrmsInitialData';
 import { Employee, AttendanceRecord } from '../../types/hrms';
-import { 
-  Calendar as CalendarIcon, 
-  Search, 
-  Filter, 
-  RotateCcw, 
-  Download, 
-  Printer, 
-  X, 
-  User, 
-  Building2, 
-  Clock, 
-  MapPin, 
-  CheckCircle2, 
-  XCircle, 
+import {
+  Calendar as CalendarIcon,
+  Search,
+  Filter,
+  RotateCcw,
+  Download,
+  Printer,
+  X,
+  User,
+  Building2,
+  Clock,
+  MapPin,
+  CheckCircle2,
+  XCircle,
   AlertCircle,
   AlertTriangle,
   Loader2,
-  ChevronLeft, 
-  ChevronRight, 
+  ChevronLeft,
+  ChevronRight,
   SlidersHorizontal,
   Edit3,
   Save,
@@ -47,11 +48,11 @@ import {
 } from '../../services/leaveQuotaService';
 import { correctAttendanceRecord, getStoredAuthToken } from '../../services/attendanceApi';
 import { supabaseDirect } from '../../services/supabaseDirectService';
-import { 
-  format24to12, 
-  isValidTimeInput, 
-  normalizeTimeString, 
-  format12to24 
+import {
+  format24to12,
+  isValidTimeInput,
+  normalizeTimeString,
+  format12to24
 } from './ManualAttendanceEntryModal';
 
 const parse12Parts = (raw: string, fallback: string = '09:00 AM') => {
@@ -209,17 +210,20 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
     }
   }, [fromDateProp, toDateProp]);
 
-  // Combine external searchQueryProp and internal searchQuery
-  const activeSearchQuery = (searchQueryProp !== undefined ? searchQueryProp : searchQuery).trim().toLowerCase();
-  
+  // Combine external searchQueryProp and internal searchQuery, deferred so typing stays immediate
+  const rawSearchQuery = searchQueryProp !== undefined ? searchQueryProp : searchQuery;
+  const deferredSearchQuery = useDeferredValue(rawSearchQuery);
+  const activeSearchQuery = deferredSearchQuery.trim().toLowerCase();
+
   // Pagination State
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [rowsPerPage, setRowsPerPage] = useState<number>(25);
 
   // Loading & Modals State
-  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const isLoading = false;
+  const savingEditRef = useRef(false);
   const [selectedEmpDetail, setSelectedEmpDetail] = useState<Employee | null>(null);
-  
+
   // Day Cell Detail & Edit Modal State
   const [selectedCellDetail, setSelectedCellDetail] = useState<{
     employee: Employee;
@@ -405,17 +409,10 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
     return { label: 'On Time', bg: '#ECFDF5', color: '#047857', border: '#A7F3D0' };
   }, [editForm.checkIn, editForm.isMissedCheckIn, shiftStartTimeStr, effectiveGraceMins]);
 
-  // Trigger brief skeleton loader on month/year change
-  useEffect(() => {
-    setIsLoading(true);
-    const timer = setTimeout(() => setIsLoading(false), 200);
-    return () => clearTimeout(timer);
-  }, [selectedMonth, selectedYear, selectedDepartment, selectedLocation, selectedStatusFilter]);
-
   // Reset pagination on filter change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, selectedDepartment, selectedLocation, selectedStatusFilter, selectedMonth, selectedYear, rowsPerPage]);
+  }, [activeSearchQuery, selectedDepartment, selectedLocation, selectedStatusFilter, selectedMonth, selectedYear, rowsPerPage]);
 
   // ---------------------------------------------------------------------------
   // 2. DYNAMIC CALENDAR GENERATION (Handles Leap Years & Short Months)
@@ -462,12 +459,12 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
 
     const daysInMonth = new Date(selectedYear, selectedMonth + 1, 0).getDate();
     const result = [];
-    
+
     for (let day = 1; day <= daysInMonth; day++) {
       const dateObj = new Date(selectedYear, selectedMonth, day, 12, 0, 0);
       const dayOfWeek = dateObj.getDay(); // 0 = Sun, 6 = Sat
       const dateStr = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      
+
       const dayName = dateObj.toLocaleDateString('en-US', { weekday: 'short' });
       const isSunday = dayOfWeek === 0;
       const isSaturday = dayOfWeek === 6;
@@ -501,6 +498,100 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
   }, [employees]);
 
   // ---------------------------------------------------------------------------
+  // 2B. O(1) PRE-INDEXED LOOKUPS (Eliminates O(E × D × (A + L)) scans per render)
+  // ---------------------------------------------------------------------------
+  const attendanceByEmpDateMap = useMemo(() => {
+    const map = new Map<string, AttendanceRecord>();
+    const score = (r: AttendanceRecord) => {
+      const m = String(r.method || '').toLowerCase();
+      const s = String(r.status || '').toLowerCase();
+      let pts = 0;
+      if (m.includes('manual') || m.includes('override')) pts += 10;
+      if (s === 'absent' || s === 'missing punch') pts += 4;
+      if (r.checkOut && r.checkOut !== '--:--') pts += 2;
+      if (r.checkIn && r.checkIn !== '--:--') pts += 1;
+      return pts;
+    };
+    for (let i = 0; i < attendanceRecords.length; i++) {
+      const rec = attendanceRecords[i];
+      const aEmp = (rec.employeeId || '').toLowerCase().trim();
+      if (!aEmp) continue;
+      const aDate = normalizeToYYYYMMDD(rec.date || rec.shiftDate);
+      if (!aDate) continue;
+      const key = `${aEmp}::${aDate}`;
+      const existing = map.get(key);
+      if (!existing || score(rec) > score(existing)) {
+        map.set(key, rec);
+      }
+    }
+    return map;
+  }, [attendanceRecords]);
+
+  const { approvedLeavesByKey, rejectedLeavesByKey } = useMemo(() => {
+    type IndexedLeave = { rec: typeof leaveRequests[number]; start: string; end: string };
+    const approved = new Map<string, IndexedLeave[]>();
+    const rejected = new Map<string, IndexedLeave[]>();
+    const pushTo = (map: Map<string, IndexedLeave[]>, key: string, item: IndexedLeave) => {
+      if (!key) return;
+      const list = map.get(key);
+      if (list) list.push(item);
+      else map.set(key, [item]);
+    };
+    for (let i = 0; i < leaveRequests.length; i++) {
+      const l = leaveRequests[i];
+      if (l.status !== 'Approved' && l.status !== 'Rejected') continue;
+      const start = normalizeToYYYYMMDD(l.startDate) || l.startDate;
+      const end = normalizeToYYYYMMDD(l.endDate) || l.endDate || start;
+      const item: IndexedLeave = { rec: l, start, end };
+      const target = l.status === 'Approved' ? approved : rejected;
+      const lEmp = (l.employeeId || '').toLowerCase().trim();
+      const lName = (l.employeeName || '').toLowerCase().trim();
+      if (lEmp) pushTo(target, `id:${lEmp}`, item);
+      if (lName) pushTo(target, `name:${lName}`, item);
+    }
+    return { approvedLeavesByKey: approved, rejectedLeavesByKey: rejected };
+  }, [leaveRequests]);
+
+  const employeeShiftCache = useMemo(() => {
+    const map = new Map<string, { assignedShift: ReturnType<typeof resolveEmployeeAssignedShift>; stdShiftHours: number }>();
+    for (let i = 0; i < employees.length; i++) {
+      const emp = employees[i];
+      const key = emp.id || emp.employeeId;
+      if (!key) continue;
+      map.set(key, {
+        assignedShift: resolveEmployeeAssignedShift(emp, shifts),
+        stdShiftHours: resolveEmployeeStandardShiftHours(emp, shifts),
+      });
+    }
+    return map;
+  }, [employees, shifts]);
+
+  const findLeaveForEmployeeDate = (
+    map: Map<string, { rec: typeof leaveRequests[number]; start: string; end: string }[]>,
+    empCode: string,
+    empUid: string,
+    empFullName: string,
+    targetDateNorm: string
+  ) => {
+    const lists = [
+      empCode ? map.get(`id:${empCode}`) : undefined,
+      empUid && empUid !== empCode ? map.get(`id:${empUid}`) : undefined,
+      empFullName ? map.get(`name:${empFullName}`) : undefined,
+    ];
+    for (let li = 0; li < lists.length; li++) {
+      const list = lists[li];
+      if (!list) continue;
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (targetDateNorm >= item.start && targetDateNorm <= item.end) {
+          return item.rec;
+        }
+      }
+    }
+    return undefined;
+  };
+
+  // ---------------------------------------------------------------------------
   // 3. ATTENDANCE RESOLUTION ENGINE PER EMPLOYEE & DAY
   // ---------------------------------------------------------------------------
   const getCellAttendance = (employee: Employee, dayItem: { dayNum: number; dateStr: string; dayName: string; isSunday: boolean; isHoliday: boolean }) => {
@@ -528,41 +619,15 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
     const empCode = (employee.employeeId || '').toLowerCase().trim();
     const empUid = (employee.id || '').toLowerCase().trim();
     const empFullName = `${employee.firstName || ''} ${employee.lastName || ''}`.trim().toLowerCase();
-    const targetDateNorm = normalizeToYYYYMMDD(dayItem.dateStr);
+    const targetDateNorm = dayItem.dateStr;
 
-    // Collect all matching records for (employee, date) and prioritize explicit Manual corrections / Absent overrides
-    const matchingAttRecs = attendanceRecords.filter(a => {
-      const aEmp = (a.employeeId || '').toLowerCase().trim();
-      const aDate = normalizeToYYYYMMDD(a.date || a.shiftDate);
-      return (aEmp === empCode || (empUid && aEmp === empUid)) && aDate === targetDateNorm;
-    });
-    const attRec = matchingAttRecs.length <= 1
-      ? matchingAttRecs[0]
-      : [...matchingAttRecs].sort((a, b) => {
-          const score = (r: AttendanceRecord) => {
-            const m = String(r.method || '').toLowerCase();
-            const s = String(r.status || '').toLowerCase();
-            let pts = 0;
-            if (m.includes('manual') || m.includes('override')) pts += 10;
-            if (s === 'absent' || s === 'missing punch') pts += 4;
-            if (r.checkOut && r.checkOut !== '--:--') pts += 2;
-            if (r.checkIn && r.checkIn !== '--:--') pts += 1;
-            return pts;
-          };
-          return score(b) - score(a);
-        })[0];
+    // O(1) lookup from pre-indexed attendance map
+    const attRec =
+      (empCode ? attendanceByEmpDateMap.get(`${empCode}::${targetDateNorm}`) : undefined) ||
+      (empUid ? attendanceByEmpDateMap.get(`${empUid}::${targetDateNorm}`) : undefined);
 
-    // Check Approved Leave / WFH / Field Visit Requests (with ID, UUID, name & normalized date matching)
-    const leaveRec = leaveRequests.find(l => {
-      if (l.status !== 'Approved') return false;
-      const lEmp = (l.employeeId || '').toLowerCase().trim();
-      const lName = (l.employeeName || '').toLowerCase().trim();
-      const matchEmp = (empCode && lEmp === empCode) || (empUid && lEmp === empUid) || (empFullName && lName === empFullName);
-      if (!matchEmp) return false;
-      const lStart = normalizeToYYYYMMDD(l.startDate) || l.startDate;
-      const lEnd = normalizeToYYYYMMDD(l.endDate) || l.endDate;
-      return targetDateNorm >= lStart && targetDateNorm <= lEnd;
-    });
+    // O(1) lookup for Approved Leave / WFH / Field Visit Requests
+    const leaveRec = findLeaveForEmployeeDate(approvedLeavesByKey, empCode, empUid, empFullName, targetDateNorm);
 
     if (leaveRec) {
       const lType = (leaveRec.leaveType || '').toLowerCase();
@@ -652,7 +717,8 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
         };
       }
 
-      const assignedShift = resolveEmployeeAssignedShift(employee, shifts);
+      const cachedShiftInfo = employeeShiftCache.get(employee.id || employee.employeeId);
+      const assignedShift = cachedShiftInfo ? cachedShiftInfo.assignedShift : resolveEmployeeAssignedShift(employee, shifts);
       const hasIn = Boolean(
         attRec.checkIn &&
         attRec.checkIn !== '-' &&
@@ -707,7 +773,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
         code = 'P';
       }
 
-      const stdShiftHours = resolveEmployeeStandardShiftHours(employee, shifts);
+      const stdShiftHours = cachedShiftInfo ? cachedShiftInfo.stdShiftHours : resolveEmployeeStandardShiftHours(employee, shifts);
       let workedDecimalHours = 0;
 
       let whDisplay = '--:--';
@@ -757,12 +823,12 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
         location: attRec.location?.address || employee.address || 'Main Campus',
         remarks: attRec.reason || (
           isMu ? muRemark :
-          code === 'HD' ? `Half Day (< 70% of ${stdShiftHours}h shift — 0.5 Day Salary)` :
-          attRec.status === 'Late' ? 'Late Check-in logged' :
-          code === 'FV' ? 'Field Visit active' :
-          code === 'WFH' ? 'Work From Home' :
-          hasIn && !shiftEnded ? 'Shift currently in progress' :
-          'Regular Attendance'
+            code === 'HD' ? `Half Day (< 70% of ${stdShiftHours}h shift — 0.5 Day Salary)` :
+              attRec.status === 'Late' ? 'Late Check-in logged' :
+                code === 'FV' ? 'Field Visit active' :
+                  code === 'WFH' ? 'Work From Home' :
+                    hasIn && !shiftEnded ? 'Shift currently in progress' :
+                      'Regular Attendance'
         )
       };
     }
@@ -813,17 +879,8 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       };
     }
 
-    // Check if employee had a Rejected leave request on this date
-    const rejectedLeave = leaveRequests.find(l => {
-      if (l.status !== 'Rejected') return false;
-      const lEmp = (l.employeeId || '').toLowerCase().trim();
-      const lName = (l.employeeName || '').toLowerCase().trim();
-      const matchEmp = (empCode && lEmp === empCode) || (empUid && lEmp === empUid) || (empFullName && lName === empFullName);
-      if (!matchEmp) return false;
-      const lStart = normalizeToYYYYMMDD(l.startDate) || l.startDate;
-      const lEnd = normalizeToYYYYMMDD(l.endDate) || l.endDate;
-      return targetDateNorm >= lStart && targetDateNorm <= lEnd;
-    });
+    // O(1) lookup for Rejected leave request on this date
+    const rejectedLeave = findLeaveForEmployeeDate(rejectedLeavesByKey, empCode, empUid, empFullName, targetDateNorm);
 
     // Unmarked / No attendance record found in database -> Mark as Absent (A - Loss of Pay)
     return {
@@ -901,56 +958,11 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
     });
   }, [employees, attendanceRecords, leaveRequests, selectedDepartment, selectedLocation, activeSearchQuery, selectedStatusFilter, calendarDays, customEdits]);
 
-  // All Filtered Employees
-  const paginatedEmployees = filteredEmployees;
-
-  // Compute Overall Dynamic Summary Totals for Compact Cards
-  const summaryTotals = useMemo(() => {
-    let presentCount = 0;
-    let absentCount = 0;
-    let leaveCount = 0;
-    let weeklyOffCount = 0;
-    let holidayCount = 0;
-    let halfDayCount = 0;
-    let odCount = 0;
-    let wfhCount = 0;
-    let muCount = 0;
-
-    filteredEmployees.forEach(emp => {
-      calendarDays.forEach(dayItem => {
-        const res = getCellAttendance(emp, dayItem);
-        switch (res.status) {
-          case 'P': presentCount++; break;
-          case 'A':
-          case 'UL': absentCount++; break;
-          case 'MU': muCount++; break;
-          case 'PL':
-          case 'L': leaveCount++; break;
-          case 'WO': weeklyOffCount++; break;
-          case 'H': holidayCount++; break;
-          case 'HD': halfDayCount++; break;
-          case 'FV':
-          case 'OD': odCount++; break;
-          case 'WFH': wfhCount++; break;
-          case '-':
-          case 'NA': break;
-        }
-      });
-    });
-
-    return {
-      totalEmps: filteredEmployees.length,
-      presentCount,
-      absentCount,
-      leaveCount,
-      weeklyOffCount,
-      holidayCount,
-      halfDayCount,
-      odCount,
-      wfhCount,
-      muCount
-    };
-  }, [filteredEmployees, attendanceRecords, leaveRequests, calendarDays, customEdits]);
+  // Paginated slice of Filtered Employees (search & filters still evaluate ALL employees across ALL pages)
+  const paginatedEmployees = useMemo(() => {
+    const startIdx = (currentPage - 1) * rowsPerPage;
+    return filteredEmployees.slice(startIdx, startIdx + rowsPerPage);
+  }, [filteredEmployees, currentPage, rowsPerPage]);
 
   // ---------------------------------------------------------------------------
   // 5. EVENT HANDLERS & EXPORT / PRINT
@@ -1099,7 +1111,8 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
   };
 
   const handleSaveCellEdit = async () => {
-    if (!selectedCellDetail) return;
+    if (!selectedCellDetail || savingEditRef.current) return;
+    savingEditRef.current = true;
     const emp = selectedCellDetail.employee;
     const dateStr = selectedCellDetail.dateStr;
     const editKey = `${emp.employeeId}_${dateStr}`;
@@ -1107,6 +1120,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
 
     const isHrOrAdmin = isOwnerOrCEO(currentUser) || ['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'HR'].includes(currentUser?.role || '');
     if (!isHrOrAdmin) {
+      savingEditRef.current = false;
       setValidationError('Unauthorized: Only HR or CEO administrators can modify attendance records.');
       return;
     }
@@ -1160,6 +1174,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
         paidBalances[0];
 
       if (!chosenType) {
+        savingEditRef.current = false;
         setValidationError('No active Paid Leave policy configured for this employee. Configure a leave policy or mark as UL - Unpaid Leave (LOP).');
         return;
       }
@@ -1169,6 +1184,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       const availableForDate = alreadyConsumesThisType ? chosenType.remainingDays + 1 : chosenType.remainingDays;
 
       if (availableForDate < 1) {
+        savingEditRef.current = false;
         setValidationError(
           `Insufficient ${chosenType.name} balance (${chosenType.remainingDays} day remaining). Select another paid leave type with balance or choose UL - Unpaid Leave (LOP).`
         );
@@ -1212,6 +1228,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
         allowAutoRollSameDateIsoCheckOut: true,
       });
       if (!resolvedSession.isValid) {
+        savingEditRef.current = false;
         setValidationError(
           resolvedSession.errorMessage || 'Check-out time cannot be earlier than check-in time.'
         );
@@ -1233,16 +1250,16 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       effectiveStatus === 'MU'
         ? 'Missing Punch'
         : effectiveStatus === 'A' || effectiveStatus === 'UL'
-        ? 'Absent'
-        : effectiveStatus === 'PL' || effectiveStatus === 'L' || effectiveStatus === 'ML'
-        ? 'On Leave'
-        : effectiveStatus === 'H' || effectiveStatus === 'WO'
-        ? 'Holiday'
-        : effectiveStatus === 'WFH' || effectiveStatus === 'WFO'
-        ? 'Work From Home'
-        : effectiveStatus === 'HD'
-        ? 'Half Day'
-        : 'Present';
+          ? 'Absent'
+          : effectiveStatus === 'PL' || effectiveStatus === 'L' || effectiveStatus === 'ML'
+            ? 'On Leave'
+            : effectiveStatus === 'H' || effectiveStatus === 'WO'
+              ? 'Holiday'
+              : effectiveStatus === 'WFH' || effectiveStatus === 'WFO'
+                ? 'Work From Home'
+                : effectiveStatus === 'HD'
+                  ? 'Half Day'
+                  : 'Present';
 
     const muBackendLabel =
       editForm.isMissedCheckIn && !editForm.isMissedCheckOut
@@ -1255,34 +1272,34 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       effectiveStatus === 'MU'
         ? muBackendLabel
         : effectiveStatus === 'FV' || effectiveStatus === 'OD' || effectiveStatus === 'FD'
-        ? 'Field Visit'
-        : effectiveStatus === 'UL'
-        ? 'Unpaid Leave'
-        : effectiveStatus === 'PL' || effectiveStatus === 'L' || effectiveStatus === 'ML'
-        ? 'Paid Leave'
-        : effectiveStatus === 'H' || effectiveStatus === 'WO'
-        ? 'Holiday'
-        : effectiveStatus === 'WFH' || effectiveStatus === 'WFO'
-        ? 'Work From Home'
-        : effectiveStatus === 'HD'
-        ? 'Half Day'
-        : effectiveStatus === 'A'
-        ? 'Absent'
-        : 'Present';
+          ? 'Field Visit'
+          : effectiveStatus === 'UL'
+            ? 'Unpaid Leave'
+            : effectiveStatus === 'PL' || effectiveStatus === 'L' || effectiveStatus === 'ML'
+              ? 'Paid Leave'
+              : effectiveStatus === 'H' || effectiveStatus === 'WO'
+                ? 'Holiday'
+                : effectiveStatus === 'WFH' || effectiveStatus === 'WFO'
+                  ? 'Work From Home'
+                  : effectiveStatus === 'HD'
+                    ? 'Half Day'
+                    : effectiveStatus === 'A'
+                      ? 'Absent'
+                      : 'Present';
 
     const reasonToSave = effectiveStatus === 'MU'
       ? (editForm.isMissedCheckIn && editForm.isMissedCheckOut
-          ? 'Missed Punch-In & Punch-Out'
-          : editForm.isMissedCheckIn
-            ? 'Missed Punch-In'
-            : 'Missed Punch-Out')
+        ? 'Missed Punch-In & Punch-Out'
+        : editForm.isMissedCheckIn
+          ? 'Missed Punch-In'
+          : 'Missed Punch-Out')
       : effectiveStatus === 'PL'
-      ? `Manual Paid Leave (${selectedPaidLeaveName}) applied via Muster Roll`
-      : effectiveStatus === 'FV' || effectiveStatus === 'OD' || effectiveStatus === 'FD'
-      ? 'Regularized from Muster Roll: Field Visit'
-      : effectiveStatus === 'UL'
-      ? 'Regularized from Muster Roll: Unpaid Leave'
-      : `Regularized from Muster Roll: ${effectiveStatus}`;
+        ? `Manual Paid Leave (${selectedPaidLeaveName}) applied via Muster Roll`
+        : effectiveStatus === 'FV' || effectiveStatus === 'OD' || effectiveStatus === 'FD'
+          ? 'Regularized from Muster Roll: Field Visit'
+          : effectiveStatus === 'UL'
+            ? 'Regularized from Muster Roll: Unpaid Leave'
+            : `Regularized from Muster Roll: ${effectiveStatus}`;
 
     setIsSavingEdit(true);
     setValidationError(null);
@@ -1337,19 +1354,19 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
           resolvedSession?.checkInIso ||
           (cleanCheckIn
             ? resolveOvernightAttendanceSession({
-                attendanceDate: dateStr,
-                checkIn: cleanCheckIn,
-                checkOut: null,
-              }).checkInIso
+              attendanceDate: dateStr,
+              checkIn: cleanCheckIn,
+              checkOut: null,
+            }).checkInIso
             : null);
         const directOutIso =
           resolvedSession?.checkOutIso ||
           (cleanCheckOut
             ? resolveOvernightAttendanceSession({
-                attendanceDate: dateStr,
-                checkIn: cleanCheckOut,
-                checkOut: null,
-              }).checkInIso
+              attendanceDate: dateStr,
+              checkIn: cleanCheckOut,
+              checkOut: null,
+            }).checkInIso
             : null);
         const resolvedMethod =
           effectiveStatus === 'H' || effectiveStatus === 'WO'
@@ -1459,6 +1476,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
     } catch (err: any) {
       setValidationError(err?.message || 'Failed to save attendance correction.');
     } finally {
+      savingEditRef.current = false;
       setIsSavingEdit(false);
     }
   };
@@ -1577,9 +1595,9 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
     const fStr = fromDateProp ? normalizeToYYYYMMDD(fromDateProp) : `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}-01`;
     const tStr = toDateProp ? normalizeToYYYYMMDD(toDateProp) : `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}-${String(calendarDays.length).padStart(2, '0')}`;
     downloadPDF(
-      data, 
-      `Muster Roll Register (${fStr} to ${tStr})`, 
-      `Muster_Roll_${fStr}_to_${tStr}`, 
+      data,
+      `Muster Roll Register (${fStr} to ${tStr})`,
+      `Muster_Roll_${fStr}_to_${tStr}`,
       columns
     );
     setExportDropdownOpen(false);
@@ -1591,7 +1609,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
 
   return (
     <div style={{ backgroundColor: 'transparent', minHeight: 'auto', padding: 0 }} className="muster-roll-wrapper">
-      
+
       {/* Printable CSS Header Override */}
       <style>{`
         @media print {
@@ -1614,7 +1632,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       `}</style>
 
       <div className="muster-roll-printable-area">
-        
+
 
         {/* =========================================================================
             UNIFIED MUSTER ROLL CARD (LEGEND + TABLE)
@@ -1658,12 +1676,12 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
               </span>
             ))}
           </div>
-          
+
           <div className="muster-roll-scroll-container" style={{ overflowX: 'auto', maxHeight: '680px' }}>
             <table className="muster-roll-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.8rem' }}>
               <thead>
                 <tr style={{ backgroundColor: '#F8FAFC' }}>
-                  
+
                   {/* Sticky Header Columns */}
                   <th className="muster-sticky-code" style={{
                     position: 'sticky',
@@ -1865,8 +1883,8 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
                           color: '#0E7490',
                           cursor: 'pointer'
                         }}
-                        onClick={() => setSelectedEmpDetail(employee)}
-                        title="Click to view detailed employee attendance modal"
+                          onClick={() => setSelectedEmpDetail(employee)}
+                          title="Click to view detailed employee attendance modal"
                         >
                           {employee.employeeId}
                         </td>
@@ -1882,8 +1900,8 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
                           borderBottom: '1px solid #F1F5F9',
                           cursor: 'pointer'
                         }}
-                        onClick={() => setSelectedEmpDetail(employee)}
-                        title="Click to view detailed employee attendance modal"
+                          onClick={() => setSelectedEmpDetail(employee)}
+                          title="Click to view detailed employee attendance modal"
                         >
                           <div style={{ fontWeight: 800, color: '#0F172A' }}>
                             {employee.firstName} {employee.lastName}
@@ -1959,6 +1977,16 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
               </tbody>
             </table>
           </div>
+          {filteredEmployees.length > 10 && (
+            <StandardTablePagination
+              currentPage={currentPage}
+              totalEntries={filteredEmployees.length}
+              pageSize={rowsPerPage}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={setRowsPerPage}
+              pageSizeOptions={[10, 25, 50]}
+            />
+          )}
         </div>
 
 
@@ -2018,7 +2046,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
 
             {/* Modal Body Scrollable */}
             <div style={{ padding: '24px', overflowY: 'auto', flex: 1 }}>
-              
+
               {/* Employee Information Specs */}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px', marginBottom: '20px' }}>
                 <div style={{ backgroundColor: '#F8FAFC', padding: '12px 14px', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
@@ -2149,7 +2177,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
 
             {/* Edit Form Body */}
             <div style={{ padding: '22px' }}>
-              
+
               {/* Validation / Error banner */}
               {validationError && (
                 <div
@@ -2283,10 +2311,10 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
                       const nextPaidType =
                         newStatus === 'PL'
                           ? (editForm.paidLeaveType ||
-                              selectedCellPaidLeaveContext.existingPaidTypeMatch?.name ||
-                              selectedCellPaidLeaveContext.paidBalances.find(b => b.remainingDays >= 1)?.name ||
-                              selectedCellPaidLeaveContext.paidBalances[0]?.name ||
-                              'Earned Leave (EL)')
+                            selectedCellPaidLeaveContext.existingPaidTypeMatch?.name ||
+                            selectedCellPaidLeaveContext.paidBalances.find(b => b.remainingDays >= 1)?.name ||
+                            selectedCellPaidLeaveContext.paidBalances[0]?.name ||
+                            'Earned Leave (EL)')
                           : editForm.paidLeaveType;
                       setEditForm(prev => ({
                         ...prev,

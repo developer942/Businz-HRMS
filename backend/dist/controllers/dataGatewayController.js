@@ -216,6 +216,10 @@ async function resolveCallerIdentifiers(req) {
     let callerName = String(req.user?.name || '').trim().toLowerCase();
     let callerDepartment = String(req.user?.department || '').trim().toLowerCase();
     let callerDesignation = String(req.user?.designation || '').trim().toLowerCase();
+    const cacheKey = `dg_caller_${callerUuid}_${callerEmpCode}_${callerEmail}`;
+    const cached = memoryCache.get(cacheKey);
+    if (cached)
+        return cached;
     try {
         const res = await query(`SELECT e.id, e.employee_id, e.first_name, e.last_name, e.designation, d.name AS department_name
        FROM public.employees e
@@ -243,7 +247,9 @@ async function resolveCallerIdentifiers(req) {
     catch {
         // Ignore lookup fallback errors in mock/test environments
     }
-    return { callerEmpCode, callerUuid, callerName, callerDepartment, callerDesignation };
+    const resolved = { callerEmpCode, callerUuid, callerName, callerDepartment, callerDesignation };
+    memoryCache.set(cacheKey, resolved, 120);
+    return resolved;
 }
 export function resolveEffectiveGatewayRoles(params) {
     const roleTrim = String(params.userRole || '').trim();
