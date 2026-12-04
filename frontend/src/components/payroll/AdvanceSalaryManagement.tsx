@@ -213,7 +213,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
   const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
   const [selectedRecordForDetail, setSelectedRecordForDetail] = useState<LoanRecord | null>(null);
   const [reviewModalRecord, setReviewModalRecord] = useState<LoanRecord | null>(null);
-  const [isReviewFullScreen, setIsReviewFullScreen] = useState(true);
+  const [isReviewFullScreen, setIsReviewFullScreen] = useState(false);
   const [disbursementModalRecord, setDisbursementModalRecord] = useState<LoanRecord | null>(null);
   const [manualRepaymentModalRecord, setManualRepaymentModalRecord] = useState<LoanRecord | null>(null);
   const [scheduleModalRecord, setScheduleModalRecord] = useState<LoanRecord | null>(null);
@@ -419,8 +419,13 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
     };
   }, [loanRecords, loanSummary]);
 
-  // Display all filtered records directly
-  const paginatedRecords = filteredRecords;
+  // Paginated records for desktop table (adheres strictly to [5, 10] StandardTablePagination)
+  const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedRecords = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredRecords.slice(start, start + pageSize);
+  }, [filteredRecords, safePage, pageSize]);
 
   // Export Handlers (Excel, PDF, CSV)
   const getAdvanceExportData = () => {
@@ -763,43 +768,104 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
     setManualRepaymentModalRecord(null);
   };
 
-  // Status Badge Formatter
+  const formatTenureShort = (months: number) => {
+    const n = Math.max(1, Math.round(toNum(months) || 1));
+    return `${n} ${n === 1 ? 'Mo' : 'Mos'}`;
+  };
+
+  const formatTenureLong = (months: number) => {
+    const n = Math.max(1, Math.round(toNum(months) || 1));
+    return `${n} ${n === 1 ? 'Month' : 'Months'}`;
+  };
+
+  const formatAuditTimestamp = (raw?: string): string => {
+    const s = String(raw || '').trim();
+    if (!s) return '—';
+    if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+      const dt = new Date(s);
+      if (!Number.isNaN(dt.getTime())) {
+        return dt.toLocaleString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true,
+        });
+      }
+    }
+    const localMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})/);
+    if (localMatch) {
+      const dt = new Date(
+        Number(localMatch[1]),
+        Number(localMatch[2]) - 1,
+        Number(localMatch[3]),
+        Number(localMatch[4]),
+        Number(localMatch[5])
+      );
+      if (!Number.isNaN(dt.getTime())) {
+        return dt.toLocaleString('en-IN', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true,
+        });
+      }
+    }
+    return s;
+  };
+
+  const formatAuditActor = (performedBy?: string, role?: string): string => {
+    const actor = String(performedBy || 'System').trim();
+    const r = String(role || '').trim();
+    if (!r) return actor;
+    const escapedRole = r.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`\\(${escapedRole}\\)$`, 'i').test(actor) || actor.toLowerCase() === r.toLowerCase()) {
+      return actor;
+    }
+    return `${actor} · ${r}`;
+  };
+
+  // Status Badge Formatter (single crisp icon, zero duplicate CSS dot)
   const renderStatusBadge = (status: LoanRequestStatus) => {
     switch (status) {
       case 'Pending':
       case 'Under Review':
         return (
-          <span className="status-pill pending" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+          <span className="adv-status-badge pending">
             <Clock size={12} /> {status}
           </span>
         );
       case 'Approved':
         return (
-          <span className="status-pill" style={{ backgroundColor: '#CFFAFE', color: '#0891B2', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+          <span className="adv-status-badge approved">
             <CheckCircle2 size={12} /> Approved (Pending Disb.)
           </span>
         );
       case 'Active':
       case 'Disbursed':
         return (
-          <span className="status-pill approved" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+          <span className="adv-status-badge active">
             <CheckCircle2 size={12} /> Active / Repaying
           </span>
         );
       case 'Closed':
         return (
-          <span className="status-pill" style={{ backgroundColor: '#F1F5F9', color: '#475569', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+          <span className="adv-status-badge closed">
             <Receipt size={12} /> Closed (₹0.00 Bal)
           </span>
         );
       case 'Rejected':
         return (
-          <span className="status-pill rejected" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+          <span className="adv-status-badge rejected">
             <XCircle size={12} /> Rejected
           </span>
         );
       default:
-        return <span className="status-pill pending">{status}</span>;
+        return <span className="adv-status-badge pending">{status}</span>;
     }
   };
 
@@ -829,7 +895,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', paddingBottom: '60px' }}>
+    <div className="adv-page">
       {/* Toast Banner (centered below header so it never overlaps top-right notification toasts or hides behind modals) */}
       {feedbackBanner && (
         <div style={{
@@ -857,32 +923,23 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
       )}
 
       {/* Page Header */}
-      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '24px', marginBottom: '24px' }}>
-        <div className="page-title-group" style={{ flex: '1 1 auto', minWidth: 0 }}>
-          <h1 style={{ fontSize: '1.35rem', fontWeight: 800, color: '#0F172A', letterSpacing: '-0.02em', margin: 0 }}>
+      <div className="adv-header">
+        <div style={{ flex: '1 1 auto', minWidth: 0 }}>
+          <h1 className="adv-header-title">
             {isViewingAsEmployee ? 'My Advance Salary' : 'Advance Salary Management'}
           </h1>
         </div>
 
-        <div className="header-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0, marginTop: '2px' }}>
+        <div className="adv-header-actions">
           {/* Refresh authoritative Advance Salary data */}
           <button
             type="button"
-            className="btn btn-secondary"
+            className="adv-icon-btn"
             onClick={() => void refreshLoanRecords()}
             disabled={loanRecordsLoading}
             title="Refresh Advance Salary Records"
             aria-label="Refresh Advance Salary Records"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderRadius: '10px',
-              width: '38px',
-              height: '38px',
-              padding: 0,
-              cursor: loanRecordsLoading ? 'wait' : 'pointer'
-            }}
+            style={{ cursor: loanRecordsLoading ? 'wait' : 'pointer' }}
           >
             <RefreshCw size={16} className={loanRecordsLoading ? 'animate-spin' : ''} />
           </button>
@@ -898,31 +955,31 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
 
           {/* Create / Request Advance Salary Button (hidden for CEO) */}
           {!isCEOUser && (
-          <button 
-            type="button" 
-            className="btn btn-primary"
-            onClick={openRequestModal}
-            title="Request Advance Salary"
-            aria-label="Request Advance Salary"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderRadius: '10px',
-              width: '38px',
-              height: '38px',
-              padding: 0,
-              fontWeight: 700,
-              fontSize: '0.84rem',
-              backgroundColor: '#0E7490',
-              borderColor: '#0E7490',
-              cursor: 'pointer',
-              boxShadow: '0 2px 8px rgba(14, 116, 144, 0.2)',
-              transition: 'all 0.15s ease'
-            }}
-          >
-            <Plus size={18} strokeWidth={2.5} />
-          </button>
+            <button 
+              type="button" 
+              className="btn btn-primary"
+              onClick={openRequestModal}
+              title="Request Advance Salary"
+              aria-label="Request Advance Salary"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '7px',
+                borderRadius: '10px',
+                height: '38px',
+                padding: '0 14px',
+                fontWeight: 700,
+                fontSize: '0.82rem',
+                backgroundColor: '#0E7490',
+                borderColor: '#0E7490',
+                cursor: 'pointer',
+                boxShadow: '0 2px 8px rgba(14, 116, 144, 0.22)',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              <Plus size={16} strokeWidth={2.5} /> Request Advance
+            </button>
           )}
         </div>
       </div>
@@ -976,72 +1033,64 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
           1. EMPLOYEE SELF-SERVICE VIEW
           ======================================================== */}
       {isViewingAsEmployee ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
           {/* Employee KPI Cards - Desktop */}
-          <div className="kpi-grid compact advance-salary-desktop-kpi" style={{ gap: '10px', marginBottom: '8px' }}>
-            <div className="kpi-card compact" style={{ padding: '8px 12px', borderRadius: '10px' }}>
-              <div className="kpi-card-header" style={{ marginBottom: '3px' }}>
-                <span style={{ fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: '#64748B' }}>
-                  Maximum Eligible Limit
-                </span>
-                <div className="kpi-icon-wrapper teal"><Calculator size={15} /></div>
+          <div className="adv-kpi-grid advance-salary-desktop-kpi">
+            <div className="adv-kpi-card">
+              <div className="adv-kpi-top">
+                <span className="adv-kpi-label">Maximum Eligible Limit</span>
+                <div className="adv-kpi-icon teal"><Calculator size={17} /></div>
               </div>
-              <div className="kpi-card-body" style={{ marginTop: '2px' }}>
-                <div className="kpi-value" style={{ fontSize: '1.2rem', fontWeight: 800, lineHeight: 1.15 }}>
+              <div>
+                <div className="adv-kpi-value" style={{ color: '#0E7490' }}>
                   {formatCurrency(employeeEligibility.maxEligibleAmount)}
                 </div>
-                <div className="kpi-caption" style={{ fontSize: '0.68rem', color: '#0E7490', fontWeight: 600, marginTop: '2px' }}>
+                <div className="adv-kpi-sub" style={{ marginTop: '4px' }}>
                   Based on: {employeeEligibility.policy?.maxSalaryPercent ?? 100}% of Monthly Salary ({formatCurrency(employeeEligibility.monthlySalary)})
                 </div>
               </div>
             </div>
 
-            <div className="kpi-card compact" style={{ padding: '8px 12px', borderRadius: '10px' }}>
-              <div className="kpi-card-header" style={{ marginBottom: '3px' }}>
-                <span style={{ fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: '#64748B' }}>
-                  Active Loan Sanctioned
-                </span>
-                <div className="kpi-icon-wrapper blue"><Banknote size={15} /></div>
+            <div className="adv-kpi-card">
+              <div className="adv-kpi-top">
+                <span className="adv-kpi-label">Active Loan Sanctioned</span>
+                <div className="adv-kpi-icon blue"><Banknote size={17} /></div>
               </div>
-              <div className="kpi-card-body" style={{ marginTop: '2px' }}>
-                <div className="kpi-value" style={{ fontSize: '1.2rem', fontWeight: 800, lineHeight: 1.15 }}>
+              <div>
+                <div className="adv-kpi-value">
                   {myTotalActiveAmount > 0 ? formatCurrency(myTotalActiveAmount) : 'No Active Loan'}
                 </div>
-                <div className="kpi-caption" style={{ fontSize: '0.68rem', color: '#64748B', marginTop: '2px' }}>
+                <div className="adv-kpi-sub" style={{ marginTop: '4px' }}>
                   {myActiveLoans.length} active account{myActiveLoans.length === 1 ? '' : 's'}
                 </div>
               </div>
             </div>
 
-            <div className="kpi-card compact" style={{ padding: '8px 12px', borderRadius: '10px' }}>
-              <div className="kpi-card-header" style={{ marginBottom: '3px' }}>
-                <span style={{ fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: '#64748B' }}>
-                  Outstanding Balance
-                </span>
-                <div className="kpi-icon-wrapper amber"><Receipt size={15} /></div>
+            <div className="adv-kpi-card">
+              <div className="adv-kpi-top">
+                <span className="adv-kpi-label">Outstanding Balance</span>
+                <div className="adv-kpi-icon amber"><Receipt size={17} /></div>
               </div>
-              <div className="kpi-card-body" style={{ marginTop: '2px' }}>
-                <div className="kpi-value" style={{ fontSize: '1.2rem', fontWeight: 800, lineHeight: 1.15, color: myTotalOutstanding > 0 ? '#B45309' : '#166534' }}>
+              <div>
+                <div className="adv-kpi-value" style={{ color: myTotalOutstanding > 0 ? '#B45309' : '#15803D' }}>
                   {formatCurrency(myTotalOutstanding)}
                 </div>
-                <div className="kpi-caption" style={{ fontSize: '0.68rem', color: '#64748B', marginTop: '2px' }}>
+                <div className="adv-kpi-sub" style={{ marginTop: '4px' }}>
                   Remaining recoverable amount
                 </div>
               </div>
             </div>
 
-            <div className="kpi-card compact" style={{ padding: '8px 12px', borderRadius: '10px' }}>
-              <div className="kpi-card-header" style={{ marginBottom: '3px' }}>
-                <span style={{ fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: '#64748B' }}>
-                  Monthly Deduction (EMI)
-                </span>
-                <div className="kpi-icon-wrapper purple"><CreditCard size={15} /></div>
+            <div className="adv-kpi-card">
+              <div className="adv-kpi-top">
+                <span className="adv-kpi-label">Monthly Deduction (EMI)</span>
+                <div className="adv-kpi-icon purple"><CreditCard size={17} /></div>
               </div>
-              <div className="kpi-card-body" style={{ marginTop: '2px' }}>
-                <div className="kpi-value" style={{ fontSize: '1.2rem', fontWeight: 800, lineHeight: 1.15 }}>
+              <div>
+                <div className="adv-kpi-value">
                   {formatCurrency(myTotalMonthlyEMI)}
                 </div>
-                <div className="kpi-caption" style={{ fontSize: '0.68rem', color: '#64748B', marginTop: '2px' }}>
+                <div className="adv-kpi-sub" style={{ marginTop: '4px' }}>
                   Deduction start: {employeeEligibility.policy?.deductionStart === 'CURRENT_MONTH' ? 'Current Month' : 'Next Month'} ({employeeEligibility.policy?.repaymentType === 'FULL' ? 'Full' : `Up to ${employeeEligibility.policy?.maxRepaymentMonths ?? 6} Mos EMI`})
                 </div>
               </div>
@@ -1104,21 +1153,24 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
           </div>
 
           {/* Employee Loan Applications & Active Records Table */}
-          <div className="card" style={{ borderRadius: '16px', overflow: 'hidden' }}>
-            <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div className="adv-table-card">
+            <div style={{ padding: '16px 20px', borderBottom: '1px solid #E7ECF3', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
               <div>
-                <h3 style={{ fontSize: '1.05rem', fontWeight: 800, margin: 0, color: 'var(--color-text-primary)' }}>
+                <h3 style={{ fontSize: '1.02rem', fontWeight: 800, margin: 0, color: '#0F172A' }}>
                   My Advance Salary Accounts
                 </h3>
-                <p style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', margin: '4px 0 0' }}>
+                <p style={{ fontSize: '0.78rem', color: '#64748B', margin: '3px 0 0' }}>
                   Statement of your requested amounts, approved terms, monthly deductions, and settlement status.
                 </p>
               </div>
+              <span className="adv-count-pill">
+                <strong style={{ color: '#0E7490' }}>{myLoans.length}</strong> {myLoans.length === 1 ? 'record' : 'records'}
+              </span>
             </div>
 
             {/* Desktop Table View */}
             <div className="table-responsive advance-salary-desktop-table">
-              <table className="hrms-table">
+              <table className="hrms-table advance-salary-admin-table">
                 <thead>
                   <tr>
                     <th>Ref ID</th>
@@ -1174,7 +1226,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                             <span style={{ color: '#94A3B8' }}>Pending</span>
                           )}
                         </td>
-                        <td>{loan.approvedMonths || loan.installmentMonths} Mos</td>
+                        <td>{formatTenureShort(loan.approvedMonths || loan.installmentMonths)}</td>
                         <td>
                           <strong style={{ color: '#0E7490' }}>
                             {formatCurrency(loan.monthlyDeduction)}
@@ -1297,116 +1349,82 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
         /* ========================================================
            2. HR & CEO ADMIN MANAGEMENT VIEW
            ======================================================== */
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '22px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
           {/* Admin KPI Cards - Desktop */}
-          <div className="kpi-grid compact advance-salary-desktop-kpi" style={{ gap: '10px', marginBottom: '8px' }}>
-            <div 
-              className="kpi-card compact" 
-              onClick={() => setAdminTab('pending')} 
-              style={{ 
-                cursor: 'pointer',
-                border: adminTab === 'pending' ? '2px solid #0E7490' : '1px solid #E2E8F0',
-                backgroundColor: adminTab === 'pending' ? '#FAFEFF' : '#FFFFFF',
-                boxShadow: adminTab === 'pending' ? '0 3px 10px rgba(14, 116, 144, 0.12)' : '0 1px 2px rgba(0,0,0,0.02)',
-                padding: '8px 12px',
-                borderRadius: '10px',
-                transition: 'all 0.15s ease'
-              }}
+          <div className="adv-kpi-grid advance-salary-desktop-kpi">
+            <div
+              className={`adv-kpi-card is-clickable${adminTab === 'pending' ? ' is-active' : ''}`}
+              onClick={() => setAdminTab(adminTab === 'pending' ? 'all' : 'pending')}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setAdminTab(adminTab === 'pending' ? 'all' : 'pending'); } }}
             >
-              <div className="kpi-card-header" style={{ marginBottom: '3px' }}>
-                <span style={{ fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: '#64748B' }}>
-                  Pending HR/CEO Reviews
-                </span>
-                <div className="kpi-icon-wrapper amber"><Clock size={15} /></div>
+              <div className="adv-kpi-top">
+                <span className="adv-kpi-label">Pending HR/CEO Reviews</span>
+                <div className="adv-kpi-icon amber"><Clock size={17} /></div>
               </div>
-              <div className="kpi-card-body" style={{ marginTop: '2px' }}>
-                <div className="kpi-value" style={{ fontSize: '1.2rem', fontWeight: 800, lineHeight: 1.15, color: adminKPIs.totalPending > 0 ? '#B45309' : 'inherit' }}>
+              <div>
+                <div className="adv-kpi-value" style={{ color: adminKPIs.totalPending > 0 ? '#B45309' : '#0F172A' }}>
                   {adminKPIs.totalPending}
                 </div>
-                <div className="kpi-caption" style={{ fontSize: '0.68rem', color: '#64748B', marginTop: '2px' }}>
-                  Awaiting review & sanction
+                <div className="adv-kpi-sub" style={{ marginTop: '4px' }}>
+                  Awaiting review &amp; sanction
                 </div>
               </div>
             </div>
 
-            <div 
-              className="kpi-card compact" 
-              onClick={() => setAdminTab('active')} 
-              style={{ 
-                cursor: 'pointer',
-                border: adminTab === 'active' ? '2px solid #0E7490' : '1px solid #E2E8F0',
-                backgroundColor: adminTab === 'active' ? '#FAFEFF' : '#FFFFFF',
-                boxShadow: adminTab === 'active' ? '0 3px 10px rgba(14, 116, 144, 0.12)' : '0 1px 2px rgba(0,0,0,0.02)',
-                padding: '8px 12px',
-                borderRadius: '10px',
-                transition: 'all 0.15s ease'
-              }}
+            <div
+              className={`adv-kpi-card is-clickable${adminTab === 'active' ? ' is-active' : ''}`}
+              onClick={() => setAdminTab(adminTab === 'active' ? 'all' : 'active')}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setAdminTab(adminTab === 'active' ? 'all' : 'active'); } }}
             >
-              <div className="kpi-card-header" style={{ marginBottom: '3px' }}>
-                <span style={{ fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: '#64748B' }}>
-                  Active Loan Accounts
-                </span>
-                <div className="kpi-icon-wrapper teal"><CheckCircle2 size={15} /></div>
+              <div className="adv-kpi-top">
+                <span className="adv-kpi-label">Active Loan Accounts</span>
+                <div className="adv-kpi-icon teal"><CheckCircle2 size={17} /></div>
               </div>
-              <div className="kpi-card-body" style={{ marginTop: '2px' }}>
-                <div className="kpi-value" style={{ fontSize: '1.2rem', fontWeight: 800, lineHeight: 1.15 }}>
+              <div>
+                <div className="adv-kpi-value" style={{ color: adminKPIs.totalActiveCount > 0 ? '#0E7490' : '#0F172A' }}>
                   {adminKPIs.totalActiveCount}
                 </div>
-                <div className="kpi-caption" style={{ fontSize: '0.68rem', color: '#64748B', marginTop: '2px' }}>
+                <div className="adv-kpi-sub" style={{ marginTop: '4px' }}>
                   Under automated salary deduction
                 </div>
               </div>
             </div>
 
-            <div 
-              className="kpi-card compact" 
-              onClick={() => setAdminTab('all')} 
-              style={{ 
-                cursor: 'pointer',
-                border: adminTab === 'all' ? '2px solid #0E7490' : '1px solid #E2E8F0',
-                backgroundColor: adminTab === 'all' ? '#FAFEFF' : '#FFFFFF',
-                boxShadow: adminTab === 'all' ? '0 3px 10px rgba(14, 116, 144, 0.12)' : '0 1px 2px rgba(0,0,0,0.02)',
-                padding: '8px 12px',
-                borderRadius: '10px',
-                transition: 'all 0.15s ease'
-              }}
+            <div
+              className="adv-kpi-card is-clickable"
+              onClick={() => setAdminTab('all')}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setAdminTab('all'); } }}
             >
-              <div className="kpi-card-header" style={{ marginBottom: '3px' }}>
-                <span style={{ fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: '#64748B' }}>
-                  Total Outstanding Balance
-                </span>
-                <div className="kpi-icon-wrapper blue"><Receipt size={15} /></div>
+              <div className="adv-kpi-top">
+                <span className="adv-kpi-label">Total Outstanding Balance</span>
+                <div className="adv-kpi-icon blue"><Receipt size={17} /></div>
               </div>
-              <div className="kpi-card-body" style={{ marginTop: '2px' }}>
-                <div className="kpi-value" style={{ fontSize: '1.2rem', fontWeight: 800, lineHeight: 1.15 }}>
+              <div>
+                <div className="adv-kpi-value">
                   {formatCurrency(adminKPIs.totalOutstanding)}
                 </div>
-                <div className="kpi-caption" style={{ fontSize: '0.68rem', color: '#64748B', marginTop: '2px' }}>
+                <div className="adv-kpi-sub" style={{ marginTop: '4px' }}>
                   Total recoverable company asset
                 </div>
               </div>
             </div>
 
-            <div 
-              className="kpi-card compact"
-              style={{ 
-                padding: '8px 12px',
-                borderRadius: '10px',
-                border: '1px solid #E2E8F0',
-                boxShadow: '0 1px 2px rgba(0,0,0,0.02)'
-              }}
-            >
-              <div className="kpi-card-header" style={{ marginBottom: '3px' }}>
-                <span style={{ fontSize: '0.68rem', fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: '#64748B' }}>
-                  Monthly Payroll Deduction Run
-                </span>
-                <div className="kpi-icon-wrapper emerald"><CreditCard size={15} /></div>
+            <div className="adv-kpi-card">
+              <div className="adv-kpi-top">
+                <span className="adv-kpi-label">Monthly Payroll Deduction Run</span>
+                <div className="adv-kpi-icon emerald"><CreditCard size={17} /></div>
               </div>
-              <div className="kpi-card-body" style={{ marginTop: '2px' }}>
-                <div className="kpi-value" style={{ fontSize: '1.2rem', fontWeight: 800, lineHeight: 1.15 }}>
+              <div>
+                <div className="adv-kpi-value" style={{ color: adminKPIs.thisMonthDeductions > 0 ? '#059669' : '#0F172A' }}>
                   {formatCurrency(adminKPIs.thisMonthDeductions)}
                 </div>
-                <div className="kpi-caption" style={{ fontSize: '0.68rem', color: '#64748B', marginTop: '2px' }}>
+                <div className="adv-kpi-sub" style={{ marginTop: '4px' }}>
                   Scheduled payroll deductions
                 </div>
               </div>
@@ -1477,178 +1495,112 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
           </div>
 
           {/* Clean Filter Bar with Unified Dropdowns */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {/* Unified Single-Row Filter Toolbar */}
-            <div className="card" style={{
-              padding: '12px 18px',
-              borderRadius: '14px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '12px',
-              flexWrap: 'wrap'
-            }}>
-              {/* Left group: Search + Status + Department + Loan Type + Clear */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: '1 1 auto', flexWrap: 'wrap' }}>
-                {/* Search Bar */}
-                <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  backgroundColor: '#F8FAFC',
-                  border: '1px solid #E2E8F0',
-                  borderRadius: '10px',
-                  padding: '7px 12px',
-                  minWidth: '240px',
-                  flex: '1 1 260px'
-                }}>
-                  <Search size={15} color="#94A3B8" style={{ flexShrink: 0 }} />
-                  <input
-                    type="text"
-                    placeholder="Search employee, ID, purpose..."
-                    value={searchQuery}
-                    onChange={e => setSearchQuery(e.target.value)}
-                    style={{
-                      border: 'none',
-                      outline: 'none',
-                      background: 'transparent',
-                      fontSize: '0.82rem',
-                      color: '#1E293B',
-                      width: '100%'
-                    }}
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, color: '#94A3B8' }}
-                      title="Clear search"
-                    >
-                      <X size={14} />
-                    </button>
-                  )}
-                </div>
-
-                {/* Status Dropdown Filter */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <select
-                    id="advance-salary-status-filter"
-                    value={adminTab}
-                    onChange={e => setAdminTab(e.target.value as AdminTab)}
-                    aria-label="Filter records by status"
-                    style={{
-                      height: '38px',
-                      padding: '0 12px',
-                      fontSize: '0.82rem',
-                      fontWeight: 600,
-                      color: adminTab !== 'all' ? '#0E7490' : '#475569',
-                      backgroundColor: adminTab !== 'all' ? '#ECFEFF' : '#FFFFFF',
-                      border: adminTab !== 'all' ? '1.5px solid #0E7490' : '1px solid #E2E8F0',
-                      borderRadius: '10px',
-                      cursor: 'pointer',
-                      outline: 'none',
-                      minWidth: '220px'
-                    }}
-                  >
-                    <option value="all">All Records ({loanRecords.length})</option>
-                    <option value="pending">Pending Reviews ({adminKPIs.totalPending})</option>
-                    <option value="approved">Approved (Ready to Disburse) ({loanRecords.filter(r => r.status === 'Approved').length})</option>
-                    <option value="active">Active Loans ({adminKPIs.totalActiveCount})</option>
-                    <option value="closed">Closed / Repaid ({adminKPIs.closedCount})</option>
-                    <option value="rejected">Rejected ({loanRecords.filter(r => r.status === 'Rejected').length})</option>
-                  </select>
-                </div>
-
-                {/* Department Dropdown */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <select
-                    value={departmentFilter}
-                    onChange={e => setDepartmentFilter(e.target.value)}
-                    style={{
-                      height: '38px',
-                      padding: '0 12px',
-                      fontSize: '0.82rem',
-                      fontWeight: 600,
-                      color: departmentFilter !== 'ALL' ? '#0E7490' : '#475569',
-                      backgroundColor: departmentFilter !== 'ALL' ? '#ECFEFF' : '#FFFFFF',
-                      border: departmentFilter !== 'ALL' ? '1.5px solid #0E7490' : '1px solid #E2E8F0',
-                      borderRadius: '10px',
-                      cursor: 'pointer',
-                      outline: 'none',
-                      minWidth: '160px'
-                    }}
-                  >
-                    <option value="ALL">All Departments</option>
-                    {availableDepartments.map(d => (
-                      <option key={d} value={d}>{d}</option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Loan Type Dropdown */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <select
-                    value={typeFilter}
-                    onChange={e => setTypeFilter(e.target.value)}
-                    style={{
-                      height: '38px',
-                      padding: '0 12px',
-                      fontSize: '0.82rem',
-                      fontWeight: 600,
-                      color: typeFilter !== 'ALL' ? '#0E7490' : '#475569',
-                      backgroundColor: typeFilter !== 'ALL' ? '#ECFEFF' : '#FFFFFF',
-                      border: typeFilter !== 'ALL' ? '1.5px solid #0E7490' : '1px solid #E2E8F0',
-                      borderRadius: '10px',
-                      cursor: 'pointer',
-                      outline: 'none',
-                      minWidth: '160px'
-                    }}
-                  >
-                    <option value="ALL">All Loan Types</option>
-                    <option value="Advance Salary">Advance Salary</option>
-                    <option value="Employee Loan">Employee Loan</option>
-                  </select>
-                </div>
-
-                {/* Clear Filter button */}
-                {(departmentFilter !== 'ALL' || typeFilter !== 'ALL' || searchQuery.trim() !== '' || adminTab !== 'all') && (
+          <div className="adv-filter-bar">
+            <div className="adv-filter-controls">
+              {/* Search Bar */}
+              <div className="adv-search-box">
+                <Search size={15} color="#94A3B8" style={{ flexShrink: 0 }} />
+                <input
+                  type="text"
+                  className="adv-search-input"
+                  placeholder="Search employee, ID, purpose..."
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                />
+                {searchQuery && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setDepartmentFilter('ALL');
-                      setTypeFilter('ALL');
-                      setSearchQuery('');
-                      setAdminTab('all');
-                    }}
-                    style={{
-                      height: '38px',
-                      padding: '0 12px',
-                      borderRadius: '10px',
-                      border: '1px solid #E2E8F0',
-                      background: '#F8FAFC',
-                      color: '#64748B',
-                      fontSize: '0.78rem',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '5px'
-                    }}
+                    onClick={() => setSearchQuery('')}
+                    style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, color: '#94A3B8', display: 'inline-flex' }}
+                    title="Clear search"
                   >
-                    <X size={13} /> Clear
+                    <X size={14} />
                   </button>
                 )}
               </div>
 
-              {/* Showing count */}
-              <div style={{ fontSize: '0.8rem', color: '#64748B', fontWeight: 600, whiteSpace: 'nowrap' }}>
-                Showing <strong style={{ color: '#0E7490' }}>{filteredRecords.length}</strong> of {loanRecords.length} records
-              </div>
+              {/* Status Dropdown Filter */}
+              <select
+                id="advance-salary-status-filter"
+                className={`adv-select${adminTab !== 'all' ? ' is-filtered' : ''}`}
+                value={adminTab}
+                onChange={e => setAdminTab(e.target.value as AdminTab)}
+                aria-label="Filter records by status"
+                style={{ minWidth: '190px' }}
+              >
+                <option value="all">All Records ({loanRecords.length})</option>
+                <option value="pending">Pending Reviews ({adminKPIs.totalPending})</option>
+                <option value="approved">Approved (Ready to Disburse) ({loanRecords.filter(r => r.status === 'Approved').length})</option>
+                <option value="active">Active Loans ({adminKPIs.totalActiveCount})</option>
+                <option value="closed">Closed / Repaid ({adminKPIs.closedCount})</option>
+                <option value="rejected">Rejected ({loanRecords.filter(r => r.status === 'Rejected').length})</option>
+              </select>
+
+              {/* Department Dropdown */}
+              <select
+                className={`adv-select${departmentFilter !== 'ALL' ? ' is-filtered' : ''}`}
+                value={departmentFilter}
+                onChange={e => setDepartmentFilter(e.target.value)}
+                aria-label="Filter records by department"
+                style={{ minWidth: '148px' }}
+              >
+                <option value="ALL">All Departments</option>
+                {availableDepartments.map(d => (
+                  <option key={d} value={d}>{d}</option>
+                ))}
+              </select>
+
+              {/* Loan Type Dropdown */}
+              <select
+                className={`adv-select${typeFilter !== 'ALL' ? ' is-filtered' : ''}`}
+                value={typeFilter}
+                onChange={e => setTypeFilter(e.target.value)}
+                aria-label="Filter records by loan type"
+                style={{ minWidth: '146px' }}
+              >
+                <option value="ALL">All Loan Types</option>
+                <option value="Advance Salary">Advance Salary</option>
+                <option value="Employee Loan">Employee Loan</option>
+              </select>
+
+              {/* Clear Filter button */}
+              {(departmentFilter !== 'ALL' || typeFilter !== 'ALL' || searchQuery.trim() !== '' || adminTab !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDepartmentFilter('ALL');
+                    setTypeFilter('ALL');
+                    setSearchQuery('');
+                    setAdminTab('all');
+                  }}
+                  style={{
+                    height: '38px',
+                    padding: '0 12px',
+                    borderRadius: '10px',
+                    border: '1px solid #E2E8F0',
+                    background: '#F8FAFC',
+                    color: '#475569',
+                    fontSize: '0.78rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px'
+                  }}
+                >
+                  <X size={13} /> Clear
+                </button>
+              )}
+            </div>
+
+            {/* Showing count */}
+            <div className="adv-count-pill">
+              Showing <strong style={{ color: '#0E7490' }}>{filteredRecords.length}</strong> of {loanRecords.length} records
             </div>
           </div>
 
           {/* Admin Table adhering to Standard Table Rules */}
-          <div className="card" style={{ borderRadius: '16px', overflow: 'hidden' }}>
+          <div className="adv-table-card">
             <div className="table-responsive advance-salary-desktop-table">
               <table className="hrms-table advance-salary-admin-table">
                 <thead>
@@ -1716,83 +1668,85 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                           <td>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                               <div style={{
-                                width: '32px',
-                                height: '32px',
-                                borderRadius: '8px',
+                                width: '34px',
+                                height: '34px',
+                                borderRadius: '9px',
                                 backgroundColor: '#ECFEFF',
+                                border: '1px solid #CFFAFE',
                                 color: '#0E7490',
                                 display: 'flex',
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 fontWeight: 800,
-                                fontSize: '0.78rem',
+                                fontSize: '0.76rem',
                                 flexShrink: 0
                               }}>
                                 {empInitials}
                               </div>
-                              <div style={{ minWidth: 0 }}>
-                                <div style={{ fontWeight: 750, color: 'var(--color-text-primary)', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>
+                              <div style={{ minWidth: 0, maxWidth: '152px' }}>
+                                <div style={{ fontWeight: 700, color: '#0F172A', fontSize: '0.84rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.25 }}>
                                   {record.employeeName}
                                 </div>
-                                <span style={{ fontSize: '0.7rem', color: '#64748B', whiteSpace: 'nowrap', display: 'inline-block' }}>
-                                  {record.employeeId} • {record.id}
+                                <span style={{ fontSize: '0.69rem', color: '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'block', marginTop: '1px' }} title={`${record.employeeId} · ${record.id}`}>
+                                  {record.employeeId} · {record.id}
                                 </span>
                               </div>
                             </div>
                           </td>
                           <td>
                             <div style={{ fontSize: '0.8rem', fontWeight: 600, color: '#1E293B', whiteSpace: 'nowrap' }}>{record.department}</div>
-                            <span style={{ fontSize: '0.7rem', color: '#64748B', whiteSpace: 'nowrap' }}>{record.designation}</span>
+                            <span style={{ fontSize: '0.69rem', color: '#64748B', whiteSpace: 'nowrap' }}>{record.designation}</span>
                           </td>
                           <td>
-                            <span style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              whiteSpace: 'nowrap',
-                              padding: '3px 8px',
-                              borderRadius: '6px',
-                              fontSize: '0.72rem',
-                              fontWeight: 700,
-                              backgroundColor: record.requestType.includes('Advance') ? '#EFF6FF' : '#F5F3FF',
-                              color: record.requestType.includes('Advance') ? '#1D4ED8' : '#6D28D9'
-                            }}>
+                            <span className={`adv-type-badge ${record.requestType.includes('Advance') ? 'advance' : 'loan'}`}>
                               {(record.requestType as string) === 'Salary Advance' ? 'Advance Salary' : record.requestType}
                             </span>
                           </td>
-                          <td style={{ whiteSpace: 'nowrap' }}>
-                            <div style={{ fontWeight: 750, fontSize: '0.84rem', color: '#0F172A' }}>
+                          <td className="adv-num" style={{ whiteSpace: 'nowrap' }}>
+                            <div style={{ fontWeight: 700, fontSize: '0.84rem', color: '#0F172A' }}>
                               {formatCurrency(record.requestedAmount)}
                             </div>
-                            {record.approvedAmount && record.approvedAmount !== record.requestedAmount && (
-                              <div style={{ fontSize: '0.7rem', color: '#166534', fontWeight: 700 }}>
+                            {toNum(record.approvedAmount) > 0 && toNum(record.approvedAmount) !== toNum(record.requestedAmount) && (
+                              <div style={{ fontSize: '0.69rem', color: '#15803D', fontWeight: 700 }}>
                                 Sanctioned: {formatCurrency(record.approvedAmount)}
                               </div>
                             )}
                           </td>
-                          <td style={{ whiteSpace: 'nowrap' }}>
-                            <span style={{ fontSize: '0.82rem', color: '#0E7490', fontWeight: 750 }}>
+                          <td className="adv-num" style={{ whiteSpace: 'nowrap' }}>
+                            <span style={{ fontSize: '0.82rem', color: '#0E7490', fontWeight: 700 }}>
                               {formatCurrency(record.eligibleLimitAmount)}
                             </span>
                           </td>
-                          <td style={{ whiteSpace: 'nowrap' }}>
+                          <td className="adv-num" style={{ whiteSpace: 'nowrap' }}>
                             <div style={{ fontSize: '0.8rem', fontWeight: 650, color: '#1E293B' }}>
-                              {record.approvedMonths || record.installmentMonths} Mos
+                              {formatTenureShort(record.approvedMonths || record.installmentMonths)}
                             </div>
-                            <span style={{ fontSize: '0.7rem', color: '#64748B' }}>
+                            <span style={{ fontSize: '0.69rem', color: '#64748B' }}>
                               {formatCurrency(record.monthlyDeduction)}/mo
                             </span>
                           </td>
                           <td style={{ whiteSpace: 'nowrap' }}>
-                            <span className="status-pill" style={{ backgroundColor: '#F1F5F9', color: '#334155', whiteSpace: 'nowrap' }}>
+                            <span style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              padding: '3px 7px',
+                              borderRadius: '9999px',
+                              fontSize: '0.7rem',
+                              fontWeight: 700,
+                              backgroundColor: '#F1F5F9',
+                              color: '#334155',
+                              border: '1px solid #E2E8F0',
+                              whiteSpace: 'nowrap'
+                            }}>
                               {loanRecords.filter(r => String(r.employeeId || '').trim().toLowerCase() === String(record.employeeId || '').trim().toLowerCase() && (r.status === 'Active' || r.status === 'Disbursed') && toNum(r.outstandingBalance) > 0).length} Active
                             </span>
                           </td>
-                          <td style={{ fontSize: '0.78rem', color: '#64748B', whiteSpace: 'nowrap' }}>
+                          <td className="adv-num" style={{ fontSize: '0.76rem', color: '#64748B', whiteSpace: 'nowrap' }}>
                             {formatDateDDMMYYYY(record.requestedDate)}
                           </td>
                           <td style={{ whiteSpace: 'nowrap' }}>{renderStatusBadge(record.status)}</td>
                           <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                            <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '6px', flexWrap: 'nowrap' }}>
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '5px', flexWrap: 'nowrap' }}>
                               {/* Pending Review & Accept Action - Strictly HR and CEO only */}
                               {(record.status === 'Pending' || record.status === 'Under Review') && (
                                 isApprovalAuthority ? (
@@ -1801,8 +1755,9 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                                     className="btn btn-primary btn-sm"
                                     onClick={() => openReviewModal(record)}
                                     style={{ 
-                                      padding: '5px 10px', 
-                                      fontSize: '0.73rem', 
+                                      height: '30px',
+                                      padding: '0 10px', 
+                                      fontSize: '0.72rem', 
                                       borderRadius: '8px', 
                                       backgroundColor: '#0E7490', 
                                       borderColor: '#0E7490', 
@@ -1810,14 +1765,15 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                                       display: 'inline-flex',
                                       alignItems: 'center',
                                       gap: '4px',
-                                      whiteSpace: 'nowrap'
+                                      whiteSpace: 'nowrap',
+                                      boxShadow: '0 1px 4px rgba(14, 116, 144, 0.22)'
                                     }}
                                     title="Review and Accept Request"
                                   >
-                                    <Check size={13} strokeWidth={2.5} /> Accept / Review
+                                    <Check size={12} strokeWidth={2.5} /> Accept / Review
                                   </button>
                                 ) : (
-                                  <span style={{ fontSize: '0.72rem', color: '#D97706', fontWeight: 700, padding: '3px 8px', borderRadius: '6px', background: '#FEF3C7', border: '1px solid #FDE68A' }}>
+                                  <span style={{ fontSize: '0.7rem', color: '#B45309', fontWeight: 700, padding: '4px 8px', borderRadius: '8px', background: '#FEF3C7', border: '1px solid #FDE68A' }}>
                                     Awaiting HR/CEO
                                   </span>
                                 )
@@ -1830,12 +1786,12 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                                     type="button" 
                                     className="btn btn-primary btn-sm"
                                     onClick={() => openDisbursementModal(record)}
-                                    style={{ padding: '5px 12px', fontSize: '0.74rem', borderRadius: '8px', backgroundColor: '#0891B2', borderColor: '#0891B2', fontWeight: 700 }}
+                                    style={{ height: '30px', padding: '0 10px', fontSize: '0.72rem', borderRadius: '8px', backgroundColor: '#0891B2', borderColor: '#0891B2', fontWeight: 700 }}
                                   >
                                     Disburse
                                   </button>
                                 ) : (
-                                  <span style={{ fontSize: '0.72rem', color: '#15803D', fontWeight: 700, padding: '3px 8px', borderRadius: '6px', background: '#DCFCE7', border: '1px solid #BBF7D0' }}>
+                                  <span style={{ height: '30px', display: 'inline-flex', alignItems: 'center', fontSize: '0.7rem', color: '#15803D', fontWeight: 700, padding: '0 8px', borderRadius: '8px', background: '#DCFCE7', border: '1px solid #BBF7D0' }}>
                                     {isApprovalAuthority ? 'Sent to Accounts' : 'Approved by HR/CEO'}
                                   </span>
                                 )
@@ -1848,8 +1804,9 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                                   className="btn btn-secondary btn-sm"
                                   onClick={() => handleDownloadVoucher(record)}
                                   style={{ 
-                                    padding: '5px 9px', 
-                                    fontSize: '0.74rem', 
+                                    height: '30px',
+                                    padding: '0 8px', 
+                                    fontSize: '0.71rem', 
                                     borderRadius: '8px', 
                                     color: '#0E7490', 
                                     fontWeight: 700, 
@@ -1861,7 +1818,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                                   }}
                                   title="Download Official Advance Salary Payout Voucher"
                                 >
-                                  <Download size={13} /> Voucher
+                                  <Download size={12} /> Voucher
                                 </button>
                               )}
 
@@ -1869,9 +1826,8 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                               {(record.status === 'Active' || record.status === 'Disbursed') && record.outstandingBalance > 0 && (isApprovalAuthority || isAccountsUser) && (
                                 <button 
                                   type="button" 
-                                  className="btn btn-secondary btn-sm"
+                                  className="adv-action-icon-btn"
                                   onClick={() => openManualRepaymentModal(record)}
-                                  style={{ padding: '5px 8px', fontSize: '0.74rem', borderRadius: '8px' }}
                                   title="Record Manual Repayment"
                                 >
                                   <IndianRupee size={13} />
@@ -1881,10 +1837,10 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                               {/* View Details / Dossier */}
                               <button 
                                 type="button" 
-                                className="btn btn-secondary btn-sm"
+                                className="adv-action-icon-btn"
                                 onClick={() => setSelectedRecordForDetail(record)}
-                                style={{ padding: '5px 8px', fontSize: '0.74rem', borderRadius: '8px' }}
                                 title="View Dossier & Audits"
+                                aria-label={`View dossier for ${record.employeeName}`}
                               >
                                 <Eye size={13} />
                               </button>
@@ -1897,6 +1853,21 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                 </tbody>
               </table>
             </div>
+
+            {/* Standardized Table Pagination Footer ([5, 10] per VRM Design System) */}
+            {filteredRecords.length > 0 && (
+              <StandardTablePagination
+                currentPage={safePage}
+                totalEntries={filteredRecords.length}
+                pageSize={pageSize}
+                onPageChange={(page) => setCurrentPage(page)}
+                onPageSizeChange={(size) => {
+                  setPageSize(size);
+                  setCurrentPage(1);
+                }}
+                pageSizeOptions={[5, 10]}
+              />
+            )}
 
             {/* Mobile Cards View for Admin */}
             <div className="advance-salary-mobile-cards" style={{ padding: '12px' }}>
@@ -2431,16 +2402,16 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
       })()}
 
       {/* ========================================================
-          MODAL 2: HR / CEO REVIEW & APPROVAL MODAL (FULL SCREEN CAPABLE)
+          MODAL 2: HR / CEO REVIEW & APPROVAL MODAL (CLEAN CENTERED DIALOG)
           ======================================================== */}
       {reviewModalRecord && (
         <div 
           className="modal-overlay" 
           style={{ 
             zIndex: 20000,
-            backgroundColor: 'rgba(15, 23, 42, 0.65)',
-            backdropFilter: 'blur(6px)',
-            padding: isReviewFullScreen ? '12px' : '16px',
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(5px)',
+            padding: isReviewFullScreen ? '14px' : '20px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center'
@@ -2449,13 +2420,14 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
           <div 
             className="modal-content" 
             style={{ 
-              width: isReviewFullScreen ? '98vw' : '95%',
-              maxWidth: isReviewFullScreen ? '1200px' : '780px',
-              height: isReviewFullScreen ? '96vh' : 'auto',
-              maxHeight: isReviewFullScreen ? '96dvh' : 'calc(100dvh - 24px)',
+              width: isReviewFullScreen ? '96vw' : '100%',
+              maxWidth: isReviewFullScreen ? '1120px' : '760px',
+              height: isReviewFullScreen ? '92vh' : 'auto',
+              maxHeight: isReviewFullScreen ? '92dvh' : 'calc(100dvh - 36px)',
               borderRadius: '20px',
               backgroundColor: '#FFFFFF',
-              boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.25)',
+              boxShadow: '0 24px 48px -12px rgba(15, 23, 42, 0.22)',
+              border: '1px solid #E7ECF3',
               display: 'flex',
               flexDirection: 'column',
               overflow: 'hidden',
@@ -2464,19 +2436,19 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
           >
             {/* Fixed Header */}
             <div className="modal-header" style={{ 
-              padding: '18px 28px', 
-              borderBottom: '1px solid #E2E8F0', 
+              padding: '18px 24px', 
+              borderBottom: '1px solid #E7ECF3', 
               display: 'flex', 
               alignItems: 'center', 
               justifyContent: 'space-between',
               flexShrink: 0,
               background: '#FFFFFF',
-              gap: '16px'
+              gap: '14px'
             }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0, flex: 1 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: 1 }}>
                 <div style={{ 
-                  width: '42px', 
-                  height: '42px', 
+                  width: '40px', 
+                  height: '40px', 
                   borderRadius: '12px', 
                   background: '#ECFEFF', 
                   border: '1px solid #CFFAFE', 
@@ -2485,87 +2457,52 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                   justifyContent: 'center',
                   flexShrink: 0
                 }}>
-                  <ShieldCheck size={22} color="#0E7490" />
+                  <ShieldCheck size={20} color="#0E7490" />
                 </div>
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                    <h3 style={{ fontSize: '1.15rem', fontWeight: 800, margin: 0, color: '#0F172A', whiteSpace: 'nowrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <h3 style={{ fontSize: '1.1rem', fontWeight: 800, margin: 0, color: '#0F172A', whiteSpace: 'nowrap' }}>
                       Review Advance Request
                     </h3>
                     <span style={{ 
-                      fontSize: '0.75rem', 
+                      fontSize: '0.73rem', 
                       fontWeight: 700, 
                       padding: '2px 8px', 
                       borderRadius: '6px',
                       background: '#F1F5F9',
                       color: '#0E7490',
-                      border: '1px solid #CFFAFE',
+                      border: '1px solid #E2E8F0',
                       whiteSpace: 'nowrap'
                     }}>
                       {reviewModalRecord.id}
                     </span>
-                    <span style={{ 
-                      fontSize: '0.72rem', 
-                      fontWeight: 700, 
-                      padding: '3px 10px', 
-                      borderRadius: '9999px',
-                      background: '#FEF3C7',
-                      color: '#B45309',
-                      border: '1px solid #FDE68A',
-                      whiteSpace: 'nowrap',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      flexShrink: 0
-                    }}>
-                      Pending Review
+                    <span className="adv-status-badge pending">
+                      <Clock size={11} /> Pending Review
                     </span>
                   </div>
                   <p style={{ fontSize: '0.78rem', color: '#64748B', margin: '3px 0 0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    Applicant: <strong style={{ color: '#1E293B' }}>{reviewModalRecord.employeeName}</strong> ({reviewModalRecord.employeeId}) • {reviewModalRecord.department}
+                    Applicant: <strong style={{ color: '#1E293B' }}>{reviewModalRecord.employeeName}</strong> ({reviewModalRecord.employeeId}) · {reviewModalRecord.department}
                   </p>
                 </div>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
                 <button 
                   type="button" 
+                  className="adv-action-icon-btn"
                   onClick={() => setIsReviewFullScreen(!isReviewFullScreen)}
-                  title={isReviewFullScreen ? "Restore modal size" : "Expand to full screen"}
-                  style={{ 
-                    background: '#F8FAFC', 
-                    border: '1px solid #E2E8F0', 
-                    cursor: 'pointer', 
-                    color: '#64748B',
-                    width: '36px',
-                    height: '36px',
-                    borderRadius: '8px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    transition: 'all 0.15s ease'
-                  }}
+                  title={isReviewFullScreen ? 'Restore compact modal' : 'Expand to full screen'}
                 >
-                  {isReviewFullScreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                  {isReviewFullScreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                 </button>
                 <button 
                   type="button" 
+                  className="adv-action-icon-btn"
                   onClick={() => setReviewModalRecord(null)}
                   title="Close"
-                  style={{ 
-                    background: '#F8FAFC', 
-                    border: '1px solid #E2E8F0', 
-                    cursor: 'pointer', 
-                    color: '#64748B',
-                    width: '36px',
-                    height: '36px',
-                    borderRadius: '8px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    transition: 'all 0.15s ease'
-                  }}
+                  aria-label="Close review modal"
                 >
-                  <X size={18} />
+                  <X size={16} />
                 </button>
               </div>
             </div>
@@ -2575,41 +2512,39 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
               <div style={{ 
                 flex: 1, 
                 overflowY: 'auto', 
-                padding: '24px 28px', 
-                background: '#F8FAFC',
+                padding: '20px 24px', 
+                background: '#F7F9FC',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: '20px'
+                gap: '16px'
               }}>
-                {/* Applicant Dossier Box */}
+                {/* Applicant Summary Strip */}
                 <div style={{ 
-                  padding: '16px 20px', 
+                  padding: '16px 18px', 
                   backgroundColor: '#FFFFFF', 
                   borderRadius: '14px', 
-                  border: '1px solid #E2E8F0',
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.02)',
+                  border: '1px solid #E7ECF3',
                   display: 'grid',
-                  gridTemplateColumns: isReviewFullScreen ? 'repeat(4, 1fr)' : 'repeat(3, 1fr)',
-                  gap: '14px',
-                  fontSize: '0.8rem'
+                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                  gap: '12px'
                 }}>
                   <div>
-                    <span style={{ color: '#64748B', fontSize: '0.75rem', display: 'block', marginBottom: '3px' }}>Requested Amount</span>
-                    <div style={{ fontWeight: 800, fontSize: '1.05rem', color: '#0F172A' }}>{formatCurrency(reviewModalRecord.requestedAmount)}</div>
+                    <span style={{ color: '#64748B', fontSize: '0.71rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block', marginBottom: '4px' }}>Requested Amount</span>
+                    <div className="adv-num" style={{ fontWeight: 800, fontSize: '1.12rem', color: '#0F172A' }}>{formatCurrency(reviewModalRecord.requestedAmount)}</div>
                   </div>
                   <div>
-                    <span style={{ color: '#64748B', fontSize: '0.75rem', display: 'block', marginBottom: '3px' }}>Eligible Limit</span>
-                    <div style={{ fontWeight: 800, fontSize: '1.05rem', color: '#0E7490' }}>{formatCurrency(reviewModalRecord.eligibleLimitAmount)}</div>
+                    <span style={{ color: '#64748B', fontSize: '0.71rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block', marginBottom: '4px' }}>Eligible Limit</span>
+                    <div className="adv-num" style={{ fontWeight: 800, fontSize: '1.12rem', color: '#0E7490' }}>{formatCurrency(reviewModalRecord.eligibleLimitAmount)}</div>
                   </div>
                   <div>
-                    <span style={{ color: '#64748B', fontSize: '0.75rem', display: 'block', marginBottom: '3px' }}>Tenure Requested</span>
-                    <div style={{ fontWeight: 800, fontSize: '1.05rem', color: '#0F172A' }}>{reviewModalRecord.installmentMonths} Months</div>
+                    <span style={{ color: '#64748B', fontSize: '0.71rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block', marginBottom: '4px' }}>Tenure Requested</span>
+                    <div style={{ fontWeight: 800, fontSize: '1.12rem', color: '#0F172A' }}>{formatTenureLong(reviewModalRecord.installmentMonths)}</div>
                   </div>
-                  <div style={{ gridColumn: isReviewFullScreen ? 'span 1' : 'span 3', borderLeft: isReviewFullScreen ? '1px solid #E2E8F0' : 'none', paddingLeft: isReviewFullScreen ? '14px' : '0', borderTop: isReviewFullScreen ? 'none' : '1px solid #E2E8F0', paddingTop: isReviewFullScreen ? '0' : '8px' }}>
-                    <span style={{ color: '#64748B', fontSize: '0.75rem', display: 'block', marginBottom: '3px' }}>Purpose & Context</span>
-                    <div style={{ fontWeight: 650, color: '#334155' }}>{reviewModalRecord.purpose}</div>
+                  <div style={{ gridColumn: 'span 3', borderTop: '1px solid #F1F5F9', paddingTop: '10px' }}>
+                    <span style={{ color: '#64748B', fontSize: '0.71rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block', marginBottom: '3px' }}>Purpose &amp; Context</span>
+                    <div style={{ fontWeight: 600, fontSize: '0.84rem', color: '#1E293B' }}>{reviewModalRecord.purpose}</div>
                     {reviewModalRecord.reasonDetails && (
-                      <div style={{ fontSize: '0.74rem', color: '#64748B', marginTop: '3px', lineHeight: 1.35 }}>{reviewModalRecord.reasonDetails}</div>
+                      <div style={{ fontSize: '0.76rem', color: '#64748B', marginTop: '3px', lineHeight: 1.4 }}>{reviewModalRecord.reasonDetails}</div>
                     )}
                   </div>
                 </div>
@@ -2618,57 +2553,56 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                 <div style={{ 
                   background: '#FFFFFF', 
                   borderRadius: '14px', 
-                  border: '1px solid #E2E8F0', 
-                  padding: '16px 20px',
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.02)'
+                  border: '1px solid #E7ECF3', 
+                  padding: '14px 18px'
                 }}>
-                  <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569', marginBottom: '10px', display: 'block', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  <label style={{ fontSize: '0.71rem', fontWeight: 700, color: '#64748B', marginBottom: '10px', display: 'block', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                     Select Action Decision
                   </label>
-                  <div style={{ display: 'flex', gap: '14px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
                     <button
                       type="button"
                       onClick={() => setReviewFormData({ ...reviewFormData, action: 'Approve' })}
                       style={{
-                        flex: 1,
-                        padding: '12px 16px',
+                        padding: '11px 14px',
                         borderRadius: '12px',
-                        border: reviewFormData.action === 'Approve' ? '2px solid #0E7490' : '1px solid #E2E8F0',
+                        border: reviewFormData.action === 'Approve' ? '1.5px solid #0E7490' : '1px solid #E2E8F0',
                         backgroundColor: reviewFormData.action === 'Approve' ? '#ECFEFF' : '#FFFFFF',
                         color: reviewFormData.action === 'Approve' ? '#0E7490' : '#475569',
-                        fontWeight: 800,
-                        fontSize: '0.88rem',
+                        fontWeight: 700,
+                        fontSize: '0.85rem',
                         cursor: 'pointer',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         gap: '8px',
-                        transition: 'all 0.15s ease'
+                        transition: 'all 0.15s ease',
+                        boxShadow: reviewFormData.action === 'Approve' ? '0 2px 8px rgba(14, 116, 144, 0.12)' : 'none'
                       }}
                     >
-                      <CheckCircle2 size={18} /> Accept / Approve Request
+                      <CheckCircle2 size={17} /> Accept / Approve Request
                     </button>
                     <button
                       type="button"
                       onClick={() => setReviewFormData({ ...reviewFormData, action: 'Reject' })}
                       style={{
-                        flex: 1,
-                        padding: '12px 16px',
+                        padding: '11px 14px',
                         borderRadius: '12px',
-                        border: reviewFormData.action === 'Reject' ? '2px solid #EF4444' : '1px solid #E2E8F0',
+                        border: reviewFormData.action === 'Reject' ? '1.5px solid #EF4444' : '1px solid #E2E8F0',
                         backgroundColor: reviewFormData.action === 'Reject' ? '#FEF2F2' : '#FFFFFF',
                         color: reviewFormData.action === 'Reject' ? '#DC2626' : '#475569',
-                        fontWeight: 800,
-                        fontSize: '0.88rem',
+                        fontWeight: 700,
+                        fontSize: '0.85rem',
                         cursor: 'pointer',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         gap: '8px',
-                        transition: 'all 0.15s ease'
+                        transition: 'all 0.15s ease',
+                        boxShadow: reviewFormData.action === 'Reject' ? '0 2px 8px rgba(239, 68, 68, 0.12)' : 'none'
                       }}
                     >
-                      <XCircle size={18} /> Reject Request
+                      <XCircle size={17} /> Reject Request
                     </button>
                   </div>
                 </div>
@@ -2677,20 +2611,19 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                 <div style={{ 
                   background: '#FFFFFF', 
                   borderRadius: '14px', 
-                  border: '1px solid #E2E8F0', 
-                  padding: '20px',
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.02)'
+                  border: '1px solid #E7ECF3', 
+                  padding: '18px'
                 }}>
                   {reviewFormData.action === 'Approve' ? (
-                    <div style={{ display: 'grid', gridTemplateColumns: isReviewFullScreen ? 'repeat(4, 1fr)' : 'repeat(2, 1fr)', gap: '16px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: isReviewFullScreen ? 'repeat(4, minmax(0, 1fr))' : 'repeat(2, minmax(0, 1fr))', gap: '14px' }}>
                       <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
+                        <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
                           Approved Amount (₹) <span style={{ color: '#EF4444' }}>*</span>
                         </label>
                         <input 
                           type="number"
                           max={reviewModalRecord.eligibleLimitAmount}
-                          className="form-control"
+                          className="form-control adv-modal-input adv-num"
                           value={reviewFormData.approvedAmount}
                           onChange={e => {
                             const amt = Number(e.target.value);
@@ -2708,27 +2641,27 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
 
                       {activeLoanPolicy?.repaymentType === 'FULL' ? (
                         <div className="form-group" style={{ marginBottom: 0 }}>
-                          <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
+                          <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
                             Recovery
                           </label>
                           <input
                             type="text"
                             readOnly
-                            className="form-control"
+                            className="form-control adv-modal-input"
                             value="Full deduction (1 Month)"
                             style={{ backgroundColor: '#ECFEFF', color: '#0E7490', fontWeight: 700, borderColor: '#A5F3FC' }}
                           />
                         </div>
                       ) : (
                       <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
+                        <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
                           Approved Tenure (Months) <span style={{ color: '#EF4444' }}>*</span>
                         </label>
                         <input 
                           type="number"
                           min={1}
                           max={activeLoanPolicy?.maxRepaymentMonths || 36}
-                          className="form-control"
+                          className="form-control adv-modal-input adv-num"
                           value={reviewFormData.approvedMonths}
                           onChange={e => {
                             const m = Math.max(1, Number(e.target.value) || 1);
@@ -2743,12 +2676,12 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                       )}
 
                       <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
+                        <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
                           {activeLoanPolicy?.repaymentType === 'FULL' ? 'Deduction Amount (₹)' : 'Monthly Deduction (₹)'}
                         </label>
                         <input 
                           type="number"
-                          className="form-control"
+                          className="form-control adv-modal-input adv-num"
                           value={reviewFormData.monthlyDeduction}
                           readOnly={activeLoanPolicy?.repaymentType === 'FULL'}
                           onChange={e => setReviewFormData({ ...reviewFormData, monthlyDeduction: Number(e.target.value) })}
@@ -2756,11 +2689,11 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                       </div>
 
                       <div className="form-group" style={{ marginBottom: 0 }}>
-                        <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
+                        <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
                           Deduction Start Month
                         </label>
                         <select 
-                          className="form-control"
+                          className="form-control adv-modal-input"
                           value={reviewFormData.deductionStartMonth}
                           onChange={e => setReviewFormData({ ...reviewFormData, deductionStartMonth: e.target.value })}
                         >
@@ -2770,27 +2703,27 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                         </select>
                       </div>
 
-                      <div className="form-group" style={{ gridColumn: isReviewFullScreen ? 'span 2' : 'span 2', marginBottom: 0 }}>
-                        <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
+                      <div className="form-group" style={{ gridColumn: isReviewFullScreen ? 'span 2' : 'span 1', marginBottom: 0 }}>
+                        <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
                           Employee Visible Notes
                         </label>
                         <input 
                           type="text"
-                          className="form-control"
-                          placeholder="e.g. Approved. Funds will be credited after disbursement verification."
+                          className="form-control adv-modal-input"
+                          placeholder="e.g. Approved. Funds will be credited after verification."
                           value={reviewFormData.employeeVisibleNotes}
                           onChange={e => setReviewFormData({ ...reviewFormData, employeeVisibleNotes: e.target.value })}
                         />
                       </div>
 
-                      <div className="form-group" style={{ gridColumn: isReviewFullScreen ? 'span 2' : 'span 2', marginBottom: 0 }}>
-                        <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
+                      <div className="form-group" style={{ gridColumn: isReviewFullScreen ? 'span 2' : 'span 1', marginBottom: 0 }}>
+                        <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
                           Internal HR Confidential Notes
                         </label>
                         <input 
                           type="text"
-                          className="form-control"
-                          placeholder="Verified salary and employment tenure. Sanction recommended."
+                          className="form-control adv-modal-input"
+                          placeholder="Verified salary and tenure. Sanction recommended."
                           value={reviewFormData.internalHrNotes}
                           onChange={e => setReviewFormData({ ...reviewFormData, internalHrNotes: e.target.value })}
                         />
@@ -2798,7 +2731,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                     </div>
                   ) : (
                     <div className="form-group" style={{ marginBottom: 0 }}>
-                      <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
+                      <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>
                         Rejection Reason <span style={{ color: '#EF4444' }}>*</span>
                       </label>
                       <textarea 
@@ -2809,38 +2742,58 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                         value={reviewFormData.rejectionReason}
                         onChange={e => setReviewFormData({ ...reviewFormData, rejectionReason: e.target.value })}
                         onKeyDown={preventSpaceEnterPropagation}
+                        style={{ borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.85rem', padding: '10px 12px', resize: 'vertical' }}
                       />
                     </div>
                   )}
                 </div>
               </div>
 
-              {/* 3. Fixed Footer Actions (Always 100% visible) */}
+              {/* Fixed Footer Actions */}
               <div style={{ 
-                padding: '16px 28px', 
-                borderTop: '1px solid #E2E8F0', 
+                padding: '14px 24px', 
+                borderTop: '1px solid #E7ECF3', 
                 background: '#FFFFFF',
                 flexShrink: 0,
                 display: 'flex', 
                 justifyContent: 'space-between',
-                alignItems: 'center'
+                alignItems: 'center',
+                gap: '12px'
               }}>
-                <div style={{ fontSize: '0.78rem', color: '#64748B' }}>
-                  Action Selected: <strong style={{ color: reviewFormData.action === 'Approve' ? '#0E7490' : '#DC2626' }}>{reviewFormData.action}</strong>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.78rem', color: '#64748B' }}>
+                  <span>Action Selected:</span>
+                  <span style={{
+                    padding: '2px 9px',
+                    borderRadius: '9999px',
+                    fontWeight: 700,
+                    fontSize: '0.74rem',
+                    backgroundColor: reviewFormData.action === 'Approve' ? '#ECFEFF' : '#FEF2F2',
+                    color: reviewFormData.action === 'Approve' ? '#0E7490' : '#DC2626',
+                    border: `1px solid ${reviewFormData.action === 'Approve' ? '#A5F3FC' : '#FECACA'}`
+                  }}>
+                    {reviewFormData.action}
+                  </span>
                 </div>
-                <div style={{ display: 'flex', gap: '12px' }}>
+                <div style={{ display: 'flex', gap: '10px' }}>
                   <button 
                     type="button" 
                     className="btn btn-secondary"
                     onClick={() => setReviewModalRecord(null)}
-                    style={{ borderRadius: '12px', padding: '10px 20px', fontWeight: 600 }}
+                    style={{ borderRadius: '10px', padding: '9px 18px', fontWeight: 600, fontSize: '0.84rem' }}
                   >
                     Cancel
                   </button>
                   <button 
                     type="submit" 
                     className={`btn ${reviewFormData.action === 'Approve' ? 'btn-primary' : 'btn-danger'}`}
-                    style={{ borderRadius: '12px', padding: '10px 24px', fontWeight: 700 }}
+                    style={{
+                      borderRadius: '10px',
+                      padding: '9px 20px',
+                      fontWeight: 700,
+                      fontSize: '0.84rem',
+                      backgroundColor: reviewFormData.action === 'Approve' ? '#0E7490' : '#DC2626',
+                      borderColor: reviewFormData.action === 'Approve' ? '#0E7490' : '#DC2626'
+                    }}
                   >
                     {reviewFormData.action === 'Approve' ? 'Accept & Approve Request' : 'Confirm Rejection'}
                   </button>
@@ -2852,128 +2805,133 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
       )}
 
       {/* ========================================================
-          MODAL 3: LOAN DISBURSEMENT MODAL (FULL SCREEN)
+          MODAL 3: LOAN DISBURSEMENT MODAL (CLEAN CENTERED DIALOG)
           ======================================================== */}
       {disbursementModalRecord && (
-        <div style={{
-          position: 'fixed', inset: 0, zIndex: 9999,
+        <div className="modal-overlay" style={{
+          zIndex: 20000,
           backgroundColor: 'rgba(15, 23, 42, 0.55)',
-          display: 'flex', alignItems: 'flex-start', justifyContent: 'center',
-          backdropFilter: 'blur(4px)'
+          backdropFilter: 'blur(5px)',
+          padding: '20px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center'
         }}>
-          <div style={{
-            position: 'fixed', inset: 0,
+          <div className="modal-content" style={{
+            maxWidth: '660px',
+            width: '100%',
+            maxHeight: 'calc(100dvh - 36px)',
+            borderRadius: '20px',
             backgroundColor: '#FFFFFF',
-            display: 'flex', flexDirection: 'column',
+            border: '1px solid #E7ECF3',
+            boxShadow: '0 24px 48px -12px rgba(15, 23, 42, 0.22)',
+            display: 'flex',
+            flexDirection: 'column',
             overflow: 'hidden'
           }}>
-            {/* Full Screen Header */}
-            <div style={{
+            <div className="modal-header" style={{
               display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-              padding: '20px 32px',
-              borderBottom: '1px solid var(--color-border)',
+              padding: '18px 24px',
+              borderBottom: '1px solid #E7ECF3',
               backgroundColor: '#FFFFFF',
               flexShrink: 0
             }}>
               <div>
-                <h2 style={{ fontSize: '1.35rem', fontWeight: 800, margin: 0, color: 'var(--color-text-primary)' }}>
+                <h3 style={{ fontSize: '1.15rem', fontWeight: 800, margin: 0, color: '#0F172A' }}>
                   Execute Loan Disbursement
-                </h2>
-                <p style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)', margin: '3px 0 0' }}>
-                  Sanctioned Loan Account: {disbursementModalRecord.id} • {disbursementModalRecord.employeeName}
+                </h3>
+                <p style={{ fontSize: '0.78rem', color: '#64748B', margin: '3px 0 0' }}>
+                  Sanctioned Account: <strong style={{ color: '#0E7490' }}>{disbursementModalRecord.id}</strong> · {disbursementModalRecord.employeeName}
                 </p>
               </div>
               <button
                 type="button"
+                className="adv-action-icon-btn"
                 onClick={() => setDisbursementModalRecord(null)}
-                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748B', padding: '8px' }}
+                aria-label="Close disbursement modal"
               >
-                <X size={24} />
+                <X size={16} />
               </button>
             </div>
 
-            {/* Scrollable Body */}
-            <div style={{ flex: 1, overflowY: 'auto', padding: '32px' }}>
-              <div style={{ maxWidth: '720px', margin: '0 auto' }}>
-                <form id="disbursement-form" onSubmit={handleDisbursementSubmit} onKeyDown={handleFormKeyDown} style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                  <div style={{ padding: '16px', background: '#ECFEFF', borderRadius: '12px', fontSize: '0.85rem', color: '#0E7490', border: '1px solid #A5F3FC' }}>
-                    <strong>Important:</strong> Disbursing this loan activates monthly repayment deductions starting from <strong>{disbursementModalRecord.deductionStartMonth || 'Nov 2026'}</strong>.
+            <div style={{ flex: 1, overflowY: 'auto', padding: '20px 24px', backgroundColor: '#F7F9FC' }}>
+              <form id="disbursement-form" onSubmit={handleDisbursementSubmit} onKeyDown={handleFormKeyDown} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div style={{ padding: '12px 16px', background: '#ECFEFF', borderRadius: '12px', fontSize: '0.82rem', color: '#0E7490', border: '1px solid #A5F3FC' }}>
+                  <strong>Note:</strong> Disbursing activates automated monthly payroll recovery starting <strong>{disbursementModalRecord.deductionStartMonth || 'Next Month'}</strong>.
+                </div>
+
+                <div style={{ background: '#FFFFFF', borderRadius: '14px', border: '1px solid #E7ECF3', padding: '18px', display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '14px' }}>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>Disbursement Date <span style={{ color: '#EF4444' }}>*</span></label>
+                    <DateInput
+                      required className="form-control adv-modal-input"
+                      value={disbursementFormData.disbursedDate}
+                      onChange={e => setDisbursementFormData({ ...disbursementFormData, disbursedDate: e.target.value })}
+                    />
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '20px' }}>
-                    <div className="form-group">
-                      <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>Disbursement Date <span style={{ color: '#EF4444' }}>*</span></label>
-                      <DateInput
-                        required className="form-control"
-                        value={disbursementFormData.disbursedDate}
-                        onChange={e => setDisbursementFormData({ ...disbursementFormData, disbursedDate: e.target.value })}
-                      />
-                    </div>
-
-                    <div className="form-group">
-                      <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>Disbursed Amount (₹) <span style={{ color: '#EF4444' }}>*</span></label>
-                      <input
-                        type="number" required className="form-control"
-                        value={disbursementFormData.disbursedAmount}
-                        onChange={e => setDisbursementFormData({ ...disbursementFormData, disbursedAmount: Number(e.target.value) })}
-                      />
-                    </div>
-
-                    <div className="form-group">
-                      <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>Payment Mode <span style={{ color: '#EF4444' }}>*</span></label>
-                      <select
-                        className="form-control"
-                        value={disbursementFormData.paymentMode}
-                        onChange={e => setDisbursementFormData({ ...disbursementFormData, paymentMode: e.target.value as any })}
-                      >
-                        <option value="NEFT">NEFT (Direct Bank Transfer)</option>
-                        <option value="IMPS">IMPS (Instant Transfer)</option>
-                        <option value="Cheque">Company Cheque</option>
-                        <option value="Cash">Cash Voucher</option>
-                      </select>
-                    </div>
-
-                    <div className="form-group">
-                      <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>Transaction Reference <span style={{ color: '#EF4444' }}>*</span></label>
-                      <input
-                        type="text" required placeholder="e.g. NEFT-VRM-89217340"
-                        className="form-control"
-                        value={disbursementFormData.transactionRef}
-                        onChange={e => setDisbursementFormData({ ...disbursementFormData, transactionRef: e.target.value })}
-                      />
-                    </div>
-
-                    <div className="form-group" style={{ gridColumn: 'span 2' }}>
-                      <label style={{ fontSize: '0.82rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>Disbursement Notes</label>
-                      <input
-                        type="text" className="form-control"
-                        value={disbursementFormData.notes}
-                        onChange={e => setDisbursementFormData({ ...disbursementFormData, notes: e.target.value })}
-                      />
-                    </div>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>Disbursed Amount (₹) <span style={{ color: '#EF4444' }}>*</span></label>
+                    <input
+                      type="number" required className="form-control adv-modal-input adv-num"
+                      value={disbursementFormData.disbursedAmount}
+                      onChange={e => setDisbursementFormData({ ...disbursementFormData, disbursedAmount: Number(e.target.value) })}
+                    />
                   </div>
-                </form>
-              </div>
+
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>Payment Mode <span style={{ color: '#EF4444' }}>*</span></label>
+                    <select
+                      className="form-control adv-modal-input"
+                      value={disbursementFormData.paymentMode}
+                      onChange={e => setDisbursementFormData({ ...disbursementFormData, paymentMode: e.target.value as any })}
+                    >
+                      <option value="NEFT">NEFT (Direct Bank Transfer)</option>
+                      <option value="IMPS">IMPS (Instant Transfer)</option>
+                      <option value="Cheque">Company Cheque</option>
+                      <option value="Cash">Cash Voucher</option>
+                    </select>
+                  </div>
+
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>Transaction Reference <span style={{ color: '#EF4444' }}>*</span></label>
+                    <input
+                      type="text" required placeholder="e.g. NEFT-VRM-89217340"
+                      className="form-control adv-modal-input"
+                      value={disbursementFormData.transactionRef}
+                      onChange={e => setDisbursementFormData({ ...disbursementFormData, transactionRef: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="form-group" style={{ gridColumn: 'span 2', marginBottom: 0 }}>
+                    <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '6px', display: 'block' }}>Disbursement Notes</label>
+                    <input
+                      type="text" className="form-control adv-modal-input"
+                      value={disbursementFormData.notes}
+                      onChange={e => setDisbursementFormData({ ...disbursementFormData, notes: e.target.value })}
+                    />
+                  </div>
+                </div>
+              </form>
             </div>
 
-            {/* Fixed Footer */}
             <div style={{
-              display: 'flex', justifyContent: 'flex-end', gap: '12px',
-              padding: '20px 32px',
-              borderTop: '1px solid var(--color-border)',
+              display: 'flex', justifyContent: 'flex-end', gap: '10px',
+              padding: '14px 24px',
+              borderTop: '1px solid #E7ECF3',
               backgroundColor: '#FFFFFF',
               flexShrink: 0
             }}>
               <button
                 type="button" className="btn btn-secondary"
                 onClick={() => setDisbursementModalRecord(null)}
-                style={{ borderRadius: '12px', minWidth: '120px' }}
+                style={{ borderRadius: '10px', padding: '9px 18px', fontWeight: 600, fontSize: '0.84rem' }}
               >
                 Cancel
               </button>
               <button
                 type="submit" form="disbursement-form" className="btn btn-primary"
-                style={{ borderRadius: '12px', backgroundColor: '#0E7490', minWidth: '200px' }}
+                style={{ borderRadius: '10px', padding: '9px 20px', fontWeight: 700, fontSize: '0.84rem', backgroundColor: '#0E7490', borderColor: '#0E7490' }}
               >
                 Confirm Disbursement
               </button>
@@ -3154,49 +3112,115 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
       {(selectedRecordForDetail || scheduleModalRecord) && (
         (() => {
           const rec = selectedRecordForDetail || scheduleModalRecord!;
+          const isSanctioned =
+            rec.status === 'Approved' ||
+            rec.status === 'Active' ||
+            rec.status === 'Disbursed' ||
+            rec.status === 'Closed';
+          const isRejected = rec.status === 'Rejected';
+          const initials = rec.employeeName
+            ? rec.employeeName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()
+            : 'EM';
+          const schedCount = Array.isArray(rec.repaymentSchedule) ? rec.repaymentSchedule.length : 0;
+
           return (
-            <div className="modal-overlay" style={{ zIndex: 20000 }}>
-              <div className="modal-content" style={{ maxWidth: '750px', maxHeight: 'calc(100dvh - 24px)', overflowY: 'auto', borderRadius: '20px', boxShadow: '0 20px 40px rgba(0,0,0,0.18)' }}>
-                <div className="modal-header" style={{ padding: '20px 24px', borderBottom: '1px solid #E2E8F0' }}>
-                  <div>
-                    <h3 style={{ fontSize: '1.2rem', fontWeight: 800, margin: 0, color: 'var(--color-text-primary)' }}>
-                      Loan Account Dossier: {rec.id}
-                    </h3>
-                    <p style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary)', margin: '4px 0 0' }}>
-                      <strong style={{ color: '#334155' }}>{rec.employeeName}</strong> ({rec.employeeId}) • {rec.department}
-                    </p>
+            <div
+              className="modal-overlay"
+              style={{
+                zIndex: 20000,
+                backgroundColor: 'rgba(15, 23, 42, 0.55)',
+                backdropFilter: 'blur(5px)',
+                padding: '20px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center'
+              }}
+            >
+              <div
+                className="modal-content"
+                style={{
+                  maxWidth: '760px',
+                  width: '100%',
+                  maxHeight: 'calc(100dvh - 36px)',
+                  borderRadius: '20px',
+                  backgroundColor: '#FFFFFF',
+                  border: '1px solid #E7ECF3',
+                  boxShadow: '0 24px 48px -12px rgba(15, 23, 42, 0.22)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  overflow: 'hidden'
+                }}
+              >
+                <div
+                  className="modal-header"
+                  style={{
+                    padding: '18px 24px',
+                    borderBottom: '1px solid #E7ECF3',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '14px',
+                    backgroundColor: '#FFFFFF',
+                    flexShrink: 0
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+                    <div style={{
+                      width: '40px',
+                      height: '40px',
+                      borderRadius: '12px',
+                      backgroundColor: '#ECFEFF',
+                      border: '1px solid #CFFAFE',
+                      color: '#0E7490',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontWeight: 800,
+                      fontSize: '0.84rem',
+                      flexShrink: 0
+                    }}>
+                      {initials}
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <h3 style={{ fontSize: '1.1rem', fontWeight: 800, margin: 0, color: '#0F172A' }}>
+                          Advance Account Dossier
+                        </h3>
+                        <span style={{
+                          fontSize: '0.73rem',
+                          fontWeight: 700,
+                          padding: '2px 8px',
+                          borderRadius: '6px',
+                          background: '#F1F5F9',
+                          color: '#0E7490',
+                          border: '1px solid #E2E8F0'
+                        }}>
+                          {rec.id}
+                        </span>
+                      </div>
+                      <p style={{ fontSize: '0.78rem', color: '#64748B', margin: '3px 0 0' }}>
+                        <strong style={{ color: '#1E293B' }}>{rec.employeeName}</strong> ({rec.employeeId}) · {rec.department}
+                      </p>
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0 }}>
                     <button 
                       type="button" 
                       className="btn btn-secondary btn-sm"
                       onClick={() => downloadElementAsPDF('printable-loan-schedule', `Loan_Schedule_${rec.id}`)}
-                      style={{ borderRadius: '10px', display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '6px 12px', fontWeight: 600 }}
+                      style={{ height: '32px', borderRadius: '8px', display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '0 12px', fontWeight: 600, fontSize: '0.78rem' }}
                     >
                       <Download size={13} /> PDF
                     </button>
                     <button 
                       type="button" 
+                      className="adv-action-icon-btn"
                       onClick={() => { setSelectedRecordForDetail(null); setScheduleModalRecord(null); }}
-                      style={{ 
-                        background: 'transparent', 
-                        border: 'none', 
-                        cursor: 'pointer', 
-                        color: '#64748B', 
-                        width: '32px', 
-                        height: '32px', 
-                        borderRadius: '8px',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        transition: 'background 0.15s'
-                      }}
-                      onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#F1F5F9')}
-                      onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                       title="Close"
                       aria-label="Close"
                     >
-                      <X size={20} />
+                      <X size={16} />
                     </button>
                   </div>
                 </div>
@@ -3204,117 +3228,183 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                 <div 
                   id="printable-loan-schedule" 
                   className="modal-body" 
-                  style={{ display: 'flex', flexDirection: 'column', gap: '20px', padding: '24px' }}
+                  style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '18px', padding: '20px 24px', backgroundColor: '#F7F9FC' }}
                 >
-                  {/* Account Summary Cards */}
+                  {/* Account Summary Strip */}
                   <div style={{ 
                     display: 'grid', 
-                    gridTemplateColumns: 'repeat(4, 1fr)', 
+                    gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', 
                     gap: '12px', 
-                    padding: '16px 20px', 
-                    backgroundColor: '#F8FAFC', 
+                    padding: '16px 18px', 
+                    backgroundColor: '#FFFFFF', 
                     borderRadius: '14px',
-                    border: '1px solid #E2E8F0'
+                    border: '1px solid #E7ECF3'
                   }}>
                     <div>
-                      <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.02em' }}>Sanctioned:</span>
-                      <strong style={{ display: 'block', color: '#0F172A', fontSize: '1.1rem', fontWeight: 800, marginTop: '2px' }}>
-                        {formatCurrency(rec.approvedAmount || rec.requestedAmount)}
+                      <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        {isSanctioned ? 'Sanctioned' : 'Requested'}
+                      </span>
+                      <strong className="adv-num" style={{ display: 'block', color: '#0F172A', fontSize: '1.12rem', fontWeight: 800, marginTop: '4px' }}>
+                        {formatCurrency(isSanctioned ? (rec.approvedAmount || rec.requestedAmount) : rec.requestedAmount)}
                       </strong>
                     </div>
                     <div>
-                      <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.02em' }}>Monthly EMI:</span>
-                      <strong style={{ display: 'block', color: '#0E7490', fontSize: '1.1rem', fontWeight: 800, marginTop: '2px' }}>
-                        {formatCurrency(rec.monthlyDeduction)}
+                      <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        Monthly EMI
+                      </span>
+                      <strong className="adv-num" style={{ display: 'block', color: isRejected ? '#94A3B8' : '#0E7490', fontSize: '1.12rem', fontWeight: 800, marginTop: '4px' }}>
+                        {isRejected ? '—' : formatCurrency(rec.monthlyDeduction)}
                       </strong>
                     </div>
                     <div>
-                      <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.02em' }}>Outstanding:</span>
-                      <strong style={{ display: 'block', color: rec.outstandingBalance > 0 ? '#B45309' : '#166534', fontSize: '1.1rem', fontWeight: 800, marginTop: '2px' }}>
+                      <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        Outstanding
+                      </span>
+                      <strong className="adv-num" style={{ display: 'block', color: rec.outstandingBalance > 0 ? '#B45309' : '#15803D', fontSize: '1.12rem', fontWeight: 800, marginTop: '4px' }}>
                         {formatCurrency(rec.outstandingBalance)}
                       </strong>
                     </div>
                     <div>
-                      <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.02em' }}>Status:</span>
-                      <div style={{ marginTop: '4px' }}>{renderStatusBadge(rec.status)}</div>
+                      <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        Status
+                      </span>
+                      <div style={{ marginTop: '6px' }}>{renderStatusBadge(rec.status)}</div>
                     </div>
                   </div>
 
-                  {/* Monthly Repayment Installments Table */}
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                      <h4 style={{ fontSize: '0.92rem', fontWeight: 800, color: '#0F172A', margin: 0 }}>
+                  {/* Purpose / Rejection Context */}
+                  {(rec.purpose || (isRejected && rec.rejectionReason)) && (
+                    <div style={{
+                      padding: '12px 16px',
+                      backgroundColor: isRejected ? '#FEF2F2' : '#FFFFFF',
+                      border: `1px solid ${isRejected ? '#FECACA' : '#E7ECF3'}`,
+                      borderRadius: '12px',
+                      fontSize: '0.82rem',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px'
+                    }}>
+                      {rec.purpose && (
+                        <div style={{ color: '#334155' }}>
+                          <strong style={{ color: '#0F172A' }}>Purpose:</strong> {rec.purpose}
+                        </div>
+                      )}
+                      {isRejected && rec.rejectionReason && (
+                        <div style={{ color: '#B91C1C', fontWeight: 600 }}>
+                          <strong>Rejection Reason:</strong> {rec.rejectionReason}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Monthly Repayment Installments */}
+                  <div style={{ backgroundColor: '#FFFFFF', borderRadius: '14px', border: '1px solid #E7ECF3', padding: '16px 18px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                      <h4 style={{ fontSize: '0.9rem', fontWeight: 800, color: '#0F172A', margin: 0 }}>
                         Monthly Repayment Schedule
                       </h4>
-                      <span style={{ fontSize: '0.74rem', color: '#64748B', fontWeight: 600 }}>
-                        {rec.repaymentSchedule.length} Installments Total
-                      </span>
+                      {!isRejected && (
+                        <span className="adv-count-pill" style={{ fontSize: '0.72rem', padding: '3px 10px' }}>
+                          {schedCount} {schedCount === 1 ? 'Installment' : 'Installments'}
+                        </span>
+                      )}
                     </div>
-                    <div className="table-responsive" style={{ border: '1px solid #E2E8F0', borderRadius: '12px', overflow: 'hidden' }}>
-                      <table className="hrms-table" style={{ fontSize: '0.8rem', margin: 0, width: '100%' }}>
-                        <thead>
-                          <tr style={{ backgroundColor: '#F8FAFC' }}>
-                            <th style={{ width: '48px', textAlign: 'center', padding: '10px 12px' }}>#</th>
-                            <th style={{ padding: '10px 14px' }}>Month / Cycle</th>
-                            <th style={{ textAlign: 'right', padding: '10px 14px' }}>Scheduled EMI</th>
-                            <th style={{ textAlign: 'right', padding: '10px 14px' }}>Actual Deducted</th>
-                            <th style={{ textAlign: 'right', padding: '10px 14px' }}>Remaining Balance</th>
-                            <th style={{ textAlign: 'center', width: '110px', padding: '10px 14px' }}>Status</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {rec.repaymentSchedule.map((inst: LoanRepaymentInstallment) => (
-                            <tr key={inst.installmentNumber}>
-                              <td style={{ textAlign: 'center', color: '#64748B', padding: '12px' }}>{inst.installmentNumber}</td>
-                              <td style={{ padding: '12px 14px' }}><strong>{inst.periodMonth}</strong></td>
-                              <td style={{ textAlign: 'right', fontWeight: 600, padding: '12px 14px' }}>{formatCurrency(inst.scheduledAmount)}</td>
-                              <td style={{ textAlign: 'right', color: inst.actualDeducted > 0 ? '#166534' : '#64748B', fontWeight: 700, padding: '12px 14px' }}>
-                                {formatCurrency(inst.actualDeducted)}
-                              </td>
-                              <td style={{ textAlign: 'right', fontWeight: 600, padding: '12px 14px' }}>{formatCurrency(inst.remainingBalance)}</td>
-                              <td style={{ textAlign: 'center', padding: '12px 14px' }}>
-                                <span className={`status-pill ${inst.status === 'Deducted' ? 'approved' : 'pending'}`}>
-                                  {inst.status}
-                                </span>
-                              </td>
+
+                    {isRejected ? (
+                      <div style={{
+                        padding: '16px',
+                        borderRadius: '10px',
+                        backgroundColor: '#F8FAFC',
+                        border: '1px dashed #CBD5E1',
+                        color: '#64748B',
+                        fontSize: '0.82rem',
+                        textAlign: 'center'
+                      }}>
+                        No repayment schedule — this advance request was rejected and no salary deductions will occur.
+                      </div>
+                    ) : schedCount === 0 ? (
+                      <div style={{
+                        padding: '16px',
+                        borderRadius: '10px',
+                        backgroundColor: '#F8FAFC',
+                        border: '1px dashed #CBD5E1',
+                        color: '#64748B',
+                        fontSize: '0.82rem',
+                        textAlign: 'center'
+                      }}>
+                        Repayment schedule will be generated upon sanction &amp; disbursement.
+                      </div>
+                    ) : (
+                      <div className="table-responsive" style={{ border: '1px solid #E7ECF3', borderRadius: '10px', overflow: 'hidden' }}>
+                        <table className="hrms-table advance-salary-admin-table" style={{ fontSize: '0.8rem', margin: 0, width: '100%' }}>
+                          <thead>
+                            <tr>
+                              <th style={{ width: '48px', textAlign: 'center' }}>#</th>
+                              <th>Month / Cycle</th>
+                              <th style={{ textAlign: 'right' }}>Scheduled EMI</th>
+                              <th style={{ textAlign: 'right' }}>Actual Deducted</th>
+                              <th style={{ textAlign: 'right' }}>Remaining Balance</th>
+                              <th style={{ textAlign: 'center', width: '112px' }}>Status</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                          </thead>
+                          <tbody>
+                            {rec.repaymentSchedule.map((inst: LoanRepaymentInstallment) => (
+                              <tr key={inst.installmentNumber}>
+                                <td style={{ textAlign: 'center', color: '#64748B', fontWeight: 600 }}>{inst.installmentNumber}</td>
+                                <td><strong style={{ color: '#0F172A' }}>{inst.periodMonth}</strong></td>
+                                <td className="adv-num" style={{ textAlign: 'right', fontWeight: 600 }}>{formatCurrency(inst.scheduledAmount)}</td>
+                                <td className="adv-num" style={{ textAlign: 'right', color: inst.actualDeducted > 0 ? '#15803D' : '#64748B', fontWeight: 700 }}>
+                                  {formatCurrency(inst.actualDeducted)}
+                                </td>
+                                <td className="adv-num" style={{ textAlign: 'right', fontWeight: 600 }}>{formatCurrency(inst.remainingBalance)}</td>
+                                <td style={{ textAlign: 'center' }}>
+                                  <span className={`adv-status-badge ${inst.status === 'Deducted' ? 'active' : 'pending'}`}>
+                                    {inst.status}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
 
-                  {/* Audit Trail (Visible to HR/CEO or summarized) */}
+                  {/* Audit Trail (Color-Coded Timeline with Formatted IST Timestamps & Deduplicated Actors) */}
                   {!isViewingAsEmployee && rec.auditLogs && rec.auditLogs.length > 0 && (
-                    <div>
-                      <h4 style={{ fontSize: '0.92rem', fontWeight: 800, color: '#0F172A', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <History size={16} color="#0E7490" /> Audit Log & Lifecycle Trail
+                    <div style={{ backgroundColor: '#FFFFFF', borderRadius: '14px', border: '1px solid #E7ECF3', padding: '16px 18px' }}>
+                      <h4 style={{ fontSize: '0.9rem', fontWeight: 800, color: '#0F172A', margin: '0 0 12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <History size={16} color="#0E7490" /> Audit Log &amp; Lifecycle Trail
                       </h4>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                        {rec.auditLogs.map((log: any) => (
-                          <div 
-                            key={log.id} 
-                            style={{ 
-                              padding: '12px 16px', 
-                              backgroundColor: '#F8FAFC', 
-                              borderRadius: '12px', 
-                              border: '1px solid #E2E8F0',
-                              fontSize: '0.78rem'
-                            }}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px' }}>
-                              <strong style={{ color: '#0E7490', fontSize: '0.82rem' }}>{log.action}</strong>
-                              <span style={{ color: '#64748B', fontSize: '0.72rem' }}>{log.timestamp}</span>
+                      <div className="adv-timeline">
+                        {rec.auditLogs.map((log: any) => {
+                          const actionLower = String(log.action || '').toLowerCase();
+                          const isRejLog = actionLower.includes('reject');
+                          const isApprLog = actionLower.includes('approv') || actionLower.includes('disburs') || actionLower.includes('repay');
+                          const toneClass = isRejLog ? 'is-rejected' : isApprLog ? 'is-approved' : '';
+                          const titleColor = isRejLog ? '#DC2626' : isApprLog ? '#15803D' : '#0E7490';
+                          return (
+                            <div key={log.id} className={`adv-timeline-item ${toneClass}`}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '4px' }}>
+                                <strong style={{ color: titleColor, fontSize: '0.83rem' }}>{log.action}</strong>
+                                <span style={{ color: '#64748B', fontSize: '0.72rem', fontWeight: 600 }}>
+                                  {formatAuditTimestamp(log.timestamp)}
+                                </span>
+                              </div>
+                              <div style={{ color: '#334155', fontWeight: 600, fontSize: '0.78rem' }}>
+                                {formatAuditActor(log.performedBy, log.performedByRole)}
+                              </div>
+                              {log.newValue && (
+                                <div style={{ color: isRejLog ? '#B91C1C' : '#15803D', marginTop: '4px', fontWeight: 600, fontSize: '0.78rem' }}>
+                                  {log.newValue}
+                                </div>
+                              )}
+                              {log.notes && (
+                                <div style={{ color: '#64748B', marginTop: '3px', fontSize: '0.76rem' }}>{log.notes}</div>
+                              )}
                             </div>
-                            <div style={{ color: '#334155', fontWeight: 500 }}>By: {log.performedBy} ({log.performedByRole})</div>
-                            {log.newValue && (
-                              <div style={{ color: '#166534', marginTop: '3px', fontWeight: 600 }}>{log.newValue}</div>
-                            )}
-                            {log.notes && (
-                              <div style={{ color: '#64748B', fontStyle: 'italic', marginTop: '3px' }}>{log.notes}</div>
-                            )}
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -3324,19 +3414,18 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                   className="modal-footer" 
                   style={{ 
                     padding: '14px 24px', 
-                    borderTop: '1px solid #E2E8F0', 
+                    borderTop: '1px solid #E7ECF3', 
                     display: 'flex', 
                     justifyContent: 'flex-end', 
-                    backgroundColor: '#F8FAFC',
-                    borderBottomLeftRadius: '20px',
-                    borderBottomRightRadius: '20px'
+                    backgroundColor: '#FFFFFF',
+                    flexShrink: 0
                   }}
                 >
                   <button 
                     type="button" 
                     className="btn btn-secondary" 
                     onClick={() => { setSelectedRecordForDetail(null); setScheduleModalRecord(null); }}
-                    style={{ borderRadius: '10px', padding: '7px 18px', fontSize: '0.84rem', fontWeight: 600 }}
+                    style={{ borderRadius: '10px', padding: '8px 20px', fontSize: '0.84rem', fontWeight: 600 }}
                   >
                     Close
                   </button>

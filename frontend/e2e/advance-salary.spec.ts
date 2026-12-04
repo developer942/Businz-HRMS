@@ -632,4 +632,169 @@ test.describe('BUSINZ HRMS Web — Advance Salary Connectivity, KPIs, Filters & 
     await ceoContext.close();
     expect(pageErrors).toEqual([]);
   });
+
+  test('5. Redesigned Web UI: Main table, compact Review modal & Rejected Dossier modal render cleanly with formatted timestamps and accurate labels', async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const uiFixture = {
+      records: [
+        {
+          id: 'ADV-20261204152437',
+          companyId: 'company-a',
+          employeeId: 'VRM-027',
+          employeeName: 'Ahilesh K',
+          department: 'DEVELOPER',
+          designation: 'JUNIOR',
+          policyId: 'POL-LOAN-001',
+          policyName: 'Advance Salary',
+          requestType: 'Advance Salary',
+          basicSalary: 7200,
+          eligibleLimitAmount: 18000,
+          requestedAmount: 3000,
+          approvedAmount: 0,
+          disbursedAmount: 0,
+          repaidAmount: 0,
+          outstandingBalance: 0,
+          installmentMonths: 1,
+          monthlyDeduction: 3000,
+          deductionStartMonth: 'Jan 2027',
+          purpose: 'test',
+          reasonDetails: '',
+          rejectionReason: 'Request does not meet current organizational loan criteria.',
+          requestedDate: '2026-12-04',
+          status: 'Rejected',
+          repaymentSchedule: [
+            { installmentNumber: 1, periodMonth: 'Jan 2027', scheduledAmount: 3000, actualDeducted: 0, remainingBalance: 0, status: 'Pending' },
+          ],
+          manualRepayments: [],
+          auditLogs: [
+            {
+              id: 'LOG-1',
+              loanId: 'ADV-20261204152437',
+              action: 'Loan Requested',
+              performedBy: 'Ahilesh K (VRM-027)',
+              performedByRole: 'Employee',
+              timestamp: '2026-12-04T11:59:14.132Z',
+              notes: 'Requested from BUSINZ HRMS mobile. Reason: test',
+            },
+            {
+              id: 'LOG-2',
+              loanId: 'ADV-20261204152437',
+              action: 'Request Rejected by CEO',
+              performedBy: 'Velmurugan M (CEO)',
+              performedByRole: 'CEO',
+              timestamp: '2026-12-04T12:00:51.499Z',
+              newValue: 'Status: Rejected. Reason: Request does not meet current organizational loan criteria.',
+            },
+          ],
+        },
+        {
+          id: 'ADV-2026-002',
+          companyId: 'company-a',
+          employeeId: 'VRM-043',
+          employeeName: 'Vijay E',
+          department: 'Production',
+          designation: 'Machine Operator',
+          policyId: 'POL-LOAN-001',
+          policyName: 'Advance Salary',
+          requestType: 'Advance Salary',
+          basicSalary: 6400,
+          eligibleLimitAmount: 16000,
+          requestedAmount: 5000,
+          approvedAmount: 5000,
+          disbursedAmount: 0,
+          repaidAmount: 0,
+          outstandingBalance: 0,
+          installmentMonths: 1,
+          approvedMonths: 1,
+          monthlyDeduction: 5000,
+          deductionStartMonth: 'Dec 2026',
+          purpose: 'Emergency Medical & Personal Expense',
+          reasonDetails: '',
+          requestedDate: '2026-11-26',
+          status: 'Approved',
+          repaymentSchedule: [],
+          manualRepayments: [],
+          auditLogs: [],
+        },
+        {
+          id: 'ADV-2026-001',
+          companyId: 'company-a',
+          employeeId: 'VRM-004',
+          employeeName: 'Parasakthi M',
+          department: 'Production',
+          designation: 'Machine Operator',
+          policyId: 'POL-LOAN-001',
+          policyName: 'Advance Salary',
+          requestType: 'Advance Salary',
+          basicSalary: 6400,
+          eligibleLimitAmount: 16000,
+          requestedAmount: 10000,
+          approvedAmount: 0,
+          disbursedAmount: 0,
+          repaidAmount: 0,
+          outstandingBalance: 0,
+          installmentMonths: 6,
+          monthlyDeduction: 1666.67,
+          deductionStartMonth: 'Dec 2026',
+          purpose: 'Emergency Medical & Personal Expense',
+          reasonDetails: '',
+          requestedDate: '2026-11-26',
+          status: 'Pending',
+          repaymentSchedule: [],
+          manualRepayments: [],
+          auditLogs: [],
+        },
+      ],
+      summary: {
+        totalRecords: 3,
+        pendingReviewsCount: 1,
+        approvedPendingDisbursementCount: 1,
+        activeLoanAccountsCount: 0,
+        closedCount: 0,
+        rejectedCount: 1,
+        totalOutstandingBalance: 0,
+        monthlyPayrollDeductionRun: 0,
+      },
+      pagination: { page: 1, pageSize: 100, total: 3, totalPages: 1 },
+    };
+
+    await setupAdvanceSalaryApp(page, CEO_USER, async () => ({
+      status: 200,
+      body: { success: true, data: uiFixture },
+    }));
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openAdvanceSalaryPage(page);
+
+    // 1. Main table & KPIs
+    await expect(page.locator('.advance-salary-desktop-table table')).toContainText('1 Mo');
+    await expect(page.locator('.advance-salary-desktop-table table')).toContainText('6 Mos');
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow).toBeLessThanOrEqual(2);
+    await page.screenshot({ path: 'test-results/adv-ui-main-desktop.png', fullPage: true });
+
+    // 2. Open compact Review modal (must NOT be 96% fullscreen by default)
+    await page.getByRole('button', { name: /Accept \/ Review/i }).first().click();
+    await expect(page.getByRole('heading', { name: 'Review Advance Request' })).toBeVisible();
+    const reviewBox = await page.locator('.modal-content').first().boundingBox();
+    expect(reviewBox).toBeTruthy();
+    expect(reviewBox!.height).toBeLessThan(760);
+    await page.screenshot({ path: 'test-results/adv-ui-review-modal.png' });
+    await page.getByRole('button', { name: 'Close review modal' }).click();
+
+    // 3. Open Rejected Dossier modal -> verify Requested label, clean rejected notice, IST timestamps & deduplicated role
+    await page.getByRole('button', { name: 'View dossier for Ahilesh K' }).click();
+    const dossier = page.locator('#printable-loan-schedule');
+    await expect(dossier).toBeVisible();
+    await expect(dossier).toContainText('Requested');
+    await expect(dossier).not.toContainText('SANCTIONED');
+    await expect(dossier).toContainText('No repayment schedule');
+    await expect(dossier).not.toContainText('2026-12-04T12:00:51.499Z');
+    await expect(dossier).not.toContainText('(CEO) (CEO)');
+    await page.screenshot({ path: 'test-results/adv-ui-dossier-modal.png' });
+
+    expect(pageErrors).toEqual([]);
+  });
 });

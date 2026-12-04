@@ -11011,16 +11011,482 @@ div[style*="overflow-x: auto"] {
   }
 }
 
-/* 10. Advance Salary Mobile App-Like Cards & 2-Col Summary */
-.advance-salary-admin-table th,
-.advance-salary-admin-table td {
-  padding: 10px 7px;
-  vertical-align: middle;
+/* 10. Advance Salary Web Redesign & Mobile App-Like Cards */
+.adv-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-bottom: 52px;
 }
 
-.advance-salary-admin-table th {
+.adv-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.adv-header-title {
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: #0F172A;
+  letter-spacing: -0.025em;
+  margin: 0;
+  line-height: 1.2;
+}
+
+.adv-header-subtitle {
+  font-size: 0.82rem;
+  color: #64748B;
+  margin: 4px 0 0;
+  font-weight: 500;
+}
+
+.adv-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.adv-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid #E2E8F0;
+  background: #FFFFFF;
+  color: #475569;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.adv-icon-btn:hover:not(:disabled) {
+  border-color: #0E7490;
+  color: #0E7490;
+  background: #F0FDFA;
+}
+
+.adv-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.adv-kpi-card {
+  background: #FFFFFF;
+  border: 1px solid #E7ECF3;
+  border-radius: 16px;
+  padding: 16px 18px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.adv-kpi-card.is-clickable {
+  cursor: pointer;
+}
+
+.adv-kpi-card.is-clickable:hover {
+  border-color: #CBD5E1;
+  box-shadow: 0 8px 20px -6px rgba(15, 23, 42, 0.08);
+  transform: translateY(-1px);
+}
+
+.adv-kpi-card.is-active {
+  border: 1.5px solid #0E7490;
+  background: linear-gradient(180deg, #F0FDFA 0%, #FFFFFF 48%);
+  box-shadow: 0 6px 18px -6px rgba(14, 116, 144, 0.22);
+}
+
+.adv-kpi-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.adv-kpi-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #64748B;
+  line-height: 1.3;
+}
+
+.adv-kpi-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.adv-kpi-icon.amber {
+  background: #FEF3C7;
+  color: #D97706;
+}
+
+.adv-kpi-icon.teal {
+  background: #ECFEFF;
+  color: #0E7490;
+}
+
+.adv-kpi-icon.blue {
+  background: #EFF6FF;
+  color: #2563EB;
+}
+
+.adv-kpi-icon.emerald {
+  background: #ECFDF5;
+  color: #059669;
+}
+
+.adv-kpi-icon.purple {
+  background: #F5F3FF;
+  color: #7C3AED;
+}
+
+.adv-kpi-value {
+  font-size: 1.48rem;
+  font-weight: 800;
+  color: #0F172A;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.adv-kpi-sub {
+  font-size: 0.74rem;
+  color: #64748B;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.adv-filter-bar {
+  background: #FFFFFF;
+  border: 1px solid #E7ECF3;
+  border-radius: 16px;
+  padding: 12px 16px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.adv-filter-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+}
+
+.adv-search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 10px;
+  padding: 0 12px;
+  height: 38px;
+  min-width: 240px;
+  flex: 1 1 260px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.adv-search-box:focus-within {
+  background: #FFFFFF;
+  border-color: #0E7490;
+  box-shadow: 0 0 0 3px rgba(14, 116, 144, 0.12);
+}
+
+.adv-search-input {
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  height: auto !important;
+  min-height: 0 !important;
+  font-size: 0.84rem;
+  color: #1E293B;
+  width: 100%;
+}
+
+.adv-search-input::placeholder {
+  color: #94A3B8;
+}
+
+.adv-select {
+  height: 38px;
+  padding: 0 12px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #334155;
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-radius: 10px;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.adv-select:focus {
+  border-color: #0E7490;
+  box-shadow: 0 0 0 3px rgba(14, 116, 144, 0.12);
+}
+
+.adv-select.is-filtered {
+  color: #0E7490;
+  background: #ECFEFF;
+  border-color: #0E7490;
+}
+
+.adv-count-pill {
+  font-size: 0.78rem;
+  color: #64748B;
+  font-weight: 600;
   white-space: nowrap;
-  font-size: 0.76rem;
+  padding: 6px 12px;
+  background: #F8FAFC;
+  border: 1px solid #E7ECF3;
+  border-radius: 9999px;
+}
+
+.adv-table-card {
+  background: #FFFFFF;
+  border: 1px solid #E7ECF3;
+  border-radius: 16px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02);
+  overflow: hidden;
+}
+
+.adv-table-card .table-responsive {
+  border: none !important;
+  border-radius: 0 !important;
+}
+
+.advance-salary-admin-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.advance-salary-admin-table thead th {
+  background: #F8FAFC;
+  color: #64748B;
+  font-size: 0.69rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 11px 6px;
+  border-bottom: 1px solid #E7ECF3;
+  white-space: nowrap;
+}
+
+.advance-salary-admin-table thead th:first-child,
+.advance-salary-admin-table tbody td:first-child {
+  padding-left: 14px;
+}
+
+.advance-salary-admin-table thead th:last-child,
+.advance-salary-admin-table tbody td:last-child {
+  padding-right: 14px;
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  background: #FFFFFF;
+  box-shadow: -8px 0 12px -8px rgba(15, 23, 42, 0.08);
+}
+
+.advance-salary-admin-table thead th:last-child {
+  background: #F8FAFC;
+  z-index: 3;
+}
+
+.advance-salary-admin-table tbody tr:hover td:last-child {
+  background: #F8FAFC;
+}
+
+.advance-salary-admin-table tbody td {
+  padding: 12px 6px;
+  vertical-align: middle;
+  border-bottom: 1px solid #F1F5F9;
+  font-size: 0.82rem;
+  color: #1E293B;
+}
+
+.advance-salary-admin-table tbody tr {
+  transition: background-color 0.14s ease;
+}
+
+.advance-salary-admin-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.advance-salary-admin-table tbody tr:hover {
+  background-color: #F8FAFC;
+}
+
+.adv-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.adv-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 9999px;
+  font-size: 0.71rem;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.adv-status-badge.pending {
+  background: #FEF3C7;
+  color: #B45309;
+  border-color: #FDE68A;
+}
+
+.adv-status-badge.approved {
+  background: #ECFEFF;
+  color: #0E7490;
+  border-color: #A5F3FC;
+}
+
+.adv-status-badge.active {
+  background: #DCFCE7;
+  color: #15803D;
+  border-color: #BBF7D0;
+}
+
+.adv-status-badge.closed {
+  background: #F1F5F9;
+  color: #475569;
+  border-color: #E2E8F0;
+}
+
+.adv-status-badge.rejected {
+  background: #FEE2E2;
+  color: #B91C1C;
+  border-color: #FECACA;
+}
+
+.adv-type-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 9999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.adv-type-badge.advance {
+  background: #EFF6FF;
+  color: #1D4ED8;
+  border: 1px solid #DBEAFE;
+}
+
+.adv-type-badge.loan {
+  background: #F5F3FF;
+  color: #6D28D9;
+  border: 1px solid #EDE9FE;
+}
+
+.adv-action-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid #E2E8F0;
+  background: #FFFFFF;
+  color: #475569;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.adv-action-icon-btn:hover {
+  border-color: #0E7490;
+  color: #0E7490;
+  background: #ECFEFF;
+}
+
+.adv-modal-input {
+  height: 40px;
+  border-radius: 10px !important;
+  border: 1px solid #CBD5E1 !important;
+  font-size: 0.86rem !important;
+  color: #0F172A !important;
+  background: #FFFFFF !important;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.adv-modal-input:focus {
+  border-color: #0E7490 !important;
+  box-shadow: 0 0 0 3px rgba(14, 116, 144, 0.12) !important;
+  outline: none !important;
+}
+
+.adv-modal-input[type="number"]::-webkit-inner-spin-button,
+.adv-modal-input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.adv-modal-input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+.adv-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.adv-timeline-item {
+  position: relative;
+  padding: 12px 16px 12px 18px;
+  background: #FFFFFF;
+  border: 1px solid #E7ECF3;
+  border-left: 3px solid #0E7490;
+  border-radius: 12px;
+  font-size: 0.8rem;
+}
+
+.adv-timeline-item.is-rejected {
+  border-left-color: #EF4444;
+  background: #FFFBFB;
+}
+
+.adv-timeline-item.is-approved {
+  border-left-color: #22C55E;
+  background: #FAFFFC;
+}
+
+@media (max-width: 1120px) {
+  .adv-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .advance-salary-mobile-cards,
