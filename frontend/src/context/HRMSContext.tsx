@@ -1486,7 +1486,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       try {
         const saved = window.sessionStorage.getItem('vrm_active_module');
         if (saved && saved.trim()) return saved.trim() as ModuleName;
-      } catch {}
+      } catch { }
     }
     return 'dashboard';
   });
@@ -1495,7 +1495,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (typeof window !== 'undefined' && window.sessionStorage) {
       try {
         window.sessionStorage.setItem('vrm_active_module', mod);
-      } catch {}
+      } catch { }
     }
   }, []);
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsSubTab>('company_details');
@@ -2348,13 +2348,13 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const calculatedOtHours = resolvedSessionForCorrection
       ? resolvedSessionForCorrection.otHours
       : (otEligForCorrection.isEligible
-          ? calculateDailyOvertimeFromWorkedMinutes({
-              workedMinutes: Math.round(computedWorkingHours * 60),
-              paidWorkingMinutes: otEligForCorrection.paidWorkingMinutes,
-              eligibilityMinutes: otEligForCorrection.otEligibleAfterMinutes,
-              roundToNearest30Minutes: otEligForCorrection.roundOtToNearest30Mins,
-            }).otHours
-          : 0);
+        ? calculateDailyOvertimeFromWorkedMinutes({
+          workedMinutes: Math.round(computedWorkingHours * 60),
+          paidWorkingMinutes: otEligForCorrection.paidWorkingMinutes,
+          eligibilityMinutes: otEligForCorrection.otEligibleAfterMinutes,
+          roundToNearest30Minutes: otEligForCorrection.roundOtToNearest30Mins,
+        }).otHours
+        : 0);
     const finalOtStatus = params.otStatus ?? existingRec.otStatus ?? 'Pending';
     const approvedOt = params.approvedOtHours !== undefined
       ? params.approvedOtHours
@@ -2420,12 +2420,12 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setAttendanceRecords(prev => prev.map(r =>
           r.id === params.attendanceId
             ? {
-                ...r,
-                status: eff.status || r.status,
-                lateStatus: eff.lateStatus || r.lateStatus,
-                lateDurationMinutes: Number(eff.lateDurationMinutes ?? 0),
-                isCorrected: true,
-              } as any
+              ...r,
+              status: eff.status || r.status,
+              lateStatus: eff.lateStatus || r.lateStatus,
+              lateDurationMinutes: Number(eff.lateDurationMinutes ?? 0),
+              isCorrected: true,
+            } as any
             : r
         ));
       }
@@ -3102,7 +3102,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }, ...prev]);
 
     // Mark pending action notification as handled
-    notificationService.markActionHandled('attendance', id).catch(() => {});
+    notificationService.markActionHandled('attendance', id).catch(() => { });
 
     pushSharedNotification({
       title: 'Missed Punch Approved',
@@ -3141,7 +3141,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } : r));
 
     // Mark pending action notification as handled
-    notificationService.markActionHandled('attendance', id).catch(() => {});
+    notificationService.markActionHandled('attendance', id).catch(() => { });
 
     const targetEmpObj = employees.find(e => e.employeeId === target.employeeId || e.id === target.employeeId);
     pushSharedNotification({
@@ -3315,7 +3315,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }, ...prev]);
 
     // Mark pending action notification as handled
-    notificationService.markActionHandled('attendance', id).catch(() => {});
+    notificationService.markActionHandled('attendance', id).catch(() => { });
 
     pushSharedNotification({
       title: 'Missed Punch Adjusted & Approved',
@@ -3503,8 +3503,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     const exactApprovedOtMinutes =
       typeof target.otMinutes === 'number' &&
-      target.otMinutes >= 0 &&
-      Math.abs(approvedHours - toNum(target.otHours)) < 0.006
+        target.otMinutes >= 0 &&
+        Math.abs(approvedHours - toNum(target.otHours)) < 0.006
         ? Math.round(target.otMinutes)
         : Math.max(0, Math.round(approvedHours * 60));
 
@@ -4137,19 +4137,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       finalLateMinutes = 0;
     }
 
-    const shiftStandardHoursForManual = Number((matchedShift as any)?.workingHours) > 0 ? Number((matchedShift as any).workingHours) : 9.0;
-    if ((finalStatus === 'Present' || finalStatus === 'Late') && cleanCheckIn && cleanCheckOut && cleanCheckOut !== '--:--') {
-      const inM = parseTimeToMinutes(cleanCheckIn);
-      const outM = parseTimeToMinutes(cleanCheckOut);
-      if (inM !== null && outM !== null) {
-        let diff = outM - inM;
-        if (diff < 0) diff += 24 * 60;
-        const grossHrs = diff / 60;
-        if (grossHrs > 0 && grossHrs < shiftStandardHoursForManual * 0.7) {
-          finalStatus = 'Half Day';
-        }
-      }
-    }
+    // Explicit HR/CEO manual attendance selection is authoritative:
+    // never silently revert a manually chosen 'Present' status back to 'Half Day' based on short worked hours.
 
     // Synchronously look up existing record before React state updater runs asynchronously
     const existingRecord = attendanceRecords.find(a =>
@@ -4710,7 +4699,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       targetRoles: newNote.targetRoles,
       targetEmployeeIds: newNote.targetEmployeeIds,
       metadata: newNote.metadata,
-    }).catch(() => {});
+    }).catch(() => { });
 
     // 3. Fallback save to company_settings for backward compatibility
     persistSharedNotifications([newNote]);
@@ -4766,7 +4755,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const markNotificationRead = (id: string) => {
     savePersistedReadNotifIds([id]);
-    notificationService.markAsRead(id).catch(() => {});
+    notificationService.markAsRead(id).catch(() => { });
     const shared = sharedNotifications.find(n => n.id === id);
     if (shared) {
       const myKeys = getUserNotificationKeys();
@@ -4784,7 +4773,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const markAllNotificationsRead = () => {
-    notificationService.markAllAsRead().catch(() => {});
+    notificationService.markAllAsRead().catch(() => { });
     const localIds = notifications.map(n => n.id);
     const sharedForMe = sharedNotifications.filter(isSharedNotificationForMe);
     savePersistedReadNotifIds([...localIds, ...sharedForMe.map(n => n.id)]);
@@ -8349,8 +8338,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const isFieldDutyExempt = Boolean(
       isFlexibleOrTrackingMethod ||
       (activeFieldDuty &&
-      activeFieldDuty.status !== 'Cancelled' &&
-      (activeFieldDuty.attendanceType === 'Flexible Field Check-in' || activeFieldDuty.attendanceType === 'Site Geofence'))
+        activeFieldDuty.status !== 'Cancelled' &&
+        (activeFieldDuty.attendanceType === 'Flexible Field Check-in' || activeFieldDuty.attendanceType === 'Site Geofence'))
     );
 
     const isGpsOrFacePunch =
@@ -9097,7 +9086,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     // Mark pending action notification as handled so it clears from approver's action required list
-    notificationService.markActionHandled('leaves', id).catch(() => {});
+    notificationService.markActionHandled('leaves', id).catch(() => { });
 
     // Notify strictly and ONLY the employee who applied
     pushSharedNotification({
@@ -9158,7 +9147,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     // Mark pending action notification as handled
-    notificationService.markActionHandled('leaves', id).catch(() => {});
+    notificationService.markActionHandled('leaves', id).catch(() => { });
 
     // Notify employee with rejection reason
     pushSharedNotification({
@@ -9219,7 +9208,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     });
 
     // Mark pending action notification as handled
-    notificationService.markActionHandled('leaves', id).catch(() => {});
+    notificationService.markActionHandled('leaves', id).catch(() => { });
 
     // Notify approver that request is withdrawn
     const applicantEmp = employees.find(e => e.employeeId === target.employeeId || e.id === target.employeeId);
@@ -9335,16 +9324,16 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const updatedList = leaveRequests.map(l =>
           l.id === existingApproved.id
             ? {
-                ...l,
-                leaveType,
-                daysCount: 1,
-                paidDaysCount: 1,
-                unpaidDaysCount: 0,
-                reason: safeReason,
-                approvedBy,
-                approvedAt: nowIso,
-                hrOverride: undefined,
-              }
+              ...l,
+              leaveType,
+              daysCount: 1,
+              paidDaysCount: 1,
+              unpaidDaysCount: 0,
+              reason: safeReason,
+              approvedBy,
+              approvedAt: nowIso,
+              hrOverride: undefined,
+            }
             : l
         );
         persistLeaves(updatedList);
@@ -9704,7 +9693,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           await updateEmployee(emp.id || emp.employeeId, { workShift: targetShift.shiftName }, {
             changedFields: ['workShift'],
             shiftEffectiveFrom: effectiveFrom,
-          }).catch(() => {});
+          }).catch(() => { });
         }
       }
     } else {
@@ -9712,7 +9701,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         await updateEmployee(emp.id || emp.employeeId, { workShift: targetShift.shiftName }, {
           changedFields: ['workShift'],
           shiftEffectiveFrom: effectiveFrom,
-        }).catch(() => {});
+        }).catch(() => { });
       }
     }
 
@@ -11424,10 +11413,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       roleLower === 'ceo' || roleLower === 'super admin' || desigLower.includes('ceo') || desigLower.includes('managing director')
         ? 'CEO'
         : roleLower.includes('hr') || desigLower.includes('hr') || deptLower.includes('hr')
-        ? 'HR'
-        : roleLower.includes('finance') || roleLower.includes('account') || deptLower.includes('account') || deptLower.includes('finance')
-        ? 'Accounts'
-        : currentUser.role || 'CEO';
+          ? 'HR'
+          : roleLower.includes('finance') || roleLower.includes('account') || deptLower.includes('account') || deptLower.includes('finance')
+            ? 'Accounts'
+            : currentUser.role || 'CEO';
     const rawApprover = (approvedBy || currentUser.name || roleTag).trim();
     const formattedApprover = rawApprover.includes('(') ? rawApprover : `${rawApprover} (${roleTag})`;
 
@@ -11587,453 +11576,51 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (payrollBatchLockRef.current) return;
     payrollBatchLockRef.current = true;
     try {
-    const activeAttPolicy = masterAttendancePolicies.find(p => p.status === 'Active');
-    const currentMonthInfo = getMonthInfo();
-    const batchMonthName = targetMonth || currentMonthInfo.monthLong;
-    const batchMonthNum = resolveMonthNumber(batchMonthName) || (currentMonthInfo.monthIndex + 1);
-    const batchYear = targetYear || currentMonthInfo.year;
-    const batchMonthPad = String(batchMonthNum).padStart(2, '0');
+      const activeAttPolicy = masterAttendancePolicies.find(p => p.status === 'Active');
+      const currentMonthInfo = getMonthInfo();
+      const batchMonthName = targetMonth || currentMonthInfo.monthLong;
+      const batchMonthNum = resolveMonthNumber(batchMonthName) || (currentMonthInfo.monthIndex + 1);
+      const batchYear = targetYear || currentMonthInfo.year;
+      const batchMonthPad = String(batchMonthNum).padStart(2, '0');
 
-    let backendRecords: any[] | null = null;
-    try {
-      // 1. Authoritative backend run execution
-      let run = await payrollApi.createPayrollRun({ payroll_month: batchMonthNum, payroll_year: batchYear }).catch(() => null);
-      if (!run) {
-        const runs = await payrollApi.getPayrollRuns().catch(() => []);
-        run = runs.find(r => r.payrollMonth === batchMonthNum && r.payrollYear === batchYear) || null;
-      }
-      if (run && run.status === 'DRAFT') {
-        run = await payrollApi.processPayrollRun(run.id).catch(() => run);
-      }
-      const rawRecords = await payrollApi.getPayrollRecords({ month: batchMonthNum, year: batchYear }).catch(() => null) as any[] | null;
-      if (rawRecords && rawRecords.length > 0) {
-        backendRecords = rawRecords;
-      }
-    } catch (apiErr) {
-      console.warn('[Payroll] Backend calculation offline, using local engine fallback:', apiErr);
-    }
-
-    const updatedRecords: PayrollRecord[] = employees.filter(emp => !isOwnerOrCEO(emp) && (!emp.status || String(emp.status).trim().toLowerCase() === 'active')).map(emp => {
-      const isEmpProvisional = (emp.employmentType as string) === 'Provisional' || (emp.employmentType as string) === 'Probation' || (emp as any).status === 'Probation';
-      const empLeavePolicy = masterLeavePolicies.find(p => {
-        if (p.status !== 'Active') return false;
-        if (isEmpProvisional) {
-          return p.applicableEmploymentType === 'Provisional' || p.id === 'LP-MASTER-PROVISIONAL' || p.policyName.toLowerCase().includes('provisional') || p.policyName.toLowerCase().includes('probation');
-        } else {
-          return p.applicableEmploymentType === 'Confirmed' || p.id === 'LP-MASTER-CONFIRMED' || (!p.policyName.toLowerCase().includes('provisional') && !p.policyName.toLowerCase().includes('probation'));
+      let backendRecords: any[] | null = null;
+      try {
+        // 1. Authoritative backend run execution
+        let run = await payrollApi.createPayrollRun({ payroll_month: batchMonthNum, payroll_year: batchYear }).catch(() => null);
+        if (!run) {
+          const runs = await payrollApi.getPayrollRuns().catch(() => []);
+          run = runs.find(r => r.payrollMonth === batchMonthNum && r.payrollYear === batchYear) || null;
         }
-      }) || masterLeavePolicies.find(p => p.status === 'Active');
-
-      const employeeWithPf = resolveEmployeeWithPf(emp);
-      const resolvedAttPolicy = resolveEffectiveLatePolicy(emp, masterAttendancePolicies).policy || activeAttPolicy;
-      const existingPayrollRec = payrollRecords.find(
-        p => p.employeeId === emp.employeeId && p.month.toLowerCase() === batchMonthName.toLowerCase() && Number(p.year) === batchYear
-      );
-      if (existingPayrollRec && (existingPayrollRec.status === 'Paid' || existingPayrollRec.status === 'Sent to Accounts' || existingPayrollRec.isLocked)) {
-        return existingPayrollRec;
-      }
-
-      const calc = calculateEmployeePayroll(
-        emp,
-        attendanceRecords,
-        leaveRequests,
-        loanRecords,
-        employeeRewardRecords,
-        resolvedAttPolicy,
-        empLeavePolicy,
-        payrollSettingsConfig,
-        batchMonthName,
-        batchYear,
-        shifts,
-        {
-          overtimeRequests,
-          departmentOtPolicies,
-          employeeOtPolicies,
-          overtimePolicy,
-          holidays: holidayPolicies,
-          weeklySchedules,
-          sandwichPolicies,
+        if (run && run.status === 'DRAFT') {
+          run = await payrollApi.processPayrollRun(run.id).catch(() => run);
         }
-      );
-
-      const resolvedEmpDept = resolveEmployeeDepartmentName(emp, departments);
-      const backendRec = backendRecords?.find((b: any) => b.employeeId === emp.employeeId);
-      if (backendRec) {
-        // Use authoritative backend calculated values (Payroll Settings formulas, Department OT, Period-Wide Late Policy)
-        const bBasic = toNum(backendRec.basicSalary ?? calc.basicSalary);
-        const bDa = toNum(backendRec.da ?? calc.da);
-        const bConv = toNum(backendRec.conveyance ?? calc.conveyance);
-        const bHra = toNum(backendRec.hra ?? calc.hra);
-        const bAllowances = Number((bDa + bConv + bHra).toFixed(2));
-        const bOtHours = toNum(backendRec.overtimeHours ?? calc.overtimeHours);
-        const bOtAmount = toNum(backendRec.overtimeAmount ?? calc.overtimeAmount);
-        const bOtRate = toNum(backendRec.overtimeRate ?? calc.overtimeRate);
-        const bGross = toNum(backendRec.grossSalary ?? calc.grossSalary);
-        const resolvedPfAmount = toNum(backendRec.pfAmount ?? calc.epfDeduction);
-        const resolvedEsiAmount = toNum(backendRec.esicAmount ?? calc.esiDeduction);
-        const resolvedProfessionalTax = toNum(backendRec.professionalTax ?? calc.professionalTax);
-        const resolvedLateDeduction = toNum(backendRec.lateAttendanceDeduction ?? calc.lateAttendanceDeduction);
-        const resolvedTotalDeductions = toNum(backendRec.totalDeductions ?? calc.totalDeductions);
-        const resolvedNetSalary = toNum(backendRec.netSalary ?? calc.netSalary);
-        const resolvedEarningsBreakdown =
-          Array.isArray(backendRec.earningsBreakdown) && backendRec.earningsBreakdown.length > 0
-            ? backendRec.earningsBreakdown
-            : (calc.earningsBreakdown || []);
-        const resolvedDeductionsBreakdown =
-          Array.isArray(backendRec.deductionsBreakdown) && backendRec.deductionsBreakdown.length > 0
-            ? backendRec.deductionsBreakdown
-            : (calc.deductionsBreakdown || []);
-        return {
-          id: backendRec.id || `PAY-${batchYear}-${batchMonthPad}-${emp.employeeId}`,
-          employeeId: emp.employeeId,
-          employeeName: `${emp.firstName} ${emp.lastName}`,
-          department: resolvedEmpDept,
-          designation: emp.designation,
-          month: batchMonthName,
-          year: batchYear,
-          basicSalary: bBasic,
-          allowances: bAllowances,
-          da: bDa,
-          conveyance: bConv,
-          hra: bHra,
-          withPf: backendRec.withPf ?? employeeWithPf,
-          bonus: toNum(backendRec.bonus ?? calc.bonus),
-          attendanceBonus: toNum(backendRec.attendanceBonus ?? calc.attendanceBonus),
-          rewardEarnings: calc.rewardEarnings,
-          overtimeHours: bOtHours,
-          overtimeAmount: bOtAmount,
-          overtimeRate: bOtRate,
-          calendarDays: backendRec.calendarDays ?? calc.calendarDays,
-          calendarDaysInMonth: backendRec.calendarDaysInMonth ?? calc.calendarDaysInMonth,
-          eligibleDays: backendRec.eligibleDays ?? calc.eligibleDays,
-          salaryDivisorUsed: backendRec.salaryDivisorUsed ?? calc.salaryDivisorUsed,
-          salaryDivisorMode: backendRec.salaryDivisorMode ?? calc.salaryDivisorMode,
-          grossSalary: bGross,
-          taxDeduction: Number((resolvedPfAmount + resolvedEsiAmount + resolvedProfessionalTax).toFixed(2)),
-          leaveDeduction: toNum(backendRec.lopAmount ?? calc.unpaidLeaveDeduction),
-          advanceDeduction: toNum(backendRec.advanceRecovery ?? calc.advanceDeduction),
-          lateAttendanceDeduction: resolvedLateDeduction,
-          epfDeduction: resolvedPfAmount,
-          esiDeduction: resolvedEsiAmount,
-          professionalTax: resolvedProfessionalTax,
-          workingDays: backendRec.workingDays ?? calc.workingDays,
-          scheduledWorkingDays: backendRec.scheduledWorkingDays ?? calc.scheduledWorkingDays,
-          presentDays: backendRec.presentDays ?? calc.presentDays,
-          paidWeekOffDays: backendRec.paidWeekOffDays ?? calc.paidWeekOffDays,
-          paidHolidayDays: backendRec.paidHolidayDays ?? calc.paidHolidayDays,
-          overlappingHolidayDays: backendRec.overlappingHolidayDays ?? calc.overlappingHolidayDays,
-          paidLeaveDays: backendRec.paidLeaveDays ?? calc.paidLeaveDays,
-          lopDays: backendRec.lopDays ?? calc.lopDays,
-          paidDays: backendRec.paidDays ?? calc.paidDays,
-          totalPaidDays: backendRec.totalPaidDays ?? calc.totalPaidDays,
-          pendingAttendanceDays: backendRec.pendingAttendanceDays ?? calc.pendingAttendanceDays,
-          paidLeaves: backendRec.paidLeaveDays ?? calc.paidLeaves,
-          unpaidLeaves: backendRec.lopDays ?? calc.unpaidLeaves,
-          totalDeductions: resolvedTotalDeductions,
-          earningsBreakdown: resolvedEarningsBreakdown.map((e: any) => ({
-            name: e.name,
-            category: e.category || 'EARNING',
-            amount: Number(e.amount) || 0,
-            description: e.description || ''
-          })),
-          deductionsBreakdown: resolvedDeductionsBreakdown.map((d: any) => ({
-            name: d.name,
-            category: d.category || 'DEDUCTION',
-            amount: Number(d.amount) || 0,
-            description: d.description || ''
-          })),
-          netSalary: resolvedNetSalary,
-          internalDetails: {
-            lateDetails: calc.lateDetails,
-            leaveDetails: calc.leaveDetails,
-            statutoryDetails: resolvedDeductionsBreakdown.map((d: any) => ({
-              ruleName: d.name,
-              category: 'Statutory',
-              rate: d.amount,
-              deductionAmount: d.amount,
-              reason: d.description || ''
-            })),
-            rewardDetails: resolvedEarningsBreakdown.map((e: any) => ({
-              ruleName: e.name,
-              category: 'Allowance',
-              rate: e.amount,
-              bonusAmount: e.amount,
-              reason: e.description || ''
-            }))
-          },
-          status: 'Processed'
-        };
+        const rawRecords = await payrollApi.getPayrollRecords({ month: batchMonthNum, year: batchYear }).catch(() => null) as any[] | null;
+        if (rawRecords && rawRecords.length > 0) {
+          backendRecords = rawRecords;
+        }
+      } catch (apiErr) {
+        console.warn('[Payroll] Backend calculation offline, using local engine fallback:', apiErr);
       }
 
-      return {
-        id: `PAY-${batchYear}-${batchMonthPad}-${emp.employeeId}`,
-        employeeId: emp.employeeId,
-        employeeName: `${emp.firstName} ${emp.lastName}`,
-        department: resolvedEmpDept,
-        designation: emp.designation,
-        month: batchMonthName,
-        year: batchYear,
-        basicSalary: calc.basicSalary,
-        allowances: calc.allowances,
-        da: calc.da,
-        conveyance: calc.conveyance,
-        hra: calc.hra,
-        withPf: calc.withPf,
-        bonus: calc.bonus,
-        attendanceBonus: calc.attendanceBonus || 0,
-        rewardEarnings: calc.rewardEarnings,
-        overtimeHours: calc.overtimeHours,
-        overtimeAmount: calc.overtimeAmount,
-        overtimeRate: calc.overtimeRate,
-        calendarDays: calc.calendarDays,
-        calendarDaysInMonth: calc.calendarDaysInMonth,
-        eligibleDays: calc.eligibleDays,
-        salaryDivisorUsed: calc.salaryDivisorUsed,
-        salaryDivisorMode: calc.salaryDivisorMode,
-        grossSalary: calc.grossSalary,
-        taxDeduction: calc.statutoryDeductions,
-        leaveDeduction: calc.unpaidLeaveDeduction,
-        advanceDeduction: calc.advanceDeduction,
-        lateAttendanceDeduction: calc.lateAttendanceDeduction,
-        epfDeduction: calc.epfDeduction,
-        esiDeduction: calc.esiDeduction,
-        professionalTax: calc.professionalTax,
-        workingDays: calc.workingDays,
-        scheduledWorkingDays: calc.scheduledWorkingDays,
-        presentDays: calc.presentDays,
-        paidWeekOffDays: calc.paidWeekOffDays,
-        paidHolidayDays: calc.paidHolidayDays,
-        overlappingHolidayDays: calc.overlappingHolidayDays,
-        paidLeaveDays: calc.paidLeaveDays,
-        lopDays: calc.lopDays,
-        paidDays: calc.paidDays,
-        totalPaidDays: calc.totalPaidDays,
-        pendingAttendanceDays: calc.pendingAttendanceDays,
-        paidLeaves: calc.paidLeaves,
-        unpaidLeaves: calc.unpaidLeaves,
-        totalDeductions: calc.totalDeductions,
-        earningsBreakdown: calc.earningsBreakdown,
-        deductionsBreakdown: calc.deductionsBreakdown,
-        netSalary: calc.netSalary,
-        internalDetails: {
-          lateDetails: calc.lateDetails,
-          leaveDetails: calc.leaveDetails,
-          statutoryDetails: calc.statutoryDetails,
-          rewardDetails: calc.rewardDetails
-        },
-        status: 'Processed'
-      };
-    });
-
-    // Mark processed employee rewards
-    setEmployeeRewardRecords(prev => prev.map(r => r.payrollStatus === 'Pending' && r.addToPayroll ? { ...r, payrollStatus: 'ProcessedInPayroll' } : r));
-
-    // Mark approved overtime requests included in this payroll batch
-    const batchIdForOt = `PAY-${batchYear}-${batchMonthPad}`;
-    setOvertimeRequests(prev => prev.map(req => {
-      if (req.status !== 'Approved') return req;
-      const reqMonth = Number(String(req.date).split('-')[1]);
-      const reqYear = Number(String(req.date).split('-')[0]);
-      const matchesMonth = req.isBackdatedArrear
-        ? (resolveMonthNumber(req.targetPayrollMonth) === batchMonthNum && Number(req.targetPayrollYear) === batchYear)
-        : (reqMonth === batchMonthNum && reqYear === batchYear);
-      if (matchesMonth && req.payrollStatus !== 'Paid') {
-        return {
-          ...req,
-          payrollBatchId: batchIdForOt,
-          payrollStatus: 'Included',
-        };
-      }
-      return req;
-    }));
-
-    // Update active loans with payroll EMI deductions
-    if (backendRecords && backendRecords.length > 0) {
-      // Backend payroll engine already applied idempotent payroll recoveries in PostgreSQL
-      void refreshLoanRecords();
-    } else {
-      const batchPeriod = `${currentMonthInfo.monthShort} ${batchYear}`;
-      const batchId = `PAY-${batchYear}-${batchMonthPad}`;
-      const batchYm = batchYear * 12 + batchMonthNum;
-      const parsePeriodYm = (label?: string): number | null => {
-        if (!label) return null;
-        const m = String(label).trim().match(/^([A-Za-z]{3,9})\s+(\d{4})$/);
-        if (!m) return null;
-        const mn = resolveMonthNumber(m[1]);
-        const yr = Number(m[2]);
-        if (!mn || !Number.isFinite(yr)) return null;
-        return yr * 12 + mn;
-      };
-      const modifiedLoans: LoanRecord[] = [];
-      setLoanRecords(prev => {
-        const next = prev.map(loan => {
-          if ((loan.status === 'Active' || loan.status === 'Disbursed') && toNum(loan.outstandingBalance) > 0) {
-            const startYm = parsePeriodYm(loan.deductionStartMonth);
-            if (startYm !== null && batchYm < startYm) {
-              return loan;
-            }
-            const schedule = Array.isArray(loan.repaymentSchedule) ? loan.repaymentSchedule : [];
-            const existingLogs = Array.isArray(loan.auditLogs) ? loan.auditLogs : [];
-            // Unique Deduplication Check: Ensure not already deducted in this batch for this period
-            const alreadyDeducted = schedule.some(s => s.payrollBatchId === batchId && s.status === 'Deducted');
-            if (alreadyDeducted) return loan;
-
-            // Find next pending installment
-            const nextInstIdx = schedule.findIndex(s => s.status === 'Pending');
-            if (nextInstIdx !== -1) {
-              const inst = schedule[nextInstIdx];
-              const scheduledEmi = toNum(inst.scheduledAmount || loan.monthlyDeduction);
-              const currentBal = toNum(loan.outstandingBalance);
-              const actualDeduct = Math.min(scheduledEmi, currentBal);
-              const newBal = Math.max(0, currentBal - actualDeduct);
-              const isClosed = newBal === 0;
-
-              const updatedSchedule = [...schedule];
-              updatedSchedule[nextInstIdx] = {
-                ...inst,
-                actualDeducted: actualDeduct,
-                remainingBalance: newBal,
-                status: 'Deducted',
-                deductedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
-                payrollBatchId: batchId
-              };
-
-              const updatedLoan: LoanRecord = {
-                ...loan,
-                outstandingBalance: newBal,
-                status: isClosed ? ('Closed' as LoanRequestStatus) : loan.status,
-                repaymentSchedule: updatedSchedule,
-                auditLogs: [
-                  ...existingLogs,
-                  {
-                    id: `LOG-${Date.now()}-${loan.id}`,
-                    loanId: loan.id,
-                    action: isClosed ? 'Loan Closed (Payroll Repaid)' : 'Payroll Salary Deduction',
-                    performedBy: 'Payroll Engine',
-                    performedByRole: 'System',
-                    timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
-                    previousValue: `Outstanding: ${formatCurrency(currentBal)}`,
-                    newValue: `Outstanding: ${formatCurrency(newBal)} (Deducted ${formatCurrency(actualDeduct)} in ${batchPeriod} Batch)`
-                  }
-                ]
-              };
-              modifiedLoans.push(updatedLoan);
-              return updatedLoan;
-            }
+      const updatedRecords: PayrollRecord[] = employees.filter(emp => !isOwnerOrCEO(emp) && (!emp.status || String(emp.status).trim().toLowerCase() === 'active')).map(emp => {
+        const isEmpProvisional = (emp.employmentType as string) === 'Provisional' || (emp.employmentType as string) === 'Probation' || (emp as any).status === 'Probation';
+        const empLeavePolicy = masterLeavePolicies.find(p => {
+          if (p.status !== 'Active') return false;
+          if (isEmpProvisional) {
+            return p.applicableEmploymentType === 'Provisional' || p.id === 'LP-MASTER-PROVISIONAL' || p.policyName.toLowerCase().includes('provisional') || p.policyName.toLowerCase().includes('probation');
+          } else {
+            return p.applicableEmploymentType === 'Confirmed' || p.id === 'LP-MASTER-CONFIRMED' || (!p.policyName.toLowerCase().includes('provisional') && !p.policyName.toLowerCase().includes('probation'));
           }
-          return loan;
-        });
-        if (modifiedLoans.length > 0) {
-          void persistMergedLoanRecords(modifiedLoans, next);
-        }
-        return next;
-      });
-    }
+        }) || masterLeavePolicies.find(p => p.status === 'Active');
 
-    setPayrollRecords(prev => {
-      const otherMonths = prev.filter(
-        p => !(String(p.month || '').toLowerCase() === batchMonthName.toLowerCase() && Number(p.year) === batchYear)
-      );
-      const merged = [...updatedRecords, ...otherMonths];
-      supabaseDirect.saveCompanySetting('payroll_records_data', merged);
-      return merged;
-    });
-
-    // Persist payroll batch to central Supabase payroll_records table
-    updatedRecords.forEach(rec => {
-      const emp = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
-      const targetEmpId = emp?.id || emp?.employeeId || rec.employeeId;
-      if (targetEmpId) {
-        supabaseDirect.insertPayrollRecord({
-          employee_id: targetEmpId,
-          payroll_month: `${batchYear}-${batchMonthPad}-01`,
-          basic_salary: rec.basicSalary,
-          allowances: rec.allowances,
-          bonus: rec.bonus,
-          tax_deduction: rec.taxDeduction,
-          leave_deduction: rec.leaveDeduction,
-          working_days: rec.workingDays,
-          present_days: rec.presentDays,
-          paid_leaves: rec.paidLeaves,
-          unpaid_leaves: rec.unpaidLeaves,
-          net_salary: rec.netSalary,
-          status: 'Processed',
-        });
-      }
-    });
-
-    addNotification({
-      title: 'Payroll Batch Processed',
-      message: `${batchMonthName} ${batchYear} payroll successfully processed for ${employees.length} employees with automated loan recoveries.`,
-      priority: 'Important',
-      category: 'Payroll'
-    });
-    } finally {
-      payrollBatchLockRef.current = false;
-    }
-  };
-
-  const recalculatePayrollBatch = async (
-    targetMonth?: string,
-    targetYear?: number,
-    forceApproved = false
-  ) => {
-    if (payrollBatchLockRef.current) return;
-    payrollBatchLockRef.current = true;
-    try {
-    const activeAttPolicy = masterAttendancePolicies.find(p => p.status === 'Active');
-    const currentMonthInfo = getMonthInfo();
-    const batchMonthName = targetMonth || currentMonthInfo.monthLong;
-    const batchMonthNum = resolveMonthNumber(batchMonthName);
-    const batchYear = Number(targetYear || currentMonthInfo.year);
-    const batchMonthPad = String(batchMonthNum).padStart(2, '0');
-
-    try {
-      const runs = await payrollApi.getPayrollRuns().catch(() => []);
-      const run = runs.find(r => r.payrollMonth === batchMonthNum && r.payrollYear === batchYear);
-      if (run && run.status !== 'PAID') {
-        await payrollApi.recalculatePayrollRun(run.id, forceApproved).catch(() => null);
-      }
-    } catch { }
-
-    const recalculatedForPeriod: PayrollRecord[] = employees
-      .filter(emp => !isOwnerOrCEO(emp))
-      .map(emp => {
+        const employeeWithPf = resolveEmployeeWithPf(emp);
+        const resolvedAttPolicy = resolveEffectiveLatePolicy(emp, masterAttendancePolicies).policy || activeAttPolicy;
         const existingPayrollRec = payrollRecords.find(
-          p =>
-            p.employeeId === emp.employeeId &&
-            String(p.month || '').toLowerCase() === batchMonthName.toLowerCase() &&
-            Number(p.year) === batchYear
+          p => p.employeeId === emp.employeeId && p.month.toLowerCase() === batchMonthName.toLowerCase() && Number(p.year) === batchYear
         );
-        if (existingPayrollRec && (existingPayrollRec.status === 'Paid' || (existingPayrollRec.isLocked && !forceApproved))) {
+        if (existingPayrollRec && (existingPayrollRec.status === 'Paid' || existingPayrollRec.status === 'Sent to Accounts' || existingPayrollRec.isLocked)) {
           return existingPayrollRec;
         }
-
-        const isEmpProvisional =
-          (emp.employmentType as string) === 'Provisional' ||
-          (emp.employmentType as string) === 'Probation' ||
-          (emp as any).status === 'Probation';
-        const empLeavePolicy =
-          masterLeavePolicies.find(p => {
-            if (p.status !== 'Active') return false;
-            if (isEmpProvisional) {
-              return (
-                p.applicableEmploymentType === 'Provisional' ||
-                p.id === 'LP-MASTER-PROVISIONAL' ||
-                p.policyName.toLowerCase().includes('provisional') ||
-                p.policyName.toLowerCase().includes('probation')
-              );
-            }
-            return (
-              p.applicableEmploymentType === 'Confirmed' ||
-              p.id === 'LP-MASTER-CONFIRMED' ||
-              (!p.policyName.toLowerCase().includes('provisional') &&
-                !p.policyName.toLowerCase().includes('probation'))
-            );
-          }) || masterLeavePolicies.find(p => p.status === 'Active');
-
-        const resolvedAttPolicy =
-          resolveEffectiveLatePolicy(emp, masterAttendancePolicies).policy || activeAttPolicy;
 
         const calc = calculateEmployeePayroll(
           emp,
@@ -12055,15 +11642,120 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             holidays: holidayPolicies,
             weeklySchedules,
             sandwichPolicies,
-            includePaidRequests: true,
           }
         );
 
         const resolvedEmpDept = resolveEmployeeDepartmentName(emp, departments);
+        const backendRec = backendRecords?.find((b: any) => b.employeeId === emp.employeeId);
+        if (backendRec) {
+          // Use authoritative backend calculated values (Payroll Settings formulas, Department OT, Period-Wide Late Policy)
+          const bBasic = toNum(backendRec.basicSalary ?? calc.basicSalary);
+          const bDa = toNum(backendRec.da ?? calc.da);
+          const bConv = toNum(backendRec.conveyance ?? calc.conveyance);
+          const bHra = toNum(backendRec.hra ?? calc.hra);
+          const bAllowances = Number((bDa + bConv + bHra).toFixed(2));
+          const bOtHours = toNum(backendRec.overtimeHours ?? calc.overtimeHours);
+          const bOtAmount = toNum(backendRec.overtimeAmount ?? calc.overtimeAmount);
+          const bOtRate = toNum(backendRec.overtimeRate ?? calc.overtimeRate);
+          const bGross = toNum(backendRec.grossSalary ?? calc.grossSalary);
+          const resolvedPfAmount = toNum(backendRec.pfAmount ?? calc.epfDeduction);
+          const resolvedEsiAmount = toNum(backendRec.esicAmount ?? calc.esiDeduction);
+          const resolvedProfessionalTax = toNum(backendRec.professionalTax ?? calc.professionalTax);
+          const resolvedLateDeduction = toNum(backendRec.lateAttendanceDeduction ?? calc.lateAttendanceDeduction);
+          const resolvedTotalDeductions = toNum(backendRec.totalDeductions ?? calc.totalDeductions);
+          const resolvedNetSalary = toNum(backendRec.netSalary ?? calc.netSalary);
+          const resolvedEarningsBreakdown =
+            Array.isArray(backendRec.earningsBreakdown) && backendRec.earningsBreakdown.length > 0
+              ? backendRec.earningsBreakdown
+              : (calc.earningsBreakdown || []);
+          const resolvedDeductionsBreakdown =
+            Array.isArray(backendRec.deductionsBreakdown) && backendRec.deductionsBreakdown.length > 0
+              ? backendRec.deductionsBreakdown
+              : (calc.deductionsBreakdown || []);
+          return {
+            id: backendRec.id || `PAY-${batchYear}-${batchMonthPad}-${emp.employeeId}`,
+            employeeId: emp.employeeId,
+            employeeName: `${emp.firstName} ${emp.lastName}`,
+            department: resolvedEmpDept,
+            designation: emp.designation,
+            month: batchMonthName,
+            year: batchYear,
+            basicSalary: bBasic,
+            allowances: bAllowances,
+            da: bDa,
+            conveyance: bConv,
+            hra: bHra,
+            withPf: backendRec.withPf ?? employeeWithPf,
+            bonus: toNum(backendRec.bonus ?? calc.bonus),
+            attendanceBonus: toNum(backendRec.attendanceBonus ?? calc.attendanceBonus),
+            rewardEarnings: calc.rewardEarnings,
+            overtimeHours: bOtHours,
+            overtimeAmount: bOtAmount,
+            overtimeRate: bOtRate,
+            calendarDays: backendRec.calendarDays ?? calc.calendarDays,
+            calendarDaysInMonth: backendRec.calendarDaysInMonth ?? calc.calendarDaysInMonth,
+            eligibleDays: backendRec.eligibleDays ?? calc.eligibleDays,
+            salaryDivisorUsed: backendRec.salaryDivisorUsed ?? calc.salaryDivisorUsed,
+            salaryDivisorMode: backendRec.salaryDivisorMode ?? calc.salaryDivisorMode,
+            grossSalary: bGross,
+            taxDeduction: Number((resolvedPfAmount + resolvedEsiAmount + resolvedProfessionalTax).toFixed(2)),
+            leaveDeduction: toNum(backendRec.lopAmount ?? calc.unpaidLeaveDeduction),
+            advanceDeduction: toNum(backendRec.advanceRecovery ?? calc.advanceDeduction),
+            lateAttendanceDeduction: resolvedLateDeduction,
+            epfDeduction: resolvedPfAmount,
+            esiDeduction: resolvedEsiAmount,
+            professionalTax: resolvedProfessionalTax,
+            workingDays: backendRec.workingDays ?? calc.workingDays,
+            scheduledWorkingDays: backendRec.scheduledWorkingDays ?? calc.scheduledWorkingDays,
+            presentDays: backendRec.presentDays ?? calc.presentDays,
+            paidWeekOffDays: backendRec.paidWeekOffDays ?? calc.paidWeekOffDays,
+            paidHolidayDays: backendRec.paidHolidayDays ?? calc.paidHolidayDays,
+            overlappingHolidayDays: backendRec.overlappingHolidayDays ?? calc.overlappingHolidayDays,
+            paidLeaveDays: backendRec.paidLeaveDays ?? calc.paidLeaveDays,
+            lopDays: backendRec.lopDays ?? calc.lopDays,
+            paidDays: backendRec.paidDays ?? calc.paidDays,
+            totalPaidDays: backendRec.totalPaidDays ?? calc.totalPaidDays,
+            pendingAttendanceDays: backendRec.pendingAttendanceDays ?? calc.pendingAttendanceDays,
+            paidLeaves: backendRec.paidLeaveDays ?? calc.paidLeaves,
+            unpaidLeaves: backendRec.lopDays ?? calc.unpaidLeaves,
+            totalDeductions: resolvedTotalDeductions,
+            earningsBreakdown: resolvedEarningsBreakdown.map((e: any) => ({
+              name: e.name,
+              category: e.category || 'EARNING',
+              amount: Number(e.amount) || 0,
+              description: e.description || ''
+            })),
+            deductionsBreakdown: resolvedDeductionsBreakdown.map((d: any) => ({
+              name: d.name,
+              category: d.category || 'DEDUCTION',
+              amount: Number(d.amount) || 0,
+              description: d.description || ''
+            })),
+            netSalary: resolvedNetSalary,
+            internalDetails: {
+              lateDetails: calc.lateDetails,
+              leaveDetails: calc.leaveDetails,
+              statutoryDetails: resolvedDeductionsBreakdown.map((d: any) => ({
+                ruleName: d.name,
+                category: 'Statutory',
+                rate: d.amount,
+                deductionAmount: d.amount,
+                reason: d.description || ''
+              })),
+              rewardDetails: resolvedEarningsBreakdown.map((e: any) => ({
+                ruleName: e.name,
+                category: 'Allowance',
+                rate: e.amount,
+                bonusAmount: e.amount,
+                reason: e.description || ''
+              }))
+            },
+            status: 'Processed'
+          };
+        }
+
         return {
-          id: existingPayrollRec?.id || `PAY-${batchYear}-${batchMonthPad}-${emp.employeeId}`,
-          company_id: existingPayrollRec?.company_id || emp.company_id || emp.companyId || activeCompanyId,
-          companyId: existingPayrollRec?.companyId || emp.companyId || emp.company_id || activeCompanyId,
+          id: `PAY-${batchYear}-${batchMonthPad}-${emp.employeeId}`,
           employeeId: emp.employeeId,
           employeeName: `${emp.firstName} ${emp.lastName}`,
           department: resolvedEmpDept,
@@ -12116,54 +11808,351 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             lateDetails: calc.lateDetails,
             leaveDetails: calc.leaveDetails,
             statutoryDetails: calc.statutoryDetails,
-            rewardDetails: calc.rewardDetails,
+            rewardDetails: calc.rewardDetails
           },
-          status: existingPayrollRec?.status === 'Paid' ? 'Paid' : 'Processed',
+          status: 'Processed'
         };
       });
 
-    setPayrollRecords(prev => {
-      const otherPeriods = prev.filter(
-        p =>
-          !(
-            String(p.month || '').toLowerCase() === batchMonthName.toLowerCase() &&
-            Number(p.year) === batchYear
-          )
-      );
-      const merged = [...otherPeriods, ...recalculatedForPeriod];
-      supabaseDirect.saveCompanySetting('payroll_records_data', merged).catch(() => { });
-      return merged;
-    });
+      // Mark processed employee rewards
+      setEmployeeRewardRecords(prev => prev.map(r => r.payrollStatus === 'Pending' && r.addToPayroll ? { ...r, payrollStatus: 'ProcessedInPayroll' } : r));
 
-    recalculatedForPeriod.forEach(rec => {
-      if (rec.status === 'Paid') return;
-      const emp = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
-      const targetEmpId = emp?.id || emp?.employeeId || rec.employeeId;
-      if (targetEmpId) {
-        supabaseDirect.insertPayrollRecord({
-          employee_id: targetEmpId,
-          payroll_month: `${batchYear}-${batchMonthPad}-01`,
-          basic_salary: rec.basicSalary,
-          allowances: rec.allowances,
-          bonus: rec.bonus,
-          tax_deduction: rec.taxDeduction,
-          leave_deduction: rec.leaveDeduction,
-          working_days: rec.workingDays,
-          present_days: rec.presentDays,
-          paid_leaves: rec.paidLeaves,
-          unpaid_leaves: rec.unpaidLeaves,
-          net_salary: rec.netSalary,
-          status: rec.status,
+      // Mark approved overtime requests included in this payroll batch
+      const batchIdForOt = `PAY-${batchYear}-${batchMonthPad}`;
+      setOvertimeRequests(prev => prev.map(req => {
+        if (req.status !== 'Approved') return req;
+        const reqMonth = Number(String(req.date).split('-')[1]);
+        const reqYear = Number(String(req.date).split('-')[0]);
+        const matchesMonth = req.isBackdatedArrear
+          ? (resolveMonthNumber(req.targetPayrollMonth) === batchMonthNum && Number(req.targetPayrollYear) === batchYear)
+          : (reqMonth === batchMonthNum && reqYear === batchYear);
+        if (matchesMonth && req.payrollStatus !== 'Paid') {
+          return {
+            ...req,
+            payrollBatchId: batchIdForOt,
+            payrollStatus: 'Included',
+          };
+        }
+        return req;
+      }));
+
+      // Update active loans with payroll EMI deductions
+      if (backendRecords && backendRecords.length > 0) {
+        // Backend payroll engine already applied idempotent payroll recoveries in PostgreSQL
+        void refreshLoanRecords();
+      } else {
+        const batchPeriod = `${currentMonthInfo.monthShort} ${batchYear}`;
+        const batchId = `PAY-${batchYear}-${batchMonthPad}`;
+        const batchYm = batchYear * 12 + batchMonthNum;
+        const parsePeriodYm = (label?: string): number | null => {
+          if (!label) return null;
+          const m = String(label).trim().match(/^([A-Za-z]{3,9})\s+(\d{4})$/);
+          if (!m) return null;
+          const mn = resolveMonthNumber(m[1]);
+          const yr = Number(m[2]);
+          if (!mn || !Number.isFinite(yr)) return null;
+          return yr * 12 + mn;
+        };
+        const modifiedLoans: LoanRecord[] = [];
+        setLoanRecords(prev => {
+          const next = prev.map(loan => {
+            if ((loan.status === 'Active' || loan.status === 'Disbursed') && toNum(loan.outstandingBalance) > 0) {
+              const startYm = parsePeriodYm(loan.deductionStartMonth);
+              if (startYm !== null && batchYm < startYm) {
+                return loan;
+              }
+              const schedule = Array.isArray(loan.repaymentSchedule) ? loan.repaymentSchedule : [];
+              const existingLogs = Array.isArray(loan.auditLogs) ? loan.auditLogs : [];
+              // Unique Deduplication Check: Ensure not already deducted in this batch for this period
+              const alreadyDeducted = schedule.some(s => s.payrollBatchId === batchId && s.status === 'Deducted');
+              if (alreadyDeducted) return loan;
+
+              // Find next pending installment
+              const nextInstIdx = schedule.findIndex(s => s.status === 'Pending');
+              if (nextInstIdx !== -1) {
+                const inst = schedule[nextInstIdx];
+                const scheduledEmi = toNum(inst.scheduledAmount || loan.monthlyDeduction);
+                const currentBal = toNum(loan.outstandingBalance);
+                const actualDeduct = Math.min(scheduledEmi, currentBal);
+                const newBal = Math.max(0, currentBal - actualDeduct);
+                const isClosed = newBal === 0;
+
+                const updatedSchedule = [...schedule];
+                updatedSchedule[nextInstIdx] = {
+                  ...inst,
+                  actualDeducted: actualDeduct,
+                  remainingBalance: newBal,
+                  status: 'Deducted',
+                  deductedAt: new Date().toISOString().slice(0, 16).replace('T', ' '),
+                  payrollBatchId: batchId
+                };
+
+                const updatedLoan: LoanRecord = {
+                  ...loan,
+                  outstandingBalance: newBal,
+                  status: isClosed ? ('Closed' as LoanRequestStatus) : loan.status,
+                  repaymentSchedule: updatedSchedule,
+                  auditLogs: [
+                    ...existingLogs,
+                    {
+                      id: `LOG-${Date.now()}-${loan.id}`,
+                      loanId: loan.id,
+                      action: isClosed ? 'Loan Closed (Payroll Repaid)' : 'Payroll Salary Deduction',
+                      performedBy: 'Payroll Engine',
+                      performedByRole: 'System',
+                      timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
+                      previousValue: `Outstanding: ${formatCurrency(currentBal)}`,
+                      newValue: `Outstanding: ${formatCurrency(newBal)} (Deducted ${formatCurrency(actualDeduct)} in ${batchPeriod} Batch)`
+                    }
+                  ]
+                };
+                modifiedLoans.push(updatedLoan);
+                return updatedLoan;
+              }
+            }
+            return loan;
+          });
+          if (modifiedLoans.length > 0) {
+            void persistMergedLoanRecords(modifiedLoans, next);
+          }
+          return next;
         });
       }
-    });
 
-    addNotification({
-      title: 'Payroll Batch Recalculated',
-      message: `${batchMonthName} ${batchYear} payroll recalculated using Calendar Day Based Payroll rules. Paid/Locked records were preserved.`,
-      priority: 'Important',
-      category: 'Payroll',
-    });
+      setPayrollRecords(prev => {
+        const otherMonths = prev.filter(
+          p => !(String(p.month || '').toLowerCase() === batchMonthName.toLowerCase() && Number(p.year) === batchYear)
+        );
+        const merged = [...updatedRecords, ...otherMonths];
+        supabaseDirect.saveCompanySetting('payroll_records_data', merged);
+        return merged;
+      });
+
+      // Persist payroll batch to central Supabase payroll_records table
+      updatedRecords.forEach(rec => {
+        const emp = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
+        const targetEmpId = emp?.id || emp?.employeeId || rec.employeeId;
+        if (targetEmpId) {
+          supabaseDirect.insertPayrollRecord({
+            employee_id: targetEmpId,
+            payroll_month: `${batchYear}-${batchMonthPad}-01`,
+            basic_salary: rec.basicSalary,
+            allowances: rec.allowances,
+            bonus: rec.bonus,
+            tax_deduction: rec.taxDeduction,
+            leave_deduction: rec.leaveDeduction,
+            working_days: rec.workingDays,
+            present_days: rec.presentDays,
+            paid_leaves: rec.paidLeaves,
+            unpaid_leaves: rec.unpaidLeaves,
+            net_salary: rec.netSalary,
+            status: 'Processed',
+          });
+        }
+      });
+
+      addNotification({
+        title: 'Payroll Batch Processed',
+        message: `${batchMonthName} ${batchYear} payroll successfully processed for ${employees.length} employees with automated loan recoveries.`,
+        priority: 'Important',
+        category: 'Payroll'
+      });
+    } finally {
+      payrollBatchLockRef.current = false;
+    }
+  };
+
+  const recalculatePayrollBatch = async (
+    targetMonth?: string,
+    targetYear?: number,
+    forceApproved = false
+  ) => {
+    if (payrollBatchLockRef.current) return;
+    payrollBatchLockRef.current = true;
+    try {
+      const activeAttPolicy = masterAttendancePolicies.find(p => p.status === 'Active');
+      const currentMonthInfo = getMonthInfo();
+      const batchMonthName = targetMonth || currentMonthInfo.monthLong;
+      const batchMonthNum = resolveMonthNumber(batchMonthName);
+      const batchYear = Number(targetYear || currentMonthInfo.year);
+      const batchMonthPad = String(batchMonthNum).padStart(2, '0');
+
+      try {
+        const runs = await payrollApi.getPayrollRuns().catch(() => []);
+        const run = runs.find(r => r.payrollMonth === batchMonthNum && r.payrollYear === batchYear);
+        if (run && run.status !== 'PAID') {
+          await payrollApi.recalculatePayrollRun(run.id, forceApproved).catch(() => null);
+        }
+      } catch { }
+
+      const recalculatedForPeriod: PayrollRecord[] = employees
+        .filter(emp => !isOwnerOrCEO(emp))
+        .map(emp => {
+          const existingPayrollRec = payrollRecords.find(
+            p =>
+              p.employeeId === emp.employeeId &&
+              String(p.month || '').toLowerCase() === batchMonthName.toLowerCase() &&
+              Number(p.year) === batchYear
+          );
+          if (existingPayrollRec && (existingPayrollRec.status === 'Paid' || (existingPayrollRec.isLocked && !forceApproved))) {
+            return existingPayrollRec;
+          }
+
+          const isEmpProvisional =
+            (emp.employmentType as string) === 'Provisional' ||
+            (emp.employmentType as string) === 'Probation' ||
+            (emp as any).status === 'Probation';
+          const empLeavePolicy =
+            masterLeavePolicies.find(p => {
+              if (p.status !== 'Active') return false;
+              if (isEmpProvisional) {
+                return (
+                  p.applicableEmploymentType === 'Provisional' ||
+                  p.id === 'LP-MASTER-PROVISIONAL' ||
+                  p.policyName.toLowerCase().includes('provisional') ||
+                  p.policyName.toLowerCase().includes('probation')
+                );
+              }
+              return (
+                p.applicableEmploymentType === 'Confirmed' ||
+                p.id === 'LP-MASTER-CONFIRMED' ||
+                (!p.policyName.toLowerCase().includes('provisional') &&
+                  !p.policyName.toLowerCase().includes('probation'))
+              );
+            }) || masterLeavePolicies.find(p => p.status === 'Active');
+
+          const resolvedAttPolicy =
+            resolveEffectiveLatePolicy(emp, masterAttendancePolicies).policy || activeAttPolicy;
+
+          const calc = calculateEmployeePayroll(
+            emp,
+            attendanceRecords,
+            leaveRequests,
+            loanRecords,
+            employeeRewardRecords,
+            resolvedAttPolicy,
+            empLeavePolicy,
+            payrollSettingsConfig,
+            batchMonthName,
+            batchYear,
+            shifts,
+            {
+              overtimeRequests,
+              departmentOtPolicies,
+              employeeOtPolicies,
+              overtimePolicy,
+              holidays: holidayPolicies,
+              weeklySchedules,
+              sandwichPolicies,
+              includePaidRequests: true,
+            }
+          );
+
+          const resolvedEmpDept = resolveEmployeeDepartmentName(emp, departments);
+          return {
+            id: existingPayrollRec?.id || `PAY-${batchYear}-${batchMonthPad}-${emp.employeeId}`,
+            company_id: existingPayrollRec?.company_id || emp.company_id || emp.companyId || activeCompanyId,
+            companyId: existingPayrollRec?.companyId || emp.companyId || emp.company_id || activeCompanyId,
+            employeeId: emp.employeeId,
+            employeeName: `${emp.firstName} ${emp.lastName}`,
+            department: resolvedEmpDept,
+            designation: emp.designation,
+            month: batchMonthName,
+            year: batchYear,
+            basicSalary: calc.basicSalary,
+            allowances: calc.allowances,
+            da: calc.da,
+            conveyance: calc.conveyance,
+            hra: calc.hra,
+            withPf: calc.withPf,
+            bonus: calc.bonus,
+            attendanceBonus: calc.attendanceBonus || 0,
+            rewardEarnings: calc.rewardEarnings,
+            overtimeHours: calc.overtimeHours,
+            overtimeAmount: calc.overtimeAmount,
+            overtimeRate: calc.overtimeRate,
+            calendarDays: calc.calendarDays,
+            calendarDaysInMonth: calc.calendarDaysInMonth,
+            eligibleDays: calc.eligibleDays,
+            salaryDivisorUsed: calc.salaryDivisorUsed,
+            salaryDivisorMode: calc.salaryDivisorMode,
+            grossSalary: calc.grossSalary,
+            taxDeduction: calc.statutoryDeductions,
+            leaveDeduction: calc.unpaidLeaveDeduction,
+            advanceDeduction: calc.advanceDeduction,
+            lateAttendanceDeduction: calc.lateAttendanceDeduction,
+            epfDeduction: calc.epfDeduction,
+            esiDeduction: calc.esiDeduction,
+            professionalTax: calc.professionalTax,
+            workingDays: calc.workingDays,
+            scheduledWorkingDays: calc.scheduledWorkingDays,
+            presentDays: calc.presentDays,
+            paidWeekOffDays: calc.paidWeekOffDays,
+            paidHolidayDays: calc.paidHolidayDays,
+            overlappingHolidayDays: calc.overlappingHolidayDays,
+            paidLeaveDays: calc.paidLeaveDays,
+            lopDays: calc.lopDays,
+            paidDays: calc.paidDays,
+            totalPaidDays: calc.totalPaidDays,
+            pendingAttendanceDays: calc.pendingAttendanceDays,
+            paidLeaves: calc.paidLeaves,
+            unpaidLeaves: calc.unpaidLeaves,
+            totalDeductions: calc.totalDeductions,
+            earningsBreakdown: calc.earningsBreakdown,
+            deductionsBreakdown: calc.deductionsBreakdown,
+            netSalary: calc.netSalary,
+            internalDetails: {
+              lateDetails: calc.lateDetails,
+              leaveDetails: calc.leaveDetails,
+              statutoryDetails: calc.statutoryDetails,
+              rewardDetails: calc.rewardDetails,
+            },
+            status: existingPayrollRec?.status === 'Paid' ? 'Paid' : 'Processed',
+          };
+        });
+
+      setPayrollRecords(prev => {
+        const otherPeriods = prev.filter(
+          p =>
+            !(
+              String(p.month || '').toLowerCase() === batchMonthName.toLowerCase() &&
+              Number(p.year) === batchYear
+            )
+        );
+        const merged = [...otherPeriods, ...recalculatedForPeriod];
+        supabaseDirect.saveCompanySetting('payroll_records_data', merged).catch(() => { });
+        return merged;
+      });
+
+      recalculatedForPeriod.forEach(rec => {
+        if (rec.status === 'Paid') return;
+        const emp = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
+        const targetEmpId = emp?.id || emp?.employeeId || rec.employeeId;
+        if (targetEmpId) {
+          supabaseDirect.insertPayrollRecord({
+            employee_id: targetEmpId,
+            payroll_month: `${batchYear}-${batchMonthPad}-01`,
+            basic_salary: rec.basicSalary,
+            allowances: rec.allowances,
+            bonus: rec.bonus,
+            tax_deduction: rec.taxDeduction,
+            leave_deduction: rec.leaveDeduction,
+            working_days: rec.workingDays,
+            present_days: rec.presentDays,
+            paid_leaves: rec.paidLeaves,
+            unpaid_leaves: rec.unpaidLeaves,
+            net_salary: rec.netSalary,
+            status: rec.status,
+          });
+        }
+      });
+
+      addNotification({
+        title: 'Payroll Batch Recalculated',
+        message: `${batchMonthName} ${batchYear} payroll recalculated using Calendar Day Based Payroll rules. Paid/Locked records were preserved.`,
+        priority: 'Important',
+        category: 'Payroll',
+      });
     } finally {
       payrollBatchLockRef.current = false;
     }
@@ -13155,8 +13144,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const targetEmpId = assignment?.employeeId || currentUser.employeeId || currentUser.id;
 
     // Canonical Session Rule: Check if an active trip already exists for this employee
-    const existingActiveTrip = tripSessions.find(t => 
-      t.status === 'Active' && 
+    const existingActiveTrip = tripSessions.find(t =>
+      t.status === 'Active' &&
       (t.employeeId === targetEmpId || (assignment?.id && t.assignmentId === assignment.id))
     );
     if (existingActiveTrip) {
@@ -13252,2728 +13241,2728 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       OfflineTrackingStorage.saveOfflinePoint({ ...candidatePoint, uploadStatus: 'pending' });
     }
 
-let acceptedPointsForRoadMatch: LocationPoint[] | null = null;
+    let acceptedPointsForRoadMatch: LocationPoint[] | null = null;
 
-setTripSessions(prev => prev.map(trip => {
-  if (trip.id !== tripId || trip.status !== 'Active') return trip;
+    setTripSessions(prev => prev.map(trip => {
+      if (trip.id !== tripId || trip.status !== 'Active') return trip;
 
-  // Deduplicate by point ID or identical coordinate+timestamp
-  const alreadyExists = trip.locationPoints.some(
-    p =>
-      p.id === pointId ||
-      (p.recordedAt === recordedIso &&
-        Math.abs(p.latitude - point.latitude) < 0.000001 &&
-        Math.abs(p.longitude - point.longitude) < 0.000001)
-  );
-  if (alreadyExists) return trip;
+      // Deduplicate by point ID or identical coordinate+timestamp
+      const alreadyExists = trip.locationPoints.some(
+        p =>
+          p.id === pointId ||
+          (p.recordedAt === recordedIso &&
+            Math.abs(p.latitude - point.latitude) < 0.000001 &&
+            Math.abs(p.longitude - point.longitude) < 0.000001)
+      );
+      if (alreadyExists) return trip;
 
-  const prevPoint = trip.locationPoints[trip.locationPoints.length - 1] || null;
-  const recordedAtMs = new Date(recordedIso).getTime();
-  const validation = isValidMovementPoint(
-    prevPoint,
-    point.latitude,
-    point.longitude,
-    point.accuracy,
-    Number.isFinite(recordedAtMs) ? recordedAtMs : Date.now()
-  );
+      const prevPoint = trip.locationPoints[trip.locationPoints.length - 1] || null;
+      const recordedAtMs = new Date(recordedIso).getTime();
+      const validation = isValidMovementPoint(
+        prevPoint,
+        point.latitude,
+        point.longitude,
+        point.accuracy,
+        Number.isFinite(recordedAtMs) ? recordedAtMs : Date.now()
+      );
 
-  if (!validation.valid && prevPoint) {
-    return {
-      ...trip,
-      gpsStatus: (point.accuracy || 15) > 100 ? 'Low Accuracy' : 'GPS Active',
-      lastGpsUpdate: recordedIso,
-      updatedAt: new Date().toISOString()
-    };
-  }
+      if (!validation.valid && prevPoint) {
+        return {
+          ...trip,
+          gpsStatus: (point.accuracy || 15) > 100 ? 'Low Accuracy' : 'GPS Active',
+          lastGpsUpdate: recordedIso,
+          updatedAt: new Date().toISOString()
+        };
+      }
 
-  const newPt: LocationPoint = {
-    ...candidatePoint,
-    speed: point.speed ?? validation.calculatedSpeedKmh,
-    distanceFromPrevMeters: validation.distanceMeters,
-    qualityFlag: validation.qualityFlag,
-    isRejected: false
-  };
-  const updatedPoints = [...trip.locationPoints, newPt];
-  acceptedPointsForRoadMatch = updatedPoints;
-  const metrics = calculateSequentialRouteMetrics(updatedPoints, trip.segments, trip.tripEndTime);
+      const newPt: LocationPoint = {
+        ...candidatePoint,
+        speed: point.speed ?? validation.calculatedSpeedKmh,
+        distanceFromPrevMeters: validation.distanceMeters,
+        qualityFlag: validation.qualityFlag,
+        isRejected: false
+      };
+      const updatedPoints = [...trip.locationPoints, newPt];
+      acceptedPointsForRoadMatch = updatedPoints;
+      const metrics = calculateSequentialRouteMetrics(updatedPoints, trip.segments, trip.tripEndTime);
 
-  return {
-    ...trip,
-    locationPoints: updatedPoints,
-    totalKm: metrics.totalKm,
-    verifiedDistanceMeters: metrics.verifiedDistanceMeters,
-    estimatedDistanceMeters: metrics.estimatedDistanceMeters,
-    recordedDistanceMeters: metrics.recordedDistanceMeters,
-    roadMatchedDistanceMeters: metrics.roadMatchedDistanceMeters,
-    unverifiedDistanceMeters: metrics.unverifiedDistanceMeters,
-    gpsDataQuality: metrics.gpsDataQuality,
-    missingIntervalsCount: metrics.missingIntervalsCount,
-    missingDurationSeconds: metrics.missingDurationSeconds,
-    segments: metrics.segments,
-    lastGpsUpdate: newPt.recordedAt,
-    gpsStatus: (newPt.accuracy || 15) > 50 ? 'Low Accuracy' : 'GPS Active',
-    trackingStatus: validation.calculatedSpeedKmh > 3 ? 'Travelling' : 'Stopped',
-    updatedAt: new Date().toISOString()
-  };
-}));
-
-// Asynchronously snap contiguous verified segments to OpenStreetMap roads via OSRM
-if (acceptedPointsForRoadMatch && (acceptedPointsForRoadMatch as LocationPoint[]).length >= 2) {
-  const ptsToMatch = acceptedPointsForRoadMatch as LocationPoint[];
-  matchTripSegmentsToRoads(ptsToMatch).then(matchedMetrics => {
-    setTripSessions(prev => prev.map(t => {
-      if (t.id !== tripId) return t;
-      // Only apply if point count hasn't regressed
-      if (t.locationPoints.length < ptsToMatch.length) return t;
       return {
-        ...t,
-        totalKm: matchedMetrics.totalKm,
-        verifiedDistanceMeters: matchedMetrics.verifiedDistanceMeters,
-        roadMatchedDistanceMeters: matchedMetrics.roadMatchedDistanceMeters,
-        unverifiedDistanceMeters: matchedMetrics.unverifiedDistanceMeters,
-        gpsDataQuality: matchedMetrics.gpsDataQuality,
-        missingIntervalsCount: matchedMetrics.missingIntervalsCount,
-        missingDurationSeconds: matchedMetrics.missingDurationSeconds,
-        segments: matchedMetrics.segments,
+        ...trip,
+        locationPoints: updatedPoints,
+        totalKm: metrics.totalKm,
+        verifiedDistanceMeters: metrics.verifiedDistanceMeters,
+        estimatedDistanceMeters: metrics.estimatedDistanceMeters,
+        recordedDistanceMeters: metrics.recordedDistanceMeters,
+        roadMatchedDistanceMeters: metrics.roadMatchedDistanceMeters,
+        unverifiedDistanceMeters: metrics.unverifiedDistanceMeters,
+        gpsDataQuality: metrics.gpsDataQuality,
+        missingIntervalsCount: metrics.missingIntervalsCount,
+        missingDurationSeconds: metrics.missingDurationSeconds,
+        segments: metrics.segments,
+        lastGpsUpdate: newPt.recordedAt,
+        gpsStatus: (newPt.accuracy || 15) > 50 ? 'Low Accuracy' : 'GPS Active',
+        trackingStatus: validation.calculatedSpeedKmh > 3 ? 'Travelling' : 'Stopped',
+        updatedAt: new Date().toISOString()
       };
     }));
-  }).catch(() => { });
-}
+
+    // Asynchronously snap contiguous verified segments to OpenStreetMap roads via OSRM
+    if (acceptedPointsForRoadMatch && (acceptedPointsForRoadMatch as LocationPoint[]).length >= 2) {
+      const ptsToMatch = acceptedPointsForRoadMatch as LocationPoint[];
+      matchTripSegmentsToRoads(ptsToMatch).then(matchedMetrics => {
+        setTripSessions(prev => prev.map(t => {
+          if (t.id !== tripId) return t;
+          // Only apply if point count hasn't regressed
+          if (t.locationPoints.length < ptsToMatch.length) return t;
+          return {
+            ...t,
+            totalKm: matchedMetrics.totalKm,
+            verifiedDistanceMeters: matchedMetrics.verifiedDistanceMeters,
+            roadMatchedDistanceMeters: matchedMetrics.roadMatchedDistanceMeters,
+            unverifiedDistanceMeters: matchedMetrics.unverifiedDistanceMeters,
+            gpsDataQuality: matchedMetrics.gpsDataQuality,
+            missingIntervalsCount: matchedMetrics.missingIntervalsCount,
+            missingDurationSeconds: matchedMetrics.missingDurationSeconds,
+            segments: matchedMetrics.segments,
+          };
+        }));
+      }).catch(() => { });
+    }
   };
 
-const endTrip = (tripId: string, endLat: number, endLng: number, endAddress: string = 'Destination'): void => {
-  const now = new Date().toISOString();
+  const endTrip = (tripId: string, endLat: number, endLng: number, endAddress: string = 'Destination'): void => {
+    const now = new Date().toISOString();
 
-  // Call backend API to finalize trip in PostgreSQL
-  trackingApiService.endTrip(tripId, endLat, endLng, endAddress).catch(() => { });
+    // Call backend API to finalize trip in PostgreSQL
+    trackingApiService.endTrip(tripId, endLat, endLng, endAddress).catch(() => { });
 
-  let finalPtsForRoadMatch: LocationPoint[] | null = null;
+    let finalPtsForRoadMatch: LocationPoint[] | null = null;
 
-  setTripSessions(prev => prev.map(t => {
-    if (t.id !== tripId) return t;
-    const finalPoints = [...t.locationPoints];
-    const lastPt = finalPoints[finalPoints.length - 1];
-    if (endLat && endLng) {
-      const distFromLast = lastPt
-        ? calculateHaversineMeters(lastPt.latitude, lastPt.longitude, endLat, endLng)
-        : 0;
-      // Only append end point if it differs from the last recorded point by >= 3m
-      if (!lastPt || distFromLast >= 3) {
-        finalPoints.push({
-          id: generateTrackingUuid(),
-          tripId,
-          assignmentId: t.assignmentId,
-          employeeId: t.employeeId,
-          recordedAt: now,
-          latitude: endLat,
-          longitude: endLng,
-          accuracy: 10,
-          speed: 0,
-          source: 'destination_arrival',
-          uploadStatus: 'uploaded',
-          qualityFlag: 'high'
-        });
+    setTripSessions(prev => prev.map(t => {
+      if (t.id !== tripId) return t;
+      const finalPoints = [...t.locationPoints];
+      const lastPt = finalPoints[finalPoints.length - 1];
+      if (endLat && endLng) {
+        const distFromLast = lastPt
+          ? calculateHaversineMeters(lastPt.latitude, lastPt.longitude, endLat, endLng)
+          : 0;
+        // Only append end point if it differs from the last recorded point by >= 3m
+        if (!lastPt || distFromLast >= 3) {
+          finalPoints.push({
+            id: generateTrackingUuid(),
+            tripId,
+            assignmentId: t.assignmentId,
+            employeeId: t.employeeId,
+            recordedAt: now,
+            latitude: endLat,
+            longitude: endLng,
+            accuracy: 10,
+            speed: 0,
+            source: 'destination_arrival',
+            uploadStatus: 'uploaded',
+            qualityFlag: 'high'
+          });
+        }
+      }
+      finalPtsForRoadMatch = finalPoints;
+      const metrics = calculateSequentialRouteMetrics(finalPoints, t.segments, now);
+      return {
+        ...t,
+        endLat,
+        endLng,
+        endAddress,
+        tripEndTime: now,
+        totalKm: metrics.totalKm,
+        verifiedDistanceMeters: metrics.verifiedDistanceMeters,
+        estimatedDistanceMeters: metrics.estimatedDistanceMeters,
+        recordedDistanceMeters: metrics.recordedDistanceMeters,
+        roadMatchedDistanceMeters: metrics.roadMatchedDistanceMeters,
+        unverifiedDistanceMeters: metrics.unverifiedDistanceMeters,
+        gpsDataQuality: metrics.gpsDataQuality,
+        missingIntervalsCount: metrics.missingIntervalsCount,
+        missingDurationSeconds: metrics.missingDurationSeconds,
+        segments: metrics.segments,
+        status: 'Completed',
+        trackingStatus: 'Completed',
+        locationPoints: finalPoints,
+        lastGpsUpdate: now,
+        updatedAt: now
+      };
+    }));
+
+    if (finalPtsForRoadMatch && (finalPtsForRoadMatch as LocationPoint[]).length >= 2) {
+      matchTripSegmentsToRoads(finalPtsForRoadMatch as LocationPoint[], now).then(matched => {
+        setTripSessions(prev => prev.map(t => t.id === tripId ? {
+          ...t,
+          totalKm: matched.totalKm,
+          verifiedDistanceMeters: matched.verifiedDistanceMeters,
+          roadMatchedDistanceMeters: matched.roadMatchedDistanceMeters,
+          unverifiedDistanceMeters: matched.unverifiedDistanceMeters,
+          gpsDataQuality: matched.gpsDataQuality,
+          missingIntervalsCount: matched.missingIntervalsCount,
+          missingDurationSeconds: matched.missingDurationSeconds,
+          segments: matched.segments,
+        } : t));
+      }).catch(() => { });
+    }
+
+    setFieldAssignments(prev => prev.map(a => {
+      const trip = tripSessions.find(t => t.id === tripId);
+      return a.id === trip?.assignmentId ? { ...a, status: 'Completed', updatedAt: now } : a;
+    }));
+  };
+
+  const fieldCheckIn = (assignmentId: string, lat: number, lng: number, address?: string): { success: boolean; message: string } => {
+    const assignment = fieldAssignments.find(a => a.id === assignmentId);
+    if (!assignment) {
+      return { success: false, message: 'Field assignment not found.' };
+    }
+
+    if (assignment.status === 'Cancelled') {
+      return { success: false, message: 'This field duty assignment has been cancelled.' };
+    }
+
+    if (assignment.status === 'Completed') {
+      return { success: false, message: 'This field duty assignment is already completed.' };
+    }
+
+    if (!isTrackingScheduleActive(assignment)) {
+      return { success: false, message: 'Field check-in is allowed only during the approved duty schedule.' };
+    }
+
+    if (assignment.attendanceType === 'Site Geofence' && assignment.siteLat && assignment.siteLng) {
+      const distMeters = calculateHaversineMeters(lat, lng, assignment.siteLat, assignment.siteLng);
+      if (distMeters > assignment.allowedRadiusMeters) {
+        return {
+          success: false,
+          message: `You are outside the assigned site location (${Math.round(distMeters)}m away, allowed radius is ${assignment.allowedRadiusMeters}m).`
+        };
       }
     }
-    finalPtsForRoadMatch = finalPoints;
-    const metrics = calculateSequentialRouteMetrics(finalPoints, t.segments, now);
-    return {
-      ...t,
-      endLat,
-      endLng,
-      endAddress,
-      tripEndTime: now,
-      totalKm: metrics.totalKm,
-      verifiedDistanceMeters: metrics.verifiedDistanceMeters,
-      estimatedDistanceMeters: metrics.estimatedDistanceMeters,
-      recordedDistanceMeters: metrics.recordedDistanceMeters,
-      roadMatchedDistanceMeters: metrics.roadMatchedDistanceMeters,
-      unverifiedDistanceMeters: metrics.unverifiedDistanceMeters,
-      gpsDataQuality: metrics.gpsDataQuality,
-      missingIntervalsCount: metrics.missingIntervalsCount,
-      missingDurationSeconds: metrics.missingDurationSeconds,
-      segments: metrics.segments,
-      status: 'Completed',
-      trackingStatus: 'Completed',
-      locationPoints: finalPoints,
-      lastGpsUpdate: now,
-      updatedAt: now
-    };
-  }));
 
-  if (finalPtsForRoadMatch && (finalPtsForRoadMatch as LocationPoint[]).length >= 2) {
-    matchTripSegmentsToRoads(finalPtsForRoadMatch as LocationPoint[], now).then(matched => {
-      setTripSessions(prev => prev.map(t => t.id === tripId ? {
-        ...t,
-        totalKm: matched.totalKm,
-        verifiedDistanceMeters: matched.verifiedDistanceMeters,
-        roadMatchedDistanceMeters: matched.roadMatchedDistanceMeters,
-        unverifiedDistanceMeters: matched.unverifiedDistanceMeters,
-        gpsDataQuality: matched.gpsDataQuality,
-        missingIntervalsCount: matched.missingIntervalsCount,
-        missingDurationSeconds: matched.missingDurationSeconds,
-        segments: matched.segments,
-      } : t));
-    }).catch(() => { });
-  }
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const empId = assignment.employeeId || currentUser.employeeId || currentUser.id;
 
-  setFieldAssignments(prev => prev.map(a => {
-    const trip = tripSessions.find(t => t.id === tripId);
-    return a.id === trip?.assignmentId ? { ...a, status: 'Completed', updatedAt: now } : a;
-  }));
-};
+    markAttendance(empId, 'Present', 'GPS Check-In', {
+      lat,
+      lng,
+      address: address || assignment.siteAddress || assignment.customerSiteName,
+      inGeofence: true
+    });
 
-const fieldCheckIn = (assignmentId: string, lat: number, lng: number, address?: string): { success: boolean; message: string } => {
-  const assignment = fieldAssignments.find(a => a.id === assignmentId);
-  if (!assignment) {
-    return { success: false, message: 'Field assignment not found.' };
-  }
+    setFieldAssignments(prev => prev.map(a => a.id === assignmentId ? {
+      ...a,
+      status: 'Active',
+      updatedAt: nowIso
+    } : a));
 
-  if (assignment.status === 'Cancelled') {
-    return { success: false, message: 'This field duty assignment has been cancelled.' };
-  }
-
-  if (assignment.status === 'Completed') {
-    return { success: false, message: 'This field duty assignment is already completed.' };
-  }
-
-  if (!isTrackingScheduleActive(assignment)) {
-    return { success: false, message: 'Field check-in is allowed only during the approved duty schedule.' };
-  }
-
-  if (assignment.attendanceType === 'Site Geofence' && assignment.siteLat && assignment.siteLng) {
-    const distMeters = calculateHaversineMeters(lat, lng, assignment.siteLat, assignment.siteLng);
-    if (distMeters > assignment.allowedRadiusMeters) {
-      return {
-        success: false,
-        message: `You are outside the assigned site location (${Math.round(distMeters)}m away, allowed radius is ${assignment.allowedRadiusMeters}m).`
-      };
-    }
-  }
-
-  const now = new Date();
-  const nowIso = now.toISOString();
-  const empId = assignment.employeeId || currentUser.employeeId || currentUser.id;
-
-  markAttendance(empId, 'Present', 'GPS Check-In', {
-    lat,
-    lng,
-    address: address || assignment.siteAddress || assignment.customerSiteName,
-    inGeofence: true
-  });
-
-  setFieldAssignments(prev => prev.map(a => a.id === assignmentId ? {
-    ...a,
-    status: 'Active',
-    updatedAt: nowIso
-  } : a));
-
-  setTripSessions(prev => prev.map(t => t.assignmentId === assignmentId ? {
-    ...t,
-    checkInTime: nowIso,
-    updatedAt: nowIso
-  } : t));
-
-  return { success: true, message: 'Field check-in verified successfully.' };
-};
-
-const fieldCheckOut = (assignmentId: string): void => {
-  const nowIso = new Date().toISOString();
-  const activeTrip = tripSessions.find(t => t.assignmentId === assignmentId && t.status === 'Active');
-
-  setFieldAssignments(prev => prev.map(a => a.id === assignmentId ? {
-    ...a,
-    status: 'Completed',
-    updatedAt: nowIso
-  } : a));
-
-  trackingApiService.updateAssignment(assignmentId, { status: 'Completed' }).catch(() => { });
-
-  // Request a final live GPS fix on Field Check-Out so the trip completion coordinate is fresh
-  defaultLocationProvider.getCurrentPosition().then(pos => {
-    if (activeTrip) {
-      endTrip(activeTrip.id, pos.lat, pos.lng, 'Field Duty Check-Out');
-    }
     setTripSessions(prev => prev.map(t => t.assignmentId === assignmentId ? {
       ...t,
-      checkOutTime: nowIso,
-      tripEndTime: t.tripEndTime || nowIso,
-      endLat: pos.lat,
-      endLng: pos.lng,
-      endAddress: t.endAddress || 'Field Duty Check-Out',
-      status: 'Completed',
-      trackingStatus: 'Completed',
+      checkInTime: nowIso,
       updatedAt: nowIso
     } : t));
-  }).catch(() => {
-    const lastPt = activeTrip?.locationPoints[activeTrip.locationPoints.length - 1];
-    const hasLastCoords =
-      typeof lastPt?.latitude === 'number' &&
-      typeof lastPt?.longitude === 'number' &&
-      !(lastPt.latitude === 0 && lastPt.longitude === 0);
-    const hasStartCoords =
-      typeof activeTrip?.startLat === 'number' &&
-      typeof activeTrip?.startLng === 'number' &&
-      !(activeTrip.startLat === 0 && activeTrip.startLng === 0);
-    const fallbackLat = hasLastCoords ? lastPt!.latitude : hasStartCoords ? activeTrip!.startLat : undefined;
-    const fallbackLng = hasLastCoords ? lastPt!.longitude : hasStartCoords ? activeTrip!.startLng : undefined;
-    if (activeTrip && fallbackLat !== undefined && fallbackLng !== undefined) {
-      endTrip(activeTrip.id, fallbackLat, fallbackLng, 'Field Duty Check-Out');
-    }
-    setTripSessions(prev => prev.map(t => t.assignmentId === assignmentId ? normalizeTripSessionMetrics({
-      ...t,
-      checkOutTime: nowIso,
-      tripEndTime: t.tripEndTime || nowIso,
-      endLat: t.endLat ?? fallbackLat,
-      endLng: t.endLng ?? fallbackLng,
-      endAddress: t.endAddress || 'Field Duty Check-Out',
+
+    return { success: true, message: 'Field check-in verified successfully.' };
+  };
+
+  const fieldCheckOut = (assignmentId: string): void => {
+    const nowIso = new Date().toISOString();
+    const activeTrip = tripSessions.find(t => t.assignmentId === assignmentId && t.status === 'Active');
+
+    setFieldAssignments(prev => prev.map(a => a.id === assignmentId ? {
+      ...a,
       status: 'Completed',
-      trackingStatus: 'Completed',
-      gpsStatus: 'GPS Off',
       updatedAt: nowIso
-    }) : t));
-  });
-};
+    } : a));
 
-const [liveTrackingRuntimeState, setLiveTrackingRuntimeState] = useState<{
-  status: 'inactive' | 'active' | 'paused_background' | 'gps_interrupted';
-  tripId?: string;
-  reason?: string;
-  lastFixAt?: string;
-  accuracyMeters?: number;
-}>({ status: 'inactive' });
+    trackingApiService.updateAssignment(assignmentId, { status: 'Completed' }).catch(() => { });
 
-const adoptServerTrackingSession = (session: {
-  id: string;
-  employeeId: string;
-  employeeName?: string;
-  department?: string;
-  startLat?: number;
-  startLng?: number;
-  startAddress?: string;
-  tripStartTime?: string;
-  attendanceRecordId?: string;
-  totalKm?: number;
-  status?: string;
-  trackingStatus?: string;
-  gpsStatus?: string;
-  gpsQuality?: string;
-}) => {
-  if (!session?.id) return;
-  const nowIso = session.tripStartTime || new Date().toISOString();
-  const matchedEmp = employees.find(
-    e => e.employeeId === session.employeeId || e.id === session.employeeId
-  );
-  setTripSessions(prev => {
-    const existingIdx = prev.findIndex(t => t.id === session.id);
-    const nextTrip: FieldTripSession = normalizeTripSessionMetrics({
-      ...(existingIdx >= 0 ? prev[existingIdx] : {}),
-      id: session.id,
-      assignmentId: (existingIdx >= 0 ? prev[existingIdx].assignmentId : '') || '',
-      employeeId: session.employeeId,
-      employeeName:
-        session.employeeName ||
-        (matchedEmp ? `${matchedEmp.firstName} ${matchedEmp.lastName}`.trim() : currentUser.name || 'Employee'),
-      department: session.department || matchedEmp?.department || currentUser.department || 'Operations',
-      dutyType: 'Permanent Field',
-      customerSiteName: 'Regular Field Duty',
-      isPermanentField: true,
-      attendanceRecordId: session.attendanceRecordId,
-      tripStartTime: nowIso,
-      startLat: typeof session.startLat === 'number' ? session.startLat : (existingIdx >= 0 ? prev[existingIdx].startLat : 0),
-      startLng: typeof session.startLng === 'number' ? session.startLng : (existingIdx >= 0 ? prev[existingIdx].startLng : 0),
-      startAddress: session.startAddress || (existingIdx >= 0 ? prev[existingIdx].startAddress : 'Punch In Location'),
-      totalKm: typeof session.totalKm === 'number' ? session.totalKm : (existingIdx >= 0 ? prev[existingIdx].totalKm : 0),
-      status: (session.status as any) || 'Active',
-      trackingStatus: (session.trackingStatus as any) || 'Travelling',
-      gpsStatus: (session.gpsStatus as any) || 'GPS Active',
-      gpsQuality: (session.gpsQuality as any) || 'Partial GPS Data',
-      lastGpsUpdate: nowIso,
-      locationPoints: existingIdx >= 0 ? prev[existingIdx].locationPoints : [],
-      createdAt: existingIdx >= 0 ? prev[existingIdx].createdAt : nowIso,
-      updatedAt: nowIso,
-    } as FieldTripSession);
-
-    if (existingIdx >= 0) {
-      return prev.map((t, i) => (i === existingIdx ? nextTrip : t));
-    }
-    return [nextTrip, ...prev];
-  });
-};
-
-const finalizeServerTrackingSession = (
-  tripId: string,
-  summary?: {
-    endLat?: number;
-    endLng?: number;
-    endAddress?: string;
-    totalKm?: number;
-    gpsQuality?: string;
-  }
-) => {
-  const nowIso = new Date().toISOString();
-  setTripSessions(prev =>
-    prev.map(t => {
-      if (t.id !== tripId) return t;
-      return normalizeTripSessionMetrics({
+    // Request a final live GPS fix on Field Check-Out so the trip completion coordinate is fresh
+    defaultLocationProvider.getCurrentPosition().then(pos => {
+      if (activeTrip) {
+        endTrip(activeTrip.id, pos.lat, pos.lng, 'Field Duty Check-Out');
+      }
+      setTripSessions(prev => prev.map(t => t.assignmentId === assignmentId ? {
         ...t,
+        checkOutTime: nowIso,
+        tripEndTime: t.tripEndTime || nowIso,
+        endLat: pos.lat,
+        endLng: pos.lng,
+        endAddress: t.endAddress || 'Field Duty Check-Out',
+        status: 'Completed',
+        trackingStatus: 'Completed',
+        updatedAt: nowIso
+      } : t));
+    }).catch(() => {
+      const lastPt = activeTrip?.locationPoints[activeTrip.locationPoints.length - 1];
+      const hasLastCoords =
+        typeof lastPt?.latitude === 'number' &&
+        typeof lastPt?.longitude === 'number' &&
+        !(lastPt.latitude === 0 && lastPt.longitude === 0);
+      const hasStartCoords =
+        typeof activeTrip?.startLat === 'number' &&
+        typeof activeTrip?.startLng === 'number' &&
+        !(activeTrip.startLat === 0 && activeTrip.startLng === 0);
+      const fallbackLat = hasLastCoords ? lastPt!.latitude : hasStartCoords ? activeTrip!.startLat : undefined;
+      const fallbackLng = hasLastCoords ? lastPt!.longitude : hasStartCoords ? activeTrip!.startLng : undefined;
+      if (activeTrip && fallbackLat !== undefined && fallbackLng !== undefined) {
+        endTrip(activeTrip.id, fallbackLat, fallbackLng, 'Field Duty Check-Out');
+      }
+      setTripSessions(prev => prev.map(t => t.assignmentId === assignmentId ? normalizeTripSessionMetrics({
+        ...t,
+        checkOutTime: nowIso,
+        tripEndTime: t.tripEndTime || nowIso,
+        endLat: t.endLat ?? fallbackLat,
+        endLng: t.endLng ?? fallbackLng,
+        endAddress: t.endAddress || 'Field Duty Check-Out',
         status: 'Completed',
         trackingStatus: 'Completed',
         gpsStatus: 'GPS Off',
-        tripEndTime: nowIso,
-        checkOutTime: nowIso,
-        endLat: summary?.endLat ?? t.endLat,
-        endLng: summary?.endLng ?? t.endLng,
-        endAddress: summary?.endAddress || t.endAddress,
-        totalKm: typeof summary?.totalKm === 'number' ? summary.totalKm : t.totalKm,
-        gpsQuality: (summary?.gpsQuality as any) || t.gpsQuality,
-        updatedAt: nowIso,
-      });
-    })
-  );
-  setLiveTrackingRuntimeState({ status: 'inactive' });
-};
+        updatedAt: nowIso
+      }) : t));
+    });
+  };
 
-// Global Active-Trip Foreground GPS Watcher & Offline Queue Sync
-// Keeps active trip tracking alive while app is in the foreground and honestly reports pauses/gaps.
-const activeEmployeeTrip = useMemo(() => {
-  const todayStr = new Date().toISOString().split('T')[0];
-  const keys = [currentUser.employeeId, currentUser.id, currentUser.name]
-    .filter(Boolean)
-    .map(v => String(v).trim().toLowerCase());
-  return tripSessions.find(t => {
-    if (t.status !== 'Active') return false;
-    // Canonical check: Trip must be from today
-    const isToday = t.tripStartTime && (
-      t.tripStartTime.startsWith(todayStr) ||
-      new Date(t.tripStartTime).toDateString() === new Date().toDateString()
+  const [liveTrackingRuntimeState, setLiveTrackingRuntimeState] = useState<{
+    status: 'inactive' | 'active' | 'paused_background' | 'gps_interrupted';
+    tripId?: string;
+    reason?: string;
+    lastFixAt?: string;
+    accuracyMeters?: number;
+  }>({ status: 'inactive' });
+
+  const adoptServerTrackingSession = (session: {
+    id: string;
+    employeeId: string;
+    employeeName?: string;
+    department?: string;
+    startLat?: number;
+    startLng?: number;
+    startAddress?: string;
+    tripStartTime?: string;
+    attendanceRecordId?: string;
+    totalKm?: number;
+    status?: string;
+    trackingStatus?: string;
+    gpsStatus?: string;
+    gpsQuality?: string;
+  }) => {
+    if (!session?.id) return;
+    const nowIso = session.tripStartTime || new Date().toISOString();
+    const matchedEmp = employees.find(
+      e => e.employeeId === session.employeeId || e.id === session.employeeId
     );
-    if (!isToday) return false;
-    const tKeys = [t.employeeId, t.employeeName].map(v => String(v || '').trim().toLowerCase());
-    return tKeys.some(k => keys.includes(k));
-  });
-}, [tripSessions, currentUser.employeeId, currentUser.id, currentUser.name]);
+    setTripSessions(prev => {
+      const existingIdx = prev.findIndex(t => t.id === session.id);
+      const nextTrip: FieldTripSession = normalizeTripSessionMetrics({
+        ...(existingIdx >= 0 ? prev[existingIdx] : {}),
+        id: session.id,
+        assignmentId: (existingIdx >= 0 ? prev[existingIdx].assignmentId : '') || '',
+        employeeId: session.employeeId,
+        employeeName:
+          session.employeeName ||
+          (matchedEmp ? `${matchedEmp.firstName} ${matchedEmp.lastName}`.trim() : currentUser.name || 'Employee'),
+        department: session.department || matchedEmp?.department || currentUser.department || 'Operations',
+        dutyType: 'Permanent Field',
+        customerSiteName: 'Regular Field Duty',
+        isPermanentField: true,
+        attendanceRecordId: session.attendanceRecordId,
+        tripStartTime: nowIso,
+        startLat: typeof session.startLat === 'number' ? session.startLat : (existingIdx >= 0 ? prev[existingIdx].startLat : 0),
+        startLng: typeof session.startLng === 'number' ? session.startLng : (existingIdx >= 0 ? prev[existingIdx].startLng : 0),
+        startAddress: session.startAddress || (existingIdx >= 0 ? prev[existingIdx].startAddress : 'Punch In Location'),
+        totalKm: typeof session.totalKm === 'number' ? session.totalKm : (existingIdx >= 0 ? prev[existingIdx].totalKm : 0),
+        status: (session.status as any) || 'Active',
+        trackingStatus: (session.trackingStatus as any) || 'Travelling',
+        gpsStatus: (session.gpsStatus as any) || 'GPS Active',
+        gpsQuality: (session.gpsQuality as any) || 'Partial GPS Data',
+        lastGpsUpdate: nowIso,
+        locationPoints: existingIdx >= 0 ? prev[existingIdx].locationPoints : [],
+        createdAt: existingIdx >= 0 ? prev[existingIdx].createdAt : nowIso,
+        updatedAt: nowIso,
+      } as FieldTripSession);
 
-useEffect(() => {
-  if (!activeEmployeeTrip || activeEmployeeTrip.status !== 'Active') {
-    setLiveTrackingRuntimeState({ status: 'inactive' });
-    return;
-  }
-  const tripId = activeEmployeeTrip.id;
-  const assignmentId = activeEmployeeTrip.assignmentId;
-  const employeeId = activeEmployeeTrip.employeeId;
-  let lastGapReportedAt = 0;
-  let hiddenSinceMs: number | null = null;
-
-  setLiveTrackingRuntimeState({
-    status: typeof document !== 'undefined' && document.hidden ? 'paused_background' : 'active',
-    tripId,
-    reason:
-      typeof document !== 'undefined' && document.hidden
-        ? 'Browser tab is in background — foreground GPS collection paused.'
-        : undefined,
-    lastFixAt: activeEmployeeTrip.lastGpsUpdate,
-  });
-
-  const reportGapDebounced = (reason: string) => {
-    const now = Date.now();
-    if (now - lastGapReportedAt < 60_000) return;
-    lastGapReportedAt = now;
-    trackingApiService.reportTrackingGap(tripId, reason, new Date(now).toISOString()).catch(() => {});
-  };
-
-  const watchId = defaultLocationProvider.watchPosition(
-    pos => {
-      const fixIso = new Date(pos.timestamp).toISOString();
-      setLiveTrackingRuntimeState({
-        status: 'active',
-        tripId,
-        lastFixAt: fixIso,
-        accuracyMeters: Math.round(pos.accuracy || 0),
-      });
-      recordLocationPoint(tripId, {
-        assignmentId,
-        employeeId,
-        recordedAt: fixIso,
-        latitude: pos.lat,
-        longitude: pos.lng,
-        accuracy: pos.accuracy,
-        speed: pos.speed,
-        speedMps: pos.speedMps,
-        heading: pos.heading,
-        altitude: pos.altitude,
-        batteryLevel: pos.batteryLevel,
-        source: 'browser_watch'
-      });
-    },
-    err => {
-      const errMsg = err?.message || 'GPS signal interrupted or location permission revoked.';
-      console.warn('[HRMSContext] Active trip GPS watch warning:', errMsg);
-      setLiveTrackingRuntimeState({
-        status: 'gps_interrupted',
-        tripId,
-        reason: errMsg,
-      });
-      reportGapDebounced(errMsg);
-    },
-    { activePollIntervalMs: 10000, lowBatteryPollIntervalMs: 20000, minMovementMeters: 10 }
-  );
-
-  const handleVisibilityChange = () => {
-    if (document.hidden) {
-      hiddenSinceMs = Date.now();
-      setLiveTrackingRuntimeState(prev => ({
-        ...prev,
-        status: 'paused_background',
-        tripId,
-        reason: 'Browser tab moved to background — foreground GPS collection paused until tab is reopened.',
-      }));
-    } else {
-      const pausedMs = hiddenSinceMs ? Date.now() - hiddenSinceMs : 0;
-      hiddenSinceMs = null;
-      if (pausedMs >= 60_000) {
-        reportGapDebounced(`Browser tab was inactive in background for ${Math.round(pausedMs / 60_000)} min`);
+      if (existingIdx >= 0) {
+        return prev.map((t, i) => (i === existingIdx ? nextTrip : t));
       }
-      setLiveTrackingRuntimeState(prev => ({
-        ...prev,
-        status: 'active',
-        tripId,
-        reason: undefined,
-      }));
-    }
+      return [nextTrip, ...prev];
+    });
   };
 
-  const handleOnlineSync = () => {
-    const offlinePts = OfflineTrackingStorage.getOfflinePoints();
-    if (offlinePts.length > 0) {
-      const forThisTrip = offlinePts.filter(p => p.tripId === tripId);
-      if (forThisTrip.length > 0) {
-        trackingApiService.recordLocationPoints(forThisTrip).then(res => {
-          if (res) {
-            OfflineTrackingStorage.clearOfflinePoints(forThisTrip.map(p => p.id));
-          }
-        }).catch(() => { });
-        forThisTrip.forEach(pt => recordLocationPoint(tripId, pt));
-      }
+  const finalizeServerTrackingSession = (
+    tripId: string,
+    summary?: {
+      endLat?: number;
+      endLng?: number;
+      endAddress?: string;
+      totalKm?: number;
+      gpsQuality?: string;
     }
-  };
-
-  window.addEventListener('online', handleOnlineSync);
-  document.addEventListener('visibilitychange', handleVisibilityChange);
-  return () => {
-    defaultLocationProvider.clearWatch(watchId);
-    window.removeEventListener('online', handleOnlineSync);
-    document.removeEventListener('visibilitychange', handleVisibilityChange);
-  };
-}, [activeEmployeeTrip?.id, activeEmployeeTrip?.status]);
-
-const resolveTrackingAlert = (alertId: string) => {
-  const now = new Date();
-  setTrackingAlerts(prev => prev.map(alt => {
-    if (alt.id !== alertId) return alt;
-    const startMs = new Date(alt.issueStartTime).getTime();
-    const durationMin = Math.max(1, Math.round((now.getTime() - startMs) / 60000));
-    return {
-      ...alt,
-      status: 'Resolved',
-      issueEndTime: now.toISOString(),
-      durationMinutes: durationMin,
-      updatedAt: now.toISOString()
-    };
-  }));
-};
-
-const getTodayFieldAssignment = (employeeId: string): FieldAssignment | undefined => {
-  const now = new Date();
-  const todayStr = now.toISOString().split('T')[0];
-  return fieldAssignments.find(a => {
-    if (!doesAssignmentBelongToEmployee(a, employeeId)) return false;
-    if (a.status === 'Cancelled') return false;
-    if (a.scheduleType === 'One Day') {
-      return a.startDate === todayStr;
-    } else if (a.scheduleType === 'Date Range') {
-      return todayStr >= a.startDate && todayStr <= a.endDate;
-    } else if (a.scheduleType === 'Weekly') {
-      const startDayOfWeek = new Date(a.startDate).getDay();
-      return now.getDay() === startDayOfWeek && todayStr >= a.startDate && todayStr <= a.endDate;
-    }
-    return todayStr >= a.startDate && todayStr <= a.endDate;
-  });
-};
-
-
-// ============================================================================
-// MASTER CLOUD SYNCHRONIZATION ENGINE (TIERED + DIFF-GUARDED)
-// Tier 1 loads essential Dashboard & Core data fast (<400 KB instead of 12.6 MB).
-// Tier 2 loads secondary modules & static heavy settings lazily without blocking UI.
-// ============================================================================
-const HEAVY_DEFERRED_SETTING_KEYS = [
-  'company_info',
-  'company_info_company-b',
-  EMPLOYEE_PROFILES_SETTING_KEY,
-  'payroll_records_data',
-  'candidates_data',
-  'field_assignments_data',
-  'trip_sessions_data',
-  'tracking_alerts_data',
-] as const;
-
-const getRecentAttendanceSinceDate = (daysBack = 45): string => {
-  const d = new Date();
-  d.setDate(d.getDate() - daysBack);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-};
-
-const computeLightweightFingerprint = (value: unknown): string => {
-  try {
-    if (Array.isArray(value) && value.length > 80) {
-      // Fast O(N) structural digest for large arrays (avoids megabyte JSON.stringify pauses on main thread)
-      let hash = value.length;
-      const parts: string[] = [String(value.length)];
-      for (let i = 0; i < value.length; i++) {
-        const item = value[i] as any;
-        if (!item || typeof item !== 'object') {
-          parts.push(String(item));
-          continue;
-        }
-        const sig = `${item.id ?? item.employeeId ?? i}|${item.status ?? ''}|${item.updated_at ?? item.updatedAt ?? item.rowVersion ?? ''}|${item.checkIn ?? item.check_in ?? ''}|${item.checkOut ?? item.check_out ?? ''}|${item.workingHours ?? item.working_hours ?? ''}|${item.netSalary ?? item.net_salary ?? ''}|${item.read ?? ''}`;
-        for (let j = 0; j < sig.length; j++) {
-          hash = ((hash << 5) - hash + sig.charCodeAt(j)) | 0;
-        }
-        if (i < 3 || i >= value.length - 3) {
-          parts.push(sig);
-        }
-      }
-      parts.push(String(hash));
-      return parts.join('#');
-    }
-    return JSON.stringify(value);
-  } catch {
-    return String(Date.now());
-  }
-};
-
-const isUserActivelyEditingForm = (): boolean => {
-  if (typeof document === 'undefined') return false;
-  if (document.hidden) return true;
-  const activeEl = document.activeElement as HTMLElement | null;
-  if (activeEl) {
-    const tag = activeEl.tagName?.toUpperCase();
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl.isContentEditable) {
-      return true;
-    }
-  }
-  if (document.querySelector('[role="dialog"], .modal-overlay, .modal-backdrop, .employee-profile-overlay')) {
-    return true;
-  }
-  return false;
-};
-
-const syncAllModulesFromDatabase = async (isInitial = false) => {
-  // Never fire cloud sync requests when unauthenticated (eliminates wasted LoginPage fetches & double sync)
-  if (!authService.getToken()) {
-    setIsInitialDataLoading(false);
-    return;
-  }
-  if (isSyncingFromCloud.current) {
-    pendingCloudSyncRef.current = true;
-    return;
-  }
-  const hasSliceChanged = (sliceKey: string, nextValue: unknown): boolean => {
-    if (isInitial) {
-      lastSyncFingerprintRef.current[sliceKey] = computeLightweightFingerprint(nextValue);
-      return true;
-    }
-    const nextFp = computeLightweightFingerprint(nextValue);
-    if (lastSyncFingerprintRef.current[sliceKey] === nextFp) {
-      return false;
-    }
-    lastSyncFingerprintRef.current[sliceKey] = nextFp;
-    return true;
-  };
-
-  try {
-    isSyncingFromCloud.current = true;
-
-    const attendanceOptions = fullAttendanceLoadedRef.current
-      ? undefined
-      : { sinceDate: getRecentAttendanceSinceDate(45) };
-
-    // Strictly authoritative authenticated Employee Directory fetch (zero direct PostgREST fallback;
-    // preserves last-known employees and surfaces retryable error banner if API is unreachable)
-    const fetchAuthoritativeEmployees = async (): Promise<{ ok: boolean; rows: any[]; error?: string }> => {
-      const token = authService.getToken();
-      if (!token) {
-        return { ok: false, rows: [], error: 'Authentication required to load employees.' };
-      }
-      try {
-        const res = await fetch(`${API_BASE_URL}/employees?includeInactive=true`, {
-          headers: { 'Authorization': `Bearer ${token}` },
+  ) => {
+    const nowIso = new Date().toISOString();
+    setTripSessions(prev =>
+      prev.map(t => {
+        if (t.id !== tripId) return t;
+        return normalizeTripSessionMetrics({
+          ...t,
+          status: 'Completed',
+          trackingStatus: 'Completed',
+          gpsStatus: 'GPS Off',
+          tripEndTime: nowIso,
+          checkOutTime: nowIso,
+          endLat: summary?.endLat ?? t.endLat,
+          endLng: summary?.endLng ?? t.endLng,
+          endAddress: summary?.endAddress || t.endAddress,
+          totalKm: typeof summary?.totalKm === 'number' ? summary.totalKm : t.totalKm,
+          gpsQuality: (summary?.gpsQuality as any) || t.gpsQuality,
+          updatedAt: nowIso,
         });
-        if (res.ok) {
-          const body = await res.json().catch(() => null);
-          if (body && body.success === true && Array.isArray(body.data)) {
-            return { ok: true, rows: body.data };
+      })
+    );
+    setLiveTrackingRuntimeState({ status: 'inactive' });
+  };
+
+  // Global Active-Trip Foreground GPS Watcher & Offline Queue Sync
+  // Keeps active trip tracking alive while app is in the foreground and honestly reports pauses/gaps.
+  const activeEmployeeTrip = useMemo(() => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const keys = [currentUser.employeeId, currentUser.id, currentUser.name]
+      .filter(Boolean)
+      .map(v => String(v).trim().toLowerCase());
+    return tripSessions.find(t => {
+      if (t.status !== 'Active') return false;
+      // Canonical check: Trip must be from today
+      const isToday = t.tripStartTime && (
+        t.tripStartTime.startsWith(todayStr) ||
+        new Date(t.tripStartTime).toDateString() === new Date().toDateString()
+      );
+      if (!isToday) return false;
+      const tKeys = [t.employeeId, t.employeeName].map(v => String(v || '').trim().toLowerCase());
+      return tKeys.some(k => keys.includes(k));
+    });
+  }, [tripSessions, currentUser.employeeId, currentUser.id, currentUser.name]);
+
+  useEffect(() => {
+    if (!activeEmployeeTrip || activeEmployeeTrip.status !== 'Active') {
+      setLiveTrackingRuntimeState({ status: 'inactive' });
+      return;
+    }
+    const tripId = activeEmployeeTrip.id;
+    const assignmentId = activeEmployeeTrip.assignmentId;
+    const employeeId = activeEmployeeTrip.employeeId;
+    let lastGapReportedAt = 0;
+    let hiddenSinceMs: number | null = null;
+
+    setLiveTrackingRuntimeState({
+      status: typeof document !== 'undefined' && document.hidden ? 'paused_background' : 'active',
+      tripId,
+      reason:
+        typeof document !== 'undefined' && document.hidden
+          ? 'Browser tab is in background — foreground GPS collection paused.'
+          : undefined,
+      lastFixAt: activeEmployeeTrip.lastGpsUpdate,
+    });
+
+    const reportGapDebounced = (reason: string) => {
+      const now = Date.now();
+      if (now - lastGapReportedAt < 60_000) return;
+      lastGapReportedAt = now;
+      trackingApiService.reportTrackingGap(tripId, reason, new Date(now).toISOString()).catch(() => { });
+    };
+
+    const watchId = defaultLocationProvider.watchPosition(
+      pos => {
+        const fixIso = new Date(pos.timestamp).toISOString();
+        setLiveTrackingRuntimeState({
+          status: 'active',
+          tripId,
+          lastFixAt: fixIso,
+          accuracyMeters: Math.round(pos.accuracy || 0),
+        });
+        recordLocationPoint(tripId, {
+          assignmentId,
+          employeeId,
+          recordedAt: fixIso,
+          latitude: pos.lat,
+          longitude: pos.lng,
+          accuracy: pos.accuracy,
+          speed: pos.speed,
+          speedMps: pos.speedMps,
+          heading: pos.heading,
+          altitude: pos.altitude,
+          batteryLevel: pos.batteryLevel,
+          source: 'browser_watch'
+        });
+      },
+      err => {
+        const errMsg = err?.message || 'GPS signal interrupted or location permission revoked.';
+        console.warn('[HRMSContext] Active trip GPS watch warning:', errMsg);
+        setLiveTrackingRuntimeState({
+          status: 'gps_interrupted',
+          tripId,
+          reason: errMsg,
+        });
+        reportGapDebounced(errMsg);
+      },
+      { activePollIntervalMs: 10000, lowBatteryPollIntervalMs: 20000, minMovementMeters: 10 }
+    );
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        hiddenSinceMs = Date.now();
+        setLiveTrackingRuntimeState(prev => ({
+          ...prev,
+          status: 'paused_background',
+          tripId,
+          reason: 'Browser tab moved to background — foreground GPS collection paused until tab is reopened.',
+        }));
+      } else {
+        const pausedMs = hiddenSinceMs ? Date.now() - hiddenSinceMs : 0;
+        hiddenSinceMs = null;
+        if (pausedMs >= 60_000) {
+          reportGapDebounced(`Browser tab was inactive in background for ${Math.round(pausedMs / 60_000)} min`);
+        }
+        setLiveTrackingRuntimeState(prev => ({
+          ...prev,
+          status: 'active',
+          tripId,
+          reason: undefined,
+        }));
+      }
+    };
+
+    const handleOnlineSync = () => {
+      const offlinePts = OfflineTrackingStorage.getOfflinePoints();
+      if (offlinePts.length > 0) {
+        const forThisTrip = offlinePts.filter(p => p.tripId === tripId);
+        if (forThisTrip.length > 0) {
+          trackingApiService.recordLocationPoints(forThisTrip).then(res => {
+            if (res) {
+              OfflineTrackingStorage.clearOfflinePoints(forThisTrip.map(p => p.id));
+            }
+          }).catch(() => { });
+          forThisTrip.forEach(pt => recordLocationPoint(tripId, pt));
+        }
+      }
+    };
+
+    window.addEventListener('online', handleOnlineSync);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      defaultLocationProvider.clearWatch(watchId);
+      window.removeEventListener('online', handleOnlineSync);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [activeEmployeeTrip?.id, activeEmployeeTrip?.status]);
+
+  const resolveTrackingAlert = (alertId: string) => {
+    const now = new Date();
+    setTrackingAlerts(prev => prev.map(alt => {
+      if (alt.id !== alertId) return alt;
+      const startMs = new Date(alt.issueStartTime).getTime();
+      const durationMin = Math.max(1, Math.round((now.getTime() - startMs) / 60000));
+      return {
+        ...alt,
+        status: 'Resolved',
+        issueEndTime: now.toISOString(),
+        durationMinutes: durationMin,
+        updatedAt: now.toISOString()
+      };
+    }));
+  };
+
+  const getTodayFieldAssignment = (employeeId: string): FieldAssignment | undefined => {
+    const now = new Date();
+    const todayStr = now.toISOString().split('T')[0];
+    return fieldAssignments.find(a => {
+      if (!doesAssignmentBelongToEmployee(a, employeeId)) return false;
+      if (a.status === 'Cancelled') return false;
+      if (a.scheduleType === 'One Day') {
+        return a.startDate === todayStr;
+      } else if (a.scheduleType === 'Date Range') {
+        return todayStr >= a.startDate && todayStr <= a.endDate;
+      } else if (a.scheduleType === 'Weekly') {
+        const startDayOfWeek = new Date(a.startDate).getDay();
+        return now.getDay() === startDayOfWeek && todayStr >= a.startDate && todayStr <= a.endDate;
+      }
+      return todayStr >= a.startDate && todayStr <= a.endDate;
+    });
+  };
+
+
+  // ============================================================================
+  // MASTER CLOUD SYNCHRONIZATION ENGINE (TIERED + DIFF-GUARDED)
+  // Tier 1 loads essential Dashboard & Core data fast (<400 KB instead of 12.6 MB).
+  // Tier 2 loads secondary modules & static heavy settings lazily without blocking UI.
+  // ============================================================================
+  const HEAVY_DEFERRED_SETTING_KEYS = [
+    'company_info',
+    'company_info_company-b',
+    EMPLOYEE_PROFILES_SETTING_KEY,
+    'payroll_records_data',
+    'candidates_data',
+    'field_assignments_data',
+    'trip_sessions_data',
+    'tracking_alerts_data',
+  ] as const;
+
+  const getRecentAttendanceSinceDate = (daysBack = 45): string => {
+    const d = new Date();
+    d.setDate(d.getDate() - daysBack);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const computeLightweightFingerprint = (value: unknown): string => {
+    try {
+      if (Array.isArray(value) && value.length > 80) {
+        // Fast O(N) structural digest for large arrays (avoids megabyte JSON.stringify pauses on main thread)
+        let hash = value.length;
+        const parts: string[] = [String(value.length)];
+        for (let i = 0; i < value.length; i++) {
+          const item = value[i] as any;
+          if (!item || typeof item !== 'object') {
+            parts.push(String(item));
+            continue;
           }
-          return { ok: false, rows: [], error: 'Invalid response received from employee API.' };
-        }
-        if (res.status === 401 || res.status === 403) {
-          return {
-            ok: false,
-            rows: [],
-            error: res.status === 401 ? 'Session expired. Please sign in again.' : 'Access denied while loading employees.',
-          };
-        }
-        const errBody = await res.json().catch(() => ({}));
-        return {
-          ok: false,
-          rows: [],
-          error: errBody?.error?.message || errBody?.message || `Unable to load employees (HTTP ${res.status}).`,
-        };
-      } catch (err: any) {
-        return { ok: false, rows: [], error: err?.message || 'Unable to reach the employee API right now.' };
-      }
-    };
-
-    setIsEmployeesLoading(true);
-    // TIER 1: Essential Dashboard & Core Modules fetched concurrently (fast, lightweight)
-    const [
-      employeeFetchResult,
-      rawTasks,
-      rawAttendance,
-      rawLeaves,
-      rawShifts,
-      rawExpenses,
-      coreSettings,
-      cloudDepts,
-      settingsMeta
-    ] = await Promise.all([
-      fetchAuthoritativeEmployees(),
-      supabaseDirect.getTasks().catch(() => []),
-      supabaseDirect.getAttendanceRecords(attendanceOptions).catch(() => []),
-      supabaseDirect.getLeaveRequests().catch(() => []),
-      supabaseDirect.getShifts(currentUser.company_id || currentUser.companyId || 'company-a').catch(() => []),
-      fetchExpenseClaims().catch(() => supabaseDirect.getExpenses({ includeReceipts: false }).catch(() => [])),
-      supabaseDirect.getCoreCompanySettings().catch(() => ({})),
-      supabaseDirect.getDepartments().catch(() => []),
-      supabaseDirect.getCompanySettingsMetadata().catch(() => ({}))
-    ]);
-    setIsEmployeesLoading(false);
-    const rawEmployees = employeeFetchResult.rows;
-
-    // Merge previously cached heavy static settings (company_info, employee_profiles_data, etc.)
-    // so Tier 1 stays <100 KB while preserving full profile/company details in memory.
-    const settings: Record<string, any> = {
-      ...heavySettingsCacheRef.current,
-      ...(coreSettings || {}),
-    };
-
-    // Helper to build mapped employees strictly prioritizing authoritative public.employees columns & profile_data
-    const mapEmployeesWithExtensions = (empRows: any[], deptRows: any[]): Employee[] => {
-      const currentDepts = Array.isArray(deptRows) && deptRows.length > 0 ? deptRows : departments;
-      const mapped = empRows.map(e => {
-        const rawProfileData = typeof e.profile_data === 'object' && e.profile_data !== null ? { ...e.profile_data } : {};
-        delete rawProfileData.password;
-        delete rawProfileData.portalPassword;
-        delete rawProfileData.portal_password;
-        delete rawProfileData.plainPassword;
-        delete rawProfileData.passwordHash;
-
-        const mergedRaw = {
-          ...rawProfileData,
-          ...e,
-          row_version: e.row_version ?? e.rowVersion ?? rawProfileData.rowVersion ?? 1,
-          rowVersion: e.row_version ?? e.rowVersion ?? rawProfileData.rowVersion ?? 1,
-          work_shift: e.work_shift || e.workShift || rawProfileData.workShift,
-          workShift: e.work_shift || e.workShift || rawProfileData.workShift,
-          profile_data: rawProfileData,
-        };
-        const base = mapEmployeeFromDb(mergedRaw, currentDepts);
-        const resolvedAccountStatus: 'ACTIVE' | 'DEACTIVATED' | 'DISABLED' =
-          (e.account_status as any) || (e.accountStatus as any) || base.accountStatus || 'ACTIVE';
-        const resolvedStatus: Employee['status'] =
-          resolvedAccountStatus === 'DEACTIVATED' || resolvedAccountStatus === 'DISABLED'
-            ? (e.status === 'Terminated' || rawProfileData.status === 'Terminated' ? 'Terminated' : 'Inactive')
-            : (e.status || base.status || rawProfileData.status || 'Active');
-        const resolvedMustChange = Boolean(e.must_change_password ?? e.mustChangePassword ?? base.mustChangePassword ?? false);
-        const cleanEmp: Employee = {
-          ...base,
-          id: base.id,
-          employeeId: base.employeeId,
-          accountStatus: resolvedAccountStatus,
-          status: resolvedStatus,
-          department: (base.department && base.department !== 'General') ? base.department : (rawProfileData.department || base.department || 'General'),
-          mustChangePassword: resolvedMustChange,
-        };
-        delete (cleanEmp as any).password;
-        delete (cleanEmp as any).portalPassword;
-        return cleanEmp;
-      });
-
-      const empByIdOrCode = new Map<string, Employee>();
-      for (const emp of mapped) {
-        if (emp.id) empByIdOrCode.set(emp.id.toLowerCase(), emp);
-        if (emp.employeeId) empByIdOrCode.set(emp.employeeId.toLowerCase(), emp);
-      }
-      for (const emp of mapped) {
-        if (!emp.reportingManagerName && emp.reportingManagerId) {
-          const mgr = empByIdOrCode.get(String(emp.reportingManagerId).trim().toLowerCase());
-          if (mgr) {
-            emp.reportingManagerName = `${mgr.firstName} ${mgr.lastName}`.trim();
+          const sig = `${item.id ?? item.employeeId ?? i}|${item.status ?? ''}|${item.updated_at ?? item.updatedAt ?? item.rowVersion ?? ''}|${item.checkIn ?? item.check_in ?? ''}|${item.checkOut ?? item.check_out ?? ''}|${item.workingHours ?? item.working_hours ?? ''}|${item.netSalary ?? item.net_salary ?? ''}|${item.read ?? ''}`;
+          for (let j = 0; j < sig.length; j++) {
+            hash = ((hash << 5) - hash + sig.charCodeAt(j)) | 0;
+          }
+          if (i < 3 || i >= value.length - 3) {
+            parts.push(sig);
           }
         }
+        parts.push(String(hash));
+        return parts.join('#');
       }
-      return mapped;
-    };
+      return JSON.stringify(value);
+    } catch {
+      return String(Date.now());
+    }
+  };
 
-    // 1. Synchronize Employees from authoritative PostgreSQL backend API FIRST
-    // (works even when legacy /rest/v1/ PostgREST is disabled; NEVER wipes existing employees on fetch failure)
-    let mappedEmployees: Employee[] = [];
-    if (!employeeFetchResult.ok) {
-      setEmployeesError(employeeFetchResult.error || 'Failed to load employees from the database. Showing last known data.');
-    } else {
-      setEmployeesError(null);
-      if (Array.isArray(rawEmployees) && rawEmployees.length > 0) {
-        mappedEmployees = mapEmployeesWithExtensions(rawEmployees, cloudDepts);
-        if (hasSliceChanged('employees', mappedEmployees)) {
-          setEmployees(mappedEmployees);
-        }
-      } else if (Array.isArray(rawEmployees) && rawEmployees.length === 0 && employees.length === 0) {
-        if (hasSliceChanged('employees', [])) {
-          setEmployees([]);
-        }
+  const isUserActivelyEditingForm = (): boolean => {
+    if (typeof document === 'undefined') return false;
+    if (document.hidden) return true;
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (activeEl) {
+      const tag = activeEl.tagName?.toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl.isContentEditable) {
+        return true;
       }
     }
+    if (document.querySelector('[role="dialog"], .modal-overlay, .modal-backdrop, .employee-profile-overlay')) {
+      return true;
+    }
+    return false;
+  };
 
-    // If PostgREST / legacy tables are offline (e.g. local Vite dev), still hydrate Express-backed
-    // expenses, notifications, and tracking slices without discarding authoritative employees above.
-    if (!supabaseDirect.isRestAvailable()) {
-      if (Array.isArray(rawExpenses) && rawExpenses.length > 0 && hasSliceChanged('expenses', rawExpenses)) {
-        setExpenses(rawExpenses as any);
-      }
-      notificationService.getNotifications({ limit: 50 }).then((notifRes) => {
-        if (notifRes && Array.isArray(notifRes.data) && notifRes.data.length > 0) {
-          setSharedNotifications(prev => {
-            const byId = new Map(prev.map(n => [n.id, n]));
-            notifRes.data.forEach(n => byId.set(n.id, n));
-            return Array.from(byId.values()).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-          });
-        }
-      }).catch(() => { });
-      Promise.all([
-        trackingApiService.getAssignments().catch(() => []),
-        trackingApiService.getTrips().catch(() => []),
-      ]).then(([apiAssignments, apiTrips]) => {
-        if (Array.isArray(apiAssignments) && apiAssignments.length > 0) {
-          setFieldAssignments(apiAssignments);
-        }
-        if (Array.isArray(apiTrips) && apiTrips.length > 0) {
-          setTripSessions(apiTrips);
-        }
-      }).catch(() => { });
+  const syncAllModulesFromDatabase = async (isInitial = false) => {
+    // Never fire cloud sync requests when unauthenticated (eliminates wasted LoginPage fetches & double sync)
+    if (!authService.getToken()) {
       setIsInitialDataLoading(false);
       return;
     }
+    if (isSyncingFromCloud.current) {
+      pendingCloudSyncRef.current = true;
+      return;
+    }
+    const hasSliceChanged = (sliceKey: string, nextValue: unknown): boolean => {
+      if (isInitial) {
+        lastSyncFingerprintRef.current[sliceKey] = computeLightweightFingerprint(nextValue);
+        return true;
+      }
+      const nextFp = computeLightweightFingerprint(nextValue);
+      if (lastSyncFingerprintRef.current[sliceKey] === nextFp) {
+        return false;
+      }
+      lastSyncFingerprintRef.current[sliceKey] = nextFp;
+      return true;
+    };
 
-    // 2. Synchronize Enterprise Tasks (diff-guarded)
-    if (Array.isArray(rawTasks) && rawTasks.length > 0) {
-      const sanitized = rawTasks.map(sanitizeSelfAssignedTask);
-      if (hasSliceChanged('enhancedTasks', sanitized)) {
-        setEnhancedTasks(sanitized);
+    try {
+      isSyncingFromCloud.current = true;
+
+      const attendanceOptions = fullAttendanceLoadedRef.current
+        ? undefined
+        : { sinceDate: getRecentAttendanceSinceDate(45) };
+
+      // Strictly authoritative authenticated Employee Directory fetch (zero direct PostgREST fallback;
+      // preserves last-known employees and surfaces retryable error banner if API is unreachable)
+      const fetchAuthoritativeEmployees = async (): Promise<{ ok: boolean; rows: any[]; error?: string }> => {
+        const token = authService.getToken();
+        if (!token) {
+          return { ok: false, rows: [], error: 'Authentication required to load employees.' };
+        }
         try {
-          localStorage.setItem('vrm_hrms_enhanced_tasks', JSON.stringify(sanitized));
-        } catch (e) { }
-      }
-    } else if (hasSliceChanged('enhancedTasks', [])) {
-      setEnhancedTasks([]);
-      try { localStorage.removeItem('vrm_hrms_enhanced_tasks'); } catch (e) { }
-    }
-
-    // 3. Synchronize Shifts (diff-guarded)
-    if (Array.isArray(rawShifts) && rawShifts.length > 0) {
-      const todayIso = getTodayKolkata();
-      const mappedShifts = rawShifts.map((s: any) => {
-        const activeAssignments = (s.assignments || []).map((assignment: any) => ({
-          id: assignment.id,
-          shiftId: assignment.shift_id || assignment.shiftId || s.id,
-          employeeId: assignment.employee?.employee_id || assignment.employee_id || assignment.employeeId,
-          effectiveFrom: assignment.effective_from || assignment.effectiveFrom || '',
-          effectiveTo: assignment.effective_to || assignment.effectiveTo || null,
-          status: assignment.status || 'ACTIVE',
-          assignedById: assignment.assigned_by_id || '',
-          createdAt: assignment.created_at || '',
-          updatedAt: assignment.updated_at || ''
-        })).filter((assignment: any) => {
-          if (!assignment.employeeId) return false;
-          const effFrom = assignment.effectiveFrom ? String(assignment.effectiveFrom).slice(0, 10) : '';
-          const effTo = assignment.effectiveTo ? String(assignment.effectiveTo).slice(0, 10) : '';
-          if (effFrom && effFrom > todayIso) return false;
-          if (effTo && effTo < todayIso) return false;
-          return true;
-        });
-        return {
-          id: s.id,
-          shiftName: s.shift_name,
-          startTime: (s.start_time || '').slice(0, 5) || '09:00',
-          endTime: (s.end_time || '').slice(0, 5) || '18:00',
-          breakDurationMins: s.break_duration_mins ?? 60,
-          workingHours: s.working_hours ?? 8,
-          gracePeriodMins: s.grace_period_mins ?? 15,
-          color: s.color || '#0E7490',
-          assignments: activeAssignments,
-          assignedEmployeeCount: activeAssignments.length
-        };
-      });
-      if (hasSliceChanged('shifts', mappedShifts)) {
-        setShifts(mappedShifts);
-      }
-    } else if (Array.isArray(settings?.shifts_data)) {
-      const filteredShifts = settings.shifts_data.filter((s: Shift) => s && s.id !== 'SH-01' && s.id !== 'SH-02' && s.id !== 'SH-03');
-      if (hasSliceChanged('shifts', filteredShifts)) {
-        setShifts(filteredShifts);
-      }
-    } else if (hasSliceChanged('shifts', [])) {
-      setShifts([]);
-    }
-
-    // 4. Synchronize Leaves (diff-guarded)
-    const empPool = mappedEmployees.length > 0 ? mappedEmployees : employees;
-    let hydratedLeaves: LeaveRequest[] = [];
-    if (Array.isArray(rawLeaves) && rawLeaves.length > 0) {
-      const cachedLeavesMap = new Map<string, LeaveRequest>();
-      try {
-        const cachedSaved = localStorage.getItem('vrm_hrms_leave_requests_persistent');
-        if (cachedSaved) {
-          const parsed = JSON.parse(cachedSaved);
-          if (Array.isArray(parsed)) {
-            parsed.forEach((l: LeaveRequest) => { if (l?.id) cachedLeavesMap.set(l.id, l); });
-          }
-        }
-        if (Array.isArray(settings.leave_requests_data)) {
-          settings.leave_requests_data.forEach((l: LeaveRequest) => { if (l?.id) cachedLeavesMap.set(l.id, l); });
-        }
-      } catch { }
-
-      const activeSandwichRules = (Array.isArray(settings.sandwich_policies_data) && settings.sandwich_policies_data.length > 0)
-        ? settings.sandwich_policies_data
-        : sandwichPolicies;
-
-      const mappedLeaves = rawLeaves.map((l: any) => {
-        const emp = empPool.find(e => e.id === l.employee_id || e.employeeId === l.employee?.employee_id || e.employeeId === l.employee_id) || empPool[0] || ({
-          id: l.employee_id,
-          employeeId: l.employee?.employee_id || l.employee_id,
-          firstName: l.employee?.first_name || 'Staff',
-          lastName: l.employee?.last_name || '',
-          department: 'General',
-          designation: 'Staff',
-          workLocation: 'Plant HQ',
-          shiftDetails: { weeklyOff: 'Sunday' }
-        } as any);
-
-        const fullName = l.employee ? `${l.employee.first_name || ''} ${l.employee.last_name || ''}`.trim() : (emp ? `${emp.firstName} ${emp.lastName}` : 'Staff');
-        const cached = cachedLeavesMap.get(l.id);
-        const normStart = normalizeToYYYYMMDD(l.start_date) || l.start_date;
-        const normEnd = normalizeToYYYYMMDD(l.end_date) || l.end_date;
-        const isWfh = l.leave_type === 'Work From Home' ||
-          (l.leave_type && l.leave_type.toLowerCase().includes('work from home')) ||
-          (l.leave_type && l.leave_type.toLowerCase() === 'wfh');
-
-        const effectiveSandwichCalc: SandwichCalculationResult | undefined = isWfh ? undefined : (cached?.sandwichDetails || calculateSandwichLeave({
-          employee: emp,
-          leaveType: l.leave_type || 'Casual Leave',
-          startDate: normStart,
-          endDate: normEnd,
-          policies: activeSandwichRules,
-          holidays: holidayPolicies,
-          existingLeaves: rawLeaves.filter((r: any) => r.id !== l.id).map(r => ({ ...r, employeeId: r.employee_id, startDate: normalizeToYYYYMMDD(r.start_date) || r.start_date, endDate: normalizeToYYYYMMDD(r.end_date) || r.end_date })),
-          weeklyOffSchedule: emp?.shiftDetails?.weeklyOff,
-          weeklySchedules: Array.isArray(settings.weekly_schedules_data) ? settings.weekly_schedules_data : weeklySchedules
-        }));
-
-        const sandwichDays = isWfh ? 0 : (cached?.sandwichDays ?? effectiveSandwichCalc?.sandwichDays ?? 0);
-        const isSandwichApplied = isWfh ? false : (cached?.isSandwichApplied ?? effectiveSandwichCalc?.isSandwichApplied ?? false);
-        const isExplicitUnpaid = !isLeaveTypePaid(l.leave_type || '');
-        const finalDays = isWfh
-          ? (Number(l.days_count) || 1)
-          : (effectiveSandwichCalc?.totalDays ?? (Number(l.days_count) || 1));
-
-        const mappedLeave: LeaveRequest = {
-          id: l.id,
-          employeeId: l.employee?.employee_id || emp?.employeeId || l.employee_id,
-          employeeName: fullName || 'Staff',
-          department: emp?.department || 'General',
-          leaveType: (cached?.leaveType && cached.leaveType.trim()) ? cached.leaveType : (l.leave_type || 'Casual Leave'),
-          startDate: normStart,
-          endDate: normEnd,
-          daysCount: finalDays,
-          reason: l.reason || '',
-          status: l.status || 'Pending',
-          appliedDate: l.applied_date || l.created_at?.split('T')[0] || new Date().toISOString().split('T')[0],
-          approvedBy: l.approved_by || (l.status === 'Approved' ? 'Velmurugan R (CEO)' : l.status === 'Rejected' ? 'Pavithra R (HR Manager)' : undefined),
-          approvedAt: l.approved_at || (l.status !== 'Pending' ? (l.updated_at || l.created_at) : undefined),
-          comment: l.comment,
-          sandwichDetails: effectiveSandwichCalc,
-          isSandwichApplied,
-          sandwichDays,
-          unpaidSandwichDays: effectiveSandwichCalc?.breakdown?.filter(b => b.isSandwich && !b.isPaid).length || 0,
-          paidDaysCount: isWfh ? finalDays : (cached?.paidDaysCount !== undefined ? cached.paidDaysCount : (isExplicitUnpaid ? 0 : (effectiveSandwichCalc?.paidDays ?? finalDays))),
-          unpaidDaysCount: isWfh ? 0 : (cached?.unpaidDaysCount !== undefined ? cached.unpaidDaysCount : (isExplicitUnpaid ? finalDays : (effectiveSandwichCalc?.unpaidDays ?? 0))),
-          hrOverride: cached?.hrOverride
-        };
-        return mappedLeave;
-      });
-      const seenLeaveIds = new Set(mappedLeaves.map(l => String(l.id)));
-      const extraCachedLeaves = (Array.isArray(settings.leave_requests_data) ? settings.leave_requests_data : []).filter(
-        (cl: any) => cl && cl.id && !seenLeaveIds.has(String(cl.id))
-      );
-      hydratedLeaves = [...mappedLeaves, ...extraCachedLeaves];
-      if (hasSliceChanged('leaveRequests', hydratedLeaves)) {
-        setLeaveRequests(hydratedLeaves);
-        try { localStorage.setItem('vrm_hrms_leave_requests_persistent', JSON.stringify(hydratedLeaves)); } catch { }
-      }
-    } else if (Array.isArray(settings.leave_requests_data) && settings.leave_requests_data.length > 0) {
-      hydratedLeaves = settings.leave_requests_data;
-      if (hasSliceChanged('leaveRequests', hydratedLeaves)) {
-        setLeaveRequests(hydratedLeaves);
-      }
-    } else if (hasSliceChanged('leaveRequests', [])) {
-      setLeaveRequests([]);
-      try { localStorage.removeItem('vrm_hrms_leave_requests_persistent'); } catch { }
-    }
-
-    // 5. Synchronize Attendance (O(A) indexed mapping; preserves older loaded months if date-scoped)
-    if (Array.isArray(rawAttendance) && rawAttendance.length > 0) {
-      const mappedAttendance = mapRawAttendanceRows(rawAttendance, empPool, hydratedLeaves);
-      if (hasSliceChanged('attendance', mappedAttendance)) {
-        mergeMappedAttendanceIntoState(mappedAttendance, attendanceOptions?.sinceDate);
-      }
-    } else if (isInitial) {
-      setAttendanceRecords(prev => {
-        const nowMs = Date.now();
-        const RECENT_TTL_MS = 10 * 60 * 1000;
-        const preserved: AttendanceRecord[] = [];
-        const seen = new Set<string>();
-        recentServerPunchesRef.current.forEach(entry => {
-          if ((nowMs - entry.committedAt) < RECENT_TTL_MS) {
-            const k = entry.record.id || `${entry.record.employeeId}_${entry.record.shiftDate || entry.record.date}`;
-            if (!seen.has(k)) {
-              seen.add(k);
-              preserved.push(entry.record);
+          const res = await fetch(`${API_BASE_URL}/employees?includeInactive=true`, {
+            headers: { 'Authorization': `Bearer ${token}` },
+          });
+          if (res.ok) {
+            const body = await res.json().catch(() => null);
+            if (body && body.success === true && Array.isArray(body.data)) {
+              return { ok: true, rows: body.data };
             }
+            return { ok: false, rows: [], error: 'Invalid response received from employee API.' };
           }
-        });
-        return preserved.length > 0 ? preserved : (prev.length > 0 ? prev : []);
-      });
-    }
-
-    // 6. Synchronize Lightweight Expenses (no 5MB base64 blobs — fetched lazily when viewing receipt)
-    const expenseKey = (exp: Expense) => [
-      exp.employeeId,
-      exp.category,
-      exp.amount,
-      exp.date,
-      exp.description || '',
-      exp.status || 'Pending Manager'
-    ].join('|').toLowerCase();
-
-    if (Array.isArray(rawExpenses) && rawExpenses.length > 0) {
-      const mappedExpenses: Expense[] = rawExpenses.map((exp: any) => ({
-        id: exp.id,
-        employeeId: exp.employeeId || exp.employee?.employee_id || exp.employee_id,
-        employeeName: exp.employeeName || (exp.employee ? `${exp.employee.first_name || ''} ${exp.employee.last_name || ''}`.trim() : 'Staff'),
-        department: exp.department || exp.employee?.department_id || 'General',
-        category: exp.category || 'Travel',
-        amount: Math.min(100000, Math.max(0, Number(exp.amount) || 0)),
-        date: exp.date,
-        description: exp.description || '',
-        receiptUrl: exp.receiptUrl || exp.receipt_url || '',
-        hasReceipt: Boolean(exp.hasReceipt ?? exp.has_receipt ?? exp.receiptUrl ?? exp.receipt_url),
-        status: exp.status || 'Pending Manager',
-        approvedBy: exp.approvedBy || exp.approved_by_name,
-        approvedAt: exp.approvedAt || exp.approved_at,
-        reimbursedBy: exp.reimbursedBy || exp.disbursed_by_name,
-        reimbursedDate: exp.reimbursedDate || exp.disbursed_at?.slice?.(0, 10),
-        paymentMode: exp.paymentMode || exp.payment_mode,
-        transactionRef: exp.transactionRef || exp.transaction_ref,
-        paymentProofUrl: exp.paymentProofPath || exp.payment_proof_path || exp.paymentProofUrl,
-        hasPaymentProof: Boolean(exp.hasPaymentProof ?? exp.has_payment_proof ?? exp.paymentProofPath ?? exp.payment_proof_path ?? exp.paymentProofUrl),
-        paymentRemarks: exp.disbursementRemarks || exp.disbursement_remarks || exp.paymentRemarks,
-        disbursedAmount: exp.disbursedAmount || exp.disbursed_amount,
-      }));
-      if (hasSliceChanged('expenses', mappedExpenses)) {
-        setExpenses(prev => {
-          const cloudIds = new Set(mappedExpenses.map((exp: Expense) => exp.id));
-          const cloudKeys = new Set(mappedExpenses.map((exp: Expense) => expenseKey(exp)));
-          const localOnlyExpenses = prev.filter((exp: Expense) => (
-            String(exp.id).startsWith('EXP-') &&
-            !cloudIds.has(exp.id) &&
-            !cloudKeys.has(expenseKey(exp))
-          ));
-          return [...localOnlyExpenses, ...mappedExpenses];
-        });
-      }
-    } else if (isInitial && hasSliceChanged('expenses', [])) {
-      setExpenses([]);
-    }
-
-    // 7. Synchronize Core Settings (fast, ~45 KB total)
-    if (settings) {
-      const hasSetting = (key: string) => Object.prototype.hasOwnProperty.call(settings, key);
-
-      const cloudOrg = settings.org_structure;
-      if (hasSetting('org_structure') && cloudOrg && typeof cloudOrg === 'object') {
-        const deptNames = dedupeStringList(cloudOrg.departments).filter(n => n.trim().toLowerCase() !== 'general');
-        const mergedOrg: OrganizationStructure = {
-          departments: deptNames,
-          designations: dedupeStringList(cloudOrg.designations),
-          employmentTypes: dedupeStringList(cloudOrg.employmentTypes),
-          workLocations: dedupeStringList(cloudOrg.workLocations),
-          reportingManagers: Array.isArray(cloudOrg.reportingManagers) ? cloudOrg.reportingManagers : [],
-          teams: Array.isArray(cloudOrg.teams) ? cloudOrg.teams : []
-        };
-        if (hasSliceChanged('org_structure', mergedOrg)) {
-          setOrgStructure(mergedOrg);
-          setDepartments(mergedOrg.departments.map(name => {
-            const liveMatch = Array.isArray(cloudDepts) ? cloudDepts.find((cd: any) => cd.name?.toLowerCase() === name.toLowerCase()) : null;
+          if (res.status === 401 || res.status === 403) {
             return {
-              id: liveMatch?.id || `dept-${name.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
-              name,
-              code: liveMatch?.code || name.substring(0, 4).toUpperCase(),
-              headName: 'Unassigned',
-              headId: liveMatch?.head_id || '',
-              employeeCount: 0,
-              budget: liveMatch?.budget || 0
+              ok: false,
+              rows: [],
+              error: res.status === 401 ? 'Session expired. Please sign in again.' : 'Access denied while loading employees.',
             };
-          }));
-        }
-      } else if (Array.isArray(cloudDepts) && cloudDepts.length > 0) {
-        const loadedNames = dedupeStringList(cloudDepts.map(d => d.name)).filter(n => n.trim().toLowerCase() !== 'general');
-        if (hasSliceChanged('cloudDepts', loadedNames)) {
-          setOrgStructure(prev => ({ ...prev, departments: loadedNames }));
-          setDepartments(loadedNames.map(name => {
-            const match = cloudDepts.find((d: any) => d.name.toLowerCase() === name.toLowerCase());
-            return {
-              id: match?.id || `dept-${name.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
-              name,
-              code: match?.code || name.substring(0, 4).toUpperCase(),
-              headName: 'Unassigned',
-              headId: match?.head_id || '',
-              employeeCount: 0,
-              budget: match?.budget || 0
-            };
-          }));
-        }
-      }
-
-      if (hasSetting('company_branches') && Array.isArray(settings.company_branches) && hasSliceChanged('company_branches', settings.company_branches)) {
-        setCompanyBranches(settings.company_branches);
-      }
-
-      const vpsShiftRequests = Array.isArray(settings[SHIFT_REQUESTS_KEY]) ? settings[SHIFT_REQUESTS_KEY] as ShiftRequest[] : [];
-      if (hasSliceChanged('shift_requests', vpsShiftRequests)) {
-        if (vpsShiftRequests.length > 0) {
-          setShiftRequests(vpsShiftRequests);
-          try { localStorage.setItem('vrm_hrms_shift_requests_persistent', JSON.stringify(vpsShiftRequests)); } catch { }
-          applyApprovedShiftsToEmployees(vpsShiftRequests);
-        } else {
-          setShiftRequests([]);
-          try { localStorage.removeItem('vrm_hrms_shift_requests_persistent'); } catch { }
-        }
-      }
-
-      if (Array.isArray(settings.shared_notifications_data) && hasSliceChanged('shared_notifications', settings.shared_notifications_data)) {
-        const cloudNotes = (settings.shared_notifications_data as NotificationItem[]).map(n => ({
-          ...n,
-          title: (n.title || '').replace(/⚠️\s*/g, '').trim(),
-          message: (n.message || '').replace(/⚠️\s*/g, '').trim()
-        }));
-        // Prime backlog immediately so existing notifications never replay as toasts
-        notificationToastManager.primeBacklog(cloudNotes);
-        setSharedNotifications(prev => {
-          const cloudIds = new Set(cloudNotes.map(n => n.id));
-          const recentCutoff = Date.now() - 2 * 60 * 1000;
-          const localOnly = prev.filter(n => !cloudIds.has(n.id) && n.createdAt && new Date(n.createdAt).getTime() >= recentCutoff);
-          const localMap = new Map(prev.map(n => [n.id, n]));
-          const merged = cloudNotes.map(n => {
-            const local = localMap.get(n.id);
-            return local
-              ? { ...n, readBy: Array.from(new Set([...(n.readBy || []), ...(local.readBy || [])])) }
-              : n;
-          });
-          return [...localOnly, ...merged];
-        });
-      }
-
-      // Live PostgreSQL notifications background synchronization
-      notificationService.getNotifications().then(backendRes => {
-        if (backendRes?.data && backendRes.data.length > 0) {
-          notificationToastManager.primeBacklog(backendRes.data);
-          setSharedNotifications(prev => {
-            const existingIds = new Set(prev.map(n => n.id));
-            const newFromDb = backendRes.data.filter(n => !existingIds.has(n.id));
-            if (newFromDb.length === 0) return prev;
-            return [...newFromDb, ...prev];
-          });
-        }
-      }).catch(() => {});
-
-      if (Array.isArray(settings.holiday_policies_data) && hasSliceChanged('holiday_policies', settings.holiday_policies_data)) {
-        setHolidayPolicies(settings.holiday_policies_data);
-      }
-      if (hasSetting('weekly_schedules_data') && Array.isArray(settings.weekly_schedules_data) && hasSliceChanged('weekly_schedules', settings.weekly_schedules_data)) {
-        setWeeklySchedules(settings.weekly_schedules_data);
-      }
-      if (hasSetting('attendance_config_data') && settings.attendance_config_data && typeof settings.attendance_config_data === 'object' && hasSliceChanged('attendance_config', settings.attendance_config_data)) {
-        setAttendanceConfig(prev => ({ ...prev, ...settings.attendance_config_data }));
-      }
-
-      if (hasSetting('overtime_policy_data') && settings.overtime_policy_data && typeof settings.overtime_policy_data === 'object') {
-        const rawOtPol = settings.overtime_policy_data;
-        const isLegacyV1 = Number(rawOtPol.version || 1) < 2;
-        const resolvedPaidHrs = Number(rawOtPol.defaultDailyPaidHours) || 9;
-        const preservedEligAfterMins =
-          rawOtPol.otEligibleAfterMinutes !== undefined && rawOtPol.otEligibleAfterMinutes !== null
-            ? Number(rawOtPol.otEligibleAfterMinutes)
-            : Math.round(resolvedPaidHrs * 60);
-        const preservedRound30 = Boolean(rawOtPol.roundOtToNearest30Mins);
-        const upgradedOtPol: OvertimePolicy = isLegacyV1
-          ? {
-            ...INITIAL_OVERTIME_POLICY,
-            ...rawOtPol,
-            wageBase: rawOtPol.wageBase && rawOtPol.wageBase !== 'FIXED_HOURLY' ? rawOtPol.wageBase : 'GROSS',
-            divisorMode: rawOtPol.divisorMode && rawOtPol.divisorMode !== 'COMPANY_DIVISOR' ? rawOtPol.divisorMode : 'CALENDAR_DAYS',
-            rateMethod: 'Daily Salary Based',
-            fixedRatePerHour: 0,
-            defaultDailyPaidHours: resolvedPaidHrs,
-            otEligibleAfterMinutes: preservedEligAfterMins,
-            roundOtToNearest30Mins: preservedRound30,
-            defaultMultiplier: rawOtPol.defaultMultiplier || '2x Salary',
-            version: 2,
           }
-          : {
-            ...INITIAL_OVERTIME_POLICY,
-            ...rawOtPol,
-            defaultDailyPaidHours: resolvedPaidHrs,
-            otEligibleAfterMinutes: preservedEligAfterMins,
-            roundOtToNearest30Mins: preservedRound30,
+          const errBody = await res.json().catch(() => ({}));
+          return {
+            ok: false,
+            rows: [],
+            error: errBody?.error?.message || errBody?.message || `Unable to load employees (HTTP ${res.status}).`,
           };
-        if (hasSliceChanged('overtime_policy', upgradedOtPol)) {
-          setOvertimePolicy(upgradedOtPol);
-          try { localStorage.setItem('vrm_hrms_overtime_policy_persistent', JSON.stringify(upgradedOtPol)); } catch { }
-          if (isLegacyV1) {
-            supabaseDirect.saveCompanySetting('overtime_policy_data', upgradedOtPol).catch(() => { });
-          }
-        }
-      }
-
-      if (Date.now() - lastLoanPolicyMutationAtRef.current >= 12000) {
-        if (Array.isArray(settings.loan_policies_data)) {
-          const normalizedPolicies = settings.loan_policies_data
-            .filter((p: any) => !DEPRECATED_DEFAULT_LOAN_POLICY_NAMES.has(String(p.policyName || p.name || '').trim().toLowerCase()) || p.updatedBy)
-            .map((p: any) => {
-              const allowPending = Boolean(p.allowPreviousPending ?? (toNum(p.maxActiveLoans) > 1));
-              return {
-                ...p,
-                policyName: p.policyName || p.name || 'Advance Salary Policy',
-                applicableEmployees: p.applicableEmployees || 'ALL',
-                minRepaymentMonths: Math.max(1, toNum(p.minRepaymentMonths) || 1),
-                maxRepaymentMonths: Math.max(1, toNum(p.maxRepaymentMonths) || 6),
-                minLoanAmount: toNum(p.minLoanAmount) || 1000,
-                maxLoanAmount: toNum(p.maxLoanAmount ?? p.maxEligibleFixedAmount) || 500000,
-                maxSalaryPercent: toNum(p.maxSalaryPercent ?? (p.maxLoanLimitType === 'PERCENTAGE_SALARY' ? p.maxLoanLimitValue : 100)) || 100,
-                minimumEmploymentMonths: toNum(p.minimumEmploymentMonths ?? p.minTenureMonthsRequired ?? 3),
-                allowPreviousPending: allowPending,
-                maxActiveLoans: allowPending ? Math.max(toNum(p.maxActiveLoans) || 10, 10) : 1,
-                repaymentType: p.repaymentType || 'MONTHLY_EMI',
-                deductionStart: p.deductionStart || (p.deductionStartRule === 'SPECIFIED_MONTH' ? 'CURRENT_MONTH' : 'NEXT_MONTH'),
-                requestLimit: p.requestLimit || 'ONCE_A_MONTH',
-                approvalBy: p.approvalBy || 'HR_OR_CEO',
-                reasonRequired: p.reasonRequired ?? true,
-                status: p.status || (p.active === false ? 'Inactive' : 'Active')
-              };
-            });
-          if (hasSliceChanged('loan_policies', normalizedPolicies)) {
-            setLoanPolicies(normalizedPolicies);
-          }
-        } else if (hasSliceChanged('loan_policies', [])) {
-          setLoanPolicies([]);
-        }
-      }
-
-      if (Date.now() - lastLoanRecordMutationAtRef.current >= 12000) {
-        try {
-          const authoritativeLoans = await fetchAdvanceSalaryData({ companyId: activeCompanyId });
-          if (hasSliceChanged('loan_records', authoritativeLoans.records)) {
-            setLoanRecords(authoritativeLoans.records);
-          }
-          setLoanSummary(authoritativeLoans.summary);
-          setLoanRecordsError(null);
         } catch (err: any) {
-          const msg = err?.message || 'Unable to load Advance Salary records.';
-          // Only fall back to legacy company_settings when the new endpoint returns 404 (not deployed yet)
-          if ((err?.status === 404 || msg.includes('HTTP 404')) && hasSetting('loan_records_data') && Array.isArray(settings.loan_records_data)) {
-            const empLookup = new Map<string, any>();
-            if (Array.isArray(rawEmployees)) {
-              rawEmployees.forEach((e: any) => {
-                if (e.id) empLookup.set(String(e.id).trim().toLowerCase(), e);
-                if (e.employee_id) empLookup.set(String(e.employee_id).trim().toLowerCase(), e);
-              });
-            }
-            const normalizedLoans: LoanRecord[] = settings.loan_records_data
-              .filter((r: any) => r && typeof r === 'object' && (r.id || r.employeeId || r.employee_id))
-              .map((r: any) => {
-                const rawEmpId = String(r.employeeId || r.employee_id || '').trim();
-                const emp = empLookup.get(rawEmpId.toLowerCase());
-                const canonicalEmpId = emp?.employee_id || rawEmpId;
-                const canonicalEmpName =
-                  r.employeeName ||
-                  (emp ? `${emp.first_name || ''} ${emp.last_name || ''}`.trim() : '') ||
-                  canonicalEmpId;
-                const status = r.status || 'Pending';
-                const isDisbursed = status === 'Active' || status === 'Disbursed' || status === 'Closed';
-                return {
-                  ...r,
-                  id: String(r.id || `ADV-${Date.now()}`),
-                  employeeId: canonicalEmpId,
-                  employeeName: canonicalEmpName,
-                  department: r.department || emp?.departments?.name || 'General',
-                  designation: r.designation || emp?.designation || 'Staff',
-                  requestType: r.requestType || 'Advance Salary',
-                  requestedAmount: toNum(r.requestedAmount),
-                  installmentMonths: Math.max(1, toNum(r.installmentMonths) || 1),
-                  monthlyDeduction: toNum(r.monthlyDeduction) || Math.round(toNum(r.requestedAmount) / Math.max(1, toNum(r.installmentMonths) || 1)),
-                  outstandingBalance: isDisbursed
-                    ? (r.outstandingBalance !== undefined ? toNum(r.outstandingBalance) : toNum(r.disbursedAmount ?? r.approvedAmount ?? r.requestedAmount))
-                    : 0,
-                  requestedDate: r.requestedDate || new Date().toISOString().slice(0, 10),
-                  status,
-                  repaymentSchedule: Array.isArray(r.repaymentSchedule) ? r.repaymentSchedule : [],
-                  auditLogs: Array.isArray(r.auditLogs) ? r.auditLogs : [],
-                } as LoanRecord;
-              });
-            if (hasSliceChanged('loan_records', normalizedLoans)) {
-              setLoanRecords(normalizedLoans);
-            }
-            setLoanRecordsError(null);
-          } else {
-            // Do NOT silently mask real API errors as empty 0-record results
-            setLoanRecordsError(msg);
-          }
+          return { ok: false, rows: [], error: err?.message || 'Unable to reach the employee API right now.' };
         }
-      }
+      };
 
-      if (hasSetting('geofence_config') && settings.geofence_config && typeof settings.geofence_config === 'object') {
-        const gf = settings.geofence_config;
-        const lat = Number(gf.centerLat ?? gf.latitude ?? 0);
-        const lng = Number(gf.centerLng ?? gf.longitude ?? 0);
-        if (Math.abs(lat) > 0.0001 || Math.abs(lng) > 0.0001) {
-          const normalizedGf = {
-            ...gf,
-            centerLat: lat,
-            centerLng: lng,
-            radiusMeters: Number(gf.radiusMeters) || 500,
+      setIsEmployeesLoading(true);
+      // TIER 1: Essential Dashboard & Core Modules fetched concurrently (fast, lightweight)
+      const [
+        employeeFetchResult,
+        rawTasks,
+        rawAttendance,
+        rawLeaves,
+        rawShifts,
+        rawExpenses,
+        coreSettings,
+        cloudDepts,
+        settingsMeta
+      ] = await Promise.all([
+        fetchAuthoritativeEmployees(),
+        supabaseDirect.getTasks().catch(() => []),
+        supabaseDirect.getAttendanceRecords(attendanceOptions).catch(() => []),
+        supabaseDirect.getLeaveRequests().catch(() => []),
+        supabaseDirect.getShifts(currentUser.company_id || currentUser.companyId || 'company-a').catch(() => []),
+        fetchExpenseClaims().catch(() => supabaseDirect.getExpenses({ includeReceipts: false }).catch(() => [])),
+        supabaseDirect.getCoreCompanySettings().catch(() => ({})),
+        supabaseDirect.getDepartments().catch(() => []),
+        supabaseDirect.getCompanySettingsMetadata().catch(() => ({}))
+      ]);
+      setIsEmployeesLoading(false);
+      const rawEmployees = employeeFetchResult.rows;
+
+      // Merge previously cached heavy static settings (company_info, employee_profiles_data, etc.)
+      // so Tier 1 stays <100 KB while preserving full profile/company details in memory.
+      const settings: Record<string, any> = {
+        ...heavySettingsCacheRef.current,
+        ...(coreSettings || {}),
+      };
+
+      // Helper to build mapped employees strictly prioritizing authoritative public.employees columns & profile_data
+      const mapEmployeesWithExtensions = (empRows: any[], deptRows: any[]): Employee[] => {
+        const currentDepts = Array.isArray(deptRows) && deptRows.length > 0 ? deptRows : departments;
+        const mapped = empRows.map(e => {
+          const rawProfileData = typeof e.profile_data === 'object' && e.profile_data !== null ? { ...e.profile_data } : {};
+          delete rawProfileData.password;
+          delete rawProfileData.portalPassword;
+          delete rawProfileData.portal_password;
+          delete rawProfileData.plainPassword;
+          delete rawProfileData.passwordHash;
+
+          const mergedRaw = {
+            ...rawProfileData,
+            ...e,
+            row_version: e.row_version ?? e.rowVersion ?? rawProfileData.rowVersion ?? 1,
+            rowVersion: e.row_version ?? e.rowVersion ?? rawProfileData.rowVersion ?? 1,
+            work_shift: e.work_shift || e.workShift || rawProfileData.workShift,
+            workShift: e.work_shift || e.workShift || rawProfileData.workShift,
+            profile_data: rawProfileData,
           };
-          lastServerGeofenceKeyRef.current = geofenceKey(normalizedGf);
-          if (hasSliceChanged('geofence_config', normalizedGf)) {
-            setGeofenceConfig(normalizedGf);
+          const base = mapEmployeeFromDb(mergedRaw, currentDepts);
+          const resolvedAccountStatus: 'ACTIVE' | 'DEACTIVATED' | 'DISABLED' =
+            (e.account_status as any) || (e.accountStatus as any) || base.accountStatus || 'ACTIVE';
+          const resolvedStatus: Employee['status'] =
+            resolvedAccountStatus === 'DEACTIVATED' || resolvedAccountStatus === 'DISABLED'
+              ? (e.status === 'Terminated' || rawProfileData.status === 'Terminated' ? 'Terminated' : 'Inactive')
+              : (e.status || base.status || rawProfileData.status || 'Active');
+          const resolvedMustChange = Boolean(e.must_change_password ?? e.mustChangePassword ?? base.mustChangePassword ?? false);
+          const cleanEmp: Employee = {
+            ...base,
+            id: base.id,
+            employeeId: base.employeeId,
+            accountStatus: resolvedAccountStatus,
+            status: resolvedStatus,
+            department: (base.department && base.department !== 'General') ? base.department : (rawProfileData.department || base.department || 'General'),
+            mustChangePassword: resolvedMustChange,
+          };
+          delete (cleanEmp as any).password;
+          delete (cleanEmp as any).portalPassword;
+          return cleanEmp;
+        });
+
+        const empByIdOrCode = new Map<string, Employee>();
+        for (const emp of mapped) {
+          if (emp.id) empByIdOrCode.set(emp.id.toLowerCase(), emp);
+          if (emp.employeeId) empByIdOrCode.set(emp.employeeId.toLowerCase(), emp);
+        }
+        for (const emp of mapped) {
+          if (!emp.reportingManagerName && emp.reportingManagerId) {
+            const mgr = empByIdOrCode.get(String(emp.reportingManagerId).trim().toLowerCase());
+            if (mgr) {
+              emp.reportingManagerName = `${mgr.firstName} ${mgr.lastName}`.trim();
+            }
+          }
+        }
+        return mapped;
+      };
+
+      // 1. Synchronize Employees from authoritative PostgreSQL backend API FIRST
+      // (works even when legacy /rest/v1/ PostgREST is disabled; NEVER wipes existing employees on fetch failure)
+      let mappedEmployees: Employee[] = [];
+      if (!employeeFetchResult.ok) {
+        setEmployeesError(employeeFetchResult.error || 'Failed to load employees from the database. Showing last known data.');
+      } else {
+        setEmployeesError(null);
+        if (Array.isArray(rawEmployees) && rawEmployees.length > 0) {
+          mappedEmployees = mapEmployeesWithExtensions(rawEmployees, cloudDepts);
+          if (hasSliceChanged('employees', mappedEmployees)) {
+            setEmployees(mappedEmployees);
+          }
+        } else if (Array.isArray(rawEmployees) && rawEmployees.length === 0 && employees.length === 0) {
+          if (hasSliceChanged('employees', [])) {
+            setEmployees([]);
           }
         }
       }
 
-      if (hasSetting('payroll_settings_config') && settings.payroll_settings_config && typeof settings.payroll_settings_config === 'object' && hasSliceChanged('payroll_settings_config', settings.payroll_settings_config)) {
-        setPayrollSettingsConfig(settings.payroll_settings_config);
-      }
-
-      const dbLatePolicies = Array.isArray(settings.master_attendance_policies_data) && settings.master_attendance_policies_data.length > 0
-        ? settings.master_attendance_policies_data
-        : (Array.isArray(settings.master_attendance_policies) && settings.master_attendance_policies.length > 0 ? settings.master_attendance_policies : null);
-      if (dbLatePolicies && hasSliceChanged('master_attendance_policies', dbLatePolicies)) {
-        setMasterAttendancePolicies(dbLatePolicies);
-        try { localStorage.setItem('vrm_hrms_master_attendance_policies_persistent', JSON.stringify(dbLatePolicies)); } catch { }
-      }
-
-      if (hasSetting('master_leave_policies_data') && Array.isArray(settings.master_leave_policies_data)) {
-        const timeSinceLocalUpdate = Date.now() - lastLocalLeavePolicyUpdate.current;
-        if (timeSinceLocalUpdate > 4000 && hasSliceChanged('master_leave_policies', settings.master_leave_policies_data)) {
-          setMasterLeavePolicies(settings.master_leave_policies_data);
-          try { localStorage.setItem('vrm_hrms_master_leave_policies_persistent', JSON.stringify(settings.master_leave_policies_data)); } catch { }
+      // If PostgREST / legacy tables are offline (e.g. local Vite dev), still hydrate Express-backed
+      // expenses, notifications, and tracking slices without discarding authoritative employees above.
+      if (!supabaseDirect.isRestAvailable()) {
+        if (Array.isArray(rawExpenses) && rawExpenses.length > 0 && hasSliceChanged('expenses', rawExpenses)) {
+          setExpenses(rawExpenses as any);
         }
-      }
-
-      if (hasSetting('sandwich_policies_data') && Array.isArray(settings.sandwich_policies_data) && settings.sandwich_policies_data.length > 0 && hasSliceChanged('sandwich_policies', settings.sandwich_policies_data)) {
-        setSandwichPolicies(settings.sandwich_policies_data);
-        try { localStorage.setItem('vrm_hrms_sandwich_policies_persistent', JSON.stringify(settings.sandwich_policies_data)); } catch { }
-      }
-
-      if (hasSetting('department_ot_policies_data') && Array.isArray(settings.department_ot_policies_data)) {
-        const normalizedDepts = settings.department_ot_policies_data.map(normalizeDepartmentOtPolicy);
-        if (hasSliceChanged('department_ot_policies', normalizedDepts)) {
-          setDepartmentOtPolicies(normalizedDepts);
-          try { localStorage.setItem('vrm_hrms_department_ot_policies_persistent', JSON.stringify(normalizedDepts)); } catch { }
-        }
-      }
-
-      if (hasSetting('employee_ot_policies_data') && Array.isArray(settings.employee_ot_policies_data)) {
-        const validEmpOt = settings.employee_ot_policies_data.filter((p: any) => !isOwnerOrCEO(p));
-        if (hasSliceChanged('employee_ot_policies', validEmpOt)) {
-          setEmployeeOtPolicies(validEmpOt);
-          try { localStorage.setItem('vrm_hrms_employee_ot_policies_persistent', JSON.stringify(validEmpOt)); } catch { }
-        }
-      }
-
-      if (hasSetting('designations_data') && Array.isArray(settings.designations_data)) {
-        const seenDesig = new Set<string>();
-        const dedupedDesigs: any[] = [];
-        for (const d of settings.designations_data) {
-          const key = (d?.title || '').trim().toLowerCase();
-          if (key && !seenDesig.has(key)) {
-            seenDesig.add(key);
-            dedupedDesigs.push(d);
-          }
-        }
-        if (hasSliceChanged('designations', dedupedDesigs)) {
-          setDesignations(dedupedDesigs);
-        }
-      }
-
-      if (hasSetting('departments_data') && Array.isArray(settings.departments_data)) {
-        const seenDept = new Set<string>();
-        const dedupedDepts: any[] = [];
-        for (const d of settings.departments_data) {
-          const key = (d?.name || '').trim().toLowerCase();
-          if (key && key !== 'general' && !seenDept.has(key)) {
-            seenDept.add(key);
-            const liveMatch = Array.isArray(cloudDepts) ? cloudDepts.find((cd: any) => cd.name?.toLowerCase() === key) : null;
-            dedupedDepts.push({
-              ...d,
-              id: liveMatch?.id || d.id
+        notificationService.getNotifications({ limit: 50 }).then((notifRes) => {
+          if (notifRes && Array.isArray(notifRes.data) && notifRes.data.length > 0) {
+            setSharedNotifications(prev => {
+              const byId = new Map(prev.map(n => [n.id, n]));
+              notifRes.data.forEach(n => byId.set(n.id, n));
+              return Array.from(byId.values()).sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
             });
           }
+        }).catch(() => { });
+        Promise.all([
+          trackingApiService.getAssignments().catch(() => []),
+          trackingApiService.getTrips().catch(() => []),
+        ]).then(([apiAssignments, apiTrips]) => {
+          if (Array.isArray(apiAssignments) && apiAssignments.length > 0) {
+            setFieldAssignments(apiAssignments);
+          }
+          if (Array.isArray(apiTrips) && apiTrips.length > 0) {
+            setTripSessions(apiTrips);
+          }
+        }).catch(() => { });
+        setIsInitialDataLoading(false);
+        return;
+      }
+
+      // 2. Synchronize Enterprise Tasks (diff-guarded)
+      if (Array.isArray(rawTasks) && rawTasks.length > 0) {
+        const sanitized = rawTasks.map(sanitizeSelfAssignedTask);
+        if (hasSliceChanged('enhancedTasks', sanitized)) {
+          setEnhancedTasks(sanitized);
+          try {
+            localStorage.setItem('vrm_hrms_enhanced_tasks', JSON.stringify(sanitized));
+          } catch (e) { }
         }
-        if (hasSliceChanged('departments', dedupedDepts)) {
-          setDepartments(dedupedDepts);
-        }
+      } else if (hasSliceChanged('enhancedTasks', [])) {
+        setEnhancedTasks([]);
+        try { localStorage.removeItem('vrm_hrms_enhanced_tasks'); } catch (e) { }
       }
 
-      if (Array.isArray(settings.reward_policies_data) && hasSliceChanged('reward_policies', settings.reward_policies_data)) {
-        setRewardPolicies(settings.reward_policies_data);
-      }
-      if (Array.isArray(settings.employee_rewards_data) && hasSliceChanged('employee_rewards', settings.employee_rewards_data)) {
-        setEmployeeRewardRecords(settings.employee_rewards_data);
-      }
-
-      if (hasSetting('grades_data') && Array.isArray(settings.grades_data) && hasSliceChanged('grades', settings.grades_data)) setGrades(settings.grades_data);
-      if (hasSetting('employment_types_data') && Array.isArray(settings.employment_types_data) && hasSliceChanged('employment_types', settings.employment_types_data)) setEmploymentTypes(settings.employment_types_data);
-      if (hasSetting('employee_categories_data') && Array.isArray(settings.employee_categories_data) && hasSliceChanged('employee_categories', settings.employee_categories_data)) setEmployeeCategories(settings.employee_categories_data);
-      if (hasSetting('employee_config_data') && settings.employee_config_data && hasSliceChanged('employee_config', settings.employee_config_data)) setEmployeeConfig(settings.employee_config_data);
-      if (hasSetting('general_system_config_data') && settings.general_system_config_data && hasSliceChanged('general_system_config', settings.general_system_config_data)) setGeneralSystemConfig(settings.general_system_config_data);
-      if (hasSetting('integrations_config_data') && settings.integrations_config_data && hasSliceChanged('integrations_config', settings.integrations_config_data)) setIntegrationsConfig(settings.integrations_config_data);
-    }
-
-    // TIER 1 COMPLETE: Reveal Dashboard immediately without waiting for secondary modules!
-    setIsInitialDataLoading(false);
-
-    // TIER 2: Non-blocking deferred sync of secondary modules & changed heavy settings
-    if (!secondarySyncInFlightRef.current) {
-      secondarySyncInFlightRef.current = true;
-      const runDeferredTier2 = async () => {
-        try {
-          // Only fetch heavy static settings keys whose updated_at actually changed since last fetch
-          const metaRecord = (settingsMeta || {}) as Record<string, string>;
-          const changedHeavyKeys = HEAVY_DEFERRED_SETTING_KEYS.filter((key) => {
-            const remoteTs = metaRecord[key];
-            if (!remoteTs) return false;
-            return heavySettingsUpdatedAtRef.current[key] !== remoteTs;
+      // 3. Synchronize Shifts (diff-guarded)
+      if (Array.isArray(rawShifts) && rawShifts.length > 0) {
+        const todayIso = getTodayKolkata();
+        const mappedShifts = rawShifts.map((s: any) => {
+          const activeAssignments = (s.assignments || []).map((assignment: any) => ({
+            id: assignment.id,
+            shiftId: assignment.shift_id || assignment.shiftId || s.id,
+            employeeId: assignment.employee?.employee_id || assignment.employee_id || assignment.employeeId,
+            effectiveFrom: assignment.effective_from || assignment.effectiveFrom || '',
+            effectiveTo: assignment.effective_to || assignment.effectiveTo || null,
+            status: assignment.status || 'ACTIVE',
+            assignedById: assignment.assigned_by_id || '',
+            createdAt: assignment.created_at || '',
+            updatedAt: assignment.updated_at || ''
+          })).filter((assignment: any) => {
+            if (!assignment.employeeId) return false;
+            const effFrom = assignment.effectiveFrom ? String(assignment.effectiveFrom).slice(0, 10) : '';
+            const effTo = assignment.effectiveTo ? String(assignment.effectiveTo).slice(0, 10) : '';
+            if (effFrom && effFrom > todayIso) return false;
+            if (effTo && effTo < todayIso) return false;
+            return true;
           });
-
-          const [
-            fetchedHeavySettings,
-            rawAssets,
-            rawJobs,
-            rawCandidates,
-            rawPayroll,
-            dbAssignments,
-            dbTrips
-          ] = await Promise.all([
-            changedHeavyKeys.length > 0
-              ? supabaseDirect.getCompanySettingsByKeys([...changedHeavyKeys]).catch(() => ({}))
-              : Promise.resolve({} as Record<string, any>),
-            supabaseDirect.getAssets().catch(() => []),
-            supabaseDirect.getJobOpenings().catch(() => []),
-            supabaseDirect.getCandidates().catch(() => []),
-            supabaseDirect.getPayrollRecords().catch(() => []),
-            trackingApiService.getAssignments().catch(() => []),
-            trackingApiService.getTrips().catch(() => []),
-          ]);
-
-          // Update heavy settings cache & timestamps
-          const heavySettingsObj = (fetchedHeavySettings || {}) as Record<string, any>;
-          for (const key of changedHeavyKeys) {
-            const keyName = String(key);
-            if (Object.prototype.hasOwnProperty.call(heavySettingsObj, keyName)) {
-              heavySettingsCacheRef.current[keyName] = heavySettingsObj[keyName];
-              if (metaRecord[keyName]) {
-                heavySettingsUpdatedAtRef.current[keyName] = metaRecord[keyName];
-              }
-            }
-          }
-          const mergedHeavy = heavySettingsCacheRef.current;
-
-          // Note: Authoritative employee data comes directly from GET /api/v1/employees (PostgreSQL public.employees).
-          // Do NOT re-overwrite React employees state in Tier 2 with stale Tier 1 closures or legacy employee_profiles_data.
-
-          // Company Details (cached across polls unless company_info updated_at changes)
-          const activeCId = currentUser.company_id || currentUser.companyId || 'company-a';
-          if (activeCId === 'company-b') {
-            const dbInfoB = mergedHeavy['company_info_company-b'];
-            if (dbInfoB && typeof dbInfoB === 'object' && (dbInfoB.companyName || dbInfoB.companyCode)) {
-              const mergedB = { ...COMPANY_B_PROFILE, ...dbInfoB };
-              if (hasSliceChanged('company_info', mergedB)) {
-                setCompanyInfo(mergedB);
-              }
-            }
-          } else {
-            const dbInfo = mergedHeavy.company_info;
-            if (dbInfo && typeof dbInfo === 'object') {
-              const isCompBData = dbInfo.company_id === 'company-b' || dbInfo.companyName?.toLowerCase().includes('nexus');
-              if (!isCompBData && (dbInfo.companyName || dbInfo.companyCode)) {
-                const mergedA = { ...COMPANY_A_PROFILE, ...dbInfo };
-                if (hasSliceChanged('company_info', mergedA)) {
-                  setCompanyInfo(mergedA);
-                  try {
-                    localStorage.setItem('vrm_hrms_company_info', JSON.stringify(mergedA));
-                    localStorage.setItem('vrm_hrms_company_info_company-a', JSON.stringify(mergedA));
-                  } catch { }
-                }
-              }
-            }
-          }
-
-          // Assets
-          if (Array.isArray(rawAssets) && rawAssets.length > 0) {
-            const pool = mappedEmployees.length > 0 ? mappedEmployees : employees;
-            const mappedAssets = rawAssets.map((ast: any) => {
-              const emp = pool.find((e: any) =>
-                (e.id && e.id === ast.assigned_employee_id) ||
-                (e.employeeId && e.employeeId === ast.assigned_employee_id)
-              );
-              return {
-                id: ast.id,
-                assetTag: ast.asset_tag,
-                name: ast.name,
-                category: ast.category,
-                serialNumber: ast.serial_number || '',
-                purchaseDate: ast.purchase_date || ast.created_at?.split('T')[0] || new Date().toISOString().split('T')[0],
-                purchaseCost: Number(ast.purchase_cost) || 0,
-                warrantyExpiry: ast.warranty_expiry || '',
-                status: ast.status || (ast.assigned_employee_id ? 'Assigned' : 'Available'),
-                condition: ast.condition || 'Good',
-                ownership: (ast.ownership === 'Rental' || String(ast.notes || '').toLowerCase().includes('rent') || String(ast.name || '').toLowerCase().includes('rent')) ? 'Rental' : (ast.ownership || 'Owned'),
-                assignedEmployeeId: (emp ? emp.employeeId : ast.assigned_employee_id) || '',
-                assignedEmployeeDbId: ast.assigned_employee_id || emp?.id || '',
-                assignedEmployeeName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : (ast.assigned_employee_name || ''),
-                assignedDepartment: emp ? (emp.department || '') : (ast.assigned_department || ''),
-                assignedEmployeeAvatar: emp ? emp.avatar : undefined,
-                assignedDate: ast.assigned_date || '',
-                notes: ast.notes || '',
-              };
-            });
-            if (hasSliceChanged('assets', mappedAssets)) {
-              setAssets(mappedAssets);
-            }
-          } else if (isInitial && hasSliceChanged('assets', [])) {
-            setAssets([]);
-          }
-
-          // Jobs
-          if (Array.isArray(rawJobs) && rawJobs.length > 0) {
-            const mappedJobs = rawJobs.map((j: any) => ({
-              id: j.id,
-              title: j.title,
-              department: j.department_id || 'General',
-              location: j.location || 'Headquarters',
-              type: j.type || 'Full-Time',
-              experience: j.experience || '1-3 years',
-              positions: Number(j.positions) || 1,
-              status: j.status || 'Active',
-              postedDate: j.posted_date || j.created_at?.split('T')[0],
-              salaryRange: j.salary_range || '',
-              description: j.description || '',
-              applicantsCount: 0
-            }));
-            if (hasSliceChanged('jobOpenings', mappedJobs)) {
-              setJobOpenings(mappedJobs);
-            }
-          } else if (isInitial && hasSliceChanged('jobOpenings', [])) {
-            setJobOpenings([]);
-          }
-
-          // Candidates (read-only during sync; never writes back on every poll!)
-          const isTestCandidate = (c: any) => {
-            if (!c) return true;
-            const email = String(c.email || '').toLowerCase().trim();
-            const name = String(c.name || '').toLowerCase().trim();
-            return email === 'mdbilaly029@gmail.com' || name.includes('noorisha');
+          return {
+            id: s.id,
+            shiftName: s.shift_name,
+            startTime: (s.start_time || '').slice(0, 5) || '09:00',
+            endTime: (s.end_time || '').slice(0, 5) || '18:00',
+            breakDurationMins: s.break_duration_mins ?? 60,
+            workingHours: s.working_hours ?? 8,
+            gracePeriodMins: s.grace_period_mins ?? 15,
+            color: s.color || '#0E7490',
+            assignments: activeAssignments,
+            assignedEmployeeCount: activeAssignments.length
           };
-          const savedCandidates = (Array.isArray(mergedHeavy.candidates_data) ? mergedHeavy.candidates_data : []).filter((c: Candidate) => !isTestCandidate(c));
-          const candidateKey = (c: Candidate) => [c.email || '', c.phone || '', c.name || '', c.appliedDate || ''].join('|').toLowerCase();
-          const validRawCandidates = (Array.isArray(rawCandidates) ? rawCandidates : []).filter((c: any) => !isTestCandidate(c));
+        });
+        if (hasSliceChanged('shifts', mappedShifts)) {
+          setShifts(mappedShifts);
+        }
+      } else if (Array.isArray(settings?.shifts_data)) {
+        const filteredShifts = settings.shifts_data.filter((s: Shift) => s && s.id !== 'SH-01' && s.id !== 'SH-02' && s.id !== 'SH-03');
+        if (hasSliceChanged('shifts', filteredShifts)) {
+          setShifts(filteredShifts);
+        }
+      } else if (hasSliceChanged('shifts', [])) {
+        setShifts([]);
+      }
 
-          if (validRawCandidates.length > 0) {
-            const mappedCandidates: Candidate[] = validRawCandidates.map((c: any) => {
-              const mapped: Candidate = {
-                id: c.id,
-                jobId: c.job_id,
-                jobTitle: 'Applicant',
-                name: c.name,
-                email: c.email,
-                phone: c.phone || '',
-                stage: c.stage || 'Applied',
-                appliedDate: c.applied_date || c.created_at?.split('T')[0],
-                referrerName: c.referrer_name || '',
-                resumeUrl: c.resume_url || '',
-                rating: Number(c.rating) || 4.0,
-                notes: c.notes || ''
-              };
-              const saved = savedCandidates.find((s: Candidate) => (
-                String(s.id) === String(mapped.id) || candidateKey(s) === candidateKey(mapped)
-              ));
-              return saved ? { ...mapped, ...saved, id: mapped.id || saved.id, stage: mapped.stage || saved.stage } : mapped;
-            });
-            const mappedIds = new Set(mappedCandidates.map(c => String(c.id)));
-            const mappedKeys = new Set(mappedCandidates.map(candidateKey));
-            const savedOnlyCandidates = savedCandidates.filter((c: Candidate) => (
-              c?.id && !mappedIds.has(String(c.id)) && !mappedKeys.has(candidateKey(c))
+      // 4. Synchronize Leaves (diff-guarded)
+      const empPool = mappedEmployees.length > 0 ? mappedEmployees : employees;
+      let hydratedLeaves: LeaveRequest[] = [];
+      if (Array.isArray(rawLeaves) && rawLeaves.length > 0) {
+        const cachedLeavesMap = new Map<string, LeaveRequest>();
+        try {
+          const cachedSaved = localStorage.getItem('vrm_hrms_leave_requests_persistent');
+          if (cachedSaved) {
+            const parsed = JSON.parse(cachedSaved);
+            if (Array.isArray(parsed)) {
+              parsed.forEach((l: LeaveRequest) => { if (l?.id) cachedLeavesMap.set(l.id, l); });
+            }
+          }
+          if (Array.isArray(settings.leave_requests_data)) {
+            settings.leave_requests_data.forEach((l: LeaveRequest) => { if (l?.id) cachedLeavesMap.set(l.id, l); });
+          }
+        } catch { }
+
+        const activeSandwichRules = (Array.isArray(settings.sandwich_policies_data) && settings.sandwich_policies_data.length > 0)
+          ? settings.sandwich_policies_data
+          : sandwichPolicies;
+
+        const mappedLeaves = rawLeaves.map((l: any) => {
+          const emp = empPool.find(e => e.id === l.employee_id || e.employeeId === l.employee?.employee_id || e.employeeId === l.employee_id) || empPool[0] || ({
+            id: l.employee_id,
+            employeeId: l.employee?.employee_id || l.employee_id,
+            firstName: l.employee?.first_name || 'Staff',
+            lastName: l.employee?.last_name || '',
+            department: 'General',
+            designation: 'Staff',
+            workLocation: 'Plant HQ',
+            shiftDetails: { weeklyOff: 'Sunday' }
+          } as any);
+
+          const fullName = l.employee ? `${l.employee.first_name || ''} ${l.employee.last_name || ''}`.trim() : (emp ? `${emp.firstName} ${emp.lastName}` : 'Staff');
+          const cached = cachedLeavesMap.get(l.id);
+          const normStart = normalizeToYYYYMMDD(l.start_date) || l.start_date;
+          const normEnd = normalizeToYYYYMMDD(l.end_date) || l.end_date;
+          const isWfh = l.leave_type === 'Work From Home' ||
+            (l.leave_type && l.leave_type.toLowerCase().includes('work from home')) ||
+            (l.leave_type && l.leave_type.toLowerCase() === 'wfh');
+
+          const effectiveSandwichCalc: SandwichCalculationResult | undefined = isWfh ? undefined : (cached?.sandwichDetails || calculateSandwichLeave({
+            employee: emp,
+            leaveType: l.leave_type || 'Casual Leave',
+            startDate: normStart,
+            endDate: normEnd,
+            policies: activeSandwichRules,
+            holidays: holidayPolicies,
+            existingLeaves: rawLeaves.filter((r: any) => r.id !== l.id).map(r => ({ ...r, employeeId: r.employee_id, startDate: normalizeToYYYYMMDD(r.start_date) || r.start_date, endDate: normalizeToYYYYMMDD(r.end_date) || r.end_date })),
+            weeklyOffSchedule: emp?.shiftDetails?.weeklyOff,
+            weeklySchedules: Array.isArray(settings.weekly_schedules_data) ? settings.weekly_schedules_data : weeklySchedules
+          }));
+
+          const sandwichDays = isWfh ? 0 : (cached?.sandwichDays ?? effectiveSandwichCalc?.sandwichDays ?? 0);
+          const isSandwichApplied = isWfh ? false : (cached?.isSandwichApplied ?? effectiveSandwichCalc?.isSandwichApplied ?? false);
+          const isExplicitUnpaid = !isLeaveTypePaid(l.leave_type || '');
+          const finalDays = isWfh
+            ? (Number(l.days_count) || 1)
+            : (effectiveSandwichCalc?.totalDays ?? (Number(l.days_count) || 1));
+
+          const mappedLeave: LeaveRequest = {
+            id: l.id,
+            employeeId: l.employee?.employee_id || emp?.employeeId || l.employee_id,
+            employeeName: fullName || 'Staff',
+            department: emp?.department || 'General',
+            leaveType: (cached?.leaveType && cached.leaveType.trim()) ? cached.leaveType : (l.leave_type || 'Casual Leave'),
+            startDate: normStart,
+            endDate: normEnd,
+            daysCount: finalDays,
+            reason: l.reason || '',
+            status: l.status || 'Pending',
+            appliedDate: l.applied_date || l.created_at?.split('T')[0] || new Date().toISOString().split('T')[0],
+            approvedBy: l.approved_by || (l.status === 'Approved' ? 'Velmurugan R (CEO)' : l.status === 'Rejected' ? 'Pavithra R (HR Manager)' : undefined),
+            approvedAt: l.approved_at || (l.status !== 'Pending' ? (l.updated_at || l.created_at) : undefined),
+            comment: l.comment,
+            sandwichDetails: effectiveSandwichCalc,
+            isSandwichApplied,
+            sandwichDays,
+            unpaidSandwichDays: effectiveSandwichCalc?.breakdown?.filter(b => b.isSandwich && !b.isPaid).length || 0,
+            paidDaysCount: isWfh ? finalDays : (cached?.paidDaysCount !== undefined ? cached.paidDaysCount : (isExplicitUnpaid ? 0 : (effectiveSandwichCalc?.paidDays ?? finalDays))),
+            unpaidDaysCount: isWfh ? 0 : (cached?.unpaidDaysCount !== undefined ? cached.unpaidDaysCount : (isExplicitUnpaid ? finalDays : (effectiveSandwichCalc?.unpaidDays ?? 0))),
+            hrOverride: cached?.hrOverride
+          };
+          return mappedLeave;
+        });
+        const seenLeaveIds = new Set(mappedLeaves.map(l => String(l.id)));
+        const extraCachedLeaves = (Array.isArray(settings.leave_requests_data) ? settings.leave_requests_data : []).filter(
+          (cl: any) => cl && cl.id && !seenLeaveIds.has(String(cl.id))
+        );
+        hydratedLeaves = [...mappedLeaves, ...extraCachedLeaves];
+        if (hasSliceChanged('leaveRequests', hydratedLeaves)) {
+          setLeaveRequests(hydratedLeaves);
+          try { localStorage.setItem('vrm_hrms_leave_requests_persistent', JSON.stringify(hydratedLeaves)); } catch { }
+        }
+      } else if (Array.isArray(settings.leave_requests_data) && settings.leave_requests_data.length > 0) {
+        hydratedLeaves = settings.leave_requests_data;
+        if (hasSliceChanged('leaveRequests', hydratedLeaves)) {
+          setLeaveRequests(hydratedLeaves);
+        }
+      } else if (hasSliceChanged('leaveRequests', [])) {
+        setLeaveRequests([]);
+        try { localStorage.removeItem('vrm_hrms_leave_requests_persistent'); } catch { }
+      }
+
+      // 5. Synchronize Attendance (O(A) indexed mapping; preserves older loaded months if date-scoped)
+      if (Array.isArray(rawAttendance) && rawAttendance.length > 0) {
+        const mappedAttendance = mapRawAttendanceRows(rawAttendance, empPool, hydratedLeaves);
+        if (hasSliceChanged('attendance', mappedAttendance)) {
+          mergeMappedAttendanceIntoState(mappedAttendance, attendanceOptions?.sinceDate);
+        }
+      } else if (isInitial) {
+        setAttendanceRecords(prev => {
+          const nowMs = Date.now();
+          const RECENT_TTL_MS = 10 * 60 * 1000;
+          const preserved: AttendanceRecord[] = [];
+          const seen = new Set<string>();
+          recentServerPunchesRef.current.forEach(entry => {
+            if ((nowMs - entry.committedAt) < RECENT_TTL_MS) {
+              const k = entry.record.id || `${entry.record.employeeId}_${entry.record.shiftDate || entry.record.date}`;
+              if (!seen.has(k)) {
+                seen.add(k);
+                preserved.push(entry.record);
+              }
+            }
+          });
+          return preserved.length > 0 ? preserved : (prev.length > 0 ? prev : []);
+        });
+      }
+
+      // 6. Synchronize Lightweight Expenses (no 5MB base64 blobs — fetched lazily when viewing receipt)
+      const expenseKey = (exp: Expense) => [
+        exp.employeeId,
+        exp.category,
+        exp.amount,
+        exp.date,
+        exp.description || '',
+        exp.status || 'Pending Manager'
+      ].join('|').toLowerCase();
+
+      if (Array.isArray(rawExpenses) && rawExpenses.length > 0) {
+        const mappedExpenses: Expense[] = rawExpenses.map((exp: any) => ({
+          id: exp.id,
+          employeeId: exp.employeeId || exp.employee?.employee_id || exp.employee_id,
+          employeeName: exp.employeeName || (exp.employee ? `${exp.employee.first_name || ''} ${exp.employee.last_name || ''}`.trim() : 'Staff'),
+          department: exp.department || exp.employee?.department_id || 'General',
+          category: exp.category || 'Travel',
+          amount: Math.min(100000, Math.max(0, Number(exp.amount) || 0)),
+          date: exp.date,
+          description: exp.description || '',
+          receiptUrl: exp.receiptUrl || exp.receipt_url || '',
+          hasReceipt: Boolean(exp.hasReceipt ?? exp.has_receipt ?? exp.receiptUrl ?? exp.receipt_url),
+          status: exp.status || 'Pending Manager',
+          approvedBy: exp.approvedBy || exp.approved_by_name,
+          approvedAt: exp.approvedAt || exp.approved_at,
+          reimbursedBy: exp.reimbursedBy || exp.disbursed_by_name,
+          reimbursedDate: exp.reimbursedDate || exp.disbursed_at?.slice?.(0, 10),
+          paymentMode: exp.paymentMode || exp.payment_mode,
+          transactionRef: exp.transactionRef || exp.transaction_ref,
+          paymentProofUrl: exp.paymentProofPath || exp.payment_proof_path || exp.paymentProofUrl,
+          hasPaymentProof: Boolean(exp.hasPaymentProof ?? exp.has_payment_proof ?? exp.paymentProofPath ?? exp.payment_proof_path ?? exp.paymentProofUrl),
+          paymentRemarks: exp.disbursementRemarks || exp.disbursement_remarks || exp.paymentRemarks,
+          disbursedAmount: exp.disbursedAmount || exp.disbursed_amount,
+        }));
+        if (hasSliceChanged('expenses', mappedExpenses)) {
+          setExpenses(prev => {
+            const cloudIds = new Set(mappedExpenses.map((exp: Expense) => exp.id));
+            const cloudKeys = new Set(mappedExpenses.map((exp: Expense) => expenseKey(exp)));
+            const localOnlyExpenses = prev.filter((exp: Expense) => (
+              String(exp.id).startsWith('EXP-') &&
+              !cloudIds.has(exp.id) &&
+              !cloudKeys.has(expenseKey(exp))
             ));
-            const result = [...savedOnlyCandidates, ...mappedCandidates];
-            if (hasSliceChanged('candidates', result)) {
-              setCandidates(result);
-            }
-          } else if (savedCandidates.length > 0 && hasSliceChanged('candidates', savedCandidates)) {
-            setCandidates(savedCandidates);
-          } else if (isInitial && hasSliceChanged('candidates', [])) {
-            setCandidates([]);
-          }
+            return [...localOnlyExpenses, ...mappedExpenses];
+          });
+        }
+      } else if (isInitial && hasSliceChanged('expenses', [])) {
+        setExpenses([]);
+      }
 
-          // Payroll Records
-          if (Array.isArray(rawPayroll) && rawPayroll.length > 0) {
-            const savedPayrollRows = Array.isArray(mergedHeavy.payroll_records_data) ? mergedHeavy.payroll_records_data : [];
-            const MONTH_NAMES = [
-              'January', 'February', 'March', 'April', 'May', 'June',
-              'July', 'August', 'September', 'October', 'November', 'December'
-            ];
-            const mappedRecords: PayrollRecord[] = rawPayroll.map((p: any) => {
-              const employeeId = p.employee?.employee_id || p.employee_id;
-              const rawMonthStr = String(p.payroll_month || '');
-              let year = 2026;
-              let monthName = 'October';
-              if (rawMonthStr) {
-                const parts = rawMonthStr.split('-');
-                if (parts.length >= 2) {
-                  year = Number(parts[0]) || 2026;
-                  const mIdx = Number(parts[1]) - 1;
-                  if (mIdx >= 0 && mIdx < 12) monthName = MONTH_NAMES[mIdx];
-                }
-              }
-              const saved = savedPayrollRows.find((row: PayrollRecord) => (
-                (row.employeeId === employeeId || row.id === p.id) &&
-                row.month?.toLowerCase() === monthName.toLowerCase() &&
-                Number(row.year) === year
-              ));
-              const employeeForScheme = (mappedEmployees.length > 0 ? mappedEmployees : employees).find(e => e.employeeId === employeeId || e.id === employeeId);
-              const withPf = saved?.withPf ?? resolveEmployeeWithPf(employeeForScheme || {
-                withPf: p.withPf ?? p.with_pf,
-                salaryDetails: {
-                  withPf: p.employee?.withPf ?? p.employee?.with_pf,
-                  salaryScheme: p.employee?.salaryScheme ?? p.employee?.salary_scheme
-                }
-              } as Employee);
-              const compId = p.company_id || p.companyId || (p.employee?.email?.includes('nexus') || employeeId?.startsWith('EMP-B') ? 'company-b' : 'company-a');
-              const rawDept = p.employee?.department_id || p.employee?.department || saved?.department || 'General';
-              const currentDepts = Array.isArray(cloudDepts) && cloudDepts.length > 0 ? cloudDepts : departments;
-              const matchedDept = currentDepts.find((d: any) =>
-                d.id === rawDept ||
-                d.name?.toLowerCase() === String(rawDept).toLowerCase() ||
-                d.code?.toLowerCase() === String(rawDept).toLowerCase()
-              );
-              const resolvedDept = matchedDept?.name || (rawDept === '2fa75c7b-6333-4535-b3a7-ea3f6dee1cec' || String(rawDept).toLowerCase().includes('hr') ? 'HR' : (rawDept.length >= 32 && rawDept.includes('-') ? 'General' : rawDept));
+      // 7. Synchronize Core Settings (fast, ~45 KB total)
+      if (settings) {
+        const hasSetting = (key: string) => Object.prototype.hasOwnProperty.call(settings, key);
 
+        const cloudOrg = settings.org_structure;
+        if (hasSetting('org_structure') && cloudOrg && typeof cloudOrg === 'object') {
+          const deptNames = dedupeStringList(cloudOrg.departments).filter(n => n.trim().toLowerCase() !== 'general');
+          const mergedOrg: OrganizationStructure = {
+            departments: deptNames,
+            designations: dedupeStringList(cloudOrg.designations),
+            employmentTypes: dedupeStringList(cloudOrg.employmentTypes),
+            workLocations: dedupeStringList(cloudOrg.workLocations),
+            reportingManagers: Array.isArray(cloudOrg.reportingManagers) ? cloudOrg.reportingManagers : [],
+            teams: Array.isArray(cloudOrg.teams) ? cloudOrg.teams : []
+          };
+          if (hasSliceChanged('org_structure', mergedOrg)) {
+            setOrgStructure(mergedOrg);
+            setDepartments(mergedOrg.departments.map(name => {
+              const liveMatch = Array.isArray(cloudDepts) ? cloudDepts.find((cd: any) => cd.name?.toLowerCase() === name.toLowerCase()) : null;
               return {
-                id: p.id,
-                company_id: compId,
-                companyId: compId,
-                employeeId,
-                employeeName: p.employee ? `${p.employee.first_name || ''} ${p.employee.last_name || ''}`.trim() : 'Staff',
-                department: resolvedDept,
-                designation: p.employee?.designation || saved?.designation || 'Staff',
-                month: monthName,
-                year,
-                basicSalary: Number(p.basic_salary) || saved?.basicSalary || 0,
-                allowances: Number(p.allowances) || saved?.allowances || 0,
-                da: saved?.da,
-                conveyance: saved?.conveyance,
-                hra: saved?.hra,
-                withPf,
-                bonus: Number(p.bonus) || saved?.bonus || 0,
-                attendanceBonus: saved?.attendanceBonus || 0,
-                rewardEarnings: saved?.rewardEarnings || 0,
-                grossSalary: saved?.grossSalary,
-                taxDeduction: Number(p.tax_deduction) || saved?.taxDeduction || 0,
-                leaveDeduction: Number(p.leave_deduction) || saved?.leaveDeduction || 0,
-                advanceDeduction: saved?.advanceDeduction || 0,
-                epfDeduction: saved?.epfDeduction || 0,
-                esiDeduction: saved?.esiDeduction || 0,
-                professionalTax: saved?.professionalTax || 0,
-                workingDays: saved?.workingDays ?? (p.working_days !== undefined && p.working_days !== null ? Number(p.working_days) : 30),
-                presentDays: saved?.presentDays ?? (p.present_days !== undefined && p.present_days !== null ? Number(p.present_days) : 0),
-                paidLeaves: saved?.paidLeaves ?? (p.paid_leaves !== undefined && p.paid_leaves !== null ? Number(p.paid_leaves) : 0),
-                unpaidLeaves: saved?.unpaidLeaves ?? (p.unpaid_leaves !== undefined && p.unpaid_leaves !== null ? Number(p.unpaid_leaves) : 0),
-                paidDays: saved?.paidDays,
-                totalPaidDays: saved?.totalPaidDays,
-                calendarDays: saved?.calendarDays,
-                calendarDaysInMonth: saved?.calendarDaysInMonth,
-                eligibleDays: saved?.eligibleDays,
-                scheduledWorkingDays: saved?.scheduledWorkingDays,
-                paidWeekOffDays: saved?.paidWeekOffDays,
-                paidHolidayDays: saved?.paidHolidayDays,
-                paidLeaveDays: saved?.paidLeaveDays,
-                lopDays: saved?.lopDays,
-                overtimeHours: saved?.overtimeHours ?? (p.overtime_hours !== undefined && p.overtime_hours !== null ? Number(p.overtime_hours) : 0),
-                overtimeAmount: saved?.overtimeAmount ?? (p.ot_variable_amount !== undefined && p.ot_variable_amount !== null ? Number(p.ot_variable_amount) : 0),
-                overtimeRate: saved?.overtimeRate ?? (p.overtime_rate !== undefined && p.overtime_rate !== null ? Number(p.overtime_rate) : 0),
-                lateAttendanceDeduction: saved?.lateAttendanceDeduction ?? (p.late_attendance_deduction !== undefined && p.late_attendance_deduction !== null ? Number(p.late_attendance_deduction) : 0),
-                totalDeductions: saved?.totalDeductions,
-                earningsBreakdown: saved?.earningsBreakdown || [],
-                deductionsBreakdown: saved?.deductionsBreakdown || [],
-                internalDetails: saved?.internalDetails,
-                netSalary: Number(p.net_salary) || saved?.netSalary || 0,
-                status: p.status || saved?.status || 'Processed',
+                id: liveMatch?.id || `dept-${name.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
+                name,
+                code: liveMatch?.code || name.substring(0, 4).toUpperCase(),
+                headName: 'Unassigned',
+                headId: liveMatch?.head_id || '',
+                employeeCount: 0,
+                budget: liveMatch?.budget || 0
               };
+            }));
+          }
+        } else if (Array.isArray(cloudDepts) && cloudDepts.length > 0) {
+          const loadedNames = dedupeStringList(cloudDepts.map(d => d.name)).filter(n => n.trim().toLowerCase() !== 'general');
+          if (hasSliceChanged('cloudDepts', loadedNames)) {
+            setOrgStructure(prev => ({ ...prev, departments: loadedNames }));
+            setDepartments(loadedNames.map(name => {
+              const match = cloudDepts.find((d: any) => d.name.toLowerCase() === name.toLowerCase());
+              return {
+                id: match?.id || `dept-${name.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
+                name,
+                code: match?.code || name.substring(0, 4).toUpperCase(),
+                headName: 'Unassigned',
+                headId: match?.head_id || '',
+                employeeCount: 0,
+                budget: match?.budget || 0
+              };
+            }));
+          }
+        }
+
+        if (hasSetting('company_branches') && Array.isArray(settings.company_branches) && hasSliceChanged('company_branches', settings.company_branches)) {
+          setCompanyBranches(settings.company_branches);
+        }
+
+        const vpsShiftRequests = Array.isArray(settings[SHIFT_REQUESTS_KEY]) ? settings[SHIFT_REQUESTS_KEY] as ShiftRequest[] : [];
+        if (hasSliceChanged('shift_requests', vpsShiftRequests)) {
+          if (vpsShiftRequests.length > 0) {
+            setShiftRequests(vpsShiftRequests);
+            try { localStorage.setItem('vrm_hrms_shift_requests_persistent', JSON.stringify(vpsShiftRequests)); } catch { }
+            applyApprovedShiftsToEmployees(vpsShiftRequests);
+          } else {
+            setShiftRequests([]);
+            try { localStorage.removeItem('vrm_hrms_shift_requests_persistent'); } catch { }
+          }
+        }
+
+        if (Array.isArray(settings.shared_notifications_data) && hasSliceChanged('shared_notifications', settings.shared_notifications_data)) {
+          const cloudNotes = (settings.shared_notifications_data as NotificationItem[]).map(n => ({
+            ...n,
+            title: (n.title || '').replace(/⚠️\s*/g, '').trim(),
+            message: (n.message || '').replace(/⚠️\s*/g, '').trim()
+          }));
+          // Prime backlog immediately so existing notifications never replay as toasts
+          notificationToastManager.primeBacklog(cloudNotes);
+          setSharedNotifications(prev => {
+            const cloudIds = new Set(cloudNotes.map(n => n.id));
+            const recentCutoff = Date.now() - 2 * 60 * 1000;
+            const localOnly = prev.filter(n => !cloudIds.has(n.id) && n.createdAt && new Date(n.createdAt).getTime() >= recentCutoff);
+            const localMap = new Map(prev.map(n => [n.id, n]));
+            const merged = cloudNotes.map(n => {
+              const local = localMap.get(n.id);
+              return local
+                ? { ...n, readBy: Array.from(new Set([...(n.readBy || []), ...(local.readBy || [])])) }
+                : n;
+            });
+            return [...localOnly, ...merged];
+          });
+        }
+
+        // Live PostgreSQL notifications background synchronization
+        notificationService.getNotifications().then(backendRes => {
+          if (backendRes?.data && backendRes.data.length > 0) {
+            notificationToastManager.primeBacklog(backendRes.data);
+            setSharedNotifications(prev => {
+              const existingIds = new Set(prev.map(n => n.id));
+              const newFromDb = backendRes.data.filter(n => !existingIds.has(n.id));
+              if (newFromDb.length === 0) return prev;
+              return [...newFromDb, ...prev];
+            });
+          }
+        }).catch(() => { });
+
+        if (Array.isArray(settings.holiday_policies_data) && hasSliceChanged('holiday_policies', settings.holiday_policies_data)) {
+          setHolidayPolicies(settings.holiday_policies_data);
+        }
+        if (hasSetting('weekly_schedules_data') && Array.isArray(settings.weekly_schedules_data) && hasSliceChanged('weekly_schedules', settings.weekly_schedules_data)) {
+          setWeeklySchedules(settings.weekly_schedules_data);
+        }
+        if (hasSetting('attendance_config_data') && settings.attendance_config_data && typeof settings.attendance_config_data === 'object' && hasSliceChanged('attendance_config', settings.attendance_config_data)) {
+          setAttendanceConfig(prev => ({ ...prev, ...settings.attendance_config_data }));
+        }
+
+        if (hasSetting('overtime_policy_data') && settings.overtime_policy_data && typeof settings.overtime_policy_data === 'object') {
+          const rawOtPol = settings.overtime_policy_data;
+          const isLegacyV1 = Number(rawOtPol.version || 1) < 2;
+          const resolvedPaidHrs = Number(rawOtPol.defaultDailyPaidHours) || 9;
+          const preservedEligAfterMins =
+            rawOtPol.otEligibleAfterMinutes !== undefined && rawOtPol.otEligibleAfterMinutes !== null
+              ? Number(rawOtPol.otEligibleAfterMinutes)
+              : Math.round(resolvedPaidHrs * 60);
+          const preservedRound30 = Boolean(rawOtPol.roundOtToNearest30Mins);
+          const upgradedOtPol: OvertimePolicy = isLegacyV1
+            ? {
+              ...INITIAL_OVERTIME_POLICY,
+              ...rawOtPol,
+              wageBase: rawOtPol.wageBase && rawOtPol.wageBase !== 'FIXED_HOURLY' ? rawOtPol.wageBase : 'GROSS',
+              divisorMode: rawOtPol.divisorMode && rawOtPol.divisorMode !== 'COMPANY_DIVISOR' ? rawOtPol.divisorMode : 'CALENDAR_DAYS',
+              rateMethod: 'Daily Salary Based',
+              fixedRatePerHour: 0,
+              defaultDailyPaidHours: resolvedPaidHrs,
+              otEligibleAfterMinutes: preservedEligAfterMins,
+              roundOtToNearest30Mins: preservedRound30,
+              defaultMultiplier: rawOtPol.defaultMultiplier || '2x Salary',
+              version: 2,
+            }
+            : {
+              ...INITIAL_OVERTIME_POLICY,
+              ...rawOtPol,
+              defaultDailyPaidHours: resolvedPaidHrs,
+              otEligibleAfterMinutes: preservedEligAfterMins,
+              roundOtToNearest30Mins: preservedRound30,
+            };
+          if (hasSliceChanged('overtime_policy', upgradedOtPol)) {
+            setOvertimePolicy(upgradedOtPol);
+            try { localStorage.setItem('vrm_hrms_overtime_policy_persistent', JSON.stringify(upgradedOtPol)); } catch { }
+            if (isLegacyV1) {
+              supabaseDirect.saveCompanySetting('overtime_policy_data', upgradedOtPol).catch(() => { });
+            }
+          }
+        }
+
+        if (Date.now() - lastLoanPolicyMutationAtRef.current >= 12000) {
+          if (Array.isArray(settings.loan_policies_data)) {
+            const normalizedPolicies = settings.loan_policies_data
+              .filter((p: any) => !DEPRECATED_DEFAULT_LOAN_POLICY_NAMES.has(String(p.policyName || p.name || '').trim().toLowerCase()) || p.updatedBy)
+              .map((p: any) => {
+                const allowPending = Boolean(p.allowPreviousPending ?? (toNum(p.maxActiveLoans) > 1));
+                return {
+                  ...p,
+                  policyName: p.policyName || p.name || 'Advance Salary Policy',
+                  applicableEmployees: p.applicableEmployees || 'ALL',
+                  minRepaymentMonths: Math.max(1, toNum(p.minRepaymentMonths) || 1),
+                  maxRepaymentMonths: Math.max(1, toNum(p.maxRepaymentMonths) || 6),
+                  minLoanAmount: toNum(p.minLoanAmount) || 1000,
+                  maxLoanAmount: toNum(p.maxLoanAmount ?? p.maxEligibleFixedAmount) || 500000,
+                  maxSalaryPercent: toNum(p.maxSalaryPercent ?? (p.maxLoanLimitType === 'PERCENTAGE_SALARY' ? p.maxLoanLimitValue : 100)) || 100,
+                  minimumEmploymentMonths: toNum(p.minimumEmploymentMonths ?? p.minTenureMonthsRequired ?? 3),
+                  allowPreviousPending: allowPending,
+                  maxActiveLoans: allowPending ? Math.max(toNum(p.maxActiveLoans) || 10, 10) : 1,
+                  repaymentType: p.repaymentType || 'MONTHLY_EMI',
+                  deductionStart: p.deductionStart || (p.deductionStartRule === 'SPECIFIED_MONTH' ? 'CURRENT_MONTH' : 'NEXT_MONTH'),
+                  requestLimit: p.requestLimit || 'ONCE_A_MONTH',
+                  approvalBy: p.approvalBy || 'HR_OR_CEO',
+                  reasonRequired: p.reasonRequired ?? true,
+                  status: p.status || (p.active === false ? 'Inactive' : 'Active')
+                };
+              });
+            if (hasSliceChanged('loan_policies', normalizedPolicies)) {
+              setLoanPolicies(normalizedPolicies);
+            }
+          } else if (hasSliceChanged('loan_policies', [])) {
+            setLoanPolicies([]);
+          }
+        }
+
+        if (Date.now() - lastLoanRecordMutationAtRef.current >= 12000) {
+          try {
+            const authoritativeLoans = await fetchAdvanceSalaryData({ companyId: activeCompanyId });
+            if (hasSliceChanged('loan_records', authoritativeLoans.records)) {
+              setLoanRecords(authoritativeLoans.records);
+            }
+            setLoanSummary(authoritativeLoans.summary);
+            setLoanRecordsError(null);
+          } catch (err: any) {
+            const msg = err?.message || 'Unable to load Advance Salary records.';
+            // Only fall back to legacy company_settings when the new endpoint returns 404 (not deployed yet)
+            if ((err?.status === 404 || msg.includes('HTTP 404')) && hasSetting('loan_records_data') && Array.isArray(settings.loan_records_data)) {
+              const empLookup = new Map<string, any>();
+              if (Array.isArray(rawEmployees)) {
+                rawEmployees.forEach((e: any) => {
+                  if (e.id) empLookup.set(String(e.id).trim().toLowerCase(), e);
+                  if (e.employee_id) empLookup.set(String(e.employee_id).trim().toLowerCase(), e);
+                });
+              }
+              const normalizedLoans: LoanRecord[] = settings.loan_records_data
+                .filter((r: any) => r && typeof r === 'object' && (r.id || r.employeeId || r.employee_id))
+                .map((r: any) => {
+                  const rawEmpId = String(r.employeeId || r.employee_id || '').trim();
+                  const emp = empLookup.get(rawEmpId.toLowerCase());
+                  const canonicalEmpId = emp?.employee_id || rawEmpId;
+                  const canonicalEmpName =
+                    r.employeeName ||
+                    (emp ? `${emp.first_name || ''} ${emp.last_name || ''}`.trim() : '') ||
+                    canonicalEmpId;
+                  const status = r.status || 'Pending';
+                  const isDisbursed = status === 'Active' || status === 'Disbursed' || status === 'Closed';
+                  return {
+                    ...r,
+                    id: String(r.id || `ADV-${Date.now()}`),
+                    employeeId: canonicalEmpId,
+                    employeeName: canonicalEmpName,
+                    department: r.department || emp?.departments?.name || 'General',
+                    designation: r.designation || emp?.designation || 'Staff',
+                    requestType: r.requestType || 'Advance Salary',
+                    requestedAmount: toNum(r.requestedAmount),
+                    installmentMonths: Math.max(1, toNum(r.installmentMonths) || 1),
+                    monthlyDeduction: toNum(r.monthlyDeduction) || Math.round(toNum(r.requestedAmount) / Math.max(1, toNum(r.installmentMonths) || 1)),
+                    outstandingBalance: isDisbursed
+                      ? (r.outstandingBalance !== undefined ? toNum(r.outstandingBalance) : toNum(r.disbursedAmount ?? r.approvedAmount ?? r.requestedAmount))
+                      : 0,
+                    requestedDate: r.requestedDate || new Date().toISOString().slice(0, 10),
+                    status,
+                    repaymentSchedule: Array.isArray(r.repaymentSchedule) ? r.repaymentSchedule : [],
+                    auditLogs: Array.isArray(r.auditLogs) ? r.auditLogs : [],
+                  } as LoanRecord;
+                });
+              if (hasSliceChanged('loan_records', normalizedLoans)) {
+                setLoanRecords(normalizedLoans);
+              }
+              setLoanRecordsError(null);
+            } else {
+              // Do NOT silently mask real API errors as empty 0-record results
+              setLoanRecordsError(msg);
+            }
+          }
+        }
+
+        if (hasSetting('geofence_config') && settings.geofence_config && typeof settings.geofence_config === 'object') {
+          const gf = settings.geofence_config;
+          const lat = Number(gf.centerLat ?? gf.latitude ?? 0);
+          const lng = Number(gf.centerLng ?? gf.longitude ?? 0);
+          if (Math.abs(lat) > 0.0001 || Math.abs(lng) > 0.0001) {
+            const normalizedGf = {
+              ...gf,
+              centerLat: lat,
+              centerLng: lng,
+              radiusMeters: Number(gf.radiusMeters) || 500,
+            };
+            lastServerGeofenceKeyRef.current = geofenceKey(normalizedGf);
+            if (hasSliceChanged('geofence_config', normalizedGf)) {
+              setGeofenceConfig(normalizedGf);
+            }
+          }
+        }
+
+        if (hasSetting('payroll_settings_config') && settings.payroll_settings_config && typeof settings.payroll_settings_config === 'object' && hasSliceChanged('payroll_settings_config', settings.payroll_settings_config)) {
+          setPayrollSettingsConfig(settings.payroll_settings_config);
+        }
+
+        const dbLatePolicies = Array.isArray(settings.master_attendance_policies_data) && settings.master_attendance_policies_data.length > 0
+          ? settings.master_attendance_policies_data
+          : (Array.isArray(settings.master_attendance_policies) && settings.master_attendance_policies.length > 0 ? settings.master_attendance_policies : null);
+        if (dbLatePolicies && hasSliceChanged('master_attendance_policies', dbLatePolicies)) {
+          setMasterAttendancePolicies(dbLatePolicies);
+          try { localStorage.setItem('vrm_hrms_master_attendance_policies_persistent', JSON.stringify(dbLatePolicies)); } catch { }
+        }
+
+        if (hasSetting('master_leave_policies_data') && Array.isArray(settings.master_leave_policies_data)) {
+          const timeSinceLocalUpdate = Date.now() - lastLocalLeavePolicyUpdate.current;
+          if (timeSinceLocalUpdate > 4000 && hasSliceChanged('master_leave_policies', settings.master_leave_policies_data)) {
+            setMasterLeavePolicies(settings.master_leave_policies_data);
+            try { localStorage.setItem('vrm_hrms_master_leave_policies_persistent', JSON.stringify(settings.master_leave_policies_data)); } catch { }
+          }
+        }
+
+        if (hasSetting('sandwich_policies_data') && Array.isArray(settings.sandwich_policies_data) && settings.sandwich_policies_data.length > 0 && hasSliceChanged('sandwich_policies', settings.sandwich_policies_data)) {
+          setSandwichPolicies(settings.sandwich_policies_data);
+          try { localStorage.setItem('vrm_hrms_sandwich_policies_persistent', JSON.stringify(settings.sandwich_policies_data)); } catch { }
+        }
+
+        if (hasSetting('department_ot_policies_data') && Array.isArray(settings.department_ot_policies_data)) {
+          const normalizedDepts = settings.department_ot_policies_data.map(normalizeDepartmentOtPolicy);
+          if (hasSliceChanged('department_ot_policies', normalizedDepts)) {
+            setDepartmentOtPolicies(normalizedDepts);
+            try { localStorage.setItem('vrm_hrms_department_ot_policies_persistent', JSON.stringify(normalizedDepts)); } catch { }
+          }
+        }
+
+        if (hasSetting('employee_ot_policies_data') && Array.isArray(settings.employee_ot_policies_data)) {
+          const validEmpOt = settings.employee_ot_policies_data.filter((p: any) => !isOwnerOrCEO(p));
+          if (hasSliceChanged('employee_ot_policies', validEmpOt)) {
+            setEmployeeOtPolicies(validEmpOt);
+            try { localStorage.setItem('vrm_hrms_employee_ot_policies_persistent', JSON.stringify(validEmpOt)); } catch { }
+          }
+        }
+
+        if (hasSetting('designations_data') && Array.isArray(settings.designations_data)) {
+          const seenDesig = new Set<string>();
+          const dedupedDesigs: any[] = [];
+          for (const d of settings.designations_data) {
+            const key = (d?.title || '').trim().toLowerCase();
+            if (key && !seenDesig.has(key)) {
+              seenDesig.add(key);
+              dedupedDesigs.push(d);
+            }
+          }
+          if (hasSliceChanged('designations', dedupedDesigs)) {
+            setDesignations(dedupedDesigs);
+          }
+        }
+
+        if (hasSetting('departments_data') && Array.isArray(settings.departments_data)) {
+          const seenDept = new Set<string>();
+          const dedupedDepts: any[] = [];
+          for (const d of settings.departments_data) {
+            const key = (d?.name || '').trim().toLowerCase();
+            if (key && key !== 'general' && !seenDept.has(key)) {
+              seenDept.add(key);
+              const liveMatch = Array.isArray(cloudDepts) ? cloudDepts.find((cd: any) => cd.name?.toLowerCase() === key) : null;
+              dedupedDepts.push({
+                ...d,
+                id: liveMatch?.id || d.id
+              });
+            }
+          }
+          if (hasSliceChanged('departments', dedupedDepts)) {
+            setDepartments(dedupedDepts);
+          }
+        }
+
+        if (Array.isArray(settings.reward_policies_data) && hasSliceChanged('reward_policies', settings.reward_policies_data)) {
+          setRewardPolicies(settings.reward_policies_data);
+        }
+        if (Array.isArray(settings.employee_rewards_data) && hasSliceChanged('employee_rewards', settings.employee_rewards_data)) {
+          setEmployeeRewardRecords(settings.employee_rewards_data);
+        }
+
+        if (hasSetting('grades_data') && Array.isArray(settings.grades_data) && hasSliceChanged('grades', settings.grades_data)) setGrades(settings.grades_data);
+        if (hasSetting('employment_types_data') && Array.isArray(settings.employment_types_data) && hasSliceChanged('employment_types', settings.employment_types_data)) setEmploymentTypes(settings.employment_types_data);
+        if (hasSetting('employee_categories_data') && Array.isArray(settings.employee_categories_data) && hasSliceChanged('employee_categories', settings.employee_categories_data)) setEmployeeCategories(settings.employee_categories_data);
+        if (hasSetting('employee_config_data') && settings.employee_config_data && hasSliceChanged('employee_config', settings.employee_config_data)) setEmployeeConfig(settings.employee_config_data);
+        if (hasSetting('general_system_config_data') && settings.general_system_config_data && hasSliceChanged('general_system_config', settings.general_system_config_data)) setGeneralSystemConfig(settings.general_system_config_data);
+        if (hasSetting('integrations_config_data') && settings.integrations_config_data && hasSliceChanged('integrations_config', settings.integrations_config_data)) setIntegrationsConfig(settings.integrations_config_data);
+      }
+
+      // TIER 1 COMPLETE: Reveal Dashboard immediately without waiting for secondary modules!
+      setIsInitialDataLoading(false);
+
+      // TIER 2: Non-blocking deferred sync of secondary modules & changed heavy settings
+      if (!secondarySyncInFlightRef.current) {
+        secondarySyncInFlightRef.current = true;
+        const runDeferredTier2 = async () => {
+          try {
+            // Only fetch heavy static settings keys whose updated_at actually changed since last fetch
+            const metaRecord = (settingsMeta || {}) as Record<string, string>;
+            const changedHeavyKeys = HEAVY_DEFERRED_SETTING_KEYS.filter((key) => {
+              const remoteTs = metaRecord[key];
+              if (!remoteTs) return false;
+              return heavySettingsUpdatedAtRef.current[key] !== remoteTs;
             });
 
-            const dedupedMap = new Map<string, PayrollRecord>();
-            for (const rec of mappedRecords) {
-              const key = `${String(rec.employeeId || '').trim().toLowerCase()}_${String(rec.month || '').trim().toLowerCase()}_${Number(rec.year) || 2026}`;
-              if (!dedupedMap.has(key)) {
-                dedupedMap.set(key, rec);
-              } else {
-                const existing = dedupedMap.get(key)!;
-                if ((Number(rec.netSalary) > 0 && Number(existing.netSalary) === 0) || String(rec.id) > String(existing.id)) {
-                  dedupedMap.set(key, rec);
+            const [
+              fetchedHeavySettings,
+              rawAssets,
+              rawJobs,
+              rawCandidates,
+              rawPayroll,
+              dbAssignments,
+              dbTrips
+            ] = await Promise.all([
+              changedHeavyKeys.length > 0
+                ? supabaseDirect.getCompanySettingsByKeys([...changedHeavyKeys]).catch(() => ({}))
+                : Promise.resolve({} as Record<string, any>),
+              supabaseDirect.getAssets().catch(() => []),
+              supabaseDirect.getJobOpenings().catch(() => []),
+              supabaseDirect.getCandidates().catch(() => []),
+              supabaseDirect.getPayrollRecords().catch(() => []),
+              trackingApiService.getAssignments().catch(() => []),
+              trackingApiService.getTrips().catch(() => []),
+            ]);
+
+            // Update heavy settings cache & timestamps
+            const heavySettingsObj = (fetchedHeavySettings || {}) as Record<string, any>;
+            for (const key of changedHeavyKeys) {
+              const keyName = String(key);
+              if (Object.prototype.hasOwnProperty.call(heavySettingsObj, keyName)) {
+                heavySettingsCacheRef.current[keyName] = heavySettingsObj[keyName];
+                if (metaRecord[keyName]) {
+                  heavySettingsUpdatedAtRef.current[keyName] = metaRecord[keyName];
                 }
               }
             }
-            // Merge any saved payroll_records_data rows missing from relational payroll_records
-            // (e.g. active employees such as VRM-045 whose SQL insert failed before decimal day migration)
-            for (const savedRec of savedPayrollRows) {
-              if (!savedRec || !savedRec.employeeId || !savedRec.month) continue;
-              const key = `${String(savedRec.employeeId).trim().toLowerCase()}_${String(savedRec.month).trim().toLowerCase()}_${Number(savedRec.year) || 2026}`;
-              if (!dedupedMap.has(key)) {
-                dedupedMap.set(key, savedRec);
+            const mergedHeavy = heavySettingsCacheRef.current;
+
+            // Note: Authoritative employee data comes directly from GET /api/v1/employees (PostgreSQL public.employees).
+            // Do NOT re-overwrite React employees state in Tier 2 with stale Tier 1 closures or legacy employee_profiles_data.
+
+            // Company Details (cached across polls unless company_info updated_at changes)
+            const activeCId = currentUser.company_id || currentUser.companyId || 'company-a';
+            if (activeCId === 'company-b') {
+              const dbInfoB = mergedHeavy['company_info_company-b'];
+              if (dbInfoB && typeof dbInfoB === 'object' && (dbInfoB.companyName || dbInfoB.companyCode)) {
+                const mergedB = { ...COMPANY_B_PROFILE, ...dbInfoB };
+                if (hasSliceChanged('company_info', mergedB)) {
+                  setCompanyInfo(mergedB);
+                }
+              }
+            } else {
+              const dbInfo = mergedHeavy.company_info;
+              if (dbInfo && typeof dbInfo === 'object') {
+                const isCompBData = dbInfo.company_id === 'company-b' || dbInfo.companyName?.toLowerCase().includes('nexus');
+                if (!isCompBData && (dbInfo.companyName || dbInfo.companyCode)) {
+                  const mergedA = { ...COMPANY_A_PROFILE, ...dbInfo };
+                  if (hasSliceChanged('company_info', mergedA)) {
+                    setCompanyInfo(mergedA);
+                    try {
+                      localStorage.setItem('vrm_hrms_company_info', JSON.stringify(mergedA));
+                      localStorage.setItem('vrm_hrms_company_info_company-a', JSON.stringify(mergedA));
+                    } catch { }
+                  }
+                }
               }
             }
-            const dedupedPayroll = Array.from(dedupedMap.values());
-            if (hasSliceChanged('payrollRecords', dedupedPayroll)) {
-              setPayrollRecords(dedupedPayroll);
-            }
-          } else if (Array.isArray(mergedHeavy.payroll_records_data) && mergedHeavy.payroll_records_data.length > 0) {
-            const dedupedMap = new Map<string, PayrollRecord>();
-            for (const rec of mergedHeavy.payroll_records_data) {
-              const key = `${rec.employeeId}_${rec.month}_${rec.year}`;
-              if (!dedupedMap.has(key)) dedupedMap.set(key, rec);
-            }
-            const dedupedPayroll = Array.from(dedupedMap.values());
-            if (hasSliceChanged('payrollRecords', dedupedPayroll)) {
-              setPayrollRecords(dedupedPayroll);
-            }
-          } else if (isInitial && hasSliceChanged('payrollRecords', [])) {
-            setPayrollRecords([]);
-          }
 
-          // Field Duty & Tracking (guard with isTier2SyncingRef so downloaded rows are never echoed back to company_settings)
-          isTier2SyncingRef.current = true;
-          const nextAssignments = (dbAssignments && dbAssignments.length > 0)
-            ? dbAssignments
-            : (Array.isArray(mergedHeavy.field_assignments_data) ? mergedHeavy.field_assignments_data : []);
-          if (nextAssignments.length > 0 && hasSliceChanged('fieldAssignments', nextAssignments)) {
-            setFieldAssignments(nextAssignments);
-          }
+            // Assets
+            if (Array.isArray(rawAssets) && rawAssets.length > 0) {
+              const pool = mappedEmployees.length > 0 ? mappedEmployees : employees;
+              const mappedAssets = rawAssets.map((ast: any) => {
+                const emp = pool.find((e: any) =>
+                  (e.id && e.id === ast.assigned_employee_id) ||
+                  (e.employeeId && e.employeeId === ast.assigned_employee_id)
+                );
+                return {
+                  id: ast.id,
+                  assetTag: ast.asset_tag,
+                  name: ast.name,
+                  category: ast.category,
+                  serialNumber: ast.serial_number || '',
+                  purchaseDate: ast.purchase_date || ast.created_at?.split('T')[0] || new Date().toISOString().split('T')[0],
+                  purchaseCost: Number(ast.purchase_cost) || 0,
+                  warrantyExpiry: ast.warranty_expiry || '',
+                  status: ast.status || (ast.assigned_employee_id ? 'Assigned' : 'Available'),
+                  condition: ast.condition || 'Good',
+                  ownership: (ast.ownership === 'Rental' || String(ast.notes || '').toLowerCase().includes('rent') || String(ast.name || '').toLowerCase().includes('rent')) ? 'Rental' : (ast.ownership || 'Owned'),
+                  assignedEmployeeId: (emp ? emp.employeeId : ast.assigned_employee_id) || '',
+                  assignedEmployeeDbId: ast.assigned_employee_id || emp?.id || '',
+                  assignedEmployeeName: emp ? `${emp.firstName} ${emp.lastName}`.trim() : (ast.assigned_employee_name || ''),
+                  assignedDepartment: emp ? (emp.department || '') : (ast.assigned_department || ''),
+                  assignedEmployeeAvatar: emp ? emp.avatar : undefined,
+                  assignedDate: ast.assigned_date || '',
+                  notes: ast.notes || '',
+                };
+              });
+              if (hasSliceChanged('assets', mappedAssets)) {
+                setAssets(mappedAssets);
+              }
+            } else if (isInitial && hasSliceChanged('assets', [])) {
+              setAssets([]);
+            }
 
-          const settingsTrips = Array.isArray(mergedHeavy.trip_sessions_data) ? mergedHeavy.trip_sessions_data : [];
-          const combinedTrips: FieldTripSession[] = dbTrips && dbTrips.length > 0
-            ? [
+            // Jobs
+            if (Array.isArray(rawJobs) && rawJobs.length > 0) {
+              const mappedJobs = rawJobs.map((j: any) => ({
+                id: j.id,
+                title: j.title,
+                department: j.department_id || 'General',
+                location: j.location || 'Headquarters',
+                type: j.type || 'Full-Time',
+                experience: j.experience || '1-3 years',
+                positions: Number(j.positions) || 1,
+                status: j.status || 'Active',
+                postedDate: j.posted_date || j.created_at?.split('T')[0],
+                salaryRange: j.salary_range || '',
+                description: j.description || '',
+                applicantsCount: 0
+              }));
+              if (hasSliceChanged('jobOpenings', mappedJobs)) {
+                setJobOpenings(mappedJobs);
+              }
+            } else if (isInitial && hasSliceChanged('jobOpenings', [])) {
+              setJobOpenings([]);
+            }
+
+            // Candidates (read-only during sync; never writes back on every poll!)
+            const isTestCandidate = (c: any) => {
+              if (!c) return true;
+              const email = String(c.email || '').toLowerCase().trim();
+              const name = String(c.name || '').toLowerCase().trim();
+              return email === 'mdbilaly029@gmail.com' || name.includes('noorisha');
+            };
+            const savedCandidates = (Array.isArray(mergedHeavy.candidates_data) ? mergedHeavy.candidates_data : []).filter((c: Candidate) => !isTestCandidate(c));
+            const candidateKey = (c: Candidate) => [c.email || '', c.phone || '', c.name || '', c.appliedDate || ''].join('|').toLowerCase();
+            const validRawCandidates = (Array.isArray(rawCandidates) ? rawCandidates : []).filter((c: any) => !isTestCandidate(c));
+
+            if (validRawCandidates.length > 0) {
+              const mappedCandidates: Candidate[] = validRawCandidates.map((c: any) => {
+                const mapped: Candidate = {
+                  id: c.id,
+                  jobId: c.job_id,
+                  jobTitle: 'Applicant',
+                  name: c.name,
+                  email: c.email,
+                  phone: c.phone || '',
+                  stage: c.stage || 'Applied',
+                  appliedDate: c.applied_date || c.created_at?.split('T')[0],
+                  referrerName: c.referrer_name || '',
+                  resumeUrl: c.resume_url || '',
+                  rating: Number(c.rating) || 4.0,
+                  notes: c.notes || ''
+                };
+                const saved = savedCandidates.find((s: Candidate) => (
+                  String(s.id) === String(mapped.id) || candidateKey(s) === candidateKey(mapped)
+                ));
+                return saved ? { ...mapped, ...saved, id: mapped.id || saved.id, stage: mapped.stage || saved.stage } : mapped;
+              });
+              const mappedIds = new Set(mappedCandidates.map(c => String(c.id)));
+              const mappedKeys = new Set(mappedCandidates.map(candidateKey));
+              const savedOnlyCandidates = savedCandidates.filter((c: Candidate) => (
+                c?.id && !mappedIds.has(String(c.id)) && !mappedKeys.has(candidateKey(c))
+              ));
+              const result = [...savedOnlyCandidates, ...mappedCandidates];
+              if (hasSliceChanged('candidates', result)) {
+                setCandidates(result);
+              }
+            } else if (savedCandidates.length > 0 && hasSliceChanged('candidates', savedCandidates)) {
+              setCandidates(savedCandidates);
+            } else if (isInitial && hasSliceChanged('candidates', [])) {
+              setCandidates([]);
+            }
+
+            // Payroll Records
+            if (Array.isArray(rawPayroll) && rawPayroll.length > 0) {
+              const savedPayrollRows = Array.isArray(mergedHeavy.payroll_records_data) ? mergedHeavy.payroll_records_data : [];
+              const MONTH_NAMES = [
+                'January', 'February', 'March', 'April', 'May', 'June',
+                'July', 'August', 'September', 'October', 'November', 'December'
+              ];
+              const mappedRecords: PayrollRecord[] = rawPayroll.map((p: any) => {
+                const employeeId = p.employee?.employee_id || p.employee_id;
+                const rawMonthStr = String(p.payroll_month || '');
+                let year = 2026;
+                let monthName = 'October';
+                if (rawMonthStr) {
+                  const parts = rawMonthStr.split('-');
+                  if (parts.length >= 2) {
+                    year = Number(parts[0]) || 2026;
+                    const mIdx = Number(parts[1]) - 1;
+                    if (mIdx >= 0 && mIdx < 12) monthName = MONTH_NAMES[mIdx];
+                  }
+                }
+                const saved = savedPayrollRows.find((row: PayrollRecord) => (
+                  (row.employeeId === employeeId || row.id === p.id) &&
+                  row.month?.toLowerCase() === monthName.toLowerCase() &&
+                  Number(row.year) === year
+                ));
+                const employeeForScheme = (mappedEmployees.length > 0 ? mappedEmployees : employees).find(e => e.employeeId === employeeId || e.id === employeeId);
+                const withPf = saved?.withPf ?? resolveEmployeeWithPf(employeeForScheme || {
+                  withPf: p.withPf ?? p.with_pf,
+                  salaryDetails: {
+                    withPf: p.employee?.withPf ?? p.employee?.with_pf,
+                    salaryScheme: p.employee?.salaryScheme ?? p.employee?.salary_scheme
+                  }
+                } as Employee);
+                const compId = p.company_id || p.companyId || (p.employee?.email?.includes('nexus') || employeeId?.startsWith('EMP-B') ? 'company-b' : 'company-a');
+                const rawDept = p.employee?.department_id || p.employee?.department || saved?.department || 'General';
+                const currentDepts = Array.isArray(cloudDepts) && cloudDepts.length > 0 ? cloudDepts : departments;
+                const matchedDept = currentDepts.find((d: any) =>
+                  d.id === rawDept ||
+                  d.name?.toLowerCase() === String(rawDept).toLowerCase() ||
+                  d.code?.toLowerCase() === String(rawDept).toLowerCase()
+                );
+                const resolvedDept = matchedDept?.name || (rawDept === '2fa75c7b-6333-4535-b3a7-ea3f6dee1cec' || String(rawDept).toLowerCase().includes('hr') ? 'HR' : (rawDept.length >= 32 && rawDept.includes('-') ? 'General' : rawDept));
+
+                return {
+                  id: p.id,
+                  company_id: compId,
+                  companyId: compId,
+                  employeeId,
+                  employeeName: p.employee ? `${p.employee.first_name || ''} ${p.employee.last_name || ''}`.trim() : 'Staff',
+                  department: resolvedDept,
+                  designation: p.employee?.designation || saved?.designation || 'Staff',
+                  month: monthName,
+                  year,
+                  basicSalary: Number(p.basic_salary) || saved?.basicSalary || 0,
+                  allowances: Number(p.allowances) || saved?.allowances || 0,
+                  da: saved?.da,
+                  conveyance: saved?.conveyance,
+                  hra: saved?.hra,
+                  withPf,
+                  bonus: Number(p.bonus) || saved?.bonus || 0,
+                  attendanceBonus: saved?.attendanceBonus || 0,
+                  rewardEarnings: saved?.rewardEarnings || 0,
+                  grossSalary: saved?.grossSalary,
+                  taxDeduction: Number(p.tax_deduction) || saved?.taxDeduction || 0,
+                  leaveDeduction: Number(p.leave_deduction) || saved?.leaveDeduction || 0,
+                  advanceDeduction: saved?.advanceDeduction || 0,
+                  epfDeduction: saved?.epfDeduction || 0,
+                  esiDeduction: saved?.esiDeduction || 0,
+                  professionalTax: saved?.professionalTax || 0,
+                  workingDays: saved?.workingDays ?? (p.working_days !== undefined && p.working_days !== null ? Number(p.working_days) : 30),
+                  presentDays: saved?.presentDays ?? (p.present_days !== undefined && p.present_days !== null ? Number(p.present_days) : 0),
+                  paidLeaves: saved?.paidLeaves ?? (p.paid_leaves !== undefined && p.paid_leaves !== null ? Number(p.paid_leaves) : 0),
+                  unpaidLeaves: saved?.unpaidLeaves ?? (p.unpaid_leaves !== undefined && p.unpaid_leaves !== null ? Number(p.unpaid_leaves) : 0),
+                  paidDays: saved?.paidDays,
+                  totalPaidDays: saved?.totalPaidDays,
+                  calendarDays: saved?.calendarDays,
+                  calendarDaysInMonth: saved?.calendarDaysInMonth,
+                  eligibleDays: saved?.eligibleDays,
+                  scheduledWorkingDays: saved?.scheduledWorkingDays,
+                  paidWeekOffDays: saved?.paidWeekOffDays,
+                  paidHolidayDays: saved?.paidHolidayDays,
+                  paidLeaveDays: saved?.paidLeaveDays,
+                  lopDays: saved?.lopDays,
+                  overtimeHours: saved?.overtimeHours ?? (p.overtime_hours !== undefined && p.overtime_hours !== null ? Number(p.overtime_hours) : 0),
+                  overtimeAmount: saved?.overtimeAmount ?? (p.ot_variable_amount !== undefined && p.ot_variable_amount !== null ? Number(p.ot_variable_amount) : 0),
+                  overtimeRate: saved?.overtimeRate ?? (p.overtime_rate !== undefined && p.overtime_rate !== null ? Number(p.overtime_rate) : 0),
+                  lateAttendanceDeduction: saved?.lateAttendanceDeduction ?? (p.late_attendance_deduction !== undefined && p.late_attendance_deduction !== null ? Number(p.late_attendance_deduction) : 0),
+                  totalDeductions: saved?.totalDeductions,
+                  earningsBreakdown: saved?.earningsBreakdown || [],
+                  deductionsBreakdown: saved?.deductionsBreakdown || [],
+                  internalDetails: saved?.internalDetails,
+                  netSalary: Number(p.net_salary) || saved?.netSalary || 0,
+                  status: p.status || saved?.status || 'Processed',
+                };
+              });
+
+              const dedupedMap = new Map<string, PayrollRecord>();
+              for (const rec of mappedRecords) {
+                const key = `${String(rec.employeeId || '').trim().toLowerCase()}_${String(rec.month || '').trim().toLowerCase()}_${Number(rec.year) || 2026}`;
+                if (!dedupedMap.has(key)) {
+                  dedupedMap.set(key, rec);
+                } else {
+                  const existing = dedupedMap.get(key)!;
+                  if ((Number(rec.netSalary) > 0 && Number(existing.netSalary) === 0) || String(rec.id) > String(existing.id)) {
+                    dedupedMap.set(key, rec);
+                  }
+                }
+              }
+              // Merge any saved payroll_records_data rows missing from relational payroll_records
+              // (e.g. active employees such as VRM-045 whose SQL insert failed before decimal day migration)
+              for (const savedRec of savedPayrollRows) {
+                if (!savedRec || !savedRec.employeeId || !savedRec.month) continue;
+                const key = `${String(savedRec.employeeId).trim().toLowerCase()}_${String(savedRec.month).trim().toLowerCase()}_${Number(savedRec.year) || 2026}`;
+                if (!dedupedMap.has(key)) {
+                  dedupedMap.set(key, savedRec);
+                }
+              }
+              const dedupedPayroll = Array.from(dedupedMap.values());
+              if (hasSliceChanged('payrollRecords', dedupedPayroll)) {
+                setPayrollRecords(dedupedPayroll);
+              }
+            } else if (Array.isArray(mergedHeavy.payroll_records_data) && mergedHeavy.payroll_records_data.length > 0) {
+              const dedupedMap = new Map<string, PayrollRecord>();
+              for (const rec of mergedHeavy.payroll_records_data) {
+                const key = `${rec.employeeId}_${rec.month}_${rec.year}`;
+                if (!dedupedMap.has(key)) dedupedMap.set(key, rec);
+              }
+              const dedupedPayroll = Array.from(dedupedMap.values());
+              if (hasSliceChanged('payrollRecords', dedupedPayroll)) {
+                setPayrollRecords(dedupedPayroll);
+              }
+            } else if (isInitial && hasSliceChanged('payrollRecords', [])) {
+              setPayrollRecords([]);
+            }
+
+            // Field Duty & Tracking (guard with isTier2SyncingRef so downloaded rows are never echoed back to company_settings)
+            isTier2SyncingRef.current = true;
+            const nextAssignments = (dbAssignments && dbAssignments.length > 0)
+              ? dbAssignments
+              : (Array.isArray(mergedHeavy.field_assignments_data) ? mergedHeavy.field_assignments_data : []);
+            if (nextAssignments.length > 0 && hasSliceChanged('fieldAssignments', nextAssignments)) {
+              setFieldAssignments(nextAssignments);
+            }
+
+            const settingsTrips = Array.isArray(mergedHeavy.trip_sessions_data) ? mergedHeavy.trip_sessions_data : [];
+            const combinedTrips: FieldTripSession[] = dbTrips && dbTrips.length > 0
+              ? [
                 ...dbTrips,
                 ...settingsTrips.filter((st: FieldTripSession) => !dbTrips.some(d => d.id === st.id || d.assignmentId === st.assignmentId))
               ]
-            : settingsTrips;
-          if (combinedTrips.length > 0 && hasSliceChanged('tripSessions', combinedTrips)) {
-            setTripSessions(prev => {
-              const merged = combinedTrips.map(inc => {
-                const localMatch = prev.find(p => p.id === inc.id);
-                if (localMatch && localMatch.locationPoints?.length > (inc.locationPoints?.length || 0)) {
-                  return normalizeTripSessionMetrics({
-                    ...inc,
-                    locationPoints: localMatch.locationPoints,
-                    segments: localMatch.segments || inc.segments,
-                    lastGpsUpdate: localMatch.lastGpsUpdate || inc.lastGpsUpdate,
-                  });
-                }
-                return normalizeTripSessionMetrics(inc);
+              : settingsTrips;
+            if (combinedTrips.length > 0 && hasSliceChanged('tripSessions', combinedTrips)) {
+              setTripSessions(prev => {
+                const merged = combinedTrips.map(inc => {
+                  const localMatch = prev.find(p => p.id === inc.id);
+                  if (localMatch && localMatch.locationPoints?.length > (inc.locationPoints?.length || 0)) {
+                    return normalizeTripSessionMetrics({
+                      ...inc,
+                      locationPoints: localMatch.locationPoints,
+                      segments: localMatch.segments || inc.segments,
+                      lastGpsUpdate: localMatch.lastGpsUpdate || inc.lastGpsUpdate,
+                    });
+                  }
+                  return normalizeTripSessionMetrics(inc);
+                });
+                prev.forEach(localTrip => {
+                  if (localTrip.status === 'Active' && !merged.some(m => m.id === localTrip.id)) {
+                    merged.unshift(normalizeTripSessionMetrics(localTrip));
+                  }
+                });
+                return merged;
               });
-              prev.forEach(localTrip => {
-                if (localTrip.status === 'Active' && !merged.some(m => m.id === localTrip.id)) {
-                  merged.unshift(normalizeTripSessionMetrics(localTrip));
-                }
-              });
-              return merged;
-            });
-          }
+            }
 
-          if (Array.isArray(mergedHeavy.tracking_alerts_data) && hasSliceChanged('trackingAlerts', mergedHeavy.tracking_alerts_data)) {
-            setTrackingAlerts(mergedHeavy.tracking_alerts_data);
+            if (Array.isArray(mergedHeavy.tracking_alerts_data) && hasSliceChanged('trackingAlerts', mergedHeavy.tracking_alerts_data)) {
+              setTrackingAlerts(mergedHeavy.tracking_alerts_data);
+            }
+          } catch (tier2Err) {
+            console.warn('[HRMSContext] Tier 2 deferred sync notice:', tier2Err);
+          } finally {
+            secondarySyncInFlightRef.current = false;
+            setTimeout(() => {
+              isTier2SyncingRef.current = false;
+            }, 150);
           }
-        } catch (tier2Err) {
-          console.warn('[HRMSContext] Tier 2 deferred sync notice:', tier2Err);
-        } finally {
-          secondarySyncInFlightRef.current = false;
-          setTimeout(() => {
-            isTier2SyncingRef.current = false;
-          }, 150);
-        }
-      };
+        };
 
+        setTimeout(() => {
+          void runDeferredTier2();
+        }, 60);
+      }
+    } catch (err) {
+      console.warn('[HRMSContext] syncAllModulesFromDatabase notice:', err);
+    } finally {
+      setIsInitialDataLoading(false);
       setTimeout(() => {
-        void runDeferredTier2();
-      }, 60);
-    }
-  } catch (err) {
-    console.warn('[HRMSContext] syncAllModulesFromDatabase notice:', err);
-  } finally {
-    setIsInitialDataLoading(false);
-    setTimeout(() => {
-      isSyncingFromCloud.current = false;
+        isSyncingFromCloud.current = false;
+        isCloudInitialized.current = true;
+        if (pendingCloudSyncRef.current) {
+          pendingCloudSyncRef.current = false;
+          void syncAllModulesFromDatabase(false);
+        }
+      }, 150);
       isCloudInitialized.current = true;
-      if (pendingCloudSyncRef.current) {
-        pendingCloudSyncRef.current = false;
-        void syncAllModulesFromDatabase(false);
+    }
+  };
+
+  // Fast O(A) raw attendance row mapper & state merger (reused by both syncAllModulesFromDatabase and ensureFullAttendanceHistory)
+  const mapRawAttendanceRows = (
+    rawRows: any[],
+    empPool: Employee[],
+    leaveList: LeaveRequest[]
+  ): AttendanceRecord[] => {
+    const empByKey = new Map<string, Employee>();
+    for (const e of empPool) {
+      if (e.id) empByKey.set(e.id, e);
+      if (e.employeeId) empByKey.set(e.employeeId, e);
+    }
+    const approvedWfhByKey = new Map<string, LeaveRequest[]>();
+    const approvedWfhByName = new Map<string, LeaveRequest[]>();
+    for (const l of leaveList) {
+      if (l.status !== 'Approved') continue;
+      const lt = (l.leaveType || '').toLowerCase();
+      if (l.leaveType !== 'Work From Home' && !lt.includes('work from home') && lt !== 'wfh') continue;
+      if (l.employeeId) {
+        const arr = approvedWfhByKey.get(l.employeeId);
+        if (arr) arr.push(l);
+        else approvedWfhByKey.set(l.employeeId, [l]);
       }
-    }, 150);
-    isCloudInitialized.current = true;
-  }
-};
-
-// Fast O(A) raw attendance row mapper & state merger (reused by both syncAllModulesFromDatabase and ensureFullAttendanceHistory)
-const mapRawAttendanceRows = (
-  rawRows: any[],
-  empPool: Employee[],
-  leaveList: LeaveRequest[]
-): AttendanceRecord[] => {
-  const empByKey = new Map<string, Employee>();
-  for (const e of empPool) {
-    if (e.id) empByKey.set(e.id, e);
-    if (e.employeeId) empByKey.set(e.employeeId, e);
-  }
-  const approvedWfhByKey = new Map<string, LeaveRequest[]>();
-  const approvedWfhByName = new Map<string, LeaveRequest[]>();
-  for (const l of leaveList) {
-    if (l.status !== 'Approved') continue;
-    const lt = (l.leaveType || '').toLowerCase();
-    if (l.leaveType !== 'Work From Home' && !lt.includes('work from home') && lt !== 'wfh') continue;
-    if (l.employeeId) {
-      const arr = approvedWfhByKey.get(l.employeeId);
-      if (arr) arr.push(l);
-      else approvedWfhByKey.set(l.employeeId, [l]);
-    }
-    if (l.employeeName) {
-      const nl = l.employeeName.toLowerCase();
-      const arr = approvedWfhByName.get(nl);
-      if (arr) arr.push(l);
-      else approvedWfhByName.set(nl, [l]);
-    }
-  }
-
-  return rawRows.map((a: any) => {
-    const empRel = Array.isArray(a.employees) ? a.employees[0] : (a.employees || a.employee);
-    const emp = empByKey.get(a.employee_id) || (empRel?.employee_id ? empByKey.get(empRel.employee_id) : undefined);
-    const fullName = empRel ? `${empRel.first_name || ''} ${empRel.last_name || ''}`.trim() : (emp ? `${emp.firstName} ${emp.lastName}` : 'Staff');
-    const empCode = empRel?.employee_id || emp?.employeeId || a.employee_id;
-    const recDate = normalizeToYYYYMMDD(a.date) || a.date;
-    const recShiftDate = normalizeToYYYYMMDD(a.shift_date || recDate) || recDate;
-
-    let approvedWfh: LeaveRequest | undefined;
-    const wfhCandidates =
-      approvedWfhByKey.get(empCode) ||
-      (emp?.id ? approvedWfhByKey.get(emp.id) : undefined) ||
-      (fullName ? approvedWfhByName.get(fullName.toLowerCase()) : undefined);
-    if (wfhCandidates) {
-      approvedWfh = wfhCandidates.find(l => recDate >= l.startDate && recDate <= l.endDate);
-    }
-
-    let parsedNotes: any = null;
-    if (a.notes && typeof a.notes === 'string' && a.notes.trim().startsWith('{')) {
-      try {
-        parsedNotes = JSON.parse(a.notes);
-      } catch {
-        parsedNotes = null;
+      if (l.employeeName) {
+        const nl = l.employeeName.toLowerCase();
+        const arr = approvedWfhByName.get(nl);
+        if (arr) arr.push(l);
+        else approvedWfhByName.set(nl, [l]);
       }
     }
-    const resolvedBaseAddress = approvedWfh ? 'Work From Home (Approved)' : (a.location_address || 'Plant HQ');
-    const checkInTimeVal = dbTimestampToLocalHHMM(a.check_in);
-    const checkOutTimeVal = dbTimestampToLocalHHMM(a.check_out);
-    let safeWorkingHours = Number(a.working_hours ?? 0);
-    let safeCalculatedOtHours = Number(a.calculated_ot_hours ?? a.ot_hours ?? 0);
-    if (safeWorkingHours <= 0 && a.check_in && a.check_out) {
-      const resolvedDbSession = resolveOvernightAttendanceSession({
-        attendanceDate: recShiftDate || recDate,
-        checkIn: a.check_in,
-        checkOut: a.check_out,
-        allowAutoRollSameDateIsoCheckOut: true,
-      });
-      safeWorkingHours = resolvedDbSession.isValid ? resolvedDbSession.workingHours : 0;
-      if (safeCalculatedOtHours <= 0 && resolvedDbSession.isValid) {
-        safeCalculatedOtHours = resolvedDbSession.otHours;
+
+    return rawRows.map((a: any) => {
+      const empRel = Array.isArray(a.employees) ? a.employees[0] : (a.employees || a.employee);
+      const emp = empByKey.get(a.employee_id) || (empRel?.employee_id ? empByKey.get(empRel.employee_id) : undefined);
+      const fullName = empRel ? `${empRel.first_name || ''} ${empRel.last_name || ''}`.trim() : (emp ? `${emp.firstName} ${emp.lastName}` : 'Staff');
+      const empCode = empRel?.employee_id || emp?.employeeId || a.employee_id;
+      const recDate = normalizeToYYYYMMDD(a.date) || a.date;
+      const recShiftDate = normalizeToYYYYMMDD(a.shift_date || recDate) || recDate;
+
+      let approvedWfh: LeaveRequest | undefined;
+      const wfhCandidates =
+        approvedWfhByKey.get(empCode) ||
+        (emp?.id ? approvedWfhByKey.get(emp.id) : undefined) ||
+        (fullName ? approvedWfhByName.get(fullName.toLowerCase()) : undefined);
+      if (wfhCandidates) {
+        approvedWfh = wfhCandidates.find(l => recDate >= l.startDate && recDate <= l.endDate);
       }
-    } else if (safeWorkingHours < 0) {
-      safeWorkingHours = 0;
-    }
 
-    return {
-      id: a.id,
-      employeeId: empCode,
-      employeeName: fullName,
-      department: emp?.department || 'General',
-      date: recDate,
-      shiftId: a.shift_id,
-      shiftDate: recShiftDate,
-      checkIn: checkInTimeVal,
-      checkOut: checkOutTimeVal,
-      workingHours: safeWorkingHours,
-      otHours: a.ot_hours !== undefined && a.ot_hours !== null ? Number(a.ot_hours) : (safeCalculatedOtHours > 0 ? safeCalculatedOtHours : undefined),
-      calculatedOtHours: safeCalculatedOtHours > 0 ? safeCalculatedOtHours : undefined,
-      status: approvedWfh ? 'Work From Home' : (a.status || 'Present'),
-      wfhSource: approvedWfh ? 'Approved WFH Request' : undefined,
-      wfhReason: approvedWfh ? (approvedWfh.reason || 'Work From Home Approved') : undefined,
-      lateStatus: a.late_status || 'On Time',
-      method: a.method || 'Face Scan',
-      attendanceMethod: a.attendance_method_used || a.attendanceMethod || parsedNotes?.attendanceMethod || emp?.attendanceMethod || 'Face Attendance',
-      canonicalAttendanceMethod: a.canonicalAttendanceMethod || parsedNotes?.canonicalAttendanceMethod,
-      location: {
-        lat: typeof a.location_lat === 'number' ? a.location_lat : (typeof a.check_in_lat === 'number' ? a.check_in_lat : 0),
-        lng: typeof a.location_lng === 'number' ? a.location_lng : (typeof a.check_in_lng === 'number' ? a.check_in_lng : 0),
-        address: resolvedBaseAddress,
-        inGeofence: a.in_geofence ?? true,
-      },
-      checkInLocation: a.check_in_address || a.check_in_location || a.checkInLocation || parsedNotes?.checkInLocation || (checkInTimeVal ? resolvedBaseAddress : undefined),
-      checkOutLocation: a.check_out_address || a.check_out_location || a.checkOutLocation || parsedNotes?.checkOutLocation || (checkOutTimeVal ? resolvedBaseAddress : undefined),
-      checkInLat: typeof a.check_in_lat === 'number' ? a.check_in_lat : parsedNotes?.checkInLat,
-      checkInLng: typeof a.check_in_lng === 'number' ? a.check_in_lng : parsedNotes?.checkInLng,
-      checkOutLat: typeof a.check_out_lat === 'number' ? a.check_out_lat : parsedNotes?.checkOutLat,
-      checkOutLng: typeof a.check_out_lng === 'number' ? a.check_out_lng : parsedNotes?.checkOutLng,
-      trackingSessionId: a.tracking_session_id || a.trackingSessionId || undefined,
-      travelKm: typeof a.travelKm === 'number' ? a.travelKm : undefined,
-      trackingSessionStatus: a.trackingSessionStatus || undefined,
-      trackingStatus: a.trackingStatus || undefined,
-      gpsQuality: a.gpsQuality || undefined,
-      gpsStatus: a.gpsStatus || undefined,
-      trackingGapsCount: typeof a.trackingGapsCount === 'number' ? a.trackingGapsCount : undefined,
-      faceVerified: a.face_verified ?? false,
-      checkInPhoto: normalizeImageDataUri(a.check_in_photo),
-      checkOutPhoto: normalizeImageDataUri(a.check_out_photo),
-    };
-  });
-};
-
-const mergeMappedAttendanceIntoState = (mappedAttendance: AttendanceRecord[], sinceDate?: string) => {
-  setAttendanceRecords(prev => {
-    const prevById = new Map<string, AttendanceRecord>();
-    const prevByKey = new Map<string, AttendanceRecord>();
-    prev.forEach(p => {
-      if (p.id) prevById.set(p.id, p);
-      const k = `${String(p.employeeId || '').trim().toLowerCase()}_${normalizeToYYYYMMDD(p.shiftDate || p.date) || p.shiftDate || p.date}`;
-      if (k) prevByKey.set(k, p);
-    });
-
-    const nowMs = Date.now();
-    const RECENT_TTL_MS = 12 * 60 * 60 * 1000;
-    const seenRecentKeys = new Set<string>();
-
-    const isPlaceholderLoc = (val?: string | null) => {
-      if (!val) return true;
-      const low = String(val).trim().toLowerCase();
-      return (
-        !low ||
-        low === 'hq office' ||
-        low === 'plant hq' ||
-        low === 'main plant hq' ||
-        low === 'verified office geofence' ||
-        low === 'daily field work (gps verified)' ||
-        low === 'daily field work (flexible attendance)' ||
-        low === 'field work (gps)' ||
-        low === 'field work' ||
-        low === 'location pending' ||
-        low.startsWith('live gps (')
-      );
-    };
-    const pickRealLoc = (...vals: Array<string | undefined | null>) => {
-      const real = vals.find(v => v && !isPlaceholderLoc(v));
-      return real || vals.find(Boolean) || undefined;
-    };
-
-    const merged = mappedAttendance.map(rec => {
-      const empLower = String(rec.employeeId || '').trim().toLowerCase();
-      const dKey = normalizeToYYYYMMDD(rec.shiftDate || rec.date) || rec.shiftDate || rec.date;
-      const compKey = `${empLower}_${dKey}`;
-      const prevRec = (rec.id && prevById.get(rec.id)) || prevByKey.get(compKey);
-      const recentEntry = (rec.id && recentServerPunchesRef.current.get(rec.id)) || recentServerPunchesRef.current.get(compKey);
-      const isRecentValid = Boolean(recentEntry && (nowMs - recentEntry.committedAt) < RECENT_TTL_MS);
-      if (isRecentValid) {
-        if (rec.id) seenRecentKeys.add(rec.id);
-        seenRecentKeys.add(compKey);
+      let parsedNotes: any = null;
+      if (a.notes && typeof a.notes === 'string' && a.notes.trim().startsWith('{')) {
+        try {
+          parsedNotes = JSON.parse(a.notes);
+        } catch {
+          parsedNotes = null;
+        }
       }
-      const recentRec = isRecentValid ? recentEntry!.record : undefined;
-
-      const resolvedStatus = recentRec?.status || rec.status;
-      const isExplicitNonWorking =
-        resolvedStatus === 'Absent' ||
-        resolvedStatus === 'Holiday' ||
-        resolvedStatus === 'Week Off' ||
-        resolvedStatus === 'On Leave';
-      const isExplicitMissingPunch = resolvedStatus === 'Missing Punch';
-
-      const mergedCheckIn = isExplicitNonWorking
-        ? null
-        : isExplicitMissingPunch
-          ? (recentRec ? (recentRec.checkIn ?? null) : (rec.checkIn ?? null))
-          : (recentRec ? (recentRec.checkIn ?? null) : (rec.checkIn || prevRec?.checkIn || null));
-      const mergedCheckOut = isExplicitNonWorking
-        ? null
-        : isExplicitMissingPunch
-          ? (recentRec ? (recentRec.checkOut ?? null) : (rec.checkOut ?? null))
-          : (recentRec ? (recentRec.checkOut ?? null) : (rec.checkOut || prevRec?.checkOut || null));
-      const mergedWorkingHours = isExplicitNonWorking || isExplicitMissingPunch
-        ? 0
-        : Math.max(Number(rec.workingHours || 0), Number(recentRec?.workingHours || 0), Number(prevRec?.workingHours || 0));
+      const resolvedBaseAddress = approvedWfh ? 'Work From Home (Approved)' : (a.location_address || 'Plant HQ');
+      const checkInTimeVal = dbTimestampToLocalHHMM(a.check_in);
+      const checkOutTimeVal = dbTimestampToLocalHHMM(a.check_out);
+      let safeWorkingHours = Number(a.working_hours ?? 0);
+      let safeCalculatedOtHours = Number(a.calculated_ot_hours ?? a.ot_hours ?? 0);
+      if (safeWorkingHours <= 0 && a.check_in && a.check_out) {
+        const resolvedDbSession = resolveOvernightAttendanceSession({
+          attendanceDate: recShiftDate || recDate,
+          checkIn: a.check_in,
+          checkOut: a.check_out,
+          allowAutoRollSameDateIsoCheckOut: true,
+        });
+        safeWorkingHours = resolvedDbSession.isValid ? resolvedDbSession.workingHours : 0;
+        if (safeCalculatedOtHours <= 0 && resolvedDbSession.isValid) {
+          safeCalculatedOtHours = resolvedDbSession.otHours;
+        }
+      } else if (safeWorkingHours < 0) {
+        safeWorkingHours = 0;
+      }
 
       return {
-        ...rec,
-        status: resolvedStatus,
-        method: recentRec?.method || rec.method,
-        reason: recentRec?.reason || prevRec?.reason || rec.reason,
-        checkIn: mergedCheckIn,
-        checkOut: mergedCheckOut,
-        checkInPhoto: rec.checkInPhoto || recentRec?.checkInPhoto || prevRec?.checkInPhoto,
-        checkOutPhoto: rec.checkOutPhoto || recentRec?.checkOutPhoto || prevRec?.checkOutPhoto,
-        checkInLocation: pickRealLoc(rec.checkInLocation, recentRec?.checkInLocation, prevRec?.checkInLocation),
-        checkOutLocation: pickRealLoc(rec.checkOutLocation, recentRec?.checkOutLocation, prevRec?.checkOutLocation),
-        workingHours: mergedWorkingHours,
+        id: a.id,
+        employeeId: empCode,
+        employeeName: fullName,
+        department: emp?.department || 'General',
+        date: recDate,
+        shiftId: a.shift_id,
+        shiftDate: recShiftDate,
+        checkIn: checkInTimeVal,
+        checkOut: checkOutTimeVal,
+        workingHours: safeWorkingHours,
+        otHours: a.ot_hours !== undefined && a.ot_hours !== null ? Number(a.ot_hours) : (safeCalculatedOtHours > 0 ? safeCalculatedOtHours : undefined),
+        calculatedOtHours: safeCalculatedOtHours > 0 ? safeCalculatedOtHours : undefined,
+        status: approvedWfh ? 'Work From Home' : (a.status || 'Present'),
+        wfhSource: approvedWfh ? 'Approved WFH Request' : undefined,
+        wfhReason: approvedWfh ? (approvedWfh.reason || 'Work From Home Approved') : undefined,
+        lateStatus: a.late_status || 'On Time',
+        method: a.method || 'Face Scan',
+        attendanceMethod: a.attendance_method_used || a.attendanceMethod || parsedNotes?.attendanceMethod || emp?.attendanceMethod || 'Face Attendance',
+        canonicalAttendanceMethod: a.canonicalAttendanceMethod || parsedNotes?.canonicalAttendanceMethod,
+        location: {
+          lat: typeof a.location_lat === 'number' ? a.location_lat : (typeof a.check_in_lat === 'number' ? a.check_in_lat : 0),
+          lng: typeof a.location_lng === 'number' ? a.location_lng : (typeof a.check_in_lng === 'number' ? a.check_in_lng : 0),
+          address: resolvedBaseAddress,
+          inGeofence: a.in_geofence ?? true,
+        },
+        checkInLocation: a.check_in_address || a.check_in_location || a.checkInLocation || parsedNotes?.checkInLocation || (checkInTimeVal ? resolvedBaseAddress : undefined),
+        checkOutLocation: a.check_out_address || a.check_out_location || a.checkOutLocation || parsedNotes?.checkOutLocation || (checkOutTimeVal ? resolvedBaseAddress : undefined),
+        checkInLat: typeof a.check_in_lat === 'number' ? a.check_in_lat : parsedNotes?.checkInLat,
+        checkInLng: typeof a.check_in_lng === 'number' ? a.check_in_lng : parsedNotes?.checkInLng,
+        checkOutLat: typeof a.check_out_lat === 'number' ? a.check_out_lat : parsedNotes?.checkOutLat,
+        checkOutLng: typeof a.check_out_lng === 'number' ? a.check_out_lng : parsedNotes?.checkOutLng,
+        trackingSessionId: a.tracking_session_id || a.trackingSessionId || undefined,
+        travelKm: typeof a.travelKm === 'number' ? a.travelKm : undefined,
+        trackingSessionStatus: a.trackingSessionStatus || undefined,
+        trackingStatus: a.trackingStatus || undefined,
+        gpsQuality: a.gpsQuality || undefined,
+        gpsStatus: a.gpsStatus || undefined,
+        trackingGapsCount: typeof a.trackingGapsCount === 'number' ? a.trackingGapsCount : undefined,
+        faceVerified: a.face_verified ?? false,
+        checkInPhoto: normalizeImageDataUri(a.check_in_photo),
+        checkOutPhoto: normalizeImageDataUri(a.check_out_photo),
       };
     });
+  };
 
-    const extraRecent: AttendanceRecord[] = [];
-    const addedIds = new Set(merged.map(m => m.id));
-    const addedCompKeys = new Set(
-      merged.map(m => `${String(m.employeeId || '').trim().toLowerCase()}_${normalizeToYYYYMMDD(m.shiftDate || m.date) || m.shiftDate || m.date}`)
-    );
-    recentServerPunchesRef.current.forEach((entry, key) => {
-      if ((nowMs - entry.committedAt) >= RECENT_TTL_MS) {
-        recentServerPunchesRef.current.delete(key);
-        return;
-      }
-      const r = entry.record;
-      const compKey = `${String(r.employeeId || '').trim().toLowerCase()}_${normalizeToYYYYMMDD(r.shiftDate || r.date) || r.shiftDate || r.date}`;
-      if ((r.id && addedIds.has(r.id)) || addedCompKeys.has(compKey) || seenRecentKeys.has(compKey)) {
-        return;
-      }
-      if (r.id) addedIds.add(r.id);
-      addedCompKeys.add(compKey);
-      extraRecent.push(r);
-    });
+  const mergeMappedAttendanceIntoState = (mappedAttendance: AttendanceRecord[], sinceDate?: string) => {
+    setAttendanceRecords(prev => {
+      const prevById = new Map<string, AttendanceRecord>();
+      const prevByKey = new Map<string, AttendanceRecord>();
+      prev.forEach(p => {
+        if (p.id) prevById.set(p.id, p);
+        const k = `${String(p.employeeId || '').trim().toLowerCase()}_${normalizeToYYYYMMDD(p.shiftDate || p.date) || p.shiftDate || p.date}`;
+        if (k) prevByKey.set(k, p);
+      });
 
-    const olderPreserved: AttendanceRecord[] = [];
-    if (sinceDate) {
-      for (const p of prev) {
-        const pDate = normalizeToYYYYMMDD(p.shiftDate || p.date) || p.date;
-        if (pDate && pDate < sinceDate && (!p.id || !addedIds.has(p.id))) {
-          olderPreserved.push(p);
+      const nowMs = Date.now();
+      const RECENT_TTL_MS = 12 * 60 * 60 * 1000;
+      const seenRecentKeys = new Set<string>();
+
+      const isPlaceholderLoc = (val?: string | null) => {
+        if (!val) return true;
+        const low = String(val).trim().toLowerCase();
+        return (
+          !low ||
+          low === 'hq office' ||
+          low === 'plant hq' ||
+          low === 'main plant hq' ||
+          low === 'verified office geofence' ||
+          low === 'daily field work (gps verified)' ||
+          low === 'daily field work (flexible attendance)' ||
+          low === 'field work (gps)' ||
+          low === 'field work' ||
+          low === 'location pending' ||
+          low.startsWith('live gps (')
+        );
+      };
+      const pickRealLoc = (...vals: Array<string | undefined | null>) => {
+        const real = vals.find(v => v && !isPlaceholderLoc(v));
+        return real || vals.find(Boolean) || undefined;
+      };
+
+      const merged = mappedAttendance.map(rec => {
+        const empLower = String(rec.employeeId || '').trim().toLowerCase();
+        const dKey = normalizeToYYYYMMDD(rec.shiftDate || rec.date) || rec.shiftDate || rec.date;
+        const compKey = `${empLower}_${dKey}`;
+        const prevRec = (rec.id && prevById.get(rec.id)) || prevByKey.get(compKey);
+        const recentEntry = (rec.id && recentServerPunchesRef.current.get(rec.id)) || recentServerPunchesRef.current.get(compKey);
+        const isRecentValid = Boolean(recentEntry && (nowMs - recentEntry.committedAt) < RECENT_TTL_MS);
+        if (isRecentValid) {
+          if (rec.id) seenRecentKeys.add(rec.id);
+          seenRecentKeys.add(compKey);
         }
-      }
-    }
+        const recentRec = isRecentValid ? recentEntry!.record : undefined;
 
-    return [...extraRecent, ...merged, ...olderPreserved];
-  });
-};
+        const resolvedStatus = recentRec?.status || rec.status;
+        const isExplicitNonWorking =
+          resolvedStatus === 'Absent' ||
+          resolvedStatus === 'Holiday' ||
+          resolvedStatus === 'Week Off' ||
+          resolvedStatus === 'On Leave';
+        const isExplicitMissingPunch = resolvedStatus === 'Missing Punch';
 
-/**
- * Lazily hydrates full historical attendance records (beyond the fast 45-day Dashboard window)
- * once when entering Attendance Log, Attendance Reports, Payroll, or Overtime modules.
- * Directly hydrates the fetched attendance slice without firing a redundant full 18-endpoint sync.
- */
-const ensureFullAttendanceHistory = async () => {
-  if (fullAttendanceLoadedRef.current || fullAttendanceLoadingRef.current || !authService.getToken()) {
-    return;
-  }
-  fullAttendanceLoadingRef.current = true;
-  try {
-    const allRaw = await supabaseDirect.getAttendanceRecords();
-    fullAttendanceLoadedRef.current = true;
-    if (Array.isArray(allRaw) && allRaw.length > 0) {
-      const mapped = mapRawAttendanceRows(allRaw, employees, leaveRequests);
-      const nextFp = computeLightweightFingerprint(mapped);
-      if (lastSyncFingerprintRef.current['attendance'] !== nextFp) {
-        lastSyncFingerprintRef.current['attendance'] = nextFp;
-        mergeMappedAttendanceIntoState(mapped);
-      }
-    }
-  } catch (err) {
-    console.warn('[HRMSContext] ensureFullAttendanceHistory notice:', err);
-  } finally {
-    fullAttendanceLoadingRef.current = false;
-  }
-};
+        const mergedCheckIn = isExplicitNonWorking
+          ? null
+          : isExplicitMissingPunch
+            ? (recentRec ? (recentRec.checkIn ?? null) : (rec.checkIn ?? null))
+            : (recentRec ? (recentRec.checkIn ?? null) : (rec.checkIn || prevRec?.checkIn || null));
+        const mergedCheckOut = isExplicitNonWorking
+          ? null
+          : isExplicitMissingPunch
+            ? (recentRec ? (recentRec.checkOut ?? null) : (rec.checkOut ?? null))
+            : (recentRec ? (recentRec.checkOut ?? null) : (rec.checkOut || prevRec?.checkOut || null));
+        const mergedWorkingHours = isExplicitNonWorking || isExplicitMissingPunch
+          ? 0
+          : Math.max(Number(rec.workingHours || 0), Number(recentRec?.workingHours || 0), Number(prevRec?.workingHours || 0));
 
-// Automatically hydrate full historical attendance when visiting history/reporting/payroll modules
-useEffect(() => {
-  if (
-    activeModule === 'attendance' ||
-    activeModule === 'attendance_log' ||
-    activeModule === 'payroll' ||
-    activeModule === 'reports' ||
-    activeModule === 'overtime'
-  ) {
-    void ensureFullAttendanceHistory();
-  }
-}, [activeModule]);
-
-useEffect(() => {
-  let isCancelled = false;
-  let hiddenAtMs = 0;
-
-  // Non-disruptive background refresh every 2 minutes:
-  // Paused whenever the tab is hidden, the user is typing in any form field, or a modal is open.
-  const syncInterval = setInterval(() => {
-    if (!isCancelled && authService.getToken() && !isUserActivelyEditingForm()) {
-      void syncAllModulesFromDatabase(false);
-    }
-  }, 120_000);
-
-  // Gentle sync when returning to a tab that was hidden for >90 seconds (never interrupts active typing/camera)
-  const onVisibilityChange = () => {
-    if (document.hidden) {
-      hiddenAtMs = Date.now();
-      return;
-    }
-    if (!isCancelled && authService.getToken() && hiddenAtMs > 0 && Date.now() - hiddenAtMs > 90_000) {
-      hiddenAtMs = 0;
-      if (!isUserActivelyEditingForm()) {
-        void syncAllModulesFromDatabase(false);
-      }
-    }
-  };
-  document.addEventListener('visibilitychange', onVisibilityChange);
-
-  return () => {
-    isCancelled = true;
-    clearInterval(syncInterval);
-    document.removeEventListener('visibilitychange', onVisibilityChange);
-  };
-}, []);
-
-const refreshEmployees = async () => {
-  await syncAllModulesFromDatabase(false);
-};
-
-const refreshSettings = async () => {
-  await syncAllModulesFromDatabase(false);
-};
-
-const refreshTasks = async () => {
-  await syncAllModulesFromDatabase(false);
-};
-
-const syncAllWithCloud = async () => {
-  await syncAllModulesFromDatabase(false);
-};
-
-const activeCompanyId = currentUser.company_id || currentUser.companyId || 'company-a';
-
-const visibleEmployees = useMemo(() => {
-  return employees.filter(emp => {
-    const empCId = String(emp.company_id || emp.companyId || '').trim();
-    if (activeCompanyId === 'company-b') {
-      return empCId === 'company-b' || (!empCId && Boolean(emp.employeeId?.startsWith('EMP-B')));
-    }
-    if (activeCompanyId === 'company-a') {
-      // Never hide employees with empty or custom UUID company_id unless explicitly belonging to company-b
-      return empCId !== 'company-b';
-    }
-    return !empCId || empCId === activeCompanyId;
-  });
-}, [employees, activeCompanyId]);
-
-const visiblePayrollRecords = useMemo(() => {
-  // Pre-indexed O(P + A + L + O) payroll calculation:
-  // Groups attendance, leaves, loans, rewards, and OT by employee ONCE before the loop
-  // and does NOT depend on activeModule, so sidebar tab switches incur 0ms recalculation.
-  const companyFiltered = payrollRecords.filter(rec => {
-    const recCId = rec.company_id || rec.companyId;
-    if (activeCompanyId === 'company-b') {
-      return recCId === 'company-b';
-    }
-    return recCId === 'company-a' || !recCId;
-  });
-
-  if (companyFiltered.length === 0) return companyFiltered;
-
-  const empByKey = new Map<string, Employee>();
-  for (const e of employees) {
-    if (e.employeeId) empByKey.set(e.employeeId, e);
-    if (e.id) empByKey.set(e.id, e);
-  }
-
-  const groupByEmpKeys = <T extends { employeeId?: string }>(items: T[]): Map<string, T[]> => {
-    const map = new Map<string, T[]>();
-    for (const item of items) {
-      const k = String(item.employeeId || '').trim().toLowerCase();
-      if (!k) continue;
-      const arr = map.get(k);
-      if (arr) arr.push(item);
-      else map.set(k, [item]);
-    }
-    return map;
-  };
-
-  const getEmpSlice = <T,>(map: Map<string, T[]>, emp: Employee | undefined, fallbackEmpId: string): T[] => {
-    const k1 = String(emp?.employeeId || fallbackEmpId || '').trim().toLowerCase();
-    const k2 = String(emp?.id || '').trim().toLowerCase();
-    const a1 = k1 ? map.get(k1) : undefined;
-    const a2 = k2 && k2 !== k1 ? map.get(k2) : undefined;
-    if (a1 && a2) return [...a1, ...a2];
-    return a1 || a2 || [];
-  };
-
-  const attByEmp = groupByEmpKeys(attendanceRecords);
-  const leavesByEmp = groupByEmpKeys(leaveRequests);
-  const loansByEmp = groupByEmpKeys(loanRecords);
-  const rewardsByEmp = groupByEmpKeys(employeeRewardRecords);
-  const otByEmp = groupByEmpKeys(overtimeRequests);
-
-  const activeAttPolicy = masterAttendancePolicies.find(p => p.status === 'Active');
-  const activeDefaultLeavePolicy = masterLeavePolicies.find(p => p.status === 'Active');
-  const provisionalLeavePolicy =
-    masterLeavePolicies.find(p =>
-      p.status === 'Active' && (
-        p.applicableEmploymentType === 'Provisional' ||
-        p.id === 'LP-MASTER-PROVISIONAL' ||
-        p.policyName.toLowerCase().includes('provisional') ||
-        p.policyName.toLowerCase().includes('probation')
-      )
-    ) || activeDefaultLeavePolicy;
-  const confirmedLeavePolicy =
-    masterLeavePolicies.find(p =>
-      p.status === 'Active' && (
-        p.applicableEmploymentType === 'Confirmed' ||
-        p.id === 'LP-MASTER-CONFIRMED' ||
-        (!p.policyName.toLowerCase().includes('provisional') &&
-          !p.policyName.toLowerCase().includes('probation'))
-      )
-    ) || activeDefaultLeavePolicy;
-
-  return companyFiltered
-    .filter(rec => {
-      const emp = empByKey.get(rec.employeeId);
-      if (emp) {
-        if (isOwnerOrCEO(emp)) return false;
-        if (emp.status && String(emp.status).trim().toLowerCase() !== 'active') return false;
-      }
-      return true;
-    })
-    .map(rec => {
-      const emp = empByKey.get(rec.employeeId);
-      const recMonthNum = resolveMonthNumber(rec.month);
-      const recYearNum = Number(rec.year) || 2026;
-      const empAtt = getEmpSlice(attByEmp, emp, rec.employeeId);
-      const empLeaves = getEmpSlice(leavesByEmp, emp, rec.employeeId);
-
-      // Preserve Paid and Locked payroll records without modifying their financial amounts
-      if (rec.status === 'Paid' || rec.isLocked) {
-        if (rec.calendarDays !== undefined && rec.paidWeekOffDays !== undefined) {
-          return rec;
-        }
-        const calInfo = calculateCalendarDayPayrollAttendance({
-          month: recMonthNum,
-          year: recYearNum,
-          joiningDate: emp?.joiningDate || emp?.dateOfJoining,
-          exitDate: emp?.exitDate || emp?.relievingDate || emp?.lastWorkingDate || emp?.terminationDate,
-          weeklyOff: emp?.shiftDetails?.weeklyOff,
-          weeklySchedules,
-          employeeId: rec.employeeId,
-          department: emp?.department || rec.department,
-          holidays: holidayPolicies,
-          attendanceRecords: empAtt,
-          leaveRequests: empLeaves,
-          sandwichPolicies,
-          explicitLopDays: rec.lopDays ?? rec.unpaidLeaves,
-          explicitPaidLeaveDays: rec.paidLeaveDays ?? rec.paidLeaves,
-        });
         return {
           ...rec,
-          calendarDays: rec.calendarDays ?? calInfo.calendarDays,
-          calendarDaysInMonth: rec.calendarDaysInMonth ?? calInfo.calendarDays,
-          eligibleDays: rec.eligibleDays ?? calInfo.eligibleDays,
-          scheduledWorkingDays: rec.scheduledWorkingDays ?? calInfo.scheduledWorkingDays,
-          paidWeekOffDays: rec.paidWeekOffDays ?? calInfo.paidWeekOffDays,
-          paidHolidayDays: rec.paidHolidayDays ?? calInfo.paidHolidayDays,
-          overlappingHolidayDays: rec.overlappingHolidayDays ?? calInfo.overlappingHolidayDays,
-          paidLeaveDays: rec.paidLeaveDays ?? calInfo.paidLeaveDays,
-          lopDays: rec.lopDays ?? calInfo.lopDays,
-          paidDays: rec.paidDays ?? calInfo.paidDays,
-          totalPaidDays: rec.totalPaidDays ?? (rec.paidDays ?? calInfo.totalPaidDays),
+          status: resolvedStatus,
+          method: recentRec?.method || rec.method,
+          reason: recentRec?.reason || prevRec?.reason || rec.reason,
+          checkIn: mergedCheckIn,
+          checkOut: mergedCheckOut,
+          checkInPhoto: rec.checkInPhoto || recentRec?.checkInPhoto || prevRec?.checkInPhoto,
+          checkOutPhoto: rec.checkOutPhoto || recentRec?.checkOutPhoto || prevRec?.checkOutPhoto,
+          checkInLocation: pickRealLoc(rec.checkInLocation, recentRec?.checkInLocation, prevRec?.checkInLocation),
+          checkOutLocation: pickRealLoc(rec.checkOutLocation, recentRec?.checkOutLocation, prevRec?.checkOutLocation),
+          workingHours: mergedWorkingHours,
         };
-      }
+      });
 
-      if (!emp) {
-        return rec;
-      }
-
-      const isEmpProvisional =
-        (emp.employmentType as string) === 'Provisional' ||
-        (emp.employmentType as string) === 'Probation' ||
-        (emp as any).status === 'Probation';
-      const empLeavePolicy = isEmpProvisional ? provisionalLeavePolicy : confirmedLeavePolicy;
-
-      const resolvedAttPolicy =
-        resolveEffectiveLatePolicy(emp, masterAttendancePolicies).policy || activeAttPolicy;
-
-      const calc = calculateEmployeePayroll(
-        emp,
-        empAtt,
-        empLeaves,
-        getEmpSlice(loansByEmp, emp, rec.employeeId),
-        getEmpSlice(rewardsByEmp, emp, rec.employeeId),
-        resolvedAttPolicy,
-        empLeavePolicy,
-        payrollSettingsConfig,
-        rec.month || 'November',
-        recYearNum,
-        shifts,
-        {
-          overtimeRequests: getEmpSlice(otByEmp, emp, rec.employeeId),
-          departmentOtPolicies,
-          employeeOtPolicies,
-          overtimePolicy,
-          holidays: holidayPolicies,
-          weeklySchedules,
-          sandwichPolicies,
-          includePaidRequests: true,
-        }
+      const extraRecent: AttendanceRecord[] = [];
+      const addedIds = new Set(merged.map(m => m.id));
+      const addedCompKeys = new Set(
+        merged.map(m => `${String(m.employeeId || '').trim().toLowerCase()}_${normalizeToYYYYMMDD(m.shiftDate || m.date) || m.shiftDate || m.date}`)
       );
+      recentServerPunchesRef.current.forEach((entry, key) => {
+        if ((nowMs - entry.committedAt) >= RECENT_TTL_MS) {
+          recentServerPunchesRef.current.delete(key);
+          return;
+        }
+        const r = entry.record;
+        const compKey = `${String(r.employeeId || '').trim().toLowerCase()}_${normalizeToYYYYMMDD(r.shiftDate || r.date) || r.shiftDate || r.date}`;
+        if ((r.id && addedIds.has(r.id)) || addedCompKeys.has(compKey) || seenRecentKeys.has(compKey)) {
+          return;
+        }
+        if (r.id) addedIds.add(r.id);
+        addedCompKeys.add(compKey);
+        extraRecent.push(r);
+      });
 
-      return {
-        ...rec,
-        basicSalary: calc.basicSalary,
-        allowances: calc.allowances,
-        da: calc.da,
-        conveyance: calc.conveyance,
-        hra: calc.hra,
-        withPf: calc.withPf,
-        bonus: calc.bonus,
-        attendanceBonus: calc.attendanceBonus || 0,
-        rewardEarnings: calc.rewardEarnings,
-        overtimeHours: calc.overtimeHours,
-        overtimeAmount: calc.overtimeAmount,
-        overtimeRate: calc.overtimeRate,
-        calendarDays: calc.calendarDays,
-        calendarDaysInMonth: calc.calendarDaysInMonth,
-        eligibleDays: calc.eligibleDays,
-        salaryDivisorUsed: calc.salaryDivisorUsed,
-        salaryDivisorMode: calc.salaryDivisorMode,
-        grossSalary: calc.grossSalary,
-        taxDeduction: calc.statutoryDeductions,
-        leaveDeduction: calc.unpaidLeaveDeduction,
-        advanceDeduction: calc.advanceDeduction,
-        lateAttendanceDeduction: calc.lateAttendanceDeduction,
-        epfDeduction: calc.epfDeduction,
-        esiDeduction: calc.esiDeduction,
-        professionalTax: calc.professionalTax,
-        workingDays: calc.workingDays,
-        scheduledWorkingDays: calc.scheduledWorkingDays,
-        presentDays: calc.presentDays,
-        paidWeekOffDays: calc.paidWeekOffDays,
-        paidHolidayDays: calc.paidHolidayDays,
-        overlappingHolidayDays: calc.overlappingHolidayDays,
-        paidLeaveDays: calc.paidLeaveDays,
-        lopDays: calc.lopDays,
-        paidDays: calc.paidDays,
-        totalPaidDays: calc.totalPaidDays,
-        pendingAttendanceDays: calc.pendingAttendanceDays,
-        paidLeaves: calc.paidLeaves,
-        unpaidLeaves: calc.unpaidLeaves,
-        totalDeductions: calc.totalDeductions,
-        earningsBreakdown: calc.earningsBreakdown,
-        deductionsBreakdown: calc.deductionsBreakdown,
-        netSalary: calc.netSalary,
-      };
+      const olderPreserved: AttendanceRecord[] = [];
+      if (sinceDate) {
+        for (const p of prev) {
+          const pDate = normalizeToYYYYMMDD(p.shiftDate || p.date) || p.date;
+          if (pDate && pDate < sinceDate && (!p.id || !addedIds.has(p.id))) {
+            olderPreserved.push(p);
+          }
+        }
+      }
+
+      return [...extraRecent, ...merged, ...olderPreserved];
     });
-}, [
-  payrollRecords,
-  activeCompanyId,
-  employees,
-  attendanceRecords,
-  leaveRequests,
-  loanRecords,
-  employeeRewardRecords,
-  masterAttendancePolicies,
-  masterLeavePolicies,
-  payrollSettingsConfig,
-  shifts,
-  overtimeRequests,
-  departmentOtPolicies,
-  employeeOtPolicies,
-  overtimePolicy,
-  holidayPolicies,
-  weeklySchedules,
-  sandwichPolicies,
-]);
+  };
 
-// Bell feed: shared notifications addressed to this user + this session's local notifications
-const combinedNotifications = useMemo(() => {
-  const myKeys = getUserNotificationKeys();
-  const persistedRead = getPersistedReadNotifIds();
-  const shared = sharedNotifications
-    .filter(isSharedNotificationForMe)
-    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
-    .map(n => ({
+  /**
+   * Lazily hydrates full historical attendance records (beyond the fast 45-day Dashboard window)
+   * once when entering Attendance Log, Attendance Reports, Payroll, or Overtime modules.
+   * Directly hydrates the fetched attendance slice without firing a redundant full 18-endpoint sync.
+   */
+  const ensureFullAttendanceHistory = async () => {
+    if (fullAttendanceLoadedRef.current || fullAttendanceLoadingRef.current || !authService.getToken()) {
+      return;
+    }
+    fullAttendanceLoadingRef.current = true;
+    try {
+      const allRaw = await supabaseDirect.getAttendanceRecords();
+      fullAttendanceLoadedRef.current = true;
+      if (Array.isArray(allRaw) && allRaw.length > 0) {
+        const mapped = mapRawAttendanceRows(allRaw, employees, leaveRequests);
+        const nextFp = computeLightweightFingerprint(mapped);
+        if (lastSyncFingerprintRef.current['attendance'] !== nextFp) {
+          lastSyncFingerprintRef.current['attendance'] = nextFp;
+          mergeMappedAttendanceIntoState(mapped);
+        }
+      }
+    } catch (err) {
+      console.warn('[HRMSContext] ensureFullAttendanceHistory notice:', err);
+    } finally {
+      fullAttendanceLoadingRef.current = false;
+    }
+  };
+
+  // Automatically hydrate full historical attendance when visiting history/reporting/payroll modules
+  useEffect(() => {
+    if (
+      activeModule === 'attendance' ||
+      activeModule === 'attendance_log' ||
+      activeModule === 'payroll' ||
+      activeModule === 'reports' ||
+      activeModule === 'overtime'
+    ) {
+      void ensureFullAttendanceHistory();
+    }
+  }, [activeModule]);
+
+  useEffect(() => {
+    let isCancelled = false;
+    let hiddenAtMs = 0;
+
+    // Non-disruptive background refresh every 2 minutes:
+    // Paused whenever the tab is hidden, the user is typing in any form field, or a modal is open.
+    const syncInterval = setInterval(() => {
+      if (!isCancelled && authService.getToken() && !isUserActivelyEditingForm()) {
+        void syncAllModulesFromDatabase(false);
+      }
+    }, 120_000);
+
+    // Gentle sync when returning to a tab that was hidden for >90 seconds (never interrupts active typing/camera)
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        hiddenAtMs = Date.now();
+        return;
+      }
+      if (!isCancelled && authService.getToken() && hiddenAtMs > 0 && Date.now() - hiddenAtMs > 90_000) {
+        hiddenAtMs = 0;
+        if (!isUserActivelyEditingForm()) {
+          void syncAllModulesFromDatabase(false);
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      isCancelled = true;
+      clearInterval(syncInterval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  const refreshEmployees = async () => {
+    await syncAllModulesFromDatabase(false);
+  };
+
+  const refreshSettings = async () => {
+    await syncAllModulesFromDatabase(false);
+  };
+
+  const refreshTasks = async () => {
+    await syncAllModulesFromDatabase(false);
+  };
+
+  const syncAllWithCloud = async () => {
+    await syncAllModulesFromDatabase(false);
+  };
+
+  const activeCompanyId = currentUser.company_id || currentUser.companyId || 'company-a';
+
+  const visibleEmployees = useMemo(() => {
+    return employees.filter(emp => {
+      const empCId = String(emp.company_id || emp.companyId || '').trim();
+      if (activeCompanyId === 'company-b') {
+        return empCId === 'company-b' || (!empCId && Boolean(emp.employeeId?.startsWith('EMP-B')));
+      }
+      if (activeCompanyId === 'company-a') {
+        // Never hide employees with empty or custom UUID company_id unless explicitly belonging to company-b
+        return empCId !== 'company-b';
+      }
+      return !empCId || empCId === activeCompanyId;
+    });
+  }, [employees, activeCompanyId]);
+
+  const visiblePayrollRecords = useMemo(() => {
+    // Pre-indexed O(P + A + L + O) payroll calculation:
+    // Groups attendance, leaves, loans, rewards, and OT by employee ONCE before the loop
+    // and does NOT depend on activeModule, so sidebar tab switches incur 0ms recalculation.
+    const companyFiltered = payrollRecords.filter(rec => {
+      const recCId = rec.company_id || rec.companyId;
+      if (activeCompanyId === 'company-b') {
+        return recCId === 'company-b';
+      }
+      return recCId === 'company-a' || !recCId;
+    });
+
+    if (companyFiltered.length === 0) return companyFiltered;
+
+    const empByKey = new Map<string, Employee>();
+    for (const e of employees) {
+      if (e.employeeId) empByKey.set(e.employeeId, e);
+      if (e.id) empByKey.set(e.id, e);
+    }
+
+    const groupByEmpKeys = <T extends { employeeId?: string }>(items: T[]): Map<string, T[]> => {
+      const map = new Map<string, T[]>();
+      for (const item of items) {
+        const k = String(item.employeeId || '').trim().toLowerCase();
+        if (!k) continue;
+        const arr = map.get(k);
+        if (arr) arr.push(item);
+        else map.set(k, [item]);
+      }
+      return map;
+    };
+
+    const getEmpSlice = <T,>(map: Map<string, T[]>, emp: Employee | undefined, fallbackEmpId: string): T[] => {
+      const k1 = String(emp?.employeeId || fallbackEmpId || '').trim().toLowerCase();
+      const k2 = String(emp?.id || '').trim().toLowerCase();
+      const a1 = k1 ? map.get(k1) : undefined;
+      const a2 = k2 && k2 !== k1 ? map.get(k2) : undefined;
+      if (a1 && a2) return [...a1, ...a2];
+      return a1 || a2 || [];
+    };
+
+    const attByEmp = groupByEmpKeys(attendanceRecords);
+    const leavesByEmp = groupByEmpKeys(leaveRequests);
+    const loansByEmp = groupByEmpKeys(loanRecords);
+    const rewardsByEmp = groupByEmpKeys(employeeRewardRecords);
+    const otByEmp = groupByEmpKeys(overtimeRequests);
+
+    const activeAttPolicy = masterAttendancePolicies.find(p => p.status === 'Active');
+    const activeDefaultLeavePolicy = masterLeavePolicies.find(p => p.status === 'Active');
+    const provisionalLeavePolicy =
+      masterLeavePolicies.find(p =>
+        p.status === 'Active' && (
+          p.applicableEmploymentType === 'Provisional' ||
+          p.id === 'LP-MASTER-PROVISIONAL' ||
+          p.policyName.toLowerCase().includes('provisional') ||
+          p.policyName.toLowerCase().includes('probation')
+        )
+      ) || activeDefaultLeavePolicy;
+    const confirmedLeavePolicy =
+      masterLeavePolicies.find(p =>
+        p.status === 'Active' && (
+          p.applicableEmploymentType === 'Confirmed' ||
+          p.id === 'LP-MASTER-CONFIRMED' ||
+          (!p.policyName.toLowerCase().includes('provisional') &&
+            !p.policyName.toLowerCase().includes('probation'))
+        )
+      ) || activeDefaultLeavePolicy;
+
+    return companyFiltered
+      .filter(rec => {
+        const emp = empByKey.get(rec.employeeId);
+        if (emp) {
+          if (isOwnerOrCEO(emp)) return false;
+          if (emp.status && String(emp.status).trim().toLowerCase() !== 'active') return false;
+        }
+        return true;
+      })
+      .map(rec => {
+        const emp = empByKey.get(rec.employeeId);
+        const recMonthNum = resolveMonthNumber(rec.month);
+        const recYearNum = Number(rec.year) || 2026;
+        const empAtt = getEmpSlice(attByEmp, emp, rec.employeeId);
+        const empLeaves = getEmpSlice(leavesByEmp, emp, rec.employeeId);
+
+        // Preserve Paid and Locked payroll records without modifying their financial amounts
+        if (rec.status === 'Paid' || rec.isLocked) {
+          if (rec.calendarDays !== undefined && rec.paidWeekOffDays !== undefined) {
+            return rec;
+          }
+          const calInfo = calculateCalendarDayPayrollAttendance({
+            month: recMonthNum,
+            year: recYearNum,
+            joiningDate: emp?.joiningDate || emp?.dateOfJoining,
+            exitDate: emp?.exitDate || emp?.relievingDate || emp?.lastWorkingDate || emp?.terminationDate,
+            weeklyOff: emp?.shiftDetails?.weeklyOff,
+            weeklySchedules,
+            employeeId: rec.employeeId,
+            department: emp?.department || rec.department,
+            holidays: holidayPolicies,
+            attendanceRecords: empAtt,
+            leaveRequests: empLeaves,
+            sandwichPolicies,
+            explicitLopDays: rec.lopDays ?? rec.unpaidLeaves,
+            explicitPaidLeaveDays: rec.paidLeaveDays ?? rec.paidLeaves,
+          });
+          return {
+            ...rec,
+            calendarDays: rec.calendarDays ?? calInfo.calendarDays,
+            calendarDaysInMonth: rec.calendarDaysInMonth ?? calInfo.calendarDays,
+            eligibleDays: rec.eligibleDays ?? calInfo.eligibleDays,
+            scheduledWorkingDays: rec.scheduledWorkingDays ?? calInfo.scheduledWorkingDays,
+            paidWeekOffDays: rec.paidWeekOffDays ?? calInfo.paidWeekOffDays,
+            paidHolidayDays: rec.paidHolidayDays ?? calInfo.paidHolidayDays,
+            overlappingHolidayDays: rec.overlappingHolidayDays ?? calInfo.overlappingHolidayDays,
+            paidLeaveDays: rec.paidLeaveDays ?? calInfo.paidLeaveDays,
+            lopDays: rec.lopDays ?? calInfo.lopDays,
+            paidDays: rec.paidDays ?? calInfo.paidDays,
+            totalPaidDays: rec.totalPaidDays ?? (rec.paidDays ?? calInfo.totalPaidDays),
+          };
+        }
+
+        if (!emp) {
+          return rec;
+        }
+
+        const isEmpProvisional =
+          (emp.employmentType as string) === 'Provisional' ||
+          (emp.employmentType as string) === 'Probation' ||
+          (emp as any).status === 'Probation';
+        const empLeavePolicy = isEmpProvisional ? provisionalLeavePolicy : confirmedLeavePolicy;
+
+        const resolvedAttPolicy =
+          resolveEffectiveLatePolicy(emp, masterAttendancePolicies).policy || activeAttPolicy;
+
+        const calc = calculateEmployeePayroll(
+          emp,
+          empAtt,
+          empLeaves,
+          getEmpSlice(loansByEmp, emp, rec.employeeId),
+          getEmpSlice(rewardsByEmp, emp, rec.employeeId),
+          resolvedAttPolicy,
+          empLeavePolicy,
+          payrollSettingsConfig,
+          rec.month || 'November',
+          recYearNum,
+          shifts,
+          {
+            overtimeRequests: getEmpSlice(otByEmp, emp, rec.employeeId),
+            departmentOtPolicies,
+            employeeOtPolicies,
+            overtimePolicy,
+            holidays: holidayPolicies,
+            weeklySchedules,
+            sandwichPolicies,
+            includePaidRequests: true,
+          }
+        );
+
+        return {
+          ...rec,
+          basicSalary: calc.basicSalary,
+          allowances: calc.allowances,
+          da: calc.da,
+          conveyance: calc.conveyance,
+          hra: calc.hra,
+          withPf: calc.withPf,
+          bonus: calc.bonus,
+          attendanceBonus: calc.attendanceBonus || 0,
+          rewardEarnings: calc.rewardEarnings,
+          overtimeHours: calc.overtimeHours,
+          overtimeAmount: calc.overtimeAmount,
+          overtimeRate: calc.overtimeRate,
+          calendarDays: calc.calendarDays,
+          calendarDaysInMonth: calc.calendarDaysInMonth,
+          eligibleDays: calc.eligibleDays,
+          salaryDivisorUsed: calc.salaryDivisorUsed,
+          salaryDivisorMode: calc.salaryDivisorMode,
+          grossSalary: calc.grossSalary,
+          taxDeduction: calc.statutoryDeductions,
+          leaveDeduction: calc.unpaidLeaveDeduction,
+          advanceDeduction: calc.advanceDeduction,
+          lateAttendanceDeduction: calc.lateAttendanceDeduction,
+          epfDeduction: calc.epfDeduction,
+          esiDeduction: calc.esiDeduction,
+          professionalTax: calc.professionalTax,
+          workingDays: calc.workingDays,
+          scheduledWorkingDays: calc.scheduledWorkingDays,
+          presentDays: calc.presentDays,
+          paidWeekOffDays: calc.paidWeekOffDays,
+          paidHolidayDays: calc.paidHolidayDays,
+          overlappingHolidayDays: calc.overlappingHolidayDays,
+          paidLeaveDays: calc.paidLeaveDays,
+          lopDays: calc.lopDays,
+          paidDays: calc.paidDays,
+          totalPaidDays: calc.totalPaidDays,
+          pendingAttendanceDays: calc.pendingAttendanceDays,
+          paidLeaves: calc.paidLeaves,
+          unpaidLeaves: calc.unpaidLeaves,
+          totalDeductions: calc.totalDeductions,
+          earningsBreakdown: calc.earningsBreakdown,
+          deductionsBreakdown: calc.deductionsBreakdown,
+          netSalary: calc.netSalary,
+        };
+      });
+  }, [
+    payrollRecords,
+    activeCompanyId,
+    employees,
+    attendanceRecords,
+    leaveRequests,
+    loanRecords,
+    employeeRewardRecords,
+    masterAttendancePolicies,
+    masterLeavePolicies,
+    payrollSettingsConfig,
+    shifts,
+    overtimeRequests,
+    departmentOtPolicies,
+    employeeOtPolicies,
+    overtimePolicy,
+    holidayPolicies,
+    weeklySchedules,
+    sandwichPolicies,
+  ]);
+
+  // Bell feed: shared notifications addressed to this user + this session's local notifications
+  const combinedNotifications = useMemo(() => {
+    const myKeys = getUserNotificationKeys();
+    const persistedRead = getPersistedReadNotifIds();
+    const shared = sharedNotifications
+      .filter(isSharedNotificationForMe)
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+      .map(n => ({
+        ...n,
+        title: (n.title || '').replace(/⚠️\s*/g, '').trim(),
+        message: (n.message || '').replace(/⚠️\s*/g, '').trim(),
+        read: persistedRead.has(n.id) || (n.readBy || []).some(k => myKeys.includes(String(k).toLowerCase())),
+        timestamp: formatNotificationTime(n.createdAt)
+      }));
+    const local = notifications.map(n => ({
       ...n,
       title: (n.title || '').replace(/⚠️\s*/g, '').trim(),
       message: (n.message || '').replace(/⚠️\s*/g, '').trim(),
-      read: persistedRead.has(n.id) || (n.readBy || []).some(k => myKeys.includes(String(k).toLowerCase())),
-      timestamp: formatNotificationTime(n.createdAt)
+      read: Boolean(n.read || persistedRead.has(n.id))
     }));
-  const local = notifications.map(n => ({
-    ...n,
-    title: (n.title || '').replace(/⚠️\s*/g, '').trim(),
-    message: (n.message || '').replace(/⚠️\s*/g, '').trim(),
-    read: Boolean(n.read || persistedRead.has(n.id))
-  }));
-  return [...shared, ...local];
-}, [sharedNotifications, notifications, currentUser]);
+    return [...shared, ...local];
+  }, [sharedNotifications, notifications, currentUser]);
 
-return (
-  <HRMSContext.Provider value={{
-    currentUser,
-    updateCurrentUser,
-    switchRole,
-    hasPermission,
-    permissionMatrix,
-    updatePermission,
-    activeCompanyId,
-    switchCompany,
-    employees: visibleEmployees,
-    employeesError,
-    isEmployeesLoading,
-    allEmployees: employees,
-    addEmployee,
-    updateEmployee,
-    deleteEmployee,
-    deleteMultipleEmployees,
-    refreshEmployees,
-    refreshSettings,
-    syncAllWithCloud,
-    resetEmployeeLogin,
-    updateEmployeeLoginStatus,
-    changeEmployeePassword,
-    attendanceRecords,
-    markAttendance,
-    applyServerAttendanceRecord,
-    attendanceAuditLogs,
-    correctAttendanceRecord,
-    missedPunchRequests,
-    submitMissedPunchRequest,
-    approveMissedPunchRequest,
-    rejectMissedPunchRequest,
-    editAndApproveMissedPunchRequest,
-    overtimeRequests,
-    submitOtRequest,
-    approveOtRequest,
-    rejectOtRequest,
-    editAndApproveOtRequest,
-    deleteOtRequest,
-    addManualOtEntry,
-    identifyAttendanceOvertime,
-    addManualAttendanceRecord,
-    departmentOtPolicies,
-    updateDepartmentOtPolicy,
-    employeeOtPolicies,
-    updateEmployeeOtPolicy,
-    overtimePolicy,
-    updateOvertimePolicy,
-    attendancePolicyConfig,
-    updateAttendancePolicyConfig,
-    attendanceGlobalSettings,
-    updateAttendanceGlobalSettings,
-    recordEmployeePunch,
-    getEmployeeShiftAttendanceState,
-    faceLogs,
-    addFaceLog,
-    leaveRequests,
-    applyLeave,
-    approveLeave,
-    rejectLeave,
-    deleteLeaveRequest,
-    applyMusterRollPaidLeave,
-    clearMusterRollLeaveForDate,
-    shifts,
-    shiftRequests,
-    addShift,
-    updateShift,
-    deleteShift,
-    bulkAssignShift,
-    requestShiftChange,
-    approveShiftRequest,
-    rejectShiftRequest,
-    tasks,
-    addTask,
-    updateTaskStatus,
-    deleteTask,
-    enhancedTasks,
-    refreshTasks,
-    createEnhancedTask,
-    updateEnhancedTask,
-    markTaskViewed,
-    markTaskDailyReportsSeen,
-    updateAssigneeProgress,
-    closeTask,
-    reopenTask,
-    addTaskDailyReport,
-    updateTaskProcessStatus,
-    addTaskComment,
-    addTaskAttachment,
-    addTaskLink,
-    deleteTaskLink,
-    convertMOMActionToTask,
-    syncMOMTask,
-    deleteEnhancedTask,
-    taskMasters,
-    addTaskMaster,
-    updateTaskMaster,
-    deleteTaskMaster,
-    momMeetings,
-    addMOMMeeting,
-    escalationRules,
-    updateEscalationRule,
-    taskWeights,
-    updateTaskWeights,
-    performanceScores,
-    jobOpenings,
-    candidates,
-    addJobOpening,
-    updateCandidateStage,
-    referCandidate,
-    reviewReferral,
-    expenses,
-    addExpense,
-    approveExpense,
-    deleteExpense,
-    notifications: combinedNotifications,
-    markNotificationRead,
-    markAllNotificationsRead,
-    markModuleNotificationsRead,
-    addNotification,
-    pushSharedNotification,
-    sendLeaveReminder,
-    payrollRecords: visiblePayrollRecords,
-    allPayrollRecords: payrollRecords,
-    processPayrollBatch,
-    recalculatePayrollBatch,
-    updateEmployeeSalaryScheme,
-    updatePayrollRecordAdvanceDeduction,
-    sendPayrollRecordsToAccounts,
-    markPayrollRecordsPaid,
-    departments,
-    addDepartment,
-    updateDepartment,
-    deleteDepartment,
-    designations,
-    addDesignation,
-    updateDesignation,
-    deleteDesignation,
-    canDeleteEmployee,
-    canDeleteDepartment,
-    canDeleteBranch,
-    canDeleteShift,
-    canDeleteDesignation,
-    branches,
-    addBranch,
-    updateBranch,
-    deleteBranch,
-    addDepartmentToBranch,
-    removeDepartmentFromBranch,
-    assets,
-    addAsset,
-    updateAsset,
-    assignAsset,
-    deleteAsset,
-    searchQuery,
-    setSearchQuery,
-    activeModule,
-    setActiveModule,
-    activeSettingsTab,
-    setActiveSettingsTab,
-    resetToDashboard,
-    isInitialDataLoading,
-    ensureFullAttendanceHistory,
-    workflowFormat,
-    setWorkflowFormat,
-    geofenceConfig,
-    updateGeofenceConfig,
-    isGeofenceAdmin,
-    leavePolicies,
-    addLeavePolicy,
-    updateLeavePolicy,
-    deleteLeavePolicy,
-    holidayPolicies,
-    addHolidayPolicy,
-    updateHolidayPolicy,
-    deleteHolidayPolicy,
-    attendancePolicies,
-    addAttendancePolicy,
-    updateAttendancePolicy,
-    deleteAttendancePolicy,
-    weeklySchedules,
-    addWeeklySchedule,
-    updateWeeklySchedule,
-    deleteWeeklySchedule,
-    attendanceConfig,
-    updateAttendanceConfig,
-    policyDocuments,
-    addPolicyDocument,
-    updatePolicyDocument,
-    deletePolicyDocument,
-    businessSettings,
-    updateBusinessSettings,
-    grades,
-    addGrade,
-    updateGrade,
-    deleteGrade,
-    employmentTypes,
-    addEmploymentType,
-    updateEmploymentType,
-    deleteEmploymentType,
-    employeeCategories,
-    addEmployeeCategory,
-    updateEmployeeCategory,
-    deleteEmployeeCategory,
-    employeeConfig,
-    updateEmployeeConfig,
-    approvalWorkflows,
-    addApprovalWorkflow,
-    updateApprovalWorkflow,
-    deleteApprovalWorkflow,
-    notificationTriggers,
-    updateNotificationTrigger,
-    generalSystemConfig,
-    updateGeneralSystemConfig,
-    integrationsConfig,
-    updateIntegrationsConfig,
+  return (
+    <HRMSContext.Provider value={{
+      currentUser,
+      updateCurrentUser,
+      switchRole,
+      hasPermission,
+      permissionMatrix,
+      updatePermission,
+      activeCompanyId,
+      switchCompany,
+      employees: visibleEmployees,
+      employeesError,
+      isEmployeesLoading,
+      allEmployees: employees,
+      addEmployee,
+      updateEmployee,
+      deleteEmployee,
+      deleteMultipleEmployees,
+      refreshEmployees,
+      refreshSettings,
+      syncAllWithCloud,
+      resetEmployeeLogin,
+      updateEmployeeLoginStatus,
+      changeEmployeePassword,
+      attendanceRecords,
+      markAttendance,
+      applyServerAttendanceRecord,
+      attendanceAuditLogs,
+      correctAttendanceRecord,
+      missedPunchRequests,
+      submitMissedPunchRequest,
+      approveMissedPunchRequest,
+      rejectMissedPunchRequest,
+      editAndApproveMissedPunchRequest,
+      overtimeRequests,
+      submitOtRequest,
+      approveOtRequest,
+      rejectOtRequest,
+      editAndApproveOtRequest,
+      deleteOtRequest,
+      addManualOtEntry,
+      identifyAttendanceOvertime,
+      addManualAttendanceRecord,
+      departmentOtPolicies,
+      updateDepartmentOtPolicy,
+      employeeOtPolicies,
+      updateEmployeeOtPolicy,
+      overtimePolicy,
+      updateOvertimePolicy,
+      attendancePolicyConfig,
+      updateAttendancePolicyConfig,
+      attendanceGlobalSettings,
+      updateAttendanceGlobalSettings,
+      recordEmployeePunch,
+      getEmployeeShiftAttendanceState,
+      faceLogs,
+      addFaceLog,
+      leaveRequests,
+      applyLeave,
+      approveLeave,
+      rejectLeave,
+      deleteLeaveRequest,
+      applyMusterRollPaidLeave,
+      clearMusterRollLeaveForDate,
+      shifts,
+      shiftRequests,
+      addShift,
+      updateShift,
+      deleteShift,
+      bulkAssignShift,
+      requestShiftChange,
+      approveShiftRequest,
+      rejectShiftRequest,
+      tasks,
+      addTask,
+      updateTaskStatus,
+      deleteTask,
+      enhancedTasks,
+      refreshTasks,
+      createEnhancedTask,
+      updateEnhancedTask,
+      markTaskViewed,
+      markTaskDailyReportsSeen,
+      updateAssigneeProgress,
+      closeTask,
+      reopenTask,
+      addTaskDailyReport,
+      updateTaskProcessStatus,
+      addTaskComment,
+      addTaskAttachment,
+      addTaskLink,
+      deleteTaskLink,
+      convertMOMActionToTask,
+      syncMOMTask,
+      deleteEnhancedTask,
+      taskMasters,
+      addTaskMaster,
+      updateTaskMaster,
+      deleteTaskMaster,
+      momMeetings,
+      addMOMMeeting,
+      escalationRules,
+      updateEscalationRule,
+      taskWeights,
+      updateTaskWeights,
+      performanceScores,
+      jobOpenings,
+      candidates,
+      addJobOpening,
+      updateCandidateStage,
+      referCandidate,
+      reviewReferral,
+      expenses,
+      addExpense,
+      approveExpense,
+      deleteExpense,
+      notifications: combinedNotifications,
+      markNotificationRead,
+      markAllNotificationsRead,
+      markModuleNotificationsRead,
+      addNotification,
+      pushSharedNotification,
+      sendLeaveReminder,
+      payrollRecords: visiblePayrollRecords,
+      allPayrollRecords: payrollRecords,
+      processPayrollBatch,
+      recalculatePayrollBatch,
+      updateEmployeeSalaryScheme,
+      updatePayrollRecordAdvanceDeduction,
+      sendPayrollRecordsToAccounts,
+      markPayrollRecordsPaid,
+      departments,
+      addDepartment,
+      updateDepartment,
+      deleteDepartment,
+      designations,
+      addDesignation,
+      updateDesignation,
+      deleteDesignation,
+      canDeleteEmployee,
+      canDeleteDepartment,
+      canDeleteBranch,
+      canDeleteShift,
+      canDeleteDesignation,
+      branches,
+      addBranch,
+      updateBranch,
+      deleteBranch,
+      addDepartmentToBranch,
+      removeDepartmentFromBranch,
+      assets,
+      addAsset,
+      updateAsset,
+      assignAsset,
+      deleteAsset,
+      searchQuery,
+      setSearchQuery,
+      activeModule,
+      setActiveModule,
+      activeSettingsTab,
+      setActiveSettingsTab,
+      resetToDashboard,
+      isInitialDataLoading,
+      ensureFullAttendanceHistory,
+      workflowFormat,
+      setWorkflowFormat,
+      geofenceConfig,
+      updateGeofenceConfig,
+      isGeofenceAdmin,
+      leavePolicies,
+      addLeavePolicy,
+      updateLeavePolicy,
+      deleteLeavePolicy,
+      holidayPolicies,
+      addHolidayPolicy,
+      updateHolidayPolicy,
+      deleteHolidayPolicy,
+      attendancePolicies,
+      addAttendancePolicy,
+      updateAttendancePolicy,
+      deleteAttendancePolicy,
+      weeklySchedules,
+      addWeeklySchedule,
+      updateWeeklySchedule,
+      deleteWeeklySchedule,
+      attendanceConfig,
+      updateAttendanceConfig,
+      policyDocuments,
+      addPolicyDocument,
+      updatePolicyDocument,
+      deletePolicyDocument,
+      businessSettings,
+      updateBusinessSettings,
+      grades,
+      addGrade,
+      updateGrade,
+      deleteGrade,
+      employmentTypes,
+      addEmploymentType,
+      updateEmploymentType,
+      deleteEmploymentType,
+      employeeCategories,
+      addEmployeeCategory,
+      updateEmployeeCategory,
+      deleteEmployeeCategory,
+      employeeConfig,
+      updateEmployeeConfig,
+      approvalWorkflows,
+      addApprovalWorkflow,
+      updateApprovalWorkflow,
+      deleteApprovalWorkflow,
+      notificationTriggers,
+      updateNotificationTrigger,
+      generalSystemConfig,
+      updateGeneralSystemConfig,
+      integrationsConfig,
+      updateIntegrationsConfig,
 
-    // 5 New Settings Modules & Dynamic Policy Engine
-    companyInfo,
-    updateCompanyInfo,
-    companyBranches,
-    addCompanyBranch,
-    updateCompanyBranch,
-    deleteCompanyBranch,
-    orgStructure,
-    updateOrgStructure,
-    editDepartment,
-    removeOrgDepartment,
-    editDesignation,
-    removeOrgDesignation,
-    editEmploymentType,
-    removeOrgEmploymentType,
-    editWorkLocation,
-    removeOrgWorkLocation,
-    loadCompanyPreset,
-    masterAttendancePolicies,
-    addMasterAttendancePolicy,
-    updateMasterAttendancePolicy,
-    archiveMasterAttendancePolicy,
-    toggleMasterAttendancePolicyStatus,
-    deleteMasterAttendancePolicy,
-    attendanceCorrections,
-    submitAttendanceCorrection,
-    reviewAttendanceCorrection,
-    masterLeavePolicies,
-    addMasterLeavePolicy,
-    updateMasterLeavePolicy,
-    archiveMasterLeavePolicy,
-    toggleMasterLeavePolicyStatus,
-    deleteMasterLeavePolicy,
-    resetMasterLeavePoliciesToDefault,
-    sandwichPolicies,
-    sandwichAuditLogs,
-    createSandwichPolicy,
-    updateSandwichPolicy,
-    archiveSandwichPolicy,
-    toggleSandwichPolicyStatus,
-    deleteSandwichPolicy,
-    overrideSandwichCalculation,
-    computeSandwichCalculation,
-    addSandwichAuditLog,
-    payrollSettingsConfig,
-    updatePayrollSettingsConfig,
-    toggleSalaryComponent,
-    rewardPolicies,
-    addRewardPolicy,
-    updateRewardPolicy,
-    archiveRewardPolicy,
-    toggleRewardPolicyStatus,
-    employeeRewardRecords,
-    grantRewardToEmployee,
-    policyAuditLogs,
-    addPolicyAuditLog,
+      // 5 New Settings Modules & Dynamic Policy Engine
+      companyInfo,
+      updateCompanyInfo,
+      companyBranches,
+      addCompanyBranch,
+      updateCompanyBranch,
+      deleteCompanyBranch,
+      orgStructure,
+      updateOrgStructure,
+      editDepartment,
+      removeOrgDepartment,
+      editDesignation,
+      removeOrgDesignation,
+      editEmploymentType,
+      removeOrgEmploymentType,
+      editWorkLocation,
+      removeOrgWorkLocation,
+      loadCompanyPreset,
+      masterAttendancePolicies,
+      addMasterAttendancePolicy,
+      updateMasterAttendancePolicy,
+      archiveMasterAttendancePolicy,
+      toggleMasterAttendancePolicyStatus,
+      deleteMasterAttendancePolicy,
+      attendanceCorrections,
+      submitAttendanceCorrection,
+      reviewAttendanceCorrection,
+      masterLeavePolicies,
+      addMasterLeavePolicy,
+      updateMasterLeavePolicy,
+      archiveMasterLeavePolicy,
+      toggleMasterLeavePolicyStatus,
+      deleteMasterLeavePolicy,
+      resetMasterLeavePoliciesToDefault,
+      sandwichPolicies,
+      sandwichAuditLogs,
+      createSandwichPolicy,
+      updateSandwichPolicy,
+      archiveSandwichPolicy,
+      toggleSandwichPolicyStatus,
+      deleteSandwichPolicy,
+      overrideSandwichCalculation,
+      computeSandwichCalculation,
+      addSandwichAuditLog,
+      payrollSettingsConfig,
+      updatePayrollSettingsConfig,
+      toggleSalaryComponent,
+      rewardPolicies,
+      addRewardPolicy,
+      updateRewardPolicy,
+      archiveRewardPolicy,
+      toggleRewardPolicyStatus,
+      employeeRewardRecords,
+      grantRewardToEmployee,
+      policyAuditLogs,
+      addPolicyAuditLog,
 
-    // Advance Salary / Loan Management
-    loanPolicies,
-    activeLoanPolicy,
-    createLoanPolicy,
-    updateLoanPolicy,
-    deleteLoanPolicy,
-    loanRecords,
-    loanRecordsLoading,
-    loanRecordsError,
-    loanSummary,
-    refreshLoanRecords,
-    submitLoanRequest,
-    reviewLoanRequest,
-    disburseLoan,
-    recordManualRepayment,
-    calculateEmployeeLoanEligibility,
+      // Advance Salary / Loan Management
+      loanPolicies,
+      activeLoanPolicy,
+      createLoanPolicy,
+      updateLoanPolicy,
+      deleteLoanPolicy,
+      loanRecords,
+      loanRecordsLoading,
+      loanRecordsError,
+      loanSummary,
+      refreshLoanRecords,
+      submitLoanRequest,
+      reviewLoanRequest,
+      disburseLoan,
+      recordManualRepayment,
+      calculateEmployeeLoanEligibility,
 
-    // Field Duty & GPS Live Tracking
-    fieldAssignments,
-    tripSessions,
-    trackingAlerts,
-    liveTrackingRuntimeState,
-    createFieldAssignment,
-    updateFieldAssignment,
-    cancelFieldAssignment,
-    startTrip,
-    adoptServerTrackingSession,
-    finalizeServerTrackingSession,
-    recordLocationPoint,
-    endTrip,
-    fieldCheckIn,
-    fieldCheckOut,
-    resolveTrackingAlert,
-    getTodayFieldAssignment
-  }}>
-    {children}
-  </HRMSContext.Provider>
-);
+      // Field Duty & GPS Live Tracking
+      fieldAssignments,
+      tripSessions,
+      trackingAlerts,
+      liveTrackingRuntimeState,
+      createFieldAssignment,
+      updateFieldAssignment,
+      cancelFieldAssignment,
+      startTrip,
+      adoptServerTrackingSession,
+      finalizeServerTrackingSession,
+      recordLocationPoint,
+      endTrip,
+      fieldCheckIn,
+      fieldCheckOut,
+      resolveTrackingAlert,
+      getTodayFieldAssignment
+    }}>
+      {children}
+    </HRMSContext.Provider>
+  );
 };
 
 export const useHRMS = () => {

@@ -699,7 +699,15 @@ export function evaluateMonthlyLatePolicyForPayroll(params: {
       params.assignedShift?.workingHours ??
       9
     ) || 9;
+    const recMethodNorm = String((rec as any).method ?? '').toLowerCase().trim();
+    const recReasonNorm = String((rec as any).reason ?? '').toLowerCase();
+    const isManualOverride =
+      recMethodNorm === 'manual punch' ||
+      recMethodNorm === 'manual' ||
+      recReasonNorm.includes('manual attendance') ||
+      recReasonNorm.includes('regularized from muster roll');
     const isHalfDayByHours =
+      !isManualOverride &&
       hasCompletedOut &&
       (statusNorm === 'present' || statusNorm === 'late') &&
       Number.isFinite(workedHrsForDay) &&

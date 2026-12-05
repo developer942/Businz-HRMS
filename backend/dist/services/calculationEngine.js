@@ -593,7 +593,14 @@ export function calculateCalendarDayPayrollAttendance(params) {
             const numWh = Number(att.workingHours ?? att.working_hours ?? 0);
             const workedHrsForDay = Number.isFinite(numWh) && numWh > 0 && (!rawCheckOut || hasCompletedOut) ? numWh : 0;
             const shiftHrsForDay = Number(att.shiftWorkingHours ?? att.shiftHours ?? 9) || 9;
-            const isHalfDayByHours = (statusNorm === 'present' || statusNorm === 'late') &&
+            const attMethodNorm = String(att.method ?? '').toLowerCase().trim();
+            const attReasonNorm = String(att.reason ?? '').toLowerCase();
+            const isManualOverride = attMethodNorm === 'manual punch' ||
+                attMethodNorm === 'manual' ||
+                attReasonNorm.includes('manual attendance') ||
+                attReasonNorm.includes('regularized from muster roll');
+            const isHalfDayByHours = !isManualOverride &&
+                (statusNorm === 'present' || statusNorm === 'late') &&
                 workedHrsForDay > 0 &&
                 workedHrsForDay < shiftHrsForDay * 0.7;
             if (statusNorm === 'half day' || statusNorm === 'half-day' || statusNorm === 'hd' || isHalfDayByHours) {

@@ -270,6 +270,7 @@ export const correctAttendanceRecord = async (params: {
   reason: string;
   halfDayType?: 'First Half' | 'Second Half';
   otHours?: number;
+  waiveLate?: boolean;
 }): Promise<{ record: any; audit: any }> => {
   return apiRequest<{ record: any; audit: any }>('/attendance/correct', params, 'POST');
 };

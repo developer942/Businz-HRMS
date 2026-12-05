@@ -9,10 +9,13 @@ import {
   Trash2,
   Edit3,
   Clock,
+  Coffee,
+  ChevronRight,
   ShieldAlert,
   X,
   Check,
   UserCheck,
+  UserPlus,
   Calendar,
   AlertCircle,
   Users,
@@ -583,90 +586,78 @@ export const ShiftManagement: React.FC<ShiftManagementProps> = ({
     setRejectionReason('');
   };
 
+  const formatShiftTime = (timeStr?: string): string => {
+    if (!timeStr) return '--:--';
+    const trimmed = timeStr.trim();
+    if (/am|pm/i.test(trimmed)) return trimmed;
+    const match = /^(\d{1,2}):(\d{2})/.exec(trimmed);
+    if (!match) return trimmed;
+    const h24 = parseInt(match[1], 10);
+    const mins = match[2];
+    if (Number.isNaN(h24)) return trimmed;
+    const period = h24 >= 12 ? 'PM' : 'AM';
+    const h12 = h24 % 12 || 12;
+    return `${String(h12).padStart(2, '0')}:${mins} ${period}`;
+  };
+
+  const getInitials = (name: string): string => {
+    const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return '?';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  };
+
+  const pendingSwapCount = useMemo(
+    () => displayedShiftRequests.filter(r => r.status === 'Pending').length,
+    [displayedShiftRequests]
+  );
+
   return (
-    <div>
+    <div className="shift-mgmt-page">
       {/* Page Header */}
-      <div className="page-header">
-        <div className="page-title-group">
-          <h1>{isEmployee ? 'My Shift & Schedule' : 'Shift Management'}</h1>
+      <div className="shift-mgmt-header">
+        <div>
+          <h1 className="shift-mgmt-title">{isEmployee ? 'My Shift & Schedule' : 'Shift Management'}</h1>
+          <p className="shift-mgmt-subtitle">
+            {isEmployee
+              ? 'View your assigned shift schedule and manage shift swap requests.'
+              : 'Manage company shift schedules, staff assignments, and swap requests.'}
+          </p>
         </div>
-        <div className="header-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div className="shift-mgmt-header-actions">
           {canManageShifts && (
             <>
               <button
                 type="button"
+                className="shift-btn-secondary"
                 onClick={() => handleOpenBulkModal()}
                 title="Bulk Change Employee Shift"
-                style={{
-                  backgroundColor: '#ECFEFF',
-                  color: '#0E7490',
-                  border: '1.5px solid #0E7490',
-                  borderRadius: '10px',
-                  height: '38px',
-                  padding: '0 14px',
-                  fontWeight: 700,
-                  fontSize: '0.82rem',
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '7px',
-                  boxShadow: '0 1px 3px rgba(14, 116, 144, 0.12)',
-                  transition: 'all 0.15s'
-                }}
               >
-                <ArrowRightLeft size={15} strokeWidth={2.3} />
+                <ArrowRightLeft size={15} strokeWidth={2.2} />
                 <span>Bulk Change Shift</span>
               </button>
               <button
                 type="button"
+                className="shift-btn-primary"
                 onClick={() => setShowAddShiftModal(true)}
                 title="Add Shift"
                 aria-label="Add Shift"
-                style={{
-                  backgroundColor: '#0E7490',
-                  color: '#FFFFFF',
-                  border: 'none',
-                  borderRadius: '10px',
-                  width: '38px',
-                  height: '38px',
-                  padding: 0,
-                  fontWeight: 650,
-                  fontSize: '0.80rem',
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  boxShadow: '0 2px 6px rgba(14, 116, 144, 0.2)',
-                  transition: 'background-color 0.15s'
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#0891B2')}
-                onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '#0E7490')}
               >
-                <Plus size={18} strokeWidth={2.5} />
+                <Plus size={16} strokeWidth={2.5} />
+                <span>Add Shift</span>
               </button>
             </>
           )}
           {isEmployee && (
             <button
               type="button"
-              className="btn btn-primary btn-sm"
+              className="shift-btn-primary"
               onClick={() => setShowSwapModal(true)}
               title="Request Shift Swap"
               aria-label="Request Shift Swap"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: '38px',
-                height: '38px',
-                padding: 0,
-                borderRadius: '10px',
-                backgroundColor: '#0E7490',
-                borderColor: '#0E7490',
-                color: '#FFFFFF'
-              }}
             >
-              <Plus size={18} strokeWidth={2.5} />
+              <Plus size={16} strokeWidth={2.5} />
+              <span>Request Shift Swap</span>
             </button>
           )}
         </div>
@@ -738,52 +729,7 @@ export const ShiftManagement: React.FC<ShiftManagementProps> = ({
 
       {/* Active System Shifts Section */}
       {!isEmployee && (
-        <div style={{ marginBottom: '28px' }}>
-          {/* Active Workforce Shift Coverage Summary Bar */}
-          <div style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '10px',
-            padding: '10px 16px',
-            marginBottom: '14px',
-            borderRadius: '12px',
-            backgroundColor: '#F8FAFC',
-            border: '1px solid #E2E8F0'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.84rem', color: '#334155', fontWeight: 600 }}>
-              <Users size={16} color="#0E7490" />
-              <span>
-                Active Workforce Rostered:{' '}
-                <strong style={{ color: '#0E7490' }}>
-                  {Object.values(resolvedAssignmentSummary).reduce((sum, s) => sum + s.employees.length, 0)} / {activeWorkforceEmployees.length} Active Employees
-                </strong>{' '}
-                across {shifts.length} Shifts
-              </span>
-            </div>
-            {canManageShifts && (
-              <button
-                type="button"
-                onClick={() => handleOpenBulkModal()}
-                style={{
-                  border: 'none',
-                  background: 'none',
-                  color: '#0E7490',
-                  fontSize: '0.80rem',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                  padding: 0
-                }}
-              >
-                <ArrowRightLeft size={13} /> Bulk Assign / Change Employees →
-              </button>
-            )}
-          </div>
-
+        <div>
           {shifts.length > 0 ? (
             <div className="shift-cards-grid">
               {shifts.map(s => {
@@ -793,130 +739,124 @@ export const ShiftManagement: React.FC<ShiftManagementProps> = ({
                   count: 0,
                   employees: []
                 };
+                const accentColor = s.color || '#0E7490';
+                const staffCount = shiftSummary.employees.length;
+                const previewStaff = shiftSummary.employees.slice(0, 3);
                 return (
                 <div
                   key={s.id}
-                  className="card"
-                  style={{
-                    borderLeft: `4px solid ${s.color || '#0E7490'}`,
-                    marginBottom: 0,
-                    position: 'relative',
-                    transition: 'box-shadow 0.2s',
-                    borderRadius: '14px',
-                    padding: '16px 18px'
-                  }}
+                  className="shift-schedule-card"
+                  style={{ '--shift-accent': accentColor } as React.CSSProperties}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
-                    <h4 style={{ fontSize: '0.98rem', fontWeight: 700, margin: 0, color: '#0F172A' }}>
-                      {s.shiftName}
-                    </h4>
+                  <div className="shift-card-head">
+                    <div className="shift-card-title-wrap">
+                      <div className="shift-card-title-row">
+                        <span className="shift-card-color-dot" style={{ backgroundColor: accentColor }} />
+                        <h4 className="shift-card-name" title={s.shiftName}>
+                          {s.shiftName}
+                        </h4>
+                      </div>
+                      <span className="shift-status-badge">
+                        <span className="shift-status-dot" />
+                        Active
+                      </span>
+                    </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <span className="status-pill active" style={{ fontSize: '0.65rem' }}>Active</span>
+                    {canManageShifts ? (
+                      <div className="shift-card-icon-actions">
+                        <button
+                          type="button"
+                          className="shift-icon-btn"
+                          onClick={() => handleOpenEditShift(s)}
+                          title="Edit Shift"
+                          aria-label={`Edit ${s.shiftName}`}
+                        >
+                          <Edit3 size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          className="shift-icon-btn shift-icon-btn--danger"
+                          onClick={() => setDeleteConfirmModal({ shiftId: s.id, shiftName: s.shiftName })}
+                          title="Delete Shift"
+                          aria-label={`Delete ${s.shiftName}`}
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    ) : (
+                      <span style={{ fontSize: '0.72rem', color: '#64748B', display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 600 }}>
+                        <Clock size={12} /> Standard
+                      </span>
+                    )}
+                  </div>
 
-                      {/* CEO and HR Edit & Delete Controls */}
-                      {canManageShifts ? (
-                        <>
-                          {/* EDIT SHIFT BUTTON */}
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditShift(s)}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              padding: '4px 8px',
-                              borderRadius: '6px',
-                              fontSize: '0.72rem',
-                              fontWeight: 600,
-                              color: '#0E7490',
-                              backgroundColor: '#ECFEFF',
-                              border: '1px solid #CFFAFE',
-                              cursor: 'pointer'
-                            }}
-                            title="Edit Shift (CEO & HR Only)"
-                          >
-                            <Edit3 size={12} /> Edit
-                          </button>
-
-                          {/* DELETE SHIFT BUTTON */}
-                          <button
-                            type="button"
-                            onClick={() => setDeleteConfirmModal({ shiftId: s.id, shiftName: s.shiftName })}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              padding: '4px 8px',
-                              borderRadius: '6px',
-                              fontSize: '0.72rem',
-                              fontWeight: 600,
-                              color: '#DC2626',
-                              backgroundColor: '#FEF2F2',
-                              border: '1px solid #FEE2E2',
-                              cursor: 'pointer'
-                            }}
-                            title="Delete Shift (CEO & HR Only)"
-                          >
-                            <Trash2 size={12} /> Delete
-                          </button>
-                        </>
-                      ) : (
-                        <span style={{ fontSize: '0.68rem', color: '#64748B', display: 'flex', alignItems: 'center', gap: '3px' }}>
-                          <Clock size={11} /> Standard
-                        </span>
-                      )}
+                  <div className="shift-card-timing-box">
+                    <div className="shift-timing-main">
+                      <Clock size={15} color="#0E7490" />
+                      <span>{formatShiftTime(s.startTime)} – {formatShiftTime(s.endTime)}</span>
+                    </div>
+                    <div className="shift-timing-meta">
+                      <span className="shift-meta-chip">
+                        {s.workingHours === 8.25 ? '8h 15m' : `${s.workingHours} hrs`} work
+                      </span>
+                      <span className="shift-meta-chip">
+                        <Coffee size={12} color="#64748B" />
+                        {s.breakDurationMins}m break
+                      </span>
                     </div>
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '10px', fontSize: '0.82rem', color: '#475569' }}>
-                    <div><strong>Timing:</strong> {s.startTime} - {s.endTime}</div>
-                    <div><strong>Working:</strong> {s.workingHours === 8.25 ? '8h 15m' : `${s.workingHours} Hours`}</div>
-                    <div><strong>Break:</strong> {s.breakDurationMins} Mins</div>
-                    <div style={{ gridColumn: 'span 2', paddingTop: '6px', borderTop: '1px dashed #E2E8F0', color: '#64748B', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                      <div>
-                        <strong>Assigned Staff:</strong>{' '}
-                        <button
-                          type="button"
-                          onClick={() => setSelectedAssignmentSummary(shiftSummary)}
-                          style={{ border: 0, padding: 0, background: 'none', color: '#0E7490', fontWeight: 700, cursor: 'pointer', textDecoration: 'underline' }}
-                        >
-                          {shiftSummary.employees.length} {shiftSummary.employees.length === 1 ? 'Employee' : 'Employees'}
-                        </button>
-                      </div>
-                      {canManageShifts && (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenBulkModal(s.id)}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            padding: '3px 8px',
-                            borderRadius: '6px',
-                            fontSize: '0.70rem',
-                            fontWeight: 700,
-                            color: '#0E7490',
-                            backgroundColor: '#F0FDFA',
-                            border: '1px solid #99F6E4',
-                            cursor: 'pointer'
-                          }}
-                          title={`Bulk assign or move employees to ${s.shiftName}`}
-                        >
-                          <UserCheck size={11} /> + Assign
-                        </button>
+                  <div className="shift-card-footer">
+                    <button
+                      type="button"
+                      className="shift-roster-trigger"
+                      onClick={() => setSelectedAssignmentSummary(shiftSummary)}
+                      title={`View ${staffCount} assigned staff`}
+                    >
+                      {previewStaff.length > 0 ? (
+                        <span className="shift-avatar-stack" aria-hidden="true">
+                          {previewStaff.map(emp => (
+                            <span key={emp.id} className="shift-avatar-dot">
+                              {getInitials(emp.name)}
+                            </span>
+                          ))}
+                        </span>
+                      ) : (
+                        <Users size={15} color="#94A3B8" />
                       )}
-                    </div>
+                      <span>
+                        {staffCount} {staffCount === 1 ? 'Employee' : 'Employees'}
+                      </span>
+                      <ChevronRight size={14} color="#94A3B8" />
+                    </button>
+
+                    {canManageShifts && (
+                      <button
+                        type="button"
+                        className="shift-assign-btn"
+                        onClick={() => handleOpenBulkModal(s.id)}
+                        title={`Assign or move employees to ${s.shiftName}`}
+                      >
+                        <UserPlus size={13} />
+                        <span>Assign</span>
+                      </button>
+                    )}
                   </div>
                 </div>
                 );
               })}
             </div>
           ) : (
-            <div className="card" style={{ textAlign: 'center', padding: '40px 20px', color: '#64748B' }}>
-              <Clock size={36} style={{ margin: '0 auto 12px', color: '#94A3B8' }} />
-              <h4 style={{ margin: '0 0 6px', color: '#1E293B', fontWeight: 600 }}>No Shifts Configured</h4>
-              <p style={{ margin: 0, fontSize: '0.88rem' }}>Click "+ Add New Shift" above to manually define your company working shifts.</p>
+            <div className="shift-swap-card">
+              <div className="shift-empty-state">
+                <div className="shift-empty-icon-ring">
+                  <Clock size={22} />
+                </div>
+                <h4 className="shift-empty-title">No Shifts Configured</h4>
+                <p className="shift-empty-desc">
+                  Click "Add Shift" above to define your company working shifts and start rostering employees.
+                </p>
+              </div>
             </div>
           )}
         </div>
@@ -1261,13 +1201,18 @@ export const ShiftManagement: React.FC<ShiftManagementProps> = ({
       })()}
 
       {/* Shift Swap Requests Section */}
-      <div className="card" style={{ marginTop: '28px', borderRadius: '16px', overflow: 'hidden' }}>
-        <div style={{ padding: '18px 20px', borderBottom: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div className="shift-swap-card">
+        <div className="shift-swap-header">
           <div>
-            <h3 className="card-title" style={{ margin: 0, fontSize: '1.05rem' }}>
-              {isEmployee ? `My Shift Swap Requests (${displayedShiftRequests.length})` : `Employee Shift Swap Requests (${displayedShiftRequests.length})`}
-            </h3>
-            <p style={{ margin: '3px 0 0 0', fontSize: '0.82rem', color: '#64748B' }}>
+            <div className="shift-swap-title-row">
+              <h3 className="shift-swap-title">
+                {isEmployee ? 'My Shift Swap Requests' : 'Shift Swap Requests'}
+              </h3>
+              <span className={`shift-swap-count-pill ${pendingSwapCount > 0 ? 'shift-swap-count-pill--pending' : ''}`}>
+                {displayedShiftRequests.length}
+              </span>
+            </div>
+            <p className="shift-swap-subtitle">
               {canManageShifts
                 ? 'Review employee shift requests. Accept to automatically update employee roster, or reject with a reason.'
                 : 'Track the status of your submitted shift swap requests.'}
@@ -1276,10 +1221,17 @@ export const ShiftManagement: React.FC<ShiftManagementProps> = ({
         </div>
 
         {displayedShiftRequests.length === 0 ? (
-          <div style={{ textAlign: 'center', padding: '36px 20px', color: '#64748B' }}>
-            <Calendar size={32} style={{ color: '#94A3B8', marginBottom: '8px' }} />
-            <p style={{ fontSize: '0.9rem', margin: 0 }}>
-              {isEmployee ? 'You have not submitted any shift change requests yet.' : 'No pending shift swap requests.'}
+          <div className="shift-empty-state">
+            <div className="shift-empty-icon-ring">
+              <Calendar size={22} />
+            </div>
+            <h4 className="shift-empty-title">
+              {isEmployee ? 'No shift swap requests yet' : 'No pending shift swap requests'}
+            </h4>
+            <p className="shift-empty-desc">
+              {isEmployee
+                ? 'When you request a shift change, its approval status will appear here.'
+                : 'New employee shift swap requests will appear here for review and approval.'}
             </p>
           </div>
         ) : (

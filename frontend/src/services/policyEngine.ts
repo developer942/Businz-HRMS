@@ -670,7 +670,15 @@ export const evaluateAttendanceLateDeduction = (
         if (diff > 0 && diff <= 24 * 60) workedHrs = diff / 60;
       }
     }
+    const recMethodNorm = String((rec as any).method || '').toLowerCase().trim();
+    const recReasonNorm = String((rec as any).reason || '').toLowerCase();
+    const isManualOverride =
+      recMethodNorm === 'manual punch' ||
+      recMethodNorm === 'manual' ||
+      recReasonNorm.includes('manual attendance') ||
+      recReasonNorm.includes('regularized from muster roll');
     const isHalfDayByHours =
+      !isManualOverride &&
       Boolean(rec.checkOut && rec.checkOut !== '--:--') &&
       (statusLower === 'present' || statusLower === 'late') &&
       workedHrs > 0 &&

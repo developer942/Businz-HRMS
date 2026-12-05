@@ -530,7 +530,14 @@ export function evaluateMonthlyLatePolicyForPayroll(params) {
             (rec.shiftId || rec.shift_id ? (params.shifts || []).find((s) => s.id === (rec.shiftId || rec.shift_id))?.workingHours : undefined) ??
             params.assignedShift?.workingHours ??
             9) || 9;
-        const isHalfDayByHours = hasCompletedOut &&
+        const recMethodNorm = String(rec.method ?? '').toLowerCase().trim();
+        const recReasonNorm = String(rec.reason ?? '').toLowerCase();
+        const isManualOverride = recMethodNorm === 'manual punch' ||
+            recMethodNorm === 'manual' ||
+            recReasonNorm.includes('manual attendance') ||
+            recReasonNorm.includes('regularized from muster roll');
+        const isHalfDayByHours = !isManualOverride &&
+            hasCompletedOut &&
             (statusNorm === 'present' || statusNorm === 'late') &&
             Number.isFinite(workedHrsForDay) &&
             workedHrsForDay > 0 &&

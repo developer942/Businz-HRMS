@@ -502,8 +502,16 @@ export async function buildPagarBookMusterRollExcelData(
           whStr = minutesToHHMM(whMins);
           totalWHMinutes += whMins;
 
-          // Automatic Half Day Rule: if worked hours < 70% of standard shift hours (e.g. < 6.3 hrs / < 6 hrs on a 9h shift), mark as Half Day (HD)
-          if (state === '1P' && whMins < Math.round(standardShiftMins * 0.7)) {
+          // Automatic Half Day Rule: if worked hours < 70% of standard shift hours (e.g. < 6.3 hrs / < 6 hrs on a 9h shift),
+          // mark as Half Day (HD) for automatic punches — respect explicit HR/CEO manual overrides.
+          const recMethodNorm = String((rec as any).method || '').toLowerCase().trim();
+          const recReasonNorm = String((rec as any).reason || '').toLowerCase();
+          const isManualOverride =
+            recMethodNorm === 'manual punch' ||
+            recMethodNorm === 'manual' ||
+            recReasonNorm.includes('manual attendance') ||
+            recReasonNorm.includes('regularized from muster roll');
+          if (!isManualOverride && state === '1P' && whMins < Math.round(standardShiftMins * 0.7)) {
             state = 'HD';
             totalPresent -= 0.5;
             totalHalfDays += 1;

@@ -21,6 +21,8 @@ import { parseTimeToMinutes } from '../../services/attendanceCalculationEngine';
 import { resolveEffectiveLatePolicy } from '../../services/policyEngine';
 import { resolveEmployeeAssignedShift } from '../../services/shiftAttendanceEngine';
 import { handleFormKeyDown, preventSpaceEnterPropagation } from '../../utils/keyboardUtils';
+import { correctAttendanceRecord, getStoredAuthToken } from '../../services/attendanceApi';
+import { supabaseDirect } from '../../services/supabaseDirectService';
 
 export const format24to12 = (time24: string): string => {
   if (!time24) return '';
@@ -217,6 +219,7 @@ export const ManualAttendanceEntryModal: React.FC<ManualAttendanceEntryModalProp
   const [otHours, setOtHours] = useState<number>(0);
   
   const [error, setError] = useState<string>('');
+  const [isSaving, setIsSaving] = useState<boolean>(false);
   const [isSuccess, setIsSuccess] = useState<boolean>(false);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string>('');
   const successTimeoutRef = React.useRef<any>(null);
@@ -488,8 +491,9 @@ export const ManualAttendanceEntryModal: React.FC<ManualAttendanceEntryModalProp
     breakDurationMinutes: Number(breakDuration) || 0
   });
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
     setError('');
 
     if (!selectedEmpId) {
@@ -523,36 +527,105 @@ export const ManualAttendanceEntryModal: React.FC<ManualAttendanceEntryModalProp
     }
 
     const addedBy = `${currentUser?.name} (${currentUser?.role})`;
+    const reasonToSave = existingRecord?.reason || 'Manual Attendance Entry';
+    const isNonWorking =
+      statusToSend === 'Absent' ||
+      statusToSend === 'On Leave' ||
+      statusToSend === 'Holiday' ||
+      statusToSend === 'Week Off';
+    const isMu = statusToSend === 'Missing Punch';
 
-    const res = addManualAttendanceRecord({
-      employeeId: selectedEmpId,
-      date,
-      status: statusToSend,
-      checkIn: finalCheckIn,
-      checkOut: finalCheckOut,
-      breakDurationMinutes: Number(breakDuration) || 0,
-      workingHours: calculatedHours,
-      halfDayType: status === 'Half Day' ? halfDayType : undefined,
-      otHours: otHours > 0 ? otHours : undefined,
-      reason: existingRecord?.reason || 'Manual Attendance Entry',
-      addedBy
-    });
+    setIsSaving(true);
+    try {
+      let persistedRecordId: string | undefined;
+      let persistedViaApi = false;
+      let persistedWorkingHours = isNonWorking || isMu ? 0 : calculatedHours;
 
-    if (res.success) {
-      const savedName = selectedEmployee ? `${selectedEmployee.firstName} ${selectedEmployee.lastName}` : 'Employee';
-      if (successTimeoutRef.current) {
-        clearTimeout(successTimeoutRef.current);
+      const hasBackendToken = Boolean(getStoredAuthToken());
+      if (hasBackendToken) {
+        try {
+          const apiResult = await correctAttendanceRecord({
+            employeeId: selectedEmployee?.id || selectedEmpId,
+            date,
+            status: statusToSend,
+            checkIn: isNonWorking ? null : finalCheckIn,
+            checkOut: isNonWorking ? null : finalCheckOut,
+            breakDurationMinutes: Number(breakDuration) || 0,
+            workingHours: isNonWorking || isMu ? 0 : calculatedHours,
+            halfDayType: statusToSend === 'Half Day' ? halfDayType : undefined,
+            otHours: otHours > 0 ? otHours : 0,
+            reason: reasonToSave,
+            waiveLate: statusToSend === 'Present',
+          });
+          persistedViaApi = true;
+          if (apiResult?.record?.id) {
+            persistedRecordId = String(apiResult.record.id);
+          }
+          if (apiResult?.record?.working_hours !== undefined && !isNonWorking && !isMu) {
+            const dbWh = Number(apiResult.record.working_hours);
+            if (Number.isFinite(dbWh) && dbWh >= 0) {
+              persistedWorkingHours = dbWh;
+            }
+          }
+        } catch (apiErr: any) {
+          const errCode = String(apiErr?.code || '').toUpperCase();
+          const errMsg = String(apiErr?.message || '').toLowerCase();
+          const canFallback =
+            (errCode === 'UNAUTHORIZED' ||
+              errMsg.includes('session has expired') ||
+              errMsg.includes('failed to fetch')) &&
+            supabaseDirect.isRestAvailable();
+          if (!canFallback) {
+            throw apiErr;
+          }
+        }
       }
 
-      setIsSuccess(true);
-      setSaveSuccessMessage(`Attendance record for ${savedName} successfully saved!`);
-      // Never auto-close on save: modal remains open until user explicitly clicks top-right 'X' or Cancel
-      successTimeoutRef.current = setTimeout(() => {
-        setIsSuccess(false);
-        setSaveSuccessMessage('');
-      }, 3500);
-    } else {
-      setError(res.message);
+      const res = addManualAttendanceRecord({
+        employeeId: selectedEmployee?.id || selectedEmpId,
+        date,
+        status: statusToSend,
+        checkIn: isNonWorking ? null : finalCheckIn,
+        checkOut: isNonWorking ? null : finalCheckOut,
+        breakDurationMinutes: Number(breakDuration) || 0,
+        workingHours: persistedWorkingHours,
+        halfDayType: statusToSend === 'Half Day' ? halfDayType : undefined,
+        otHours: otHours > 0 ? otHours : undefined,
+        reason: reasonToSave,
+        addedBy,
+        skipRemoteSync: persistedViaApi,
+        persistedRecordId,
+      });
+
+      if (res.success) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('hrms:manual-attendance-saved', {
+            detail: {
+              employeeId: selectedEmployee?.id || selectedEmpId,
+              employeeCode: selectedEmployee?.employeeId || '',
+              date,
+            }
+          }));
+        }
+        const savedName = selectedEmployee ? `${selectedEmployee.firstName} ${selectedEmployee.lastName}` : 'Employee';
+        if (successTimeoutRef.current) {
+          clearTimeout(successTimeoutRef.current);
+        }
+
+        setIsSuccess(true);
+        setSaveSuccessMessage(`Attendance record for ${savedName} successfully saved!`);
+        // Never auto-close on save: modal remains open until user explicitly clicks top-right 'X' or Cancel
+        successTimeoutRef.current = setTimeout(() => {
+          setIsSuccess(false);
+          setSaveSuccessMessage('');
+        }, 3500);
+      } else {
+        setError(res.message);
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save attendance record.');
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -1861,6 +1934,7 @@ export const ManualAttendanceEntryModal: React.FC<ManualAttendanceEntryModalProp
 
             <button
               type="submit"
+              disabled={isSaving}
               className="btn btn-primary"
               style={{
                 padding: '9px 22px',
@@ -1873,13 +1947,14 @@ export const ManualAttendanceEntryModal: React.FC<ManualAttendanceEntryModalProp
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '7px',
-                cursor: 'pointer',
+                cursor: isSaving ? 'not-allowed' : 'pointer',
+                opacity: isSaving ? 0.7 : 1,
                 boxShadow: '0 2px 6px rgba(14, 116, 144, 0.25)'
               }}
               title="Save attendance record (window remains open until you click ✕)"
             >
               <UserCheck size={15} strokeWidth={2.5} />
-              <span>Save Attendance Record</span>
+              <span>{isSaving ? 'Saving...' : 'Save Attendance Record'}</span>
             </button>
           </div>
         </form>

@@ -895,7 +895,15 @@ export function calculateCalendarDayPayrollAttendance(params: CalendarDayPayroll
         }
       }
       const shiftHrsForDay = Number(att.shiftWorkingHours ?? att.shiftHours ?? 9) || 9;
+      const attMethodNorm = String(att.method ?? '').toLowerCase().trim();
+      const attReasonNorm = String(att.reason ?? '').toLowerCase();
+      const isManualOverride =
+        attMethodNorm === 'manual punch' ||
+        attMethodNorm === 'manual' ||
+        attReasonNorm.includes('manual attendance') ||
+        attReasonNorm.includes('regularized from muster roll');
       const isHalfDayByHours =
+        !isManualOverride &&
         hasCompletedOut &&
         (statusNorm === 'present' || statusNorm === 'late') &&
         workedHrsForDay > 0 &&
@@ -1909,13 +1917,21 @@ export function buildEmployeeMonthlyAttendanceCalendar(
         continue;
       }
 
+      const attMethodNormLog = String(att.method ?? '').toLowerCase().trim();
+      const attReasonNormLog = String(att.reason ?? '').toLowerCase();
+      const isManualOverrideLog =
+        attMethodNormLog === 'manual punch' ||
+        attMethodNormLog === 'manual' ||
+        attReasonNormLog.includes('manual attendance') ||
+        attReasonNormLog.includes('regularized from muster roll');
+
       const isHalfDay =
         !isInProgress &&
         (attStatusNorm === 'half day' ||
           attStatusNorm === 'half-day' ||
           attStatusNorm === 'hd' ||
           Boolean(approvedLeave?.isHalfDay) ||
-          (hasCheckOut && workHrs > 0 && workHrs < stdShiftHours * 0.7 && (attStatusNorm === 'present' || attStatusNorm === 'late')));
+          (!isManualOverrideLog && hasCheckOut && workHrs > 0 && workHrs < stdShiftHours * 0.7 && (attStatusNorm === 'present' || attStatusNorm === 'late')));
 
       const isLateArrival =
         !isHalfDay &&

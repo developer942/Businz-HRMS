@@ -725,6 +725,17 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
     if (st === 'absent' || st === 'holiday' || st === 'week off' || st === 'on leave') return false;
     if (st.includes('wfh') || st.includes('home') || st.includes('field') || st.includes('visit') || st.includes('duty')) return false;
 
+    const methodNorm = String(record.method || '').toLowerCase().trim();
+    const reasonNorm = String(record.reason || '').toLowerCase();
+    if (
+      methodNorm === 'manual punch' ||
+      methodNorm === 'manual' ||
+      reasonNorm.includes('manual attendance') ||
+      reasonNorm.includes('regularized from muster roll')
+    ) {
+      return false;
+    }
+
     const shift = getEmployeeShift(record.employeeId);
     const stdHours = shift.totalHours || 9;
     const dur = getRecordWorkingDuration(record);

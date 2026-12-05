@@ -259,6 +259,29 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
 
   // Custom User Edits Map: Key = `empId_dateStr`
   const [customEdits, setCustomEdits] = useState<Record<string, CustomCellEdit>>({});
+
+  // Clear any stale local Muster Roll cell cache when an employee's attendance is edited from Manual Attendance Entry
+  useEffect(() => {
+    const handleExternalManualSave = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ employeeId?: string; employeeCode?: string; date?: string }>)?.detail;
+      if (!detail?.date) return;
+      setCustomEdits(prev => {
+        const next = { ...prev };
+        let changed = false;
+        if (detail.employeeId && next[`${detail.employeeId}_${detail.date}`]) {
+          delete next[`${detail.employeeId}_${detail.date}`];
+          changed = true;
+        }
+        if (detail.employeeCode && next[`${detail.employeeCode}_${detail.date}`]) {
+          delete next[`${detail.employeeCode}_${detail.date}`];
+          changed = true;
+        }
+        return changed ? next : prev;
+      });
+    };
+    window.addEventListener('hrms:manual-attendance-saved', handleExternalManualSave);
+    return () => window.removeEventListener('hrms:manual-attendance-saved', handleExternalManualSave);
+  }, []);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
   const [exportDropdownOpen, setExportDropdownOpen] = useState<boolean>(false);
@@ -797,8 +820,14 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
         whDisplay = '00:00';
       }
 
-      // Automatic Half Day Rule: if worked hours > 0 and < 70% of shift working hours (e.g. < 6.3h / < 6h on a 9h shift), mark as Half Day (HD)
-      if (code === 'P' && workedDecimalHours > 0 && workedDecimalHours < stdShiftHours * 0.7) {
+      // Automatic Half Day Rule: if worked hours > 0 and < 70% of shift working hours (e.g. < 6.3h / < 6h on a 9h shift),
+      // mark as Half Day (HD) for automatic punches — NEVER override an explicit HR/CEO Manual Punch status!
+      const isManualOverride =
+        methodLower === 'manual punch' ||
+        methodLower === 'manual' ||
+        reasonLower.includes('manual attendance') ||
+        reasonLower.includes('regularized from muster roll');
+      if (!isManualOverride && code === 'P' && workedDecimalHours > 0 && workedDecimalHours < stdShiftHours * 0.7) {
         code = 'HD';
       }
 
@@ -1237,11 +1266,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
       computedWorkingHours = resolvedSession.workingHours;
       computedOtHours = resolvedSession.otHours;
 
-      // Keep saved DB status aligned with Muster Roll's Half Day (< 70% shift hours) rule
-      const stdShiftHours = resolveEmployeeStandardShiftHours(emp, shifts);
-      if (effectiveStatus === 'P' && computedWorkingHours > 0 && computedWorkingHours < stdShiftHours * 0.7) {
-        effectiveStatus = 'HD';
-      }
+      // Respect explicit HR/CEO status selection in Muster Roll (do NOT silently revert 'P' back to 'HD' on short hours)
     } else if (effectiveStatus === 'HD') {
       computedWorkingHours = 4.0;
     }
@@ -1323,6 +1348,7 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
             workingHours: isNonWorking || isMu ? 0 : computedWorkingHours,
             otHours: isNonWorking || isMu ? 0 : computedOtHours,
             reason: reasonToSave,
+            waiveLate: effectiveStatus === 'P',
           });
           if (apiResult?.record?.id) {
             persistedRecordId = String(apiResult.record.id);

@@ -3134,8 +3134,15 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       String(rec.checkOut).trim() !== '' &&
       !String(rec.checkOut).toLowerCase().includes('progress')
     );
+    const methodNorm = String(rec?.method || '').toLowerCase().trim();
+    const reasonNorm = String(rec?.reason || '').toLowerCase();
+    const isManualOverride =
+      methodNorm === 'manual punch' ||
+      methodNorm === 'manual' ||
+      reasonNorm.includes('manual attendance') ||
+      reasonNorm.includes('regularized from muster roll');
     const hrs = getRecordResolvedWorkingHours(rec);
-    if (hasOut && hrs > 0 && hrs < 9 * 0.7 && (statusNorm === 'present' || statusNorm === 'late')) {
+    if (!isManualOverride && hasOut && hrs > 0 && hrs < 9 * 0.7 && (statusNorm === 'present' || statusNorm === 'late')) {
       return 'Half Day';
     }
     if (statusNorm === 'late' || (rec?.lateStatus && rec.lateStatus !== 'On Time' && rec.lateStatus !== 'N/A')) {
