@@ -800,7 +800,7 @@ export const RecruitmentPipeline: React.FC = () => {
               </div>
 
               <div className="rp-table-controls">
-                <div className="rp-search-wrap" style={{ minWidth: '220px' }}>
+                <div className="rp-search-wrap">
                   <Search size={15} className="rp-search-icon" />
                   <input
                     type="text"

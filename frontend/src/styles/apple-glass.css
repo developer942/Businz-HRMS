@@ -362,7 +362,7 @@ body,
    7. FROSTED GLASS INPUTS, SELECTS & SEARCH BARS
    ============================================================================ */
 .form-control,
-.rp-search-input,
+.rp-search-wrap,
 .rp-select,
 .rp-field input,
 .rp-field select,
@@ -377,7 +377,7 @@ body,
 }
 
 .form-control:focus,
-.rp-search-input:focus,
+.rp-search-wrap:focus-within,
 .rp-select:focus,
 .rp-field input:focus,
 .rp-field select:focus,
