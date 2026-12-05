@@ -102,7 +102,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
   const [trendDays, setTrendDays] = useState<number>(7);
   const [hoveredAttendanceSegment, setHoveredAttendanceSegment] = useState<'present' | 'late' | 'leave' | 'absent' | null>(null);
   const [hoveredLeaveSegment, setHoveredLeaveSegment] = useState<'paid' | 'casual' | 'sick' | 'other' | null>(null);
-  
+
   // Track viewed/acknowledged attention items so badges clear when clicked/opened
   const [viewedAttention, setViewedAttention] = useState<Set<string>>(() => {
     try {
@@ -119,7 +119,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
       next.add(key);
       try {
         sessionStorage.setItem('ceo_viewed_attention_keys', JSON.stringify(Array.from(next)));
-      } catch {}
+      } catch { }
       return next;
     });
     setActiveModule(moduleName);
@@ -296,7 +296,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
           pendingCount: pending,
         });
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       active = false;
     };
@@ -481,7 +481,11 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
   const lOtherRatio = leaveSummary.other / lTotal;
 
   const underRepairAssetsCount = useMemo(
-    () => assets.filter(a => (a.status || '').toLowerCase().includes('repair')).length,
+    () =>
+      assets.filter(a => {
+        const status = (a.status || '').trim().toLowerCase();
+        return status.includes('maintenance') || status.includes('repair');
+      }).length,
     [assets]
   );
 
@@ -495,8 +499,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
         <div className="ceo-section-kpi">
           <div className="ceo-kpi-grid">
             {/* 1. Total Active Staff */}
-            <div 
-              className="ceo-kpi-card" 
+            <div
+              className="ceo-kpi-card"
               onClick={() => onSelectCategory('total')}
               title="Click to view all workforce employees"
             >
@@ -517,8 +521,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
             </div>
 
             {/* 2. Present Today */}
-            <div 
-              className="ceo-kpi-card" 
+            <div
+              className="ceo-kpi-card"
               onClick={() => onSelectCategory('present')}
               title="Click to view present employees"
             >
@@ -543,8 +547,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
             </div>
 
             {/* 3. Absent Today */}
-            <div 
-              className="ceo-kpi-card" 
+            <div
+              className="ceo-kpi-card"
               onClick={() => onSelectCategory('absent')}
               title="Click to view absent employees"
             >
@@ -567,8 +571,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
             </div>
 
             {/* 4. Late Today */}
-            <div 
-              className="ceo-kpi-card" 
+            <div
+              className="ceo-kpi-card"
               onClick={() => onSelectCategory('late')}
               title="Click to view late employees today"
             >
@@ -591,8 +595,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
             </div>
 
             {/* 5. Overdue Tasks */}
-            <div 
-              className="ceo-kpi-card" 
+            <div
+              className="ceo-kpi-card"
               onClick={() => setActiveModule('tasks')}
               title="Click to view overdue tasks"
             >
@@ -622,8 +626,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
         <div className="ceo-section-finance-ops">
           <div className="ceo-kpi-grid">
             {/* 1. Payroll This Month */}
-            <div 
-              className="ceo-kpi-card" 
+            <div
+              className="ceo-kpi-card"
               onClick={() => setActiveModule('payroll')}
               title="Click to open Payroll Management"
             >
@@ -646,8 +650,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
             </div>
 
             {/* 2. Finance & Claims */}
-            <div 
-              className="ceo-kpi-card" 
+            <div
+              className="ceo-kpi-card"
               onClick={() => setActiveModule('field_allowance')}
               title="Click to open Finance and Claims Management"
             >
@@ -672,8 +676,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
             </div>
 
             {/* 3. Advance Salary */}
-            <div 
-              className="ceo-kpi-card" 
+            <div
+              className="ceo-kpi-card"
               onClick={() => setActiveModule('advance_salary')}
               title="Click to open Advance Salary Management"
             >
@@ -698,8 +702,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
             </div>
 
             {/* 4. Petty Cash */}
-            <div 
-              className="ceo-kpi-card" 
+            <div
+              className="ceo-kpi-card"
               onClick={() => setActiveModule('petty_cash')}
               title="Click to open Petty Cash Management"
             >
@@ -724,8 +728,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
             </div>
 
             {/* 5. Assets */}
-            <div 
-              className="ceo-kpi-card" 
+            <div
+              className="ceo-kpi-card"
               onClick={() => setActiveModule('assets')}
               title="Click to open Asset Management"
             >
@@ -736,15 +740,15 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div className="ceo-kpi-label">Assets</div>
                   <div className="ceo-kpi-value">
-                    {assets.length || 47}
+                    {assets.length}
                   </div>
                 </div>
                 <ChevronRight size={15} className="ceo-kpi-arrow" />
               </div>
               <div className="ceo-kpi-bottom-row">
                 <span className="ceo-kpi-subtext">Total Company Assets</span>
-                <span className={`ceo-pill-tag ${(underRepairAssetsCount || 6) > 0 ? 'amber' : 'cyan'}`}>
-                  {underRepairAssetsCount || 6} Under Repair
+                <span className={`ceo-pill-tag ${underRepairAssetsCount > 0 ? 'amber' : 'green'}`}>
+                  {underRepairAssetsCount} Under Repair
                 </span>
               </div>
             </div>
@@ -773,7 +777,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                 <svg width="144" height="144" viewBox="0 0 144 144" style={{ transform: 'rotate(-90deg)' }}>
                   {/* Track background */}
                   <circle cx="72" cy="72" r="52" fill="none" stroke="#F1F5F9" strokeWidth="16" />
-                  
+
                   {/* Present arc (Primary Brand Teal) */}
                   {pRatio > 0 && (
                     <circle
@@ -908,8 +912,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
 
               {/* Legend List with matching hover */}
               <div className="ceo-donut-legend-list">
-                <div 
-                  className="ceo-donut-legend-item" 
+                <div
+                  className="ceo-donut-legend-item"
                   onClick={() => onSelectCategory('present')}
                   onMouseEnter={() => setHoveredAttendanceSegment('present')}
                   onMouseLeave={() => setHoveredAttendanceSegment(null)}
@@ -920,8 +924,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                   <span className="ceo-legend-count">{donutPresent}</span>
                   <span className="ceo-legend-pct">{donutTotal > 0 ? Math.round((donutPresent / donutTotal) * 100) : 0}%</span>
                 </div>
-                <div 
-                  className="ceo-donut-legend-item" 
+                <div
+                  className="ceo-donut-legend-item"
                   onClick={() => onSelectCategory('late')}
                   onMouseEnter={() => setHoveredAttendanceSegment('late')}
                   onMouseLeave={() => setHoveredAttendanceSegment(null)}
@@ -932,8 +936,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                   <span className="ceo-legend-count">{donutLate}</span>
                   <span className="ceo-legend-pct">{donutTotal > 0 ? Math.round((donutLate / donutTotal) * 100) : 0}%</span>
                 </div>
-                <div 
-                  className="ceo-donut-legend-item" 
+                <div
+                  className="ceo-donut-legend-item"
                   onClick={() => setActiveModule('leaves')}
                   onMouseEnter={() => setHoveredAttendanceSegment('leave')}
                   onMouseLeave={() => setHoveredAttendanceSegment(null)}
@@ -944,8 +948,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                   <span className="ceo-legend-count">{donutLeave}</span>
                   <span className="ceo-legend-pct">{donutTotal > 0 ? Math.round((donutLeave / donutTotal) * 100) : 0}%</span>
                 </div>
-                <div 
-                  className="ceo-donut-legend-item" 
+                <div
+                  className="ceo-donut-legend-item"
                   onClick={() => onSelectCategory('absent')}
                   onMouseEnter={() => setHoveredAttendanceSegment('absent')}
                   onMouseLeave={() => setHoveredAttendanceSegment(null)}
@@ -1021,8 +1025,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                 const count = pendingLeaves.length;
                 const hasPending = count > 0 && !viewedAttention.has('leaves');
                 return (
-                  <div 
-                    className="ceo-attention-item" 
+                  <div
+                    className="ceo-attention-item"
                     onClick={() => handleOpenAttention('leaves', 'leaves')}
                     title="Click to view leave approvals"
                   >
@@ -1052,8 +1056,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                 const count = pendingExpensesCount;
                 const hasPending = count > 0 && !viewedAttention.has('expense');
                 return (
-                  <div 
-                    className="ceo-attention-item" 
+                  <div
+                    className="ceo-attention-item"
                     onClick={() => handleOpenAttention('expense', 'field_allowance')}
                     title="Click to view Finance and Claims"
                   >
@@ -1083,8 +1087,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                 const count = pendingLoansCount;
                 const hasPending = count > 0 && !viewedAttention.has('advance');
                 return (
-                  <div 
-                    className="ceo-attention-item" 
+                  <div
+                    className="ceo-attention-item"
                     onClick={() => handleOpenAttention('advance', 'advance_salary')}
                     title="Click to view advance salary"
                   >
@@ -1114,8 +1118,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                 const count = overdueTasks.length;
                 const hasPending = count > 0 && !viewedAttention.has('tasks');
                 return (
-                  <div 
-                    className="ceo-attention-item" 
+                  <div
+                    className="ceo-attention-item"
                     onClick={() => handleOpenAttention('tasks', 'tasks')}
                     title="Click to view overdue tasks"
                   >
@@ -1211,17 +1215,17 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
                             {item.count}
                           </span>
                           <div className="ceo-bar-fill-wrap">
-                            <div 
-                              className="ceo-bar-fill" 
-                              style={{ 
-                                height: `${heightPct}%`, 
-                                maxWidth: trendDays === 14 ? '16px' : '26px' 
+                            <div
+                              className="ceo-bar-fill"
+                              style={{
+                                height: `${heightPct}%`,
+                                maxWidth: trendDays === 14 ? '16px' : '26px'
                               }}
                               title={`${item.label}: ${item.count} Present`}
                             />
                           </div>
-                          <span 
-                            className="ceo-bar-label" 
+                          <span
+                            className="ceo-bar-label"
                             style={{ fontSize: trendDays === 14 ? '0.58rem' : '0.66rem' }}
                             title={item.label}
                           >

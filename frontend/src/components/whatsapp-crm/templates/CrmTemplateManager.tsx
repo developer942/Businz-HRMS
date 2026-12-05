@@ -34,6 +34,12 @@ export const CrmTemplateManager: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [submittingCardId, setSubmittingCardId] = useState<string | null>(null);
+  const [deletingCardId, setDeletingCardId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<CrmTemplate | null>(null);
+  const [deleteModalError, setDeleteModalError] = useState<{
+    message: string;
+    canForceLocalDelete?: boolean;
+  } | null>(null);
   const [actionAlert, setActionAlert] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Modal State
@@ -44,13 +50,14 @@ export const CrmTemplateManager: React.FC = () => {
     loadTemplates();
   }, [categoryFilter, statusFilter]);
 
-  const loadTemplates = async () => {
+  const loadTemplates = async (options?: { skipAutoSync?: boolean }) => {
     setLoading(true);
     try {
       const data = await crmService.getTemplates({
         category: categoryFilter === 'ALL' ? undefined : categoryFilter,
         status: statusFilter === 'ALL' ? undefined : statusFilter,
-        search: searchQuery || undefined
+        search: searchQuery || undefined,
+        skipAutoSync: options?.skipAutoSync
       });
       setTemplates(data);
     } catch (err) {
@@ -94,27 +101,52 @@ export const CrmTemplateManager: React.FC = () => {
   const handleDuplicate = async (tmpl: CrmTemplate) => {
     try {
       const duplicated = await crmService.duplicateTemplate(tmpl.id);
-      loadTemplates();
+      await loadTemplates({ skipAutoSync: true });
       setEditingTemplate(duplicated);
       setIsEditorOpen(true);
     } catch (err: any) {
-      alert(`Failed to duplicate template: ${err.message}`);
+      setActionAlert({
+        type: 'error',
+        message: `Failed to duplicate template "${tmpl.name}": ${err?.message || 'Unexpected error'}`
+      });
     }
   };
 
-  const handleDelete = async (tmpl: CrmTemplate) => {
-    const isMeta = tmpl.status === 'APPROVED' || tmpl.status === 'PENDING';
-    const msg = isMeta
-      ? `Permanently delete "${tmpl.name}" from Meta WhatsApp Cloud API and local database?`
-      : `Delete local template draft "${tmpl.name}"?`;
+  const handleOpenDeleteModal = (tmpl: CrmTemplate) => {
+    setActionAlert(null);
+    setDeleteModalError(null);
+    setDeleteTarget(tmpl);
+  };
 
-    if (!window.confirm(msg)) return;
+  const handleConfirmDelete = async (localOnly = false) => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    setDeletingCardId(target.id);
+    setDeleteModalError(null);
+    setActionAlert(null);
 
     try {
-      await crmService.deleteTemplate(tmpl.id);
-      loadTemplates();
+      const result = await crmService.deleteTemplate(target.id, { localOnly });
+      setTemplates(prev => prev.filter(item => item.id !== target.id));
+      setDeleteTarget(null);
+      setDeleteModalError(null);
+      setActionAlert({
+        type: 'success',
+        message: result.message || `Template "${target.name}" deleted successfully.`
+      });
+      await loadTemplates({ skipAutoSync: true });
     } catch (err: any) {
-      alert(`Delete Failed: ${err.message}`);
+      const message = err?.message || `Failed to delete template "${target.name}".`;
+      setDeleteModalError({
+        message,
+        canForceLocalDelete: Boolean(err?.canForceLocalDelete)
+      });
+      setActionAlert({
+        type: 'error',
+        message: `Delete Failed: ${message}`
+      });
+    } finally {
+      setDeletingCardId(null);
     }
   };
 
@@ -417,11 +449,17 @@ export const CrmTemplateManager: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDelete(tmpl)}
+                      disabled={deletingCardId === tmpl.id}
+                      onClick={() => handleOpenDeleteModal(tmpl)}
                       className="crm-row-action-btn danger"
                       title="Delete Template"
+                      aria-label={`Delete template ${tmpl.name}`}
                     >
-                      <Trash2 size={14} />
+                      {deletingCardId === tmpl.id ? (
+                        <span className="crm-spinner-sm" />
+                      ) : (
+                        <Trash2 size={14} />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -440,6 +478,204 @@ export const CrmTemplateManager: React.FC = () => {
           onSaveDraft={handleSaveDraft}
           onSubmitToMeta={handleSubmitToMeta}
         />
+      )}
+
+      {/* Delete Template Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-template-modal-title"
+          onClick={() => {
+            if (!deletingCardId) {
+              setDeleteTarget(null);
+              setDeleteModalError(null);
+            }
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1200,
+            background: 'rgba(15, 23, 42, 0.45)',
+            backdropFilter: 'blur(6px)',
+            WebkitBackdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px'
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '460px',
+              background: '#FFFFFF',
+              borderRadius: '20px',
+              border: '1px solid #E7ECF3',
+              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.04)',
+              padding: '24px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                <div
+                  style={{
+                    width: '40px',
+                    height: '40px',
+                    borderRadius: '12px',
+                    background: '#FEE2E2',
+                    color: '#DC2626',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0
+                  }}
+                >
+                  <Trash2 size={20} />
+                </div>
+                <div>
+                  <h4
+                    id="delete-template-modal-title"
+                    style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#1E293B' }}
+                  >
+                    Delete WhatsApp Template
+                  </h4>
+                  <p style={{ margin: '2px 0 0 0', fontSize: '0.82rem', color: '#64748B' }}>
+                    {deleteTarget.name} • {deleteTarget.language.toUpperCase()}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={Boolean(deletingCardId)}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteModalError(null);
+                }}
+                className="crm-row-action-btn"
+                aria-label="Close delete dialog"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <p style={{ margin: 0, fontSize: '0.9rem', lineHeight: 1.5, color: '#334155' }}>
+              {deleteTarget.metaTemplateId || deleteTarget.status !== 'DRAFT' ? (
+                <>
+                  This will permanently delete <strong>{deleteTarget.name}</strong> from{' '}
+                  <strong>Meta WhatsApp Cloud API</strong> and your <strong>BUSINZ HRMS</strong> database.
+                  Note that Meta does not allow reusing the same template name for up to 30 days.
+                </>
+              ) : (
+                <>
+                  This will permanently delete the local draft template{' '}
+                  <strong>{deleteTarget.name}</strong> from BUSINZ HRMS.
+                </>
+              )}
+            </p>
+
+            {deleteModalError && (
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: '12px',
+                  background: '#FEF2F2',
+                  border: '1px solid #FECACA',
+                  color: '#991B1B',
+                  fontSize: '0.82rem',
+                  lineHeight: 1.45,
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '8px'
+                }}
+              >
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: '2px' }} />
+                <div>
+                  <div>{deleteModalError.message}</div>
+                  {deleteModalError.canForceLocalDelete && (
+                    <div style={{ marginTop: '6px', color: '#7F1D1D', fontSize: '0.78rem' }}>
+                      You can still remove this template from HRMS locally below (clicking Sync Meta later will re-import it until removed in Meta WhatsApp Manager).
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap', paddingTop: '4px' }}>
+              <button
+                type="button"
+                disabled={Boolean(deletingCardId)}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteModalError(null);
+                }}
+                className="crm-btn-secondary"
+              >
+                Cancel
+              </button>
+
+              {deleteModalError?.canForceLocalDelete && (
+                <button
+                  type="button"
+                  disabled={Boolean(deletingCardId)}
+                  onClick={() => handleConfirmDelete(true)}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: '12px',
+                    border: '1px solid #FCA5A5',
+                    background: '#FEF2F2',
+                    color: '#B91C1C',
+                    fontSize: '0.84rem',
+                    fontWeight: 600,
+                    cursor: deletingCardId ? 'not-allowed' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px'
+                  }}
+                >
+                  {deletingCardId ? 'Removing...' : 'Remove from HRMS Only'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={Boolean(deletingCardId)}
+                onClick={() => handleConfirmDelete(false)}
+                style={{
+                  padding: '8px 16px',
+                  borderRadius: '12px',
+                  border: 'none',
+                  background: '#DC2626',
+                  color: '#FFFFFF',
+                  fontSize: '0.84rem',
+                  fontWeight: 600,
+                  cursor: deletingCardId ? 'not-allowed' : 'pointer',
+                  opacity: deletingCardId ? 0.75 : 1,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                {deletingCardId ? (
+                  <>
+                    <span className="crm-spinner-sm" />
+                    <span>Deleting...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 size={14} />
+                    <span>{deleteModalError ? 'Retry Delete' : 'Delete Template'}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

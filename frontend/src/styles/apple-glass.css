@@ -193,6 +193,8 @@ body,
    ============================================================================ */
 .card,
 .kpi-card,
+.ceo-kpi-card,
+.ceo-card,
 .welcome-banner-card,
 .dashboard-widget,
 .stat-card,
@@ -220,6 +222,7 @@ body,
 }
 
 .kpi-card:hover,
+.ceo-kpi-card:hover,
 .rp-kpi-card:hover,
 .rp-job-card:hover,
 .rp-kanban-card:hover,

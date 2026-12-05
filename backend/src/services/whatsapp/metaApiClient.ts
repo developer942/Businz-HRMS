@@ -501,30 +501,86 @@ export class MetaApiClient {
 
   /**
    * Deletes a template on Meta Cloud API
-   * DELETE /{WABA_ID}/message_templates?name={template_name}
+   * DELETE /{WABA_ID}/message_templates?hsm_id={meta_template_id}&name={template_name}
+   * Falls back to ?name={template_name} if hsm_id is absent or rejected by Meta.
    */
   async deleteTemplate(
     templateName: string,
-    companyId = 'company-a'
-  ): Promise<{ success: boolean; error?: string }> {
+    companyId = 'company-a',
+    metaTemplateId?: string | null
+  ): Promise<{
+    success: boolean;
+    notFoundOnMeta?: boolean;
+    error?: string;
+    errorCode?: number;
+    errorSubcode?: number;
+  }> {
     const config = await this.getConfig(companyId);
     if (!config || !config.wabaId) {
-      return { success: false, error: 'WhatsApp WABA ID not configured' };
+      return { success: false, error: 'WhatsApp WABA ID not configured in Settings -> Integrations.' };
+    }
+    if (!config.accessToken) {
+      return { success: false, error: 'Meta WhatsApp Access Token not configured in Settings -> Integrations.' };
     }
 
-    const url = `${this.baseUrl}/${config.wabaId}/message_templates?name=${encodeURIComponent(templateName)}`;
+    const cleanName = String(templateName || '').trim();
+    const cleanHsmId = metaTemplateId ? String(metaTemplateId).trim() : '';
 
-    try {
+    const executeDelete = async (includeHsmId: boolean) => {
+      const qs = new URLSearchParams({ name: cleanName });
+      if (includeHsmId && cleanHsmId) {
+        qs.set('hsm_id', cleanHsmId);
+      }
+      const url = `${this.baseUrl}/${config.wabaId}/message_templates?${qs.toString()}`;
       const res = await fetch(url, {
         method: 'DELETE',
         headers: {
           'Authorization': `Bearer ${config.accessToken}`
         }
       });
+      let data: any = {};
+      try {
+        data = await res.json();
+      } catch {
+        data = {};
+      }
+      return { res, data };
+    };
 
-      const data = await res.json() as any;
+    try {
+      let { res, data } = await executeDelete(Boolean(cleanHsmId));
+
+      // If Meta rejected the hsm_id parameter specifically, retry once by template name alone
+      if (!res.ok && cleanHsmId && data?.error?.code === 100 && /hsm_id/i.test(String(data?.error?.message || ''))) {
+        ({ res, data } = await executeDelete(false));
+      }
+
       if (!res.ok) {
-        return { success: false, error: data?.error?.message || `Failed to delete template (${res.status})` };
+        const errObj = data?.error || {};
+        const errCode = typeof errObj.code === 'number' ? errObj.code : undefined;
+        const errSubcode = typeof errObj.error_subcode === 'number' ? errObj.error_subcode : undefined;
+        const errUserTitle = errObj.error_user_title;
+        const errUserMsg = errObj.error_user_msg;
+        const rawMsg = errObj.message || `Failed to delete template (${res.status})`;
+
+        const notFoundOnMeta =
+          res.status === 404 ||
+          errSubcode === 2593002 ||
+          /not found|does not exist|no message template/i.test(`${rawMsg} ${errUserMsg || ''}`);
+
+        const details = [
+          errUserTitle ? `${errUserTitle}: ` : '',
+          errUserMsg || rawMsg,
+          errCode ? ` (Meta Error #${errCode}${errSubcode ? ` / Subcode #${errSubcode}` : ''})` : ''
+        ].filter(Boolean).join('');
+
+        return {
+          success: false,
+          notFoundOnMeta,
+          error: details || `Failed to delete template (${res.status})`,
+          errorCode: errCode,
+          errorSubcode: errSubcode
+        };
       }
 
       return { success: true };

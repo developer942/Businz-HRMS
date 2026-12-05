@@ -329,11 +329,17 @@ export const crmService = {
   },
 
   // 7. Templates
-  async getTemplates(params?: { category?: string; status?: string; search?: string }): Promise<CrmTemplate[]> {
+  async getTemplates(params?: {
+    category?: string;
+    status?: string;
+    search?: string;
+    skipAutoSync?: boolean;
+  }): Promise<CrmTemplate[]> {
     const q = new URLSearchParams();
     if (params?.category) q.append('category', params.category);
     if (params?.status) q.append('status', params.status);
     if (params?.search) q.append('search', params.search);
+    if (params?.skipAutoSync) q.append('skipAutoSync', 'true');
 
     const res = await fetch(`${getApiBase()}/templates?${q.toString()}`, { headers: getHeaders() });
     const data = await res.json();
@@ -387,14 +393,43 @@ export const crmService = {
     return data.data;
   },
 
-  async deleteTemplate(id: string): Promise<boolean> {
-    const res = await fetch(`${getApiBase()}/templates/${id}`, {
+  async deleteTemplate(
+    id: string,
+    options?: { localOnly?: boolean }
+  ): Promise<{ success: boolean; message?: string; metaDeleted?: boolean; localOnly?: boolean }> {
+    const qs = options?.localOnly ? '?localOnly=true' : '';
+    const res = await fetch(`${getApiBase()}/templates/${encodeURIComponent(id)}${qs}`, {
       method: 'DELETE',
       headers: getHeaders()
     });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.error || 'Failed to delete template');
-    return true;
+    let data: any = {};
+    try {
+      data = await res.json();
+    } catch {
+      data = {};
+    }
+    if (!res.ok || !data.success) {
+      const rawErr = data?.error;
+      const errMsg =
+        typeof rawErr === 'string'
+          ? rawErr
+          : typeof rawErr?.message === 'string'
+          ? rawErr.message
+          : typeof data?.message === 'string'
+          ? data.message
+          : `Failed to delete template (HTTP ${res.status})`;
+      const err: any = new Error(errMsg);
+      err.status = res.status;
+      err.metaError = Boolean(data?.metaError);
+      err.canForceLocalDelete = Boolean(data?.canForceLocalDelete);
+      throw err;
+    }
+    return {
+      success: true,
+      message: data.message,
+      metaDeleted: Boolean(data.metaDeleted),
+      localOnly: Boolean(data.localOnly)
+    };
   },
 
   // 8. Analytics

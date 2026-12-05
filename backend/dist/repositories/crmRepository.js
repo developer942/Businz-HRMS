@@ -792,6 +792,30 @@ export class CrmRepository {
     // 7. TEMPLATES
     // ============================================================
     async getTemplates(companyId = 'company-a', filters) {
+        // 1. Prefer direct authoritative PostgreSQL query first (avoids PostgREST schema/cache drift)
+        try {
+            const conditions = ['company_id = $1'];
+            const params = [companyId];
+            if (filters?.category && filters.category !== 'ALL') {
+                params.push(filters.category.toUpperCase());
+                conditions.push(`category = $${params.length}`);
+            }
+            if (filters?.status && filters.status !== 'ALL') {
+                params.push(filters.status.toUpperCase());
+                conditions.push(`status = $${params.length}`);
+            }
+            if (filters?.search && filters.search.trim()) {
+                params.push(`%${filters.search.trim()}%`);
+                conditions.push(`(name ILIKE $${params.length} OR body_text ILIKE $${params.length})`);
+            }
+            const sqlRes = await query(`SELECT * FROM public.crm_templates
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY created_at DESC`, params);
+            return (sqlRes.rows || []).map((r) => this.mapTemplateRow(r));
+        }
+        catch (sqlErr) {
+            console.warn('[CrmRepository] Direct SQL getTemplates failed, falling back to PostgREST:', sqlErr);
+        }
         const supabase = getSupabaseAdmin();
         let q = supabase.from('crm_templates').select('*').eq('company_id', companyId);
         if (filters?.category && filters.category !== 'ALL') {
@@ -808,9 +832,20 @@ export class CrmRepository {
         const { data, error } = await q;
         if (error)
             throw new Error(error.message);
-        return (data || []).map(this.mapTemplateRow);
+        return (data || []).map((r) => this.mapTemplateRow(r));
     }
     async getTemplateById(id, companyId = 'company-a') {
+        // 1. Direct authoritative PostgreSQL query first
+        try {
+            const sqlRes = await query(`SELECT * FROM public.crm_templates WHERE id = $1 AND company_id = $2 LIMIT 1`, [id, companyId]);
+            if (sqlRes.rows.length > 0) {
+                return this.mapTemplateRow(sqlRes.rows[0]);
+            }
+            return null;
+        }
+        catch (sqlErr) {
+            console.warn('[CrmRepository] Direct SQL getTemplateById failed, falling back to PostgREST:', sqlErr);
+        }
         const supabase = getSupabaseAdmin();
         const { data, error } = await supabase.from('crm_templates')
             .select('*')
@@ -991,16 +1026,54 @@ export class CrmRepository {
         }
     }
     async deleteTemplate(id, companyId = 'company-a') {
+        // 1. Direct authoritative PostgreSQL DELETE first (avoids PostgREST Accept/GRANT/cache failures)
+        try {
+            const sqlRes = await query(`DELETE FROM public.crm_templates
+         WHERE id = $1 AND company_id = $2
+         RETURNING *`, [id, companyId]);
+            if (sqlRes.rows.length > 0) {
+                return this.mapTemplateRow(sqlRes.rows[0]);
+            }
+            return null;
+        }
+        catch (sqlErr) {
+            console.warn('[CrmRepository] Direct SQL deleteTemplate failed, falling back to PostgREST:', sqlErr);
+        }
         const supabase = getSupabaseAdmin();
         const { data, error } = await supabase.from('crm_templates')
             .delete()
             .eq('id', id)
             .eq('company_id', companyId)
-            .select()
-            .maybeSingle();
-        if (error || !data)
+            .select();
+        if (error) {
+            throw new Error(error.message || 'Database rejected template deletion');
+        }
+        if (!data || data.length === 0)
             return null;
-        return this.mapTemplateRow(data);
+        return this.mapTemplateRow(data[0]);
+    }
+    /**
+     * Removes local Meta-synced templates (non-drafts with meta_template_id) that are
+     * no longer present in Meta Cloud API after a successful Sync Meta operation.
+     */
+    async pruneMissingMetaTemplates(companyId = 'company-a', activeMetaTemplates = []) {
+        const activeKeys = new Set(activeMetaTemplates.map((t) => `${String(t.name || '').toLowerCase().trim()}::${String(t.language || 'en').trim()}`));
+        const existing = await this.getTemplates(companyId);
+        const staleIds = existing
+            .filter((t) => {
+            if (t.status === 'DRAFT' || !t.metaTemplateId)
+                return false;
+            const key = `${String(t.name || '').toLowerCase().trim()}::${String(t.language || 'en').trim()}`;
+            return !activeKeys.has(key);
+        })
+            .map((t) => t.id);
+        let removedCount = 0;
+        for (const staleId of staleIds) {
+            const deleted = await this.deleteTemplate(staleId, companyId);
+            if (deleted)
+                removedCount++;
+        }
+        return removedCount;
     }
     // ============================================================
     // ROW MAPPERS

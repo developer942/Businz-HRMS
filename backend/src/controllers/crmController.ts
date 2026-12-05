@@ -527,11 +527,12 @@ export class CrmController {
       const category = req.query.category as string;
       const status = req.query.status as string;
       const search = req.query.search as string;
+      const skipAutoSync = String(req.query.skipAutoSync || '').toLowerCase() === 'true';
 
       let templates = await crmRepository.getTemplates(companyId, { category, status, search });
 
       // If database has 0 templates and no query filters, attempt an initial auto-sync with Meta
-      if (templates.length === 0 && !category && !status && !search) {
+      if (!skipAutoSync && templates.length === 0 && !category && !status && !search) {
         try {
           const metaRes = await metaApiClient.getTemplates(companyId);
           if (metaRes.success && Array.isArray(metaRes.data) && metaRes.data.length > 0) {
@@ -776,10 +777,19 @@ export class CrmController {
         syncedCount++;
       }
 
+      const prunedCount = await crmRepository.pruneMissingMetaTemplates(
+        companyId,
+        metaTemplates.map((tmpl: any) => ({
+          name: String(tmpl.name || '').toLowerCase().trim(),
+          language: String(tmpl.language || 'en').trim()
+        }))
+      );
+
       const allTemplates = await crmRepository.getTemplates(companyId);
+      const removedNote = prunedCount > 0 ? ` Removed ${prunedCount} deleted template(s).` : '';
       res.status(200).json({
         success: true,
-        message: `Successfully synchronized ${syncedCount} template(s) from Meta Cloud API.`,
+        message: `Successfully synchronized ${syncedCount} template(s) from Meta Cloud API.${removedNote}`,
         data: allTemplates
       });
     } catch (err) {
@@ -833,7 +843,13 @@ export class CrmController {
   async deleteTemplate(req: Request, res: Response): Promise<void> {
     try {
       const companyId = req.user?.company_id || 'company-a';
-      const id = String(req.params.id);
+      const id = String(req.params.id || '').trim();
+      const localOnly = String(req.query.localOnly || '').toLowerCase() === 'true';
+
+      if (!id) {
+        res.status(400).json({ success: false, error: 'Template ID is required' });
+        return;
+      }
 
       const template = await crmRepository.getTemplateById(id, companyId);
       if (!template) {
@@ -841,17 +857,52 @@ export class CrmController {
         return;
       }
 
-      // If template was already submitted to Meta and approved/pending, attempt to delete on Meta
-      if (template.metaTemplateId || template.status === 'APPROVED' || template.status === 'PENDING') {
-        try {
-          await metaApiClient.deleteTemplate(template.name, companyId);
-        } catch (metaErr) {
-          console.warn('[CrmController] Meta template deletion warning:', metaErr);
+      const isMetaTemplate = Boolean(template.metaTemplateId || (template.status && template.status !== 'DRAFT'));
+      let metaDeleted = false;
+      let metaAlreadyMissing = false;
+
+      // Delete on Meta Cloud API first for synced/submitted templates unless user explicitly chose local-only removal
+      if (isMetaTemplate && !localOnly) {
+        const metaRes = await metaApiClient.deleteTemplate(template.name, companyId, template.metaTemplateId);
+        if (metaRes.success) {
+          metaDeleted = true;
+        } else if (metaRes.notFoundOnMeta) {
+          metaAlreadyMissing = true;
+        } else {
+          console.warn('[CrmController] Meta template deletion failed:', metaRes);
+          res.status(400).json({
+            success: false,
+            error: `Meta Cloud API could not delete "${template.name}": ${metaRes.error || 'Unknown Meta error'}`,
+            metaError: true,
+            canForceLocalDelete: true
+          });
+          return;
         }
       }
 
-      await crmRepository.deleteTemplate(id, companyId);
-      res.status(200).json({ success: true, message: 'Template deleted successfully' });
+      const deleted = await crmRepository.deleteTemplate(id, companyId);
+      if (!deleted) {
+        res.status(500).json({
+          success: false,
+          error: `Template "${template.name}" could not be removed from the HRMS database. Please refresh and try again.`
+        });
+        return;
+      }
+
+      const message = localOnly
+        ? `Template "${template.name}" removed from HRMS database (Meta Cloud API untouched).`
+        : metaDeleted
+        ? `Template "${template.name}" deleted from Meta Cloud API and HRMS database.`
+        : metaAlreadyMissing
+        ? `Template "${template.name}" was already absent on Meta and has been deleted from HRMS.`
+        : `Template draft "${template.name}" deleted successfully.`;
+
+      res.status(200).json({
+        success: true,
+        metaDeleted,
+        localOnly,
+        message
+      });
     } catch (err) {
       res.status(500).json({
         success: false,
