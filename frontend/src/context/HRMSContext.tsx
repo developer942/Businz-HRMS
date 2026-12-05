@@ -12120,6 +12120,41 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const emp = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
         const targetEmpId = emp?.id || emp?.employeeId || rec.employeeId;
         if (targetEmpId) {
+          supabaseDirect.insertPayrollRecord({
+            employee_id: targetEmpId,
+            payroll_month: `${batchYear}-${batchMonthPad}-01`,
+            basic_salary: rec.basicSalary,
+            allowances: rec.allowances,
+            bonus: rec.bonus,
+            tax_deduction: rec.taxDeduction,
+            leave_deduction: rec.leaveDeduction,
+            working_days: rec.workingDays,
+            present_days: rec.presentDays,
+            paid_leaves: rec.paidLeaves,
+            unpaid_leaves: rec.unpaidLeaves,
+            net_salary: rec.netSalary,
+            status: 'Processed',
+          });
+        }
+      });
+
+      addNotification({
+        title: 'Payroll Batch Processed',
+        message: `${batchMonthName} ${batchYear} payroll successfully processed for ${employees.length} employees with automated loan recoveries.`,
+        priority: 'Important',
+        category: 'Payroll'
+      });
+    } finally {
+      payrollBatchLockRef.current = false;
+    }
+  };
+
+  const recalculatePayrollBatch = async (
+    targetMonth?: string,
+    targetYear?: number,
+    forceApproved = false,
+    silent = false
+  ) => {
     if (payrollBatchLockRef.current) return;
     payrollBatchLockRef.current = true;
     try {
