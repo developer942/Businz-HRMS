@@ -3264,6 +3264,464 @@ class HrmsRepository {
   }
 
   // ---------------------------------------------------------------------------
+  // Recruitment & Employee Referral Portal (Web-Synced)
+  // ---------------------------------------------------------------------------
+
+  static bool _isLegacyTestCandidate(Map<String, dynamic> c) {
+    final email = (c['email'] ?? '').toString().trim().toLowerCase();
+    final name = (c['name'] ?? '').toString().trim().toLowerCase();
+    return email == 'mdbilaly029@gmail.com' || name.contains('noorisha');
+  }
+
+  static String _candidateDedupeKey(Map<String, dynamic> c) => [
+        (c['email'] ?? '').toString().trim().toLowerCase(),
+        (c['phone'] ?? '').toString().trim().toLowerCase(),
+        (c['name'] ?? '').toString().trim().toLowerCase(),
+        (c['appliedDate'] ?? c['applied_date'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase(),
+      ].join('|');
+
+  Future<
+      ({
+        List<Map<String, dynamic>> jobs,
+        List<Map<String, dynamic>> candidates,
+        List<Map<String, dynamic>> departments,
+      })> recruitmentBundle() async {
+    final results = await Future.wait<dynamic>([
+      gatewayList(
+        'job_openings',
+        query: 'select=*&order=posted_date.desc,created_at.desc&limit=200',
+      ).catchError((_) => <Map<String, dynamic>>[]),
+      gatewayList(
+        'candidates',
+        query: 'select=*&order=applied_date.desc,created_at.desc&limit=500',
+      ).catchError((_) => <Map<String, dynamic>>[]),
+      gatewayList(
+        'company_settings',
+        query:
+            'select=setting_key,setting_val&setting_key=eq.candidates_data&limit=1',
+      ).catchError((_) => <Map<String, dynamic>>[]),
+      departments().catchError((_) => <Map<String, dynamic>>[]),
+    ]);
+
+    final rawJobs = results[0] as List<Map<String, dynamic>>;
+    final rawCandidates = results[1] as List<Map<String, dynamic>>;
+    final settingsRows = results[2] as List<Map<String, dynamic>>;
+    final deptList = results[3] as List<Map<String, dynamic>>;
+
+    final deptById = <String, String>{};
+    for (final d in deptList) {
+      final id = (d['id'] ?? '').toString().trim();
+      final name = (d['name'] ?? '').toString().trim();
+      if (id.isNotEmpty && name.isNotEmpty) deptById[id] = name;
+    }
+
+    final jobs = rawJobs.map((j) {
+      final deptId = (j['department_id'] ?? j['departmentId'] ?? '').toString();
+      final deptName = deptById[deptId] ??
+          (j['department'] ?? (deptId.length == 36 ? 'General' : deptId))
+              .toString();
+      final postedRaw =
+          (j['posted_date'] ?? j['postedDate'] ?? j['created_at'] ?? '')
+              .toString();
+      return <String, dynamic>{
+        'id': (j['id'] ?? '').toString(),
+        'title': (j['title'] ?? 'Open Role').toString(),
+        'departmentId': deptId,
+        'department': deptName.isEmpty ? 'General' : deptName,
+        'location': (j['location'] ?? 'Chennai, TN').toString(),
+        'type': (j['type'] ?? 'Full-Time').toString(),
+        'experience': (j['experience'] ?? '1-3 Years').toString(),
+        'positions': j['positions'] is num
+            ? (j['positions'] as num).toInt()
+            : int.tryParse('${j['positions'] ?? 1}') ?? 1,
+        'status': (j['status'] ?? 'Active').toString(),
+        'postedDate':
+            postedRaw.length >= 10 ? postedRaw.substring(0, 10) : postedRaw,
+        'salaryRange': (j['salary_range'] ?? j['salaryRange'] ?? '').toString(),
+        'description': (j['description'] ?? '').toString(),
+        'applicantsCount': 0,
+      };
+    }).toList();
+
+    final jobTitleById = <String, String>{
+      for (final j in jobs) j['id'].toString(): j['title'].toString(),
+    };
+
+    final savedCandidates = <Map<String, dynamic>>[];
+    if (settingsRows.isNotEmpty && settingsRows.first['setting_val'] is List) {
+      for (final entry in settingsRows.first['setting_val'] as List) {
+        if (entry is Map) {
+          final m = Map<String, dynamic>.from(entry);
+          if (!_isLegacyTestCandidate(m)) savedCandidates.add(m);
+        }
+      }
+    }
+
+    final merged = <Map<String, dynamic>>[];
+    final seenIds = <String>{};
+    final seenKeys = <String>{};
+
+    for (final raw in rawCandidates) {
+      if (_isLegacyTestCandidate(raw)) continue;
+      final id = (raw['id'] ?? '').toString();
+      final jobId = (raw['job_id'] ?? raw['jobId'] ?? '').toString();
+      final appliedRaw =
+          (raw['applied_date'] ?? raw['appliedDate'] ?? raw['created_at'] ?? '')
+              .toString();
+      final mapped = <String, dynamic>{
+        'id': id,
+        'jobId': jobId,
+        'jobTitle': jobTitleById[jobId] ??
+            (raw['job_title'] ?? raw['jobTitle'] ?? 'Open Role').toString(),
+        'name': (raw['name'] ?? '').toString(),
+        'email': (raw['email'] ?? '').toString(),
+        'phone': (raw['phone'] ?? '').toString(),
+        'stage': (raw['stage'] ?? 'Applied').toString(),
+        'appliedDate':
+            appliedRaw.length >= 10 ? appliedRaw.substring(0, 10) : appliedRaw,
+        'referrerName':
+            (raw['referrer_name'] ?? raw['referrerName'] ?? '').toString(),
+        'referrerEmployeeId': (raw['referrer_employee_id'] ??
+                raw['referrerEmployeeId'] ??
+                '')
+            .toString(),
+        'resumeUrl': (raw['resume_url'] ?? raw['resumeUrl'] ?? '').toString(),
+        'rating': raw['rating'] is num ? (raw['rating'] as num).toDouble() : 4.0,
+        'notes': (raw['notes'] ?? '').toString(),
+      };
+
+      final key = _candidateDedupeKey(mapped);
+      Map<String, dynamic>? savedMatch;
+      for (final s in savedCandidates) {
+        if (s['id']?.toString() == id || _candidateDedupeKey(s) == key) {
+          savedMatch = s;
+          break;
+        }
+      }
+      final combined = savedMatch != null
+          ? <String, dynamic>{
+              ...mapped,
+              ...savedMatch,
+              'id': id.isNotEmpty ? id : (savedMatch['id'] ?? '').toString(),
+              'stage': (mapped['stage'] ?? savedMatch['stage'] ?? 'Applied')
+                  .toString(),
+              'jobTitle': (savedMatch['jobTitle'] != null &&
+                      savedMatch['jobTitle'].toString().trim().isNotEmpty &&
+                      savedMatch['jobTitle'].toString() != 'Applicant')
+                  ? savedMatch['jobTitle'].toString()
+                  : mapped['jobTitle'].toString(),
+            }
+          : mapped;
+      merged.add(combined);
+      if (combined['id'].toString().isNotEmpty) {
+        seenIds.add(combined['id'].toString());
+      }
+      seenKeys.add(_candidateDedupeKey(combined));
+    }
+
+    for (final s in savedCandidates) {
+      final sid = (s['id'] ?? '').toString();
+      final skey = _candidateDedupeKey(s);
+      if (sid.isNotEmpty && !seenIds.contains(sid) && !seenKeys.contains(skey)) {
+        final jid = (s['jobId'] ?? s['job_id'] ?? '').toString();
+        final normalized = <String, dynamic>{
+          ...s,
+          'jobId': jid,
+          'jobTitle': (s['jobTitle'] ?? jobTitleById[jid] ?? 'Open Role')
+              .toString(),
+          'stage': (s['stage'] ?? 'Applied').toString(),
+        };
+        merged.add(normalized);
+        seenIds.add(sid);
+        seenKeys.add(skey);
+      }
+    }
+
+    // Recompute live applicant counts per job opening
+    for (final job in jobs) {
+      final jid = job['id'].toString();
+      final jTitle = job['title'].toString().trim().toLowerCase();
+      job['applicantsCount'] = merged.where((c) {
+        final cid = (c['jobId'] ?? '').toString();
+        final ct = (c['jobTitle'] ?? '').toString().trim().toLowerCase();
+        return (jid.isNotEmpty && cid == jid) || (jTitle.isNotEmpty && ct == jTitle);
+      }).length;
+    }
+
+    return (jobs: jobs, candidates: merged, departments: deptList);
+  }
+
+  Future<void> _saveCandidatesSetting(
+      List<Map<String, dynamic>> candidates) async {
+    final existing = await gatewayList(
+      'company_settings',
+      query: 'select=id,setting_key&setting_key=eq.candidates_data&limit=1',
+    ).catchError((_) => <Map<String, dynamic>>[]);
+    if (existing.isNotEmpty) {
+      await _gatewayMutation(
+        'company_settings?setting_key=eq.candidates_data',
+        'PATCH',
+        {
+          'setting_val': candidates,
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        },
+      );
+    } else {
+      await _gatewayMutation('company_settings', 'POST', {
+        'setting_key': 'candidates_data',
+        'setting_val': candidates,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      });
+    }
+  }
+
+  Future<Map<String, dynamic>> createJobOpening({
+    required String title,
+    String? departmentId,
+    String? departmentName,
+    String location = 'Chennai, TN',
+    String type = 'Full-Time',
+    int positions = 1,
+    String salaryRange = '',
+    String description = '',
+    String status = 'Active',
+  }) async {
+    var resolvedDeptId = (departmentId ?? '').trim();
+    if (resolvedDeptId.length != 36) {
+      final depts = await departments();
+      if (departmentName != null && departmentName.trim().isNotEmpty) {
+        final target = departmentName.trim().toLowerCase();
+        for (final d in depts) {
+          if ((d['name'] ?? '').toString().trim().toLowerCase() == target) {
+            resolvedDeptId = (d['id'] ?? '').toString();
+            break;
+          }
+        }
+      }
+      if (resolvedDeptId.length != 36 && depts.isNotEmpty) {
+        resolvedDeptId = (depts.first['id'] ?? '').toString();
+      }
+    }
+    final today = DateTime.now().toIso8601String().substring(0, 10);
+    return _gatewayMutation('job_openings', 'POST', {
+      'title': title.trim(),
+      if (resolvedDeptId.length == 36) 'department_id': resolvedDeptId,
+      'location': location.trim().isEmpty ? 'Headquarters' : location.trim(),
+      'type': type.trim().isEmpty ? 'Full-Time' : type.trim(),
+      'positions': positions < 1 ? 1 : positions,
+      'status': status,
+      'posted_date': today,
+      'salary_range': salaryRange.trim().isEmpty ? null : salaryRange.trim(),
+      'description': description.trim(),
+    });
+  }
+
+  Future<void> updateJobOpeningStatus(String id, String status) async {
+    await _gatewayMutation(
+      'job_openings?id=eq.${Uri.encodeComponent(id)}',
+      'PATCH',
+      {
+        'status': status,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      },
+    );
+  }
+
+  Future<void> deleteJobOpening(String id) async {
+    await _gatewayMutation(
+      'job_openings?id=eq.${Uri.encodeComponent(id)}',
+      'DELETE',
+      null,
+    );
+  }
+
+  Future<Map<String, dynamic>> referCandidate({
+    required String name,
+    required String email,
+    required String phone,
+    required String jobId,
+    required String jobTitle,
+    required String referrerEmployeeId,
+    required String referrerName,
+    String notes = '',
+  }) async {
+    final today = DateTime.now().toIso8601String().substring(0, 10);
+    final tempId = 'CND-${DateTime.now().millisecondsSinceEpoch}';
+    var persistedId = tempId;
+
+    // Resolve valid 36-char job_id for relational candidates insert
+    var sqlJobId = jobId.trim();
+    if (sqlJobId.length != 36) {
+      final jobs = await gatewayList(
+        'job_openings',
+        query: 'select=id&limit=1',
+      ).catchError((_) => <Map<String, dynamic>>[]);
+      if (jobs.isNotEmpty) {
+        sqlJobId = (jobs.first['id'] ?? '').toString();
+      }
+    }
+
+    if (sqlJobId.length == 36) {
+      try {
+        final inserted = await _gatewayMutation('candidates', 'POST', {
+          'job_id': sqlJobId,
+          'name': name.trim(),
+          'email': email.trim(),
+          'phone': phone.trim().isEmpty ? null : phone.trim(),
+          'stage': 'Applied',
+          'applied_date': today,
+          'referrer_name': referrerName.trim(),
+          'rating': 5.0,
+          'notes': notes.trim().isEmpty ? null : notes.trim(),
+        });
+        final rows = _extractList(inserted);
+        if (rows.isNotEmpty && (rows.first['id'] ?? '').toString().isNotEmpty) {
+          persistedId = rows.first['id'].toString();
+        } else if (inserted['data'] is Map &&
+            (inserted['data']['id'] ?? '').toString().isNotEmpty) {
+          persistedId = inserted['data']['id'].toString();
+        }
+      } catch (_) {
+        // Still persist in candidates_data so referral is never lost if no job row exists yet
+      }
+    }
+
+    final newCandidate = <String, dynamic>{
+      'id': persistedId,
+      'jobId': sqlJobId.isNotEmpty ? sqlJobId : jobId,
+      'jobTitle': jobTitle.trim().isEmpty ? 'Open Role' : jobTitle.trim(),
+      'name': name.trim(),
+      'email': email.trim(),
+      'phone': phone.trim(),
+      'stage': 'Applied',
+      'appliedDate': today,
+      'referrerEmployeeId': referrerEmployeeId.trim(),
+      'referrerName': referrerName.trim(),
+      'referralStatus': 'Pending',
+      'rating': 5,
+      'notes': notes.trim(),
+    };
+
+    final bundle = await recruitmentBundle();
+    final updatedList = <Map<String, dynamic>>[
+      newCandidate,
+      ...bundle.candidates.where((c) => c['id'].toString() != persistedId),
+    ];
+    await _saveCandidatesSetting(updatedList);
+    return newCandidate;
+  }
+
+  Future<void> updateCandidateStage(String candidateId, String newStage) async {
+    if (candidateId.length == 36) {
+      await _gatewayMutation(
+        'candidates?id=eq.${Uri.encodeComponent(candidateId)}',
+        'PATCH',
+        {
+          'stage': newStage,
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        },
+      ).catchError((_) => <String, dynamic>{});
+    }
+    final bundle = await recruitmentBundle();
+    final updatedList = bundle.candidates.map((c) {
+      if (c['id'].toString() == candidateId) {
+        return <String, dynamic>{...c, 'stage': newStage};
+      }
+      return c;
+    }).toList();
+    await _saveCandidatesSetting(updatedList);
+  }
+
+  Future<void> reviewReferral({
+    required String candidateId,
+    required String status, // 'Accepted' or 'Rejected'
+    required String reviewerName,
+    String notes = '',
+    String? newStage,
+  }) async {
+    final finalStage =
+        newStage ?? (status == 'Accepted' ? 'Interview' : 'Rejected');
+    final today = DateTime.now().toIso8601String().substring(0, 10);
+
+    if (candidateId.length == 36) {
+      await _gatewayMutation(
+        'candidates?id=eq.${Uri.encodeComponent(candidateId)}',
+        'PATCH',
+        {
+          'stage': finalStage,
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        },
+      ).catchError((_) => <String, dynamic>{});
+    }
+
+    final bundle = await recruitmentBundle();
+    final updatedList = bundle.candidates.map((c) {
+      if (c['id'].toString() == candidateId) {
+        return <String, dynamic>{
+          ...c,
+          'referralStatus': status,
+          'referralReviewedBy': reviewerName,
+          'referralReviewedDate': today,
+          'referralReviewNotes':
+              notes.trim().isNotEmpty ? notes.trim() : c['referralReviewNotes'],
+          'stage': finalStage,
+        };
+      }
+      return c;
+    }).toList();
+    await _saveCandidatesSetting(updatedList);
+  }
+
+  Future<bool> hireCandidateAsEmployee({
+    required Map<String, dynamic> candidate,
+    required String reviewerName,
+    String notes = '',
+  }) async {
+    await reviewReferral(
+      candidateId: (candidate['id'] ?? '').toString(),
+      status: 'Accepted',
+      reviewerName: reviewerName,
+      notes: notes.trim().isEmpty
+          ? 'Referral accepted and approved for immediate onboarding.'
+          : notes.trim(),
+      newStage: 'Hired',
+    );
+
+    // Attempt direct onboarding via Employee API (non-blocking if HR prefers completing profile details later)
+    try {
+      final fullName = (candidate['name'] ?? 'New Hire').toString().trim();
+      final parts = fullName.split(RegExp(r'\s+'));
+      final firstName = parts.first;
+      final lastName = parts.length > 1 ? parts.sublist(1).join(' ') : 'Staff';
+      final today = DateTime.now().toIso8601String().substring(0, 10);
+      final depts = await departments();
+      final deptName = depts.isNotEmpty
+          ? (depts.first['name'] ?? 'Operations').toString()
+          : 'Operations';
+      await _api.post('/employees', body: {
+        'firstName': firstName,
+        'lastName': lastName,
+        'email': (candidate['email'] ?? '').toString().trim(),
+        'phone': (candidate['phone'] ?? '').toString().trim(),
+        'department': deptName,
+        'designation': (candidate['jobTitle'] ?? 'Associate').toString(),
+        'joiningDate': today,
+        'employmentType': 'Full-Time',
+        'status': 'Active',
+        'basicSalary': 12000,
+        'attendanceMethod': 'Face Attendance',
+      });
+      invalidateCache();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Compatibility Data Gateway & Helpers
   // ---------------------------------------------------------------------------
 

@@ -158,6 +158,20 @@ final moduleCatalog = <ModuleDefinition>[
         ? 'Inventory, assignments & maintenance tracking'
         : 'Equipment currently assigned to you',
   ),
+  ModuleDefinition(
+    key: 'recruitment',
+    title: 'Recruitment & Referral Portal',
+    subtitle: 'Hiring pipeline, job openings & employee referrals',
+    icon: Icons.work_outline_rounded,
+    permission: 'recruitment',
+    section: ModuleSection.workflowAndOps,
+    titleForUser: (u) => (u.isCeo || u.isHr)
+        ? 'Recruitment & Referral Portal'
+        : 'Referral Portal',
+    subtitleForUser: (u) => (u.isCeo || u.isHr)
+        ? 'Hiring pipeline, job openings & employee referrals'
+        : 'Browse open roles & refer candidates',
+  ),
 
   // Finance & Payroll
   const ModuleDefinition(
@@ -263,6 +277,8 @@ final moduleCatalog = <ModuleDefinition>[
 const _legacyKeyAliases = <String, String>{
   'expenses': 'field_allowance',
   'attendance_report': 'attendance_log',
+  'referral': 'recruitment',
+  'referrals': 'recruitment',
 };
 
 ModuleDefinition definitionFor(String key, {AppUser? user}) {

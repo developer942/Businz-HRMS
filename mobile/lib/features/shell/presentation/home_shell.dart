@@ -1,4 +1,7 @@
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
+import '../../../core/theme/app_tokens.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -55,12 +58,12 @@ class _HomeShellState extends ConsumerState<HomeShell>
     _checkedActiveTracking = true;
     final user = ref.read(authControllerProvider).value;
     if (user == null || !user.canPunchAttendance) return;
-    final empId = user.employeeId.trim().isNotEmpty ? user.employeeId.trim() : user.id.trim();
+    final empId = user.employeeId.trim().isNotEmpty
+        ? user.employeeId.trim()
+        : user.id.trim();
     if (empId.isEmpty) return;
     try {
-      final raw = await ref
-          .read(hrmsRepositoryProvider)
-          .shiftStatus(empId);
+      final raw = await ref.read(hrmsRepositoryProvider).shiftStatus(empId);
       final status = raw['data'] is Map
           ? Map<String, dynamic>.from(raw['data'] as Map)
           : Map<String, dynamic>.from(raw);
@@ -174,12 +177,44 @@ class _HomeShellState extends ConsumerState<HomeShell>
     final activeTab = tabs[_index];
     final scheme = Theme.of(context).colorScheme;
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     // Home dashboard uses the custom clean BusinzAppHeader inside SafeArea.
-    // Inner tabs display a crisp, balanced AppBar matching the approved screens.
+    // Inner tabs display a frosted Apple Liquid Glass AppBar.
     final PreferredSizeWidget? appBar = _index == 0
         ? null
         : AppBar(
             titleSpacing: 20,
+            backgroundColor: Colors.transparent,
+            flexibleSpace: ClipRect(
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                child: Container(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: isDark
+                          ? [
+                              const Color(0xD80D1B28),
+                              const Color(0xB809141F),
+                            ]
+                          : [
+                              Colors.white.withValues(alpha: 0.78),
+                              const Color(0xFFEAF5F9).withValues(alpha: 0.62),
+                            ],
+                    ),
+                    border: Border(
+                      bottom: BorderSide(
+                        color: isDark
+                            ? Colors.white.withValues(alpha: 0.08)
+                            : Colors.white.withValues(alpha: 0.85),
+                        width: 0.9,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
             title: Text(activeTab.pageTitle),
             actions: [
               IconButton(
@@ -199,15 +234,26 @@ class _HomeShellState extends ConsumerState<HomeShell>
                 child: InkWell(
                   borderRadius: BorderRadius.circular(20),
                   onTap: () => _pushModule(context, 'profile'),
-                  child: CircleAvatar(
-                    radius: 17,
-                    backgroundColor: scheme.primaryContainer,
-                    child: Text(
-                      initialsOf(user.name),
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: scheme.onPrimaryContainer,
+                  child: Container(
+                    padding: const EdgeInsets.all(2),
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(
+                        colors: AppTokens.glossyBrandGradient,
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                    ),
+                    child: CircleAvatar(
+                      radius: 16,
+                      backgroundColor: scheme.primaryContainer,
+                      child: Text(
+                        initialsOf(user.name),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: scheme.onPrimaryContainer,
+                        ),
                       ),
                     ),
                   ),

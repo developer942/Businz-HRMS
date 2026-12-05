@@ -18,9 +18,8 @@ class ThemeController extends Notifier<ThemeMode> {
           await ref.read(secureStoreProvider).readProtectedValue(_storageKey);
       if (saved == 'dark') {
         state = ThemeMode.dark;
-      } else if (saved == 'system') {
-        state = ThemeMode.system;
-      } else if (saved == 'light') {
+      } else {
+        // System mode removed; normalize any legacy 'system' or 'light' preference to Light.
         state = ThemeMode.light;
       }
     } catch (_) {
@@ -29,13 +28,10 @@ class ThemeController extends Notifier<ThemeMode> {
   }
 
   Future<void> setMode(ThemeMode mode) async {
-    state = mode;
+    final normalized = mode == ThemeMode.dark ? ThemeMode.dark : ThemeMode.light;
+    state = normalized;
     try {
-      final value = switch (mode) {
-        ThemeMode.dark => 'dark',
-        ThemeMode.system => 'system',
-        ThemeMode.light => 'light',
-      };
+      final value = normalized == ThemeMode.dark ? 'dark' : 'light';
       await ref
           .read(secureStoreProvider)
           .writeProtectedValue(_storageKey, value);

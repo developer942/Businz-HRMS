@@ -478,16 +478,11 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
                       ),
                       const SizedBox(height: 16),
 
-                      // Reference Salary Summary Neo-Bento Card
-                      Container(
+                      // Apple Liquid Glass Salary Summary Card
+                      BusinzGlossCard(
+                        borderRadius: AppTokens.radiusCardLg,
                         padding: const EdgeInsets.all(18),
-                        decoration: BoxDecoration(
-                          color: scheme.surface,
-                          borderRadius:
-                              BorderRadius.circular(AppTokens.radiusCardLg),
-                          border: Border.all(color: scheme.outlineVariant),
-                          boxShadow: AppTokens.cardShadow(context),
-                        ),
+                        glossStrength: 1.0,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
@@ -519,18 +514,32 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
                                   : scheme.onSurface,
                             ),
                             const SizedBox(height: 14),
-                            // Soft Mint Net Pay Highlight Row
+                            // Soft Glossy Mint Net Pay Highlight Row
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 14,
                                 vertical: 13,
                               ),
                               decoration: BoxDecoration(
-                                color: AppTokens.pastelFor(
-                                  context,
-                                  AppTokens.pastelMint,
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    AppTokens.pastelFor(
+                                      context,
+                                      AppTokens.pastelMint,
+                                    ),
+                                    AppTokens.pastelFor(
+                                      context,
+                                      AppTokens.pastelBlue,
+                                    ),
+                                  ],
                                 ),
-                                borderRadius: BorderRadius.circular(14),
+                                borderRadius: BorderRadius.circular(15),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.85),
+                                  width: 1.0,
+                                ),
                               ),
                               child: Row(
                                 children: [
@@ -559,15 +568,10 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
                       ),
                       const SizedBox(height: 14),
 
-                      // Reference "View Payslip (PDF) >" Row Card
-                      Container(
-                        decoration: BoxDecoration(
-                          color: scheme.surface,
-                          borderRadius:
-                              BorderRadius.circular(AppTokens.radiusCard),
-                          border: Border.all(color: scheme.outlineVariant),
-                          boxShadow: AppTokens.cardShadow(context),
-                        ),
+                      // Apple Liquid Glass "View Payslip (PDF) >" Row Card
+                      BusinzGlossCard(
+                        borderRadius: AppTokens.radiusCard,
+                        glossStrength: 0.9,
                         child: Material(
                           type: MaterialType.transparency,
                           borderRadius:
@@ -578,21 +582,16 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
                               horizontal: 14,
                               vertical: 6,
                             ),
-                            leading: Container(
-                              width: 40,
-                              height: 40,
-                              decoration: BoxDecoration(
-                                color: AppTokens.pastelFor(
-                                  context,
-                                  AppTokens.pastelMint,
-                                ),
-                                borderRadius: BorderRadius.circular(12),
+                            leading: BusinzGlossIconBadge(
+                              icon: Icons.picture_as_pdf_rounded,
+                              iconColor: AppTokens.brandPrimary,
+                              tintColor: AppTokens.pastelFor(
+                                context,
+                                AppTokens.pastelMint,
                               ),
-                              child: const Icon(
-                                Icons.picture_as_pdf_rounded,
-                                color: AppTokens.brandPrimary,
-                                size: 21,
-                              ),
+                              size: 40,
+                              iconSize: 21,
+                              radius: 12,
                             ),
                             title: const Text(
                               'View Payslip (PDF)',

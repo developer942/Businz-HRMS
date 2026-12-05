@@ -237,6 +237,13 @@ QuickActionTileSpec quickActionTileFor(
         pastelColor: pastel,
         accentColor: AppTokens.brandPrimary,
       ),
+    'recruitment' => QuickActionTileSpec(
+        moduleKey: key,
+        label: (user.isCeo || user.isHr) ? 'Recruitment' : 'Referrals',
+        icon: Icons.work_outline_rounded,
+        pastelColor: pastel,
+        accentColor: AppTokens.brandPrimary,
+      ),
     'accounts_payment' => QuickActionTileSpec(
         moduleKey: key,
         label: 'Payouts',

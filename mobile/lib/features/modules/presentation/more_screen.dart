@@ -69,99 +69,89 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
             AppTokens.floatingNavClearance + 20,
           ),
           children: [
-            // Neo-Bento Profile Hero Card
-            Container(
-              decoration: BoxDecoration(
-                color: scheme.surface,
-                borderRadius: BorderRadius.circular(AppTokens.radiusCardLg),
-                border: Border.all(color: scheme.outlineVariant),
-                boxShadow: AppTokens.cardShadow(context),
-              ),
-              child: Material(
-                color: Colors.transparent,
-                borderRadius: BorderRadius.circular(AppTokens.radiusCardLg),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: () =>
-                      GoRouter.maybeOf(context)?.push('/module/profile'),
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Row(
+            // Apple Liquid Glass Profile Hero Card
+            BusinzGlossCard(
+              blur: true,
+              blurSigma: 20,
+              borderRadius: AppTokens.radiusCardLg,
+              glossStrength: 1.1,
+              onTap: () =>
+                  GoRouter.maybeOf(context)?.push('/module/profile'),
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(2.5),
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(
+                        colors: AppTokens.glossyBrandGradient,
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                    ),
+                    child: CircleAvatar(
+                      radius: 26,
+                      backgroundColor: scheme.primaryContainer,
+                      child: Text(
+                        initialsOf(user.name),
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 16,
+                          color: scheme.onPrimaryContainer,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        Text(
+                          user.name,
+                          style: const TextStyle(
+                            fontSize: 16.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
                         Container(
-                          padding: const EdgeInsets.all(2.5),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 2.5,
+                          ),
                           decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: scheme.primary.withValues(alpha: 0.35),
-                              width: 2,
-                            ),
+                            color: AppTokens.pastelFor(
+                                context, AppTokens.pastelMint),
+                            borderRadius: BorderRadius.circular(999),
                           ),
-                          child: CircleAvatar(
-                            radius: 26,
-                            backgroundColor: scheme.primaryContainer,
-                            child: Text(
-                              initialsOf(user.name),
-                              style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 16,
-                                color: scheme.onPrimaryContainer,
-                              ),
+                          child: Text(
+                            '${user.displayRoleLabel}${user.employeeId.isEmpty ? '' : ' · ${user.employeeId}'}',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: AppTokens.brandDeep,
+                              fontWeight: FontWeight.w800,
                             ),
                           ),
                         ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                user.name,
-                                style: const TextStyle(
-                                  fontSize: 16.5,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 9,
-                                  vertical: 2.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: AppTokens.pastelFor(
-                                      context, AppTokens.pastelMint),
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  '${user.displayRoleLabel}${user.employeeId.isEmpty ? '' : ' · ${user.employeeId}'}',
-                                  style: const TextStyle(
-                                    fontSize: 11.5,
-                                    color: AppTokens.brandDeep,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                              if (user.email.isNotEmpty) ...[
-                                const SizedBox(height: 4),
-                                Text(
-                                  user.email,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ],
-                            ],
+                        if (user.email.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            user.email,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall,
                           ),
-                        ),
-                        Icon(
-                          Icons.chevron_right_rounded,
-                          color: scheme.onSurfaceVariant,
-                        ),
+                        ],
                       ],
                     ),
                   ),
-                ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 14),
@@ -185,14 +175,10 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
                         ),
                   ),
                 ),
-                Container(
+                BusinzGlossCard(
                   margin: const EdgeInsets.only(bottom: 16),
-                  decoration: BoxDecoration(
-                    color: scheme.surface,
-                    borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-                    border: Border.all(color: scheme.outlineVariant),
-                    boxShadow: AppTokens.cardShadow(context),
-                  ),
+                  borderRadius: AppTokens.radiusCard,
+                  glossStrength: 0.85,
                   child: Material(
                     type: MaterialType.transparency,
                     borderRadius: BorderRadius.circular(AppTokens.radiusCard),
@@ -216,30 +202,25 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
                 ),
               ],
 
-            // Sign Out Card
-            Container(
-              decoration: BoxDecoration(
-                color: scheme.surface,
-                borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-                border:
-                    Border.all(color: AppTokens.danger.withValues(alpha: 0.2)),
-                boxShadow: AppTokens.cardShadow(context),
-              ),
+            // Sign Out Glass Card
+            BusinzGlossCard(
+              borderRadius: AppTokens.radiusCard,
+              borderColor: AppTokens.danger.withValues(alpha: 0.26),
+              glossStrength: 0.85,
               child: Material(
                 type: MaterialType.transparency,
                 borderRadius: BorderRadius.circular(AppTokens.radiusCard),
                 clipBehavior: Clip.antiAlias,
                 child: ListTile(
                   minTileHeight: 58,
-                  leading: Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: AppTokens.pastelFor(context, AppTokens.pastelRose),
-                      borderRadius: BorderRadius.circular(11),
-                    ),
-                    child: const Icon(Icons.logout_rounded,
-                        size: 20, color: AppTokens.danger),
+                  leading: BusinzGlossIconBadge(
+                    icon: Icons.logout_rounded,
+                    iconColor: AppTokens.danger,
+                    tintColor:
+                        AppTokens.pastelFor(context, AppTokens.pastelRose),
+                    size: 38,
+                    iconSize: 20,
+                    radius: 11,
                   ),
                   title: const Text(
                     'Sign Out',
@@ -289,14 +270,13 @@ class _ModuleRow extends StatelessWidget {
     return ListTile(
       minTileHeight: 54,
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-      leading: Container(
-        width: 38,
-        height: 38,
-        decoration: BoxDecoration(
-          color: AppTokens.pastelFor(context, palette.$1),
-          borderRadius: BorderRadius.circular(11),
-        ),
-        child: Icon(definition.icon, size: 19, color: palette.$2),
+      leading: BusinzGlossIconBadge(
+        icon: definition.icon,
+        iconColor: palette.$2,
+        tintColor: AppTokens.pastelFor(context, palette.$1),
+        size: 38,
+        iconSize: 19,
+        radius: 11,
       ),
       title: Text(
         title,

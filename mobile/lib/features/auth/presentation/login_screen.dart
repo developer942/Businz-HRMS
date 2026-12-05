@@ -177,88 +177,102 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
-      body: Stack(
-        children: [
-          // Soft Neo-Bento Ambient Teal Wave Backdrop (Reference Screen 1)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: CustomPaint(
-                painter: _LoginWaveBackdropPainter(isDark: isDark),
+      body: BusinzGlassBackdrop(
+        intensity: 1.25,
+        child: Stack(
+          children: [
+            // Soft Apple Liquid Glass Ambient Teal Wave Backdrop
+            Positioned.fill(
+              child: IgnorePointer(
+                child: CustomPaint(
+                  painter: _LoginWaveBackdropPainter(isDark: isDark),
+                ),
               ),
             ),
-          ),
-          SafeArea(
-            child: LayoutBuilder(
-              builder: (context, constraints) => SingleChildScrollView(
-                padding: EdgeInsets.symmetric(
-                  horizontal: constraints.maxWidth >= 700 ? 80 : 24,
-                  vertical: 20,
-                ),
-                child: ConstrainedBox(
-                  constraints:
-                      BoxConstraints(minHeight: constraints.maxHeight - 40),
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 420),
-                      child: Form(
-                        key: _formKey,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            // Centered Original BUSINZ Brand Mark (Untouched Asset)
-                            const Center(
-                              child: BusinzBrandMark(
-                                size: 74,
-                                padding: 9,
-                                radius: 22,
+            SafeArea(
+              child: LayoutBuilder(
+                builder: (context, constraints) => SingleChildScrollView(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: constraints.maxWidth >= 700 ? 80 : 20,
+                    vertical: 20,
+                  ),
+                  child: ConstrainedBox(
+                    constraints:
+                        BoxConstraints(minHeight: constraints.maxHeight - 40),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 420),
+                        child: Form(
+                          key: _formKey,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              // Centered Original BUSINZ Brand Mark (Glossy Apple Squircle)
+                              const Center(
+                                child: BusinzBrandMark(
+                                  size: 76,
+                                  padding: 9,
+                                  radius: 23,
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 14),
-                            Text(
-                              'BUSINZ',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: scheme.onSurface,
-                                fontSize: 27,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 1.4,
-                                height: 1.05,
+                              const SizedBox(height: 14),
+                              Text(
+                                'BUSINZ',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: scheme.onSurface,
+                                  fontSize: 27,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 1.4,
+                                  height: 1.05,
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'H  R  M  S',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: scheme.onSurfaceVariant,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 4.0,
+                              const SizedBox(height: 4),
+                              Text(
+                                'H  R  M  S',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: scheme.onSurfaceVariant,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 4.0,
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 30),
+                              const SizedBox(height: 24),
 
-                            // Clean Professional Greeting Header (No Emoji)
-                            Text(
-                              'Welcome Back',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .headlineSmall
-                                  ?.copyWith(
-                                    fontSize: 24,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'Sign in to your account',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .bodyMedium
-                                  ?.copyWith(color: scheme.onSurfaceVariant),
-                            ),
-                            const SizedBox(height: 20),
+                              // Frosted Apple Liquid Glass Sign-In Card
+                              BusinzGlossCard(
+                                blur: true,
+                                blurSigma: 24,
+                                borderRadius: 28,
+                                glossStrength: 1.15,
+                                padding:
+                                    const EdgeInsets.fromLTRB(20, 22, 20, 14),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Text(
+                                      'Welcome Back',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .headlineSmall
+                                          ?.copyWith(
+                                            fontSize: 23,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Sign in to your account',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodyMedium
+                                          ?.copyWith(
+                                              color: scheme.onSurfaceVariant),
+                                    ),
+                                    const SizedBox(height: 18),
 
                             // Password / Email OTP Toggle
                             AdaptiveSegmentedControl<_LoginMode>(
@@ -457,16 +471,22 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                               : _requestEmailOtp,
                             ),
 
-                            if (_mode == _LoginMode.password) ...[
-                              const SizedBox(height: 12),
-                              Center(
-                                child: TextButton(
-                                  onPressed: loading ? null : _forgotPassword,
-                                  child: const Text('Forgot Password?'),
+                                    if (_mode == _LoginMode.password) ...[
+                                      const SizedBox(height: 10),
+                                      Center(
+                                        child: TextButton(
+                                          onPressed:
+                                              loading ? null : _forgotPassword,
+                                          child:
+                                              const Text('Forgot Password?'),
+                                        ),
+                                      ),
+                                    ],
+                                  ],
                                 ),
                               ),
                             ],
-                          ],
+                          ),
                         ),
                       ),
                     ),
@@ -474,8 +494,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

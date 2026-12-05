@@ -26,6 +26,8 @@ class PermissionMatrix {
     'attendance_log': ['attendance', 'attendance_log'],
     'contact_scanner': ['customer_data'],
     'holidays': ['holidays', 'leave'],
+    'referral': ['recruitment'],
+    'referrals': ['recruitment'],
   };
 
   bool can(String module, [String action = 'view']) {
@@ -59,15 +61,14 @@ class PermissionMatrix {
           moduleKey != 'accounts_payment';
     }
 
-    // Accounts staff: self-service + finance disbursement + CRM/scanner;
-    // strictly NO Employee Directory, Company Attendance Report, HR Settings, Recruitment.
+    // Accounts staff: self-service + finance disbursement + CRM/scanner + Referral Portal;
+    // strictly NO Employee Directory, Company Attendance Report, HR Settings.
     if (user.isAccounts) {
       if (const {
         'employees',
         'attendance_report',
         'reports',
         'settings',
-        'recruitment',
       }.contains(moduleKey)) {
         return false;
       }
@@ -88,6 +89,7 @@ class PermissionMatrix {
         'holidays',
         'tasks',
         'assets',
+        'recruitment',
         'documents',
       }.contains(moduleKey)) {
         return true;
@@ -154,6 +156,7 @@ class PermissionMatrix {
         'advance_salary',
         'assets',
         'tracking',
+        'recruitment',
         'contact_scanner',
         'whatsapp_crm',
         'documents',
@@ -385,6 +388,7 @@ class PermissionMatrix {
     'field_allowance',
     'gps_tracking',
     'assets',
+    'recruitment',
     'customer_data',
     'whatsapp_crm',
     'documents',

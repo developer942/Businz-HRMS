@@ -155,9 +155,11 @@ class AppTheme {
       appBarTheme: AppBarTheme(
         centerTitle: false,
         elevation: 0,
-        scrolledUnderElevation: 0.5,
+        scrolledUnderElevation: 0,
         surfaceTintColor: Colors.transparent,
-        backgroundColor: bg,
+        backgroundColor: isLight
+            ? const Color(0xCCEEF6FA)
+            : const Color(0xCC0A1520),
         foregroundColor: textPrimary,
         systemOverlayStyle: SystemUiOverlayStyle(
           statusBarColor: Colors.transparent,
@@ -177,19 +179,26 @@ class AppTheme {
       ),
       cardTheme: CardThemeData(
         elevation: 0,
-        color: surface,
+        color: isLight
+            ? Colors.white.withValues(alpha: 0.84)
+            : const Color(0xD814212D),
         surfaceTintColor: Colors.transparent,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppTokens.radiusCard),
           side: BorderSide(
-            color: border.withValues(alpha: isLight ? 0.9 : 0.75),
+            color: isLight
+                ? Colors.white.withValues(alpha: 0.92)
+                : Colors.white.withValues(alpha: 0.14),
+            width: 1.1,
           ),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: surface,
+        fillColor: isLight
+            ? Colors.white.withValues(alpha: 0.80)
+            : const Color(0xCC132230),
         isDense: true,
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 15, vertical: 14),
@@ -205,15 +214,25 @@ class AppTheme {
         ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppTokens.radiusInput),
-          borderSide: BorderSide(color: border),
+          borderSide: BorderSide(
+            color: isLight
+                ? Colors.white.withValues(alpha: 0.94)
+                : Colors.white.withValues(alpha: 0.14),
+            width: 1.15,
+          ),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppTokens.radiusInput),
-          borderSide: BorderSide(color: border),
+          borderSide: BorderSide(
+            color: isLight
+                ? const Color(0xFFD5E6EE)
+                : Colors.white.withValues(alpha: 0.14),
+            width: 1.15,
+          ),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppTokens.radiusInput),
-          borderSide: BorderSide(color: scheme.primary, width: 1.6),
+          borderSide: BorderSide(color: scheme.primary, width: 1.7),
         ),
         errorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppTokens.radiusInput),
@@ -320,10 +339,14 @@ class AppTheme {
         ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: surface,
+        backgroundColor: isLight
+            ? const Color(0xEBFAFDFF)
+            : const Color(0xEB101E2B),
         surfaceTintColor: Colors.transparent,
         showDragHandle: true,
-        dragHandleColor: border,
+        dragHandleColor: isLight
+            ? const Color(0xFFB7CFD9)
+            : const Color(0xFF33495E),
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(
             top: Radius.circular(AppTokens.radiusSheet),
@@ -331,10 +354,17 @@ class AppTheme {
         ),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: surface,
+        backgroundColor: isLight
+            ? const Color(0xF2FFFFFF)
+            : const Color(0xEC13212E),
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppTokens.radiusDialog),
+          side: BorderSide(
+            color: isLight
+                ? Colors.white.withValues(alpha: 0.95)
+                : Colors.white.withValues(alpha: 0.14),
+          ),
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(

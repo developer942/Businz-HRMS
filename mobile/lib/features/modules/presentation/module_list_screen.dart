@@ -1,7 +1,10 @@
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/providers.dart';
+import '../../../core/widgets/apple_glass.dart';
 import '../../approvals/presentation/approvals_screen.dart';
 import '../../assets/presentation/assets_screen.dart';
 import '../../attendance/presentation/face_capture_screen.dart';
@@ -17,6 +20,7 @@ import '../../payments/presentation/payment_disbursement_screen.dart';
 import '../../payroll/presentation/payroll_screen.dart';
 import '../../petty_cash/presentation/petty_cash_screen.dart';
 import '../../profile/presentation/profile_settings_screen.dart';
+import '../../recruitment/presentation/recruitment_screen.dart';
 import '../../shared/presentation/async_content.dart';
 import '../../shifts/presentation/shifts_screen.dart';
 import '../../tasks/presentation/tasks_screen.dart';
@@ -94,6 +98,7 @@ class _ModuleListScreenState extends ConsumerState<ModuleListScreen> {
       'petty_cash' => const PettyCashScreen(),
       'payroll' => const PayrollScreen(),
       'profile' => const ProfileSettingsScreen(),
+      'recruitment' || 'referral' || 'referrals' => const RecruitmentScreen(),
       'reports' => const ReportsScreen(),
       'shifts' => const ShiftsScreen(),
       'tasks' => const TasksScreen(),
@@ -102,49 +107,84 @@ class _ModuleListScreenState extends ConsumerState<ModuleListScreen> {
       _ => null,
     };
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    PreferredSizeWidget glassAppBar(String title) => AppBar(
+          title: Text(title),
+          backgroundColor: Colors.transparent,
+          flexibleSpace: ClipRect(
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: isDark
+                        ? const [Color(0xD80D1B28), Color(0xB809141F)]
+                        : [
+                            Colors.white.withValues(alpha: 0.78),
+                            const Color(0xFFEAF5F9).withValues(alpha: 0.62),
+                          ],
+                  ),
+                  border: Border(
+                    bottom: BorderSide(
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.08)
+                          : Colors.white.withValues(alpha: 0.85),
+                      width: 0.9,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
     if (customBody != null) {
       return Scaffold(
-        appBar: AppBar(title: Text(definition.title)),
-        body: customBody,
+        appBar: glassAppBar(definition.title),
+        body: BusinzGlassBackdrop(child: customBody),
       );
     }
 
     return Scaffold(
-      appBar: AppBar(title: Text(definition.title)),
-      body: FutureBuilder<List<Map<String, dynamic>>>(
-        future: _future,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          if (snapshot.hasError) {
-            return AppErrorView(error: snapshot.error!, onRetry: _reload);
-          }
-          final items = snapshot.data ?? const [];
-          if (items.isEmpty) {
-            return EmptyState(
-              icon: definition.icon,
-              title: 'No ${definition.title.toLowerCase()} yet',
-              message:
-                  'Server records you are permitted to view will appear here.',
-            );
-          }
-          return RefreshIndicator(
-            onRefresh: () async {
-              _reload();
-              await _future;
-            },
-            child: ListView.separated(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-              itemCount: items.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 10),
-              itemBuilder: (context, index) => _RecordCard(
-                item: items[index],
+      appBar: glassAppBar(definition.title),
+      body: BusinzGlassBackdrop(
+        child: FutureBuilder<List<Map<String, dynamic>>>(
+          future: _future,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snapshot.hasError) {
+              return AppErrorView(error: snapshot.error!, onRetry: _reload);
+            }
+            final items = snapshot.data ?? const [];
+            if (items.isEmpty) {
+              return EmptyState(
                 icon: definition.icon,
+                title: 'No ${definition.title.toLowerCase()} yet',
+                message:
+                    'Server records you are permitted to view will appear here.',
+              );
+            }
+            return RefreshIndicator(
+              onRefresh: () async {
+                _reload();
+                await _future;
+              },
+              child: ListView.separated(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+                itemCount: items.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 10),
+                itemBuilder: (context, index) => _RecordCard(
+                  item: items[index],
+                  icon: definition.icon,
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     );
   }
@@ -170,6 +210,9 @@ const _customModuleKeys = <String>{
   'petty_cash',
   'payroll',
   'profile',
+  'recruitment',
+  'referral',
+  'referrals',
   'reports',
   'shifts',
   'tasks',

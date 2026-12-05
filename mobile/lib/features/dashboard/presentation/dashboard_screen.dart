@@ -203,11 +203,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               final key = raw.length >= 10 ? raw.substring(0, 10) : raw;
               final bucket = byDate[key];
               if (bucket == null) continue;
-              final rawEmpId =
-                  (row['employee_id'] ?? row['employeeId'] ?? '')
-                      .toString()
-                      .trim()
-                      .toLowerCase();
+              final rawEmpId = (row['employee_id'] ?? row['employeeId'] ?? '')
+                  .toString()
+                  .trim()
+                  .toLowerCase();
               if (canonicalByKey.isNotEmpty && rawEmpId.isNotEmpty) {
                 final canonical = canonicalByKey[rawEmpId];
                 if (canonical == null) continue; // Skip inactive / CEO staff
@@ -512,22 +511,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       return const BusinzLoadingSkeleton(itemCount: 5, height: 108);
     }
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: isDark
-            ? null
-            : const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Color(0xFFEFF8F8),
-                  Color(0xFFF5F9FB),
-                  Color(0xFFF4F8FA),
-                ],
-                stops: [0.0, 0.34, 1.0],
-              ),
-      ),
+    return BusinzGlassBackdrop(
       child: SafeArea(
         bottom: false,
         child: RefreshIndicator(
@@ -562,7 +546,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final parsedShift = _ParsedShiftHero.fromShiftStatus(data.shiftStatus);
     final deptLabel = _headerSubtitle(user);
 
-    final myAllTasks = data.tasks.where((t) => _isTaskForUser(t, user)).toList();
+    final myAllTasks =
+        data.tasks.where((t) => _isTaskForUser(t, user)).toList();
     final myOpenTasks = myAllTasks.where((t) => !_isTaskDone(t)).toList();
     final leaveBal = _totalAvailableLeave(data.leaveBalance);
     final leaveBalStr = leaveBal.toStringAsFixed(leaveBal % 1 == 0 ? 0 : 1);
@@ -1026,8 +1011,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             BusinzKpiCard(
               label: 'Open Tasks',
               value: '$openTasks',
-              subtitle:
-                  overdueTasks > 0 ? '$overdueTasks overdue' : 'On track',
+              subtitle: overdueTasks > 0 ? '$overdueTasks overdue' : 'On track',
               icon: Icons.check_box_outlined,
               pastelColor: AppTokens.pastelBlue,
               accentColor: AppTokens.brandPrimary,
@@ -1036,9 +1020,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             BusinzKpiCard(
               label: 'Finance & Claims',
               value: '${data.claims.length}',
-              subtitle: pendingClaims > 0
-                  ? '$pendingClaims pending'
-                  : 'All reviewed',
+              subtitle:
+                  pendingClaims > 0 ? '$pendingClaims pending' : 'All reviewed',
               icon: Icons.receipt_long_outlined,
               pastelColor: AppTokens.pastelLavender,
               accentColor: AppTokens.brandPrimary,
@@ -1147,29 +1130,20 @@ class _NeoActionBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Container(
+    return BusinzGlossCard(
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: AppTokens.pastelFor(context, AppTokens.pastelAmber),
-        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-        border: Border.all(
-          color: AppTokens.warning.withValues(alpha: 0.28),
-        ),
-      ),
+      tintColor: AppTokens.pastelFor(context, AppTokens.pastelAmber),
+      borderColor: AppTokens.warning.withValues(alpha: 0.34),
+      glossStrength: 0.9,
       child: Row(
         children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.85),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: const Icon(
-              Icons.notifications_active_rounded,
-              color: AppTokens.warning,
-              size: 20,
-            ),
+          BusinzGlossIconBadge(
+            icon: Icons.notifications_active_rounded,
+            iconColor: AppTokens.warning,
+            tintColor: AppTokens.pastelFor(context, AppTokens.pastelAmber),
+            size: 42,
+            iconSize: 20,
+            radius: 13,
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -1195,13 +1169,46 @@ class _NeoActionBanner extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          FilledButton(
-            onPressed: onPressed,
-            style: FilledButton.styleFrom(
-              minimumSize: const Size(0, 38),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          Container(
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: AppTokens.glossyBrandGradient,
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+              ),
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: AppTokens.glossyButtonShadow(AppTokens.brandPrimary),
             ),
-            child: Text(buttonLabel, style: const TextStyle(fontSize: 12.5)),
+            child: CustomPaint(
+              foregroundPainter: const AppleSpecularRimPainter(
+                borderRadius: 14,
+                isDark: false,
+                isColoredSurface: true,
+                glossStrength: 1.0,
+              ),
+              child: Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(14),
+                child: InkWell(
+                  onTap: onPressed,
+                  borderRadius: BorderRadius.circular(14),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 15,
+                      vertical: 10,
+                    ),
+                    child: Text(
+                      buttonLabel,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
         ],
       ),
@@ -1334,7 +1341,6 @@ class _AttendanceDonutCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final onTime = (present - late).clamp(0, present);
     final values = [onTime, late, absent, onDuty];
     const colors = [
@@ -1345,14 +1351,9 @@ class _AttendanceDonutCard extends StatelessWidget {
     ];
     const labels = ['On Time', 'Late', 'Absent', 'On Duty'];
 
-    return Container(
+    return BusinzGlossCard(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: scheme.surface,
-        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-        border: Border.all(color: scheme.outlineVariant),
-        boxShadow: AppTokens.cardShadow(context),
-      ),
+      glossStrength: 0.95,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1468,16 +1469,10 @@ class _AttendanceTrendCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final today = DateTime.now();
-    return Container(
+    return BusinzGlossCard(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: scheme.surface,
-        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-        border: Border.all(color: scheme.outlineVariant),
-        boxShadow: AppTokens.cardShadow(context),
-      ),
+      glossStrength: 0.95,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1524,11 +1519,29 @@ class _AttendanceTrendCard extends StatelessWidget {
                         Container(
                           height: 66 * ratio + 4,
                           decoration: BoxDecoration(
-                            color: index == 6
-                                ? AppTokens.brandPrimary
-                                : AppTokens.brandPrimary
-                                    .withValues(alpha: 0.45),
-                            borderRadius: BorderRadius.circular(8),
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: index == 6
+                                  ? AppTokens.glossyBrandGradient
+                                  : [
+                                      AppTokens.brandGlow
+                                          .withValues(alpha: 0.60),
+                                      AppTokens.brandPrimary
+                                          .withValues(alpha: 0.36),
+                                    ],
+                            ),
+                            borderRadius: BorderRadius.circular(9),
+                            boxShadow: index == 6
+                                ? [
+                                    BoxShadow(
+                                      color: AppTokens.brandPrimary
+                                          .withValues(alpha: 0.28),
+                                      blurRadius: 8,
+                                      offset: const Offset(0, 3),
+                                    ),
+                                  ]
+                                : null,
                           ),
                         ),
                         const SizedBox(height: 6),
@@ -1573,8 +1586,7 @@ class _NeoQuickActionsGrid extends StatelessWidget {
       builder: (context, constraints) {
         final cols = constraints.maxWidth < 310 ? 3 : 4;
         final textScale = MediaQuery.textScalerOf(context).scale(1.0);
-        final tileHeight =
-            (76 * textScale.clamp(1.0, 1.35)).ceilToDouble();
+        final tileHeight = (76 * textScale.clamp(1.0, 1.35)).ceilToDouble();
         final isDark = Theme.of(context).brightness == Brightness.dark;
         final iconColor =
             isDark ? const Color(0xFF2DD4BF) : AppTokens.brandPrimary;
@@ -1592,56 +1604,32 @@ class _NeoQuickActionsGrid extends StatelessWidget {
           ),
           itemBuilder: (context, index) {
             final item = visible[index];
-            return Container(
-              decoration: BoxDecoration(
-                color: isDark
-                    ? scheme.surface
-                    : Colors.white.withValues(alpha: 0.96),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: isDark
-                      ? AppTokens.borderDark
-                      : Colors.white.withValues(alpha: 0.95),
-                  width: 1.1,
-                ),
-                boxShadow: AppTokens.cardShadow(context),
-              ),
-              child: Material(
-                color: Colors.transparent,
-                borderRadius: BorderRadius.circular(18),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: () => onNavigateTab(item.moduleKey),
-                  child: Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          item.icon,
-                          color: index == 0 ? iconColor : scheme.onSurface,
-                          size: 22,
-                        ),
-                        const SizedBox(height: 7),
-                        Text(
-                          item.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context)
-                              .textTheme
-                              .labelSmall
-                              ?.copyWith(
-                                fontWeight: FontWeight.w600,
-                                color: scheme.onSurface,
-                                fontSize: 11.5,
-                              ),
-                        ),
-                      ],
-                    ),
+            return BusinzGlossCard(
+              borderRadius: 19,
+              glossStrength: 1.0,
+              onTap: () => onNavigateTab(item.moduleKey),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    item.icon,
+                    color: index == 0 ? iconColor : scheme.onSurface,
+                    size: 22,
                   ),
-                ),
+                  const SizedBox(height: 7),
+                  Text(
+                    item.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onSurface,
+                          fontSize: 11.5,
+                        ),
+                  ),
+                ],
               ),
             );
           },
@@ -1676,9 +1664,8 @@ class _QuickActionsPickerSheetState extends State<_QuickActionsPickerSheet> {
   void initState() {
     super.initState();
     final validKeys = widget.availableModules.map((m) => m.key).toSet();
-    _selectedOrder = widget.initialSelectedKeys
-        .where(validKeys.contains)
-        .toList();
+    _selectedOrder =
+        widget.initialSelectedKeys.where(validKeys.contains).toList();
   }
 
   void _toggle(String key) {
@@ -1748,11 +1735,12 @@ class _QuickActionsPickerSheetState extends State<_QuickActionsPickerSheet> {
                       padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),
                       child: Text(
                         entry.key.label,
-                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.2,
-                            ),
+                        style:
+                            Theme.of(context).textTheme.labelMedium?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.2,
+                                ),
                       ),
                     ),
                     ...entry.value.map((mod) {
@@ -1979,8 +1967,7 @@ class _DashboardData {
     final assignedShift = shiftStatus['assignedShift'];
     final effectiveShifts = <Map<String, dynamic>>[
       ...otShifts,
-      if (assignedShift is Map)
-        Map<String, dynamic>.from(assignedShift),
+      if (assignedShift is Map) Map<String, dynamic>.from(assignedShift),
     ];
 
     // Prefer full-month gateway rows (carrying calculated_ot_hours, shift_id,

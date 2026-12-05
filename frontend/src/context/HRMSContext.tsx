@@ -1020,6 +1020,8 @@ interface HRMSContextType {
   jobOpenings: JobOpening[];
   candidates: Candidate[];
   addJobOpening: (job: Omit<JobOpening, 'id' | 'postedDate' | 'applicantsCount'>) => void;
+  updateJobOpeningStatus: (jobId: string, status: JobOpening['status']) => void;
+  deleteJobOpening: (jobId: string) => void;
   updateCandidateStage: (candidateId: string, newStage: Candidate['stage']) => void;
   referCandidate: (cand: Omit<Candidate, 'id' | 'stage' | 'appliedDate'>) => void;
   reviewReferral: (candidateId: string, status: 'Accepted' | 'Rejected', reviewerName: string, notes?: string, newStage?: Candidate['stage']) => void;
@@ -11394,8 +11396,15 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const addJobOpening = (job: Omit<JobOpening, 'id' | 'postedDate' | 'applicantsCount'>) => {
     const tempId = `JOB-${Date.now()}`;
+    const matchedDept = departments.find(
+      (d) =>
+        d.id === job.department ||
+        d.name.trim().toLowerCase() === String(job.department || '').trim().toLowerCase()
+    );
+    const resolvedDeptName = matchedDept?.name || job.department || 'General';
     const newJob: JobOpening = {
       ...job,
+      department: resolvedDeptName,
       id: tempId,
       postedDate: new Date().toISOString().split('T')[0],
       applicantsCount: 0
@@ -11403,16 +11412,33 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setJobOpenings(prev => [newJob, ...prev]);
     supabaseDirect.insertJobOpening({
       title: job.title,
-      type: job.type,
-      positions: 1,
+      department_id: matchedDept && matchedDept.id.length === 36 ? matchedDept.id : undefined,
+      location: job.location || 'Headquarters',
+      type: job.type || 'Full-Time',
+      positions: Number(job.positions) || 1,
       status: job.status || 'Active',
       posted_date: newJob.postedDate,
+      salary_range: job.salaryRange || '',
       description: job.description || '',
     }).then(res => {
       if (res.data?.id) {
         setJobOpenings(curr => curr.map(j => j.id === tempId ? { ...j, id: res.data.id } : j));
       }
     });
+  };
+
+  const updateJobOpeningStatus = (jobId: string, status: JobOpening['status']) => {
+    setJobOpenings(prev => prev.map(j => j.id === jobId ? { ...j, status } : j));
+    if (jobId.length === 36) {
+      supabaseDirect.updateJobOpening(jobId, { status }).catch(() => { });
+    }
+  };
+
+  const deleteJobOpening = (jobId: string) => {
+    setJobOpenings(prev => prev.filter(j => j.id !== jobId));
+    if (jobId.length === 36) {
+      supabaseDirect.deleteJobOpening(jobId).catch(() => { });
+    }
   };
 
   const updateCandidateStage = (candidateId: string, newStage: Candidate['stage']) => {
@@ -12094,41 +12120,6 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const emp = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
         const targetEmpId = emp?.id || emp?.employeeId || rec.employeeId;
         if (targetEmpId) {
-          supabaseDirect.insertPayrollRecord({
-            employee_id: targetEmpId,
-            payroll_month: `${batchYear}-${batchMonthPad}-01`,
-            basic_salary: rec.basicSalary,
-            allowances: rec.allowances,
-            bonus: rec.bonus,
-            tax_deduction: rec.taxDeduction,
-            leave_deduction: rec.leaveDeduction,
-            working_days: rec.workingDays,
-            present_days: rec.presentDays,
-            paid_leaves: rec.paidLeaves,
-            unpaid_leaves: rec.unpaidLeaves,
-            net_salary: rec.netSalary,
-            status: 'Processed',
-          });
-        }
-      });
-
-      addNotification({
-        title: 'Payroll Batch Processed',
-        message: `${batchMonthName} ${batchYear} payroll successfully processed for ${employees.length} employees with automated loan recoveries.`,
-        priority: 'Important',
-        category: 'Payroll'
-      });
-    } finally {
-      payrollBatchLockRef.current = false;
-    }
-  };
-
-  const recalculatePayrollBatch = async (
-    targetMonth?: string,
-    targetYear?: number,
-    forceApproved = false,
-    silent = false
-  ) => {
     if (payrollBatchLockRef.current) return;
     payrollBatchLockRef.current = true;
     try {
@@ -14957,30 +14948,21 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               setAssets([]);
             }
 
-            // Jobs
-            if (Array.isArray(rawJobs) && rawJobs.length > 0) {
-              const mappedJobs = rawJobs.map((j: any) => ({
-                id: j.id,
-                title: j.title,
-                department: j.department_id || 'General',
-                location: j.location || 'Headquarters',
-                type: j.type || 'Full-Time',
-                experience: j.experience || '1-3 years',
-                positions: Number(j.positions) || 1,
-                status: j.status || 'Active',
-                postedDate: j.posted_date || j.created_at?.split('T')[0],
-                salaryRange: j.salary_range || '',
-                description: j.description || '',
-                applicantsCount: 0
-              }));
-              if (hasSliceChanged('jobOpenings', mappedJobs)) {
-                setJobOpenings(mappedJobs);
+            // Department UUID -> Name resolver for Job Openings
+            const deptNameById = new Map<string, string>();
+            if (Array.isArray(cloudDepts)) {
+              for (const d of cloudDepts) {
+                if (d?.id && d?.name) deptNameById.set(String(d.id).toLowerCase(), String(d.name));
               }
-            } else if (isInitial && hasSliceChanged('jobOpenings', [])) {
-              setJobOpenings([]);
             }
+            for (const d of departments) {
+              if (d?.id && d?.name && !deptNameById.has(String(d.id).toLowerCase())) {
+                deptNameById.set(String(d.id).toLowerCase(), String(d.name));
+              }
+            }
+            const isUuidLike = (val: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val.trim());
 
-            // Candidates (read-only during sync; never writes back on every poll!)
+            // Candidates (reconcile first so job applicant counts stay accurate)
             const isTestCandidate = (c: any) => {
               if (!c) return true;
               const email = String(c.email || '').toLowerCase().trim();
@@ -14990,13 +14972,20 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             const savedCandidates = (Array.isArray(mergedHeavy.candidates_data) ? mergedHeavy.candidates_data : []).filter((c: Candidate) => !isTestCandidate(c));
             const candidateKey = (c: Candidate) => [c.email || '', c.phone || '', c.name || '', c.appliedDate || ''].join('|').toLowerCase();
             const validRawCandidates = (Array.isArray(rawCandidates) ? rawCandidates : []).filter((c: any) => !isTestCandidate(c));
+            const jobTitleById = new Map<string, string>();
+            if (Array.isArray(rawJobs)) {
+              for (const j of rawJobs) {
+                if (j?.id && j?.title) jobTitleById.set(String(j.id), String(j.title));
+              }
+            }
 
+            let reconciledCandidates: Candidate[] = savedCandidates;
             if (validRawCandidates.length > 0) {
               const mappedCandidates: Candidate[] = validRawCandidates.map((c: any) => {
                 const mapped: Candidate = {
                   id: c.id,
                   jobId: c.job_id,
-                  jobTitle: 'Applicant',
+                  jobTitle: jobTitleById.get(String(c.job_id || '')) || 'Open Role',
                   name: c.name,
                   email: c.email,
                   phone: c.phone || '',
@@ -15010,21 +14999,57 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                 const saved = savedCandidates.find((s: Candidate) => (
                   String(s.id) === String(mapped.id) || candidateKey(s) === candidateKey(mapped)
                 ));
-                return saved ? { ...mapped, ...saved, id: mapped.id || saved.id, stage: mapped.stage || saved.stage } : mapped;
+                return saved ? { ...mapped, ...saved, id: mapped.id || saved.id, stage: mapped.stage || saved.stage, jobTitle: saved.jobTitle && saved.jobTitle !== 'Applicant' ? saved.jobTitle : mapped.jobTitle } : mapped;
               });
               const mappedIds = new Set(mappedCandidates.map(c => String(c.id)));
               const mappedKeys = new Set(mappedCandidates.map(candidateKey));
               const savedOnlyCandidates = savedCandidates.filter((c: Candidate) => (
                 c?.id && !mappedIds.has(String(c.id)) && !mappedKeys.has(candidateKey(c))
               ));
-              const result = [...savedOnlyCandidates, ...mappedCandidates];
-              if (hasSliceChanged('candidates', result)) {
-                setCandidates(result);
+              reconciledCandidates = [...savedOnlyCandidates, ...mappedCandidates];
+              if (hasSliceChanged('candidates', reconciledCandidates)) {
+                setCandidates(reconciledCandidates);
               }
             } else if (savedCandidates.length > 0 && hasSliceChanged('candidates', savedCandidates)) {
               setCandidates(savedCandidates);
             } else if (isInitial && hasSliceChanged('candidates', [])) {
+              reconciledCandidates = [];
               setCandidates([]);
+            }
+
+            // Jobs (with resolved Department names & live applicant counts)
+            if (Array.isArray(rawJobs) && rawJobs.length > 0) {
+              const mappedJobs = rawJobs.map((j: any) => {
+                const rawDept = String(j.department_name || j.department || j.department_id || '').trim();
+                const resolvedDept =
+                  deptNameById.get(rawDept.toLowerCase()) ||
+                  (rawDept && !isUuidLike(rawDept) ? rawDept : 'General');
+                const jIdStr = String(j.id || '');
+                const jTitleLow = String(j.title || '').trim().toLowerCase();
+                const liveApplicantsCount = reconciledCandidates.filter((c) => (
+                  (jIdStr && String(c.jobId || '') === jIdStr) ||
+                  (jTitleLow && String(c.jobTitle || '').trim().toLowerCase() === jTitleLow)
+                )).length;
+                return {
+                  id: j.id,
+                  title: j.title,
+                  department: resolvedDept,
+                  location: j.location || 'Headquarters',
+                  type: j.type || 'Full-Time',
+                  experience: j.experience || '1-3 years',
+                  positions: Number(j.positions) || 1,
+                  status: j.status || 'Active',
+                  postedDate: j.posted_date || j.created_at?.split('T')[0],
+                  salaryRange: j.salary_range || '',
+                  description: j.description || '',
+                  applicantsCount: liveApplicantsCount
+                };
+              });
+              if (hasSliceChanged('jobOpenings', mappedJobs)) {
+                setJobOpenings(mappedJobs);
+              }
+            } else if (isInitial && hasSliceChanged('jobOpenings', [])) {
+              setJobOpenings([]);
             }
 
             // Payroll Records
@@ -15939,6 +15964,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       jobOpenings,
       candidates,
       addJobOpening,
+      updateJobOpeningStatus,
+      deleteJobOpening,
       updateCandidateStage,
       referCandidate,
       reviewReferral,

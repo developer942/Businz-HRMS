@@ -7,6 +7,9 @@ import 'package:intl/intl.dart';
 import '../../features/shared/presentation/async_content.dart';
 import '../theme/app_tokens.dart';
 import 'adaptive_components.dart';
+import 'apple_glass.dart';
+
+export 'apple_glass.dart';
 
 // =============================================================================
 // 1. BUSINZ APP SHELL & FLOATING ROLE-BASED NAVIGATION
@@ -90,7 +93,7 @@ class BusinzAppShell extends StatelessWidget {
     return Scaffold(
       extendBody: true,
       appBar: appBar,
-      body: body,
+      body: BusinzGlassBackdrop(child: body),
       bottomNavigationBar: BusinzFloatingNavigation(
         tabs: tabs,
         selectedIndex: selectedIndex,
@@ -126,46 +129,59 @@ class BusinzFloatingNavigation extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-    final glassFill = isDark
-        ? AppTokens.surfaceGlassDark
-        : AppTokens.surfaceGlassLight;
-    final borderColor = isDark
-        ? AppTokens.borderDark.withValues(alpha: 0.9)
-        : Colors.white.withValues(alpha: 0.92);
+    final dockGradient = isDark
+        ? [
+            const Color(0xC2132230),
+            const Color(0xAD0B1520),
+          ]
+        : [
+            Colors.white.withValues(alpha: 0.78),
+            const Color(0xFFF0F9FB).withValues(alpha: 0.62),
+          ];
 
     return Padding(
       padding: EdgeInsets.fromLTRB(14, 0, 14, math.max(10, bottomInset + 6)),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(28),
+          borderRadius: BorderRadius.circular(30),
           boxShadow: AppTokens.floatingNavShadow(context),
         ),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(28),
+          borderRadius: BorderRadius.circular(30),
           child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-            child: Container(
-              height: 66,
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
-              decoration: BoxDecoration(
-                color: glassFill,
-                borderRadius: BorderRadius.circular(28),
-                border: Border.all(color: borderColor, width: 1.1),
+            filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+            child: CustomPaint(
+              foregroundPainter: AppleSpecularRimPainter(
+                borderRadius: 30,
+                isDark: isDark,
+                glossStrength: 1.15,
               ),
-              child: Material(
-                type: MaterialType.transparency,
-                child: Row(
-                  children: [
-                    for (var i = 0; i < tabs.length; i++)
-                      Expanded(
-                        child: _FloatingNavTabButton(
-                          item: tabs[i],
-                          selected: selectedIndex == i,
-                          isCenterPrimary: tabs[i].key == 'attendance',
-                          onTap: () => onSelectTab(i),
+              child: Container(
+                height: 68,
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: dockGradient,
+                  ),
+                  borderRadius: BorderRadius.circular(30),
+                ),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < tabs.length; i++)
+                        Expanded(
+                          child: _FloatingNavTabButton(
+                            item: tabs[i],
+                            selected: selectedIndex == i,
+                            isCenterPrimary: tabs[i].key == 'attendance',
+                            onTap: () => onSelectTab(i),
+                          ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -208,15 +224,48 @@ class _FloatingNavTabButton extends StatelessWidget {
       label: item.label,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(22),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
+          duration: const Duration(milliseconds: 220),
           curve: Curves.easeOutCubic,
-          margin: const EdgeInsets.symmetric(horizontal: 1),
+          margin: const EdgeInsets.symmetric(horizontal: 1.5),
           padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
           decoration: BoxDecoration(
-            color: selected ? activePillBg : Colors.transparent,
-            borderRadius: BorderRadius.circular(20),
+            gradient: selected
+                ? LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: isDark
+                        ? [
+                            const Color(0xFF2DD4BF).withValues(alpha: 0.28),
+                            AppTokens.brandPrimary.withValues(alpha: 0.18),
+                          ]
+                        : [
+                            Colors.white.withValues(alpha: 0.96),
+                            activePillBg.withValues(alpha: 0.92),
+                          ],
+                  )
+                : null,
+            borderRadius: BorderRadius.circular(22),
+            border: selected
+                ? Border.all(
+                    color: isDark
+                        ? const Color(0xFF2DD4BF).withValues(alpha: 0.35)
+                        : Colors.white.withValues(alpha: 0.98),
+                    width: 1.0,
+                  )
+                : null,
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: isDark
+                          ? const Color(0xFF2DD4BF).withValues(alpha: 0.16)
+                          : AppTokens.brandPrimary.withValues(alpha: 0.15),
+                      blurRadius: 12,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : null,
           ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -469,12 +518,27 @@ class BusinzAppHeader extends StatelessWidget {
             if (onNotificationsTap != null)
               Container(
                 decoration: BoxDecoration(
-                  color: scheme.surface,
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: isDark
+                        ? [
+                            const Color(0xD81A2C3B),
+                            const Color(0xC2111E2A),
+                          ]
+                        : [
+                            Colors.white.withValues(alpha: 0.94),
+                            const Color(0xFFEAF6F9).withValues(alpha: 0.78),
+                          ],
+                  ),
                   shape: BoxShape.circle,
                   border: Border.all(
-                    color: scheme.outlineVariant.withValues(alpha: 0.9),
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.18)
+                        : Colors.white.withValues(alpha: 0.96),
+                    width: 1.2,
                   ),
-                  boxShadow: AppTokens.cardShadow(context),
+                  boxShadow: AppTokens.glassCardShadow(context),
                 ),
                 child: Material(
                   color: Colors.transparent,
@@ -497,15 +561,31 @@ class BusinzAppHeader extends StatelessWidget {
                               right: -1,
                               top: -1,
                               child: Container(
-                                width: 8.5,
-                                height: 8.5,
+                                width: 9,
+                                height: 9,
                                 decoration: BoxDecoration(
-                                  color: AppTokens.brandSecondary,
+                                  gradient: const LinearGradient(
+                                    colors: [
+                                      Color(0xFF34D399),
+                                      AppTokens.brandSecondary,
+                                    ],
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                  ),
                                   shape: BoxShape.circle,
                                   border: Border.all(
-                                    color: scheme.surface,
+                                    color: isDark
+                                        ? const Color(0xFF132230)
+                                        : Colors.white,
                                     width: 1.5,
                                   ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: AppTokens.brandSecondary
+                                          .withValues(alpha: 0.45),
+                                      blurRadius: 6,
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
@@ -564,10 +644,18 @@ class BusinzGradientAttendanceCard extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     final cardGradient = isDark
-        ? const [Color(0xFF14212C), Color(0xFF12272F)]
-        : const [Color(0xFFFFFFFF), Color(0xFFF3FBF9), Color(0xFFE7F5F2)];
+        ? [
+            const Color(0xCC162938),
+            const Color(0xBA0F222E),
+            const Color(0xC20E2930),
+          ]
+        : [
+            Colors.white.withValues(alpha: 0.86),
+            const Color(0xFFF0FBF9).withValues(alpha: 0.74),
+            const Color(0xFFDDF3F1).withValues(alpha: 0.68),
+          ];
     final iconBg = isDark
-        ? AppTokens.brandPrimary.withValues(alpha: 0.22)
+        ? AppTokens.brandPrimary.withValues(alpha: 0.24)
         : AppTokens.brandTint;
     final accentTeal =
         isDark ? const Color(0xFF2DD4BF) : AppTokens.brandPrimary;
@@ -585,149 +673,184 @@ class BusinzGradientAttendanceCard extends StatelessWidget {
       leadText = '';
     }
 
+    final radius = BorderRadius.circular(AppTokens.radiusCardLg);
     return Container(
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: cardGradient,
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(AppTokens.radiusCardLg),
-        border: Border.all(
-          color: isDark
-              ? AppTokens.borderDark
-              : Colors.white.withValues(alpha: 0.95),
-          width: 1.2,
-        ),
-        boxShadow: AppTokens.cardShadow(context),
+        borderRadius: radius,
+        boxShadow: AppTokens.glassCardShadow(context),
       ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(AppTokens.radiusCardLg),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: CustomPaint(
-            painter: _SoftGlassMistPainter(isDark: isDark),
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Container(
-                        width: 44,
-                        height: 44,
-                        decoration: BoxDecoration(
-                          color: iconBg,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Icon(
-                          isCompleted
-                              ? Icons.verified_outlined
-                              : Icons.calendar_today_rounded,
-                          color: accentTeal,
-                          size: 21,
-                        ),
-                      ),
-                      const SizedBox(width: 13),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: scheme.onSurface,
-                                fontSize: 17.5,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: -0.3,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              subtitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: scheme.onSurfaceVariant,
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+      child: ClipRRect(
+        borderRadius: radius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: cardGradient,
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: radius,
+            ),
+            child: Material(
+              color: Colors.transparent,
+              borderRadius: radius,
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: onTap,
+                splashColor: AppTokens.brandPrimary.withValues(alpha: 0.08),
+                highlightColor:
+                    Colors.white.withValues(alpha: isDark ? 0.06 : 0.30),
+                child: CustomPaint(
+                  painter: _SoftGlassMistPainter(isDark: isDark),
+                  foregroundPainter: AppleSpecularRimPainter(
+                    borderRadius: AppTokens.radiusCardLg,
+                    isDark: isDark,
+                    glossStrength: 1.15,
                   ),
-                  if (secondaryText != null && secondaryText!.isNotEmpty) ...[
-                    const SizedBox(height: 14),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 13,
-                        vertical: 11,
-                      ),
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? AppTokens.surfaceDark.withValues(alpha: 0.85)
-                            : Colors.white.withValues(alpha: 0.92),
-                        borderRadius: BorderRadius.circular(15),
-                        border: Border.all(
-                          color: isDark
-                              ? AppTokens.borderDark
-                              : const Color(0xFFE3EEF0),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            isCompleted
-                                ? Icons.check_circle_outline_rounded
-                                : Icons.access_time_rounded,
-                            size: 18,
-                            color: accentTeal,
-                          ),
-                          const SizedBox(width: 9),
-                          Expanded(
-                            child: RichText(
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              text: TextSpan(
-                                style: TextStyle(
-                                  fontFamily: AppTokens.fontBody,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: scheme.onSurface,
-                                ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(18),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            BusinzGlossIconBadge(
+                              icon: isCompleted
+                                  ? Icons.verified_outlined
+                                  : Icons.calendar_today_rounded,
+                              iconColor: accentTeal,
+                              tintColor: iconBg,
+                              size: 46,
+                              iconSize: 21,
+                              radius: 15,
+                            ),
+                            const SizedBox(width: 13),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  if (leadText.isNotEmpty)
-                                    TextSpan(text: leadText),
-                                  TextSpan(
-                                    text: highlightText,
+                                  Text(
+                                    title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      color: accentTeal,
+                                      color: scheme.onSurface,
+                                      fontSize: 17.5,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: -0.3,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    subtitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: scheme.onSurfaceVariant,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w500,
                                     ),
                                   ),
                                 ],
                               ),
                             ),
-                          ),
-                          if (onTap != null)
-                            Icon(
-                              Icons.chevron_right_rounded,
-                              size: 18,
-                              color: scheme.onSurfaceVariant,
+                          ],
+                        ),
+                        if (secondaryText != null &&
+                            secondaryText!.isNotEmpty) ...[
+                          const SizedBox(height: 14),
+                          Container(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: isDark
+                                    ? [
+                                        const Color(0xCC172836),
+                                        const Color(0xB80E1B26),
+                                      ]
+                                    : [
+                                        Colors.white.withValues(alpha: 0.94),
+                                        const Color(0xFFF3FAFA)
+                                            .withValues(alpha: 0.80),
+                                      ],
+                              ),
+                              borderRadius: BorderRadius.circular(16),
+                              boxShadow: isDark
+                                  ? null
+                                  : [
+                                      BoxShadow(
+                                        color: AppTokens.brandPrimary
+                                            .withValues(alpha: 0.08),
+                                        blurRadius: 10,
+                                        offset: const Offset(0, 3),
+                                      ),
+                                    ],
                             ),
+                            child: CustomPaint(
+                              foregroundPainter: AppleSpecularRimPainter(
+                                borderRadius: 16,
+                                isDark: isDark,
+                                glossStrength: 0.75,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 13,
+                                  vertical: 11,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      isCompleted
+                                          ? Icons.check_circle_outline_rounded
+                                          : Icons.access_time_rounded,
+                                      size: 18,
+                                      color: accentTeal,
+                                    ),
+                                    const SizedBox(width: 9),
+                                    Expanded(
+                                      child: RichText(
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        text: TextSpan(
+                                          style: TextStyle(
+                                            fontFamily: AppTokens.fontBody,
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                            color: scheme.onSurface,
+                                          ),
+                                          children: [
+                                            if (leadText.isNotEmpty)
+                                              TextSpan(text: leadText),
+                                            TextSpan(
+                                              text: highlightText,
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.w700,
+                                                color: accentTeal,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                    if (onTap != null)
+                                      Icon(
+                                        Icons.chevron_right_rounded,
+                                        size: 18,
+                                        color: scheme.onSurfaceVariant,
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
                         ],
-                      ),
+                      ],
                     ),
-                  ],
-                ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -838,132 +961,99 @@ class BusinzKpiCard extends StatelessWidget {
     final iconBg = AppTokens.pastelFor(context, pastelColor);
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardTint = isDark
-        ? scheme.surface
-        : Color.lerp(AppTokens.surfaceLight, pastelColor, 0.24)!;
     final unifiedIconColor =
         isDark ? const Color(0xFF2DD4BF) : AppTokens.brandPrimary;
 
-    return Container(
-      decoration: BoxDecoration(
-        gradient: isDark
-            ? null
-            : LinearGradient(
-                colors: [AppTokens.surfaceLight, cardTint],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-        color: isDark ? scheme.surface : null,
-        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-        border: Border.all(
-          color: isDark
-              ? AppTokens.borderDark
-              : Colors.white.withValues(alpha: 0.92),
-          width: 1.1,
-        ),
-        boxShadow: AppTokens.cardShadow(context),
+    return BusinzGlossCard(
+      borderRadius: AppTokens.radiusCard,
+      tintColor: isDark ? iconBg : pastelColor,
+      glossStrength: 0.95,
+      onTap: onTap,
+      padding: EdgeInsets.symmetric(
+        horizontal: (subtitle != null && subtitle!.isNotEmpty) ? 10 : 13,
+        vertical: 11,
       ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: (subtitle != null && subtitle!.isNotEmpty) ? 10 : 13,
-              vertical: 11,
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          BusinzGlossIconBadge(
+            icon: icon,
+            iconColor: unifiedIconColor,
+            tintColor: iconBg,
+            size: (subtitle != null && subtitle!.isNotEmpty) ? 36 : 40,
+            iconSize: (subtitle != null && subtitle!.isNotEmpty) ? 18 : 19,
+            radius: 12,
+          ),
+          SizedBox(
+            width: (subtitle != null && subtitle!.isNotEmpty) ? 9 : 11,
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Container(
-                  width: (subtitle != null && subtitle!.isNotEmpty) ? 35 : 40,
-                  height: (subtitle != null && subtitle!.isNotEmpty) ? 35 : 40,
-                  decoration: BoxDecoration(
-                    color: iconBg,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(
-                    icon,
-                    size: (subtitle != null && subtitle!.isNotEmpty) ? 18 : 19,
-                    color: unifiedIconColor,
-                  ),
-                ),
-                SizedBox(
-                  width: (subtitle != null && subtitle!.isNotEmpty) ? 9 : 11,
-                ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: RichText(
-                          maxLines: 1,
-                          text: TextSpan(
-                            children: [
-                              TextSpan(
-                                text: value,
-                                style: AppTokens.kpiStyle(
-                                  context,
-                                  size: 21,
-                                  color: scheme.onSurface,
-                                ),
-                              ),
-                              if (unitOrSecondary != null &&
-                                  unitOrSecondary!.isNotEmpty)
-                                TextSpan(
-                                  text: ' $unitOrSecondary',
-                                  style: TextStyle(
-                                    fontFamily: AppTokens.fontBody,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                ),
-                            ],
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: RichText(
+                    maxLines: 1,
+                    text: TextSpan(
+                      children: [
+                        TextSpan(
+                          text: value,
+                          style: AppTokens.kpiStyle(
+                            context,
+                            size: 21,
+                            color: scheme.onSurface,
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                fontWeight: FontWeight.w600,
-                                fontSize: 12,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                        ),
-                      ),
-                      if (subtitle != null && subtitle!.isNotEmpty) ...[
-                        const SizedBox(height: 1),
-                        Text(
-                          subtitle!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style:
-                              Theme.of(context).textTheme.labelSmall?.copyWith(
-                                    color: unifiedIconColor,
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 10.5,
-                                  ),
-                        ),
+                        if (unitOrSecondary != null &&
+                            unitOrSecondary!.isNotEmpty)
+                          TextSpan(
+                            text: ' $unitOrSecondary',
+                            style: TextStyle(
+                              fontFamily: AppTokens.fontBody,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
                       ],
-                    ],
+                    ),
                   ),
                 ),
+                const SizedBox(height: 2),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                  ),
+                ),
+                if (subtitle != null && subtitle!.isNotEmpty) ...[
+                  const SizedBox(height: 1),
+                  Text(
+                    subtitle!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: unifiedIconColor,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 10.5,
+                        ),
+                  ),
+                ],
               ],
             ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -1052,11 +1142,26 @@ class BusinzDateStrip extends StatelessWidget {
                 duration: const Duration(milliseconds: 180),
                 width: 54,
                 decoration: BoxDecoration(
-                  color: isAll ? scheme.primary : scheme.surface,
+                  gradient: isAll
+                      ? const LinearGradient(
+                          colors: AppTokens.glossyBrandGradient,
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                        )
+                      : null,
+                  color: isAll
+                      ? null
+                      : scheme.surface.withValues(alpha: 0.82),
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(
-                    color: isAll ? scheme.primary : scheme.outlineVariant,
+                    color: isAll
+                        ? Colors.white.withValues(alpha: 0.42)
+                        : Colors.white.withValues(alpha: 0.90),
+                    width: 1.1,
                   ),
+                  boxShadow: isAll
+                      ? AppTokens.glossyButtonShadow(scheme.primary)
+                      : AppTokens.cardShadow(context),
                 ),
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -1090,24 +1195,28 @@ class BusinzDateStrip extends StatelessWidget {
               duration: const Duration(milliseconds: 180),
               width: 54,
               decoration: BoxDecoration(
-                color: active ? scheme.primary : scheme.surface,
+                gradient: active
+                    ? const LinearGradient(
+                        colors: AppTokens.glossyBrandGradient,
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                      )
+                    : null,
+                color: active
+                    ? null
+                    : scheme.surface.withValues(alpha: 0.82),
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
                   color: active
-                      ? scheme.primary
+                      ? Colors.white.withValues(alpha: 0.42)
                       : isToday
-                          ? scheme.primary.withValues(alpha: 0.45)
-                          : scheme.outlineVariant,
+                          ? scheme.primary.withValues(alpha: 0.48)
+                          : Colors.white.withValues(alpha: 0.90),
+                  width: 1.1,
                 ),
                 boxShadow: active
-                    ? [
-                        BoxShadow(
-                          color: scheme.primary.withValues(alpha: 0.26),
-                          blurRadius: 10,
-                          offset: const Offset(0, 4),
-                        ),
-                      ]
-                    : null,
+                    ? AppTokens.glossyButtonShadow(scheme.primary)
+                    : AppTokens.cardShadow(context),
               ),
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -1162,26 +1271,20 @@ class BusinzProgressCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final pct = (progress.clamp(0.0, 1.0) * 100).round();
     final scheme = Theme.of(context).colorScheme;
-    return Container(
+    return BusinzGlossCard(
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: scheme.surface,
-        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-        border: Border.all(color: scheme.outlineVariant),
-        boxShadow: AppTokens.cardShadow(context),
-      ),
+      glossStrength: 0.9,
       child: Column(
         children: [
           Row(
             children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: AppTokens.pastelFor(context, AppTokens.pastelLavender),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(icon, size: 20, color: AppTokens.cobaltAccent),
+              BusinzGlossIconBadge(
+                icon: icon,
+                iconColor: AppTokens.cobaltAccent,
+                tintColor: AppTokens.pastelFor(context, AppTokens.pastelLavender),
+                size: 38,
+                iconSize: 20,
+                radius: 12,
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -1272,128 +1375,115 @@ class BusinzTaskCard extends StatelessWidget {
       prioFg = AppTokens.info;
     }
 
-    return Container(
-      decoration: BoxDecoration(
-        color: scheme.surface,
-        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-        border: Border.all(color: scheme.outlineVariant),
-        boxShadow: AppTokens.cardShadow(context),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+    return BusinzGlossCard(
+      borderRadius: AppTokens.radiusCard,
+      glossStrength: 0.85,
+      onTap: onTap,
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (taskNumber != null && taskNumber!.isNotEmpty)
-                            Text(
-                              taskNumber!,
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w800,
-                                color: scheme.primary,
-                              ),
-                            ),
-                          Text(
-                            title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          if (subtitle.isNotEmpty) ...[
-                            const SizedBox(height: 2),
-                            Text(
-                              subtitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ],
-                        ],
+                    if (taskNumber != null && taskNumber!.isNotEmpty)
+                      Text(
+                        taskNumber!,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                          color: scheme.primary,
+                        ),
+                      ),
+                    Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: prioBg,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            priority,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              color: prioFg,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 5),
-                        Text(
-                          dueText,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight:
-                                isOverdue ? FontWeight.w800 : FontWeight.w600,
-                            color: isOverdue
-                                ? AppTokens.danger
-                                : scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
+                    if (subtitle.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
                   ],
                 ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    BusinzStatusChip(status, compact: true),
-                    const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHighest
-                            .withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        metaRight ?? '${progress.round()}%',
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                              fontWeight: FontWeight.w800,
-                              color: scheme.onSurfaceVariant,
-                            ),
+              ),
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: prioBg,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      priority,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: prioFg,
                       ),
                     ),
-                  ],
-                ),
-              ],
-            ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    dueText,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight:
+                          isOverdue ? FontWeight.w800 : FontWeight.w600,
+                      color: isOverdue
+                          ? AppTokens.danger
+                          : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
-        ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              BusinzStatusChip(status, compact: true),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest
+                      .withValues(alpha: 0.7),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  metaRight ?? '${progress.round()}%',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -1421,104 +1511,133 @@ class BusinzPayslipCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(AppTokens.radiusCardLg),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              colors: [AppTokens.cobaltAccent, AppTokens.cobaltDeep],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
+    return Container(
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: AppTokens.glossyBrandGradient,
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(AppTokens.radiusCardLg),
+        boxShadow: AppTokens.glossyButtonShadow(AppTokens.cobaltAccent),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(AppTokens.radiusCardLg),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          splashColor: Colors.white.withValues(alpha: 0.14),
+          child: CustomPaint(
+            painter: const _WaveOverlayPainter(),
+            foregroundPainter: const AppleSpecularRimPainter(
+              borderRadius: AppTokens.radiusCardLg,
+              isDark: false,
+              isColoredSurface: true,
+              glossStrength: 1.2,
             ),
-            borderRadius: BorderRadius.circular(AppTokens.radiusCardLg),
-            boxShadow: [
-              BoxShadow(
-                color: AppTokens.cobaltAccent.withValues(alpha: 0.28),
-                blurRadius: 18,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(AppTokens.radiusCardLg),
-            child: CustomPaint(
-              painter: const _WaveOverlayPainter(),
-              child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(13),
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Row(
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [Colors.white, Color(0xFFE6F6F9)],
                       ),
-                      child: const Icon(
-                        Icons.description_rounded,
-                        color: AppTokens.cobaltAccent,
-                        size: 24,
-                      ),
+                      borderRadius: BorderRadius.circular(14),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.14),
+                          blurRadius: 10,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            periodLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 17.5,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.3,
+                    child: const Icon(
+                      Icons.description_rounded,
+                      color: AppTokens.cobaltAccent,
+                      size: 24,
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          periodLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 17.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.3,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.90),
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (statusLabel != null && statusLabel!.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 3.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.22),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.36),
+                                width: 0.9,
+                              ),
+                            ),
+                            child: Text(
+                              statusLabel!,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            subtitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.88),
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                            ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (onDownloadTap != null)
+                    Container(
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [Colors.white, Color(0xFFE7F5F8)],
+                        ),
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.16),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
                           ),
-                          if (statusLabel != null &&
-                              statusLabel!.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.2),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                statusLabel!,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                          ],
                         ],
                       ),
-                    ),
-                    if (onDownloadTap != null)
-                      Material(
-                        color: Colors.white,
+                      child: Material(
+                        color: Colors.transparent,
                         shape: const CircleBorder(),
                         child: InkWell(
                           customBorder: const CircleBorder(),
@@ -1533,8 +1652,8 @@ class BusinzPayslipCard extends StatelessWidget {
                           ),
                         ),
                       ),
-                  ],
-                ),
+                    ),
+                ],
               ),
             ),
           ),
@@ -1570,26 +1689,20 @@ class BusinzLeaveBalanceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final iconBg = AppTokens.pastelFor(context, pastelColor);
-    return Container(
+    return BusinzGlossCard(
+      borderRadius: 16,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: scheme.surface,
-        borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: scheme.outlineVariant),
-        boxShadow: AppTokens.cardShadow(context),
-      ),
+      glossStrength: 0.85,
       child: Row(
         children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              color: iconBg,
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: Icon(icon, size: 18, color: accentColor),
+          BusinzGlossIconBadge(
+            icon: icon,
+            iconColor: accentColor,
+            tintColor: iconBg,
+            size: 38,
+            iconSize: 18,
+            radius: 12,
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -1660,9 +1773,9 @@ class BusinzPrimaryButton extends StatelessWidget {
         gradient: disabled
             ? null
             : const LinearGradient(
-                colors: [AppTokens.brandPrimary, AppTokens.brandDeep],
-                begin: Alignment.centerLeft,
-                end: Alignment.centerRight,
+                colors: AppTokens.glossyBrandGradient,
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
               ),
         color: disabled
             ? Theme.of(context).colorScheme.surfaceContainerHighest
@@ -1670,57 +1783,70 @@ class BusinzPrimaryButton extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppTokens.radiusButton),
         boxShadow: disabled
             ? null
-            : [
-                BoxShadow(
-                  color: AppTokens.brandPrimary.withValues(alpha: 0.28),
-                  blurRadius: 14,
-                  offset: const Offset(0, 6),
-                ),
-              ],
+            : AppTokens.glossyButtonShadow(AppTokens.brandPrimary),
       ),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(AppTokens.radiusButton),
-        child: InkWell(
-          onTap: disabled ? null : onPressed,
+      child: CustomPaint(
+        foregroundPainter: disabled
+            ? null
+            : const AppleSpecularRimPainter(
+                borderRadius: AppTokens.radiusButton,
+                isDark: false,
+                isColoredSurface: true,
+                glossStrength: 1.25,
+              ),
+        child: Material(
+          color: Colors.transparent,
           borderRadius: BorderRadius.circular(AppTokens.radiusButton),
-          child: SizedBox(
-            height: 52,
-            child: Center(
-              child: loading
-                  ? const SizedBox.square(
-                      dimension: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.3,
-                        color: Colors.white,
-                      ),
-                    )
-                  : Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (icon != null) ...[
-                          Icon(icon, color: Colors.white, size: 19),
-                          const SizedBox(width: 8),
-                        ],
-                        Text(
-                          label,
-                          style: TextStyle(
-                            color: disabled
-                                ? Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant
-                                : Colors.white,
-                            fontSize: 15,
-                            fontWeight: FontWeight.w800,
-                          ),
+          child: InkWell(
+            onTap: disabled ? null : onPressed,
+            borderRadius: BorderRadius.circular(AppTokens.radiusButton),
+            splashColor: Colors.white.withValues(alpha: 0.16),
+            child: SizedBox(
+              height: 52,
+              child: Center(
+                child: loading
+                    ? const SizedBox.square(
+                        dimension: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.3,
+                          color: Colors.white,
                         ),
-                        if (trailingIcon != null) ...[
-                          const SizedBox(width: 8),
-                          Icon(trailingIcon, color: Colors.white, size: 19),
-                        ],
-                      ],
-                    ),
+                      )
+                    : Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (icon != null) ...[
+                              Icon(icon, color: Colors.white, size: 19),
+                              const SizedBox(width: 8),
+                            ],
+                            Flexible(
+                              child: Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: disabled
+                                      ? Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant
+                                      : Colors.white,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: -0.1,
+                                ),
+                              ),
+                            ),
+                            if (trailingIcon != null) ...[
+                              const SizedBox(width: 8),
+                              Icon(trailingIcon, color: Colors.white, size: 19),
+                            ],
+                          ],
+                        ),
+                      ),
+              ),
             ),
           ),
         ),

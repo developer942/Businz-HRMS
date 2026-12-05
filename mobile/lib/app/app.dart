@@ -6,6 +6,7 @@ import '../core/config/app_config.dart';
 import '../core/theme/app_theme.dart';
 import '../core/theme/theme_controller.dart';
 import '../core/widgets/adaptive_components.dart';
+import '../core/widgets/apple_glass.dart';
 import '../features/auth/application/auth_controller.dart';
 import '../features/auth/presentation/login_screen.dart';
 import '../features/auth/presentation/required_password_change_screen.dart';
@@ -124,28 +125,38 @@ class _LaunchScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        body: SafeArea(
-          child: Center(
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              const BusinzBrandMark(size: 76, padding: 10, radius: 22),
-              const SizedBox(height: 18),
-              Text(
-                AppConfig.appName,
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
+        body: BusinzGlassBackdrop(
+          intensity: 1.2,
+          child: SafeArea(
+            child: Center(
+              child: BusinzGlossCard(
+                blur: true,
+                blurSigma: 22,
+                borderRadius: 28,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 34, vertical: 30),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const BusinzBrandMark(size: 76, padding: 10, radius: 22),
+                  const SizedBox(height: 18),
+                  Text(
+                    AppConfig.appName,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Verifying secure session…',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 22),
+                  const SizedBox.square(
+                    dimension: 22,
+                    child: CircularProgressIndicator(strokeWidth: 2.5),
+                  ),
+                ]),
               ),
-              const SizedBox(height: 6),
-              Text(
-                'Verifying secure session…',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 22),
-              const SizedBox.square(
-                dimension: 22,
-                child: CircularProgressIndicator(strokeWidth: 2.5),
-              ),
-            ]),
+            ),
           ),
         ),
       );

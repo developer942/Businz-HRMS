@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../theme/app_tokens.dart';
+import 'apple_glass.dart';
 
 bool isCupertinoPlatform(BuildContext context) {
   final platform = Theme.of(context).platform;
@@ -27,24 +28,54 @@ class BusinzBrandMark extends StatelessWidget {
   final bool showBorder;
 
   @override
-  Widget build(BuildContext context) => Container(
-        width: size,
-        height: size,
-        padding: EdgeInsets.all(padding),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(radius),
-          border: showBorder
-              ? Border.all(color: Theme.of(context).colorScheme.outlineVariant)
-              : null,
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: isDark
+              ? const [Color(0xFF1A2D3D), Color(0xFF101D28)]
+              : const [Color(0xFFFFFFFF), Color(0xFFEAF7F9)],
         ),
-        child: Image.asset(
-          'assets/businz-logo.png',
-          fit: BoxFit.contain,
-          filterQuality: FilterQuality.high,
-          semanticLabel: 'BUSINZ logo',
+        borderRadius: BorderRadius.circular(radius),
+        boxShadow: [
+          BoxShadow(
+            color: AppTokens.brandPrimary.withValues(alpha: isDark ? 0.28 : 0.16),
+            blurRadius: 18,
+            spreadRadius: -2,
+            offset: const Offset(0, 7),
+          ),
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.05),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: CustomPaint(
+        foregroundPainter: showBorder
+            ? AppleSpecularRimPainter(
+                borderRadius: radius,
+                isDark: isDark,
+                glossStrength: 1.0,
+              )
+            : null,
+        child: Padding(
+          padding: EdgeInsets.all(padding),
+          child: Image.asset(
+            'assets/businz-logo.png',
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.high,
+            semanticLabel: 'BUSINZ logo',
+          ),
         ),
-      );
+      ),
+    );
+  }
 }
 
 /// Compact, high-craft 2026 KPI card with tabular numbers and optional tap action.
@@ -70,76 +101,67 @@ class CompactKpiCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final tint = accentColor ?? scheme.primary;
-    return Material(
-      color: scheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
-        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.85)),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return BusinzGlossCard(
+      borderRadius: AppTokens.radiusCard,
+      glossStrength: 0.9,
+      onTap: onTap,
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
             children: [
-              Row(
-                children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: tint.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Icon(icon, size: 18, color: tint),
-                  ),
-                  const Spacer(),
-                  if (onTap != null)
-                    Icon(
-                      Icons.arrow_outward_rounded,
-                      size: 16,
-                      color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-                    ),
-                ],
+              BusinzGlossIconBadge(
+                icon: icon,
+                iconColor: tint,
+                tintColor: tint.withValues(alpha: 0.14),
+                size: 36,
+                iconSize: 18,
+                radius: 11,
               ),
-              const SizedBox(height: 12),
-              Text(
-                value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+              const Spacer(),
+              if (onTap != null)
+                Icon(
+                  Icons.arrow_outward_rounded,
+                  size: 16,
+                  color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
                 ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
-              ),
-              if (subtitle != null && subtitle!.isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(
-                  subtitle!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: tint,
-                        fontWeight: FontWeight.w700,
-                      ),
-                ),
-              ],
             ],
           ),
-        ),
+          const SizedBox(height: 12),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+              fontSize: 22,
+              fontWeight: FontWeight.w800,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+          if (subtitle != null && subtitle!.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              subtitle!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: tint,
+                    fontWeight: FontWeight.w700,
+                  ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -264,12 +286,20 @@ class AdaptiveSegmentedControl<T extends Object> extends StatelessWidget {
     }
 
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: scheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+        color: isDark
+            ? const Color(0x9912202E)
+            : const Color(0xAAE2EFF5),
+        borderRadius: BorderRadius.circular(15),
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.12)
+              : Colors.white.withValues(alpha: 0.90),
+          width: 1.0,
+        ),
       ),
       child: Row(
         children: values.map((item) {
@@ -278,18 +308,42 @@ class AdaptiveSegmentedControl<T extends Object> extends StatelessWidget {
             child: GestureDetector(
               onTap: () => onChanged(item),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
+                duration: const Duration(milliseconds: 200),
                 curve: Curves.easeOutCubic,
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
                 decoration: BoxDecoration(
-                  color: isSelected ? scheme.surface : Colors.transparent,
-                  borderRadius: BorderRadius.circular(10),
+                  gradient: isSelected
+                      ? LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: isDark
+                              ? [
+                                  const Color(0xFF21364A),
+                                  const Color(0xFF172736),
+                                ]
+                              : [
+                                  Colors.white,
+                                  const Color(0xFFF3FAFC),
+                                ],
+                        )
+                      : null,
+                  borderRadius: BorderRadius.circular(11),
+                  border: isSelected
+                      ? Border.all(
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.22)
+                              : Colors.white,
+                          width: 1.0,
+                        )
+                      : null,
                   boxShadow: isSelected
                       ? [
                           BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.05),
-                            blurRadius: 6,
-                            offset: const Offset(0, 2),
+                            color: isDark
+                                ? Colors.black.withValues(alpha: 0.32)
+                                : AppTokens.brandPrimary.withValues(alpha: 0.14),
+                            blurRadius: 10,
+                            offset: const Offset(0, 3),
                           ),
                         ]
                       : null,
@@ -301,7 +355,7 @@ class AdaptiveSegmentedControl<T extends Object> extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12.5,
-                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                    fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
                     color:
                         isSelected ? scheme.primary : scheme.onSurfaceVariant,
                   ),
@@ -412,25 +466,37 @@ class DetailKeyValueRow extends StatelessWidget {
     required this.value,
     this.valueColor,
     this.boldValue = true,
+    this.singleLineValue = false,
   });
 
   final String label;
   final String value;
   final Color? valueColor;
   final bool boldValue;
+  final bool singleLineValue;
 
   @override
   Widget build(BuildContext context) {
-    if (value.trim().isEmpty) return const SizedBox.shrink();
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return const SizedBox.shrink();
+    final keepSingleLine = singleLineValue || trimmed.contains('@');
+    final valueStyle = Theme.of(context).textTheme.bodyMedium?.copyWith(
+          fontWeight: boldValue ? FontWeight.w700 : FontWeight.w500,
+          color: valueColor,
+        );
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment:
+            keepSingleLine ? CrossAxisAlignment.center : CrossAxisAlignment.start,
         children: [
-          Expanded(
-            flex: 4,
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 128),
             child: Text(
               label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     fontWeight: FontWeight.w600,
                   ),
@@ -438,15 +504,26 @@ class DetailKeyValueRow extends StatelessWidget {
           ),
           const SizedBox(width: 12),
           Expanded(
-            flex: 6,
-            child: Text(
-              value,
-              textAlign: TextAlign.end,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    fontWeight: boldValue ? FontWeight.w700 : FontWeight.w500,
-                    color: valueColor,
+            child: keepSingleLine
+                ? Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        trimmed,
+                        maxLines: 1,
+                        softWrap: false,
+                        textAlign: TextAlign.end,
+                        style: valueStyle,
+                      ),
+                    ),
+                  )
+                : Text(
+                    trimmed,
+                    textAlign: TextAlign.end,
+                    style: valueStyle,
                   ),
-            ),
           ),
         ],
       ),
