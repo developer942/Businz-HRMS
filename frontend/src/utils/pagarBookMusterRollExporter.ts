@@ -23,7 +23,7 @@ import {
   calculateDailyOvertimeFromWorkedMinutes
 } from '../services/attendanceCalculationEngine';
 import { resolveEffectiveLatePolicy, isCheckInLate } from '../services/policyEngine';
-import { isShiftEnded } from '../services/shiftAttendanceEngine';
+import { isOpenSessionExpiredAtInstant } from '../services/attendanceDayEngine';
 
 export interface PagarBookMusterRollExportOptions {
   overtimePolicy?: OvertimePolicy | null;
@@ -439,12 +439,15 @@ export async function buildPagarBookMusterRollExcelData(
           stLower === 'missing punch';
         const hasRecIn = Boolean(rec.checkIn && rec.checkIn !== '--:--' && String(rec.checkIn).trim() !== '' && !String(rec.checkIn).toLowerCase().includes('missed') && !String(rec.checkIn).toLowerCase().includes('none'));
         const hasRecOut = Boolean(rec.checkOut && rec.checkOut !== '--:--' && String(rec.checkOut).trim() !== '' && !String(rec.checkOut).toLowerCase().includes('progress') && !String(rec.checkOut).toLowerCase().includes('missed') && !String(rec.checkOut).toLowerCase().includes('none'));
-        const shiftEnded = isShiftEnded(dStr, assignedShift);
+        const sessionExpired = isOpenSessionExpiredAtInstant({
+          recordDateStr: dStr,
+          assignedShift,
+        });
 
         if (stLower === 'absent') {
           state = (methodLower.includes('unpaid') || (rec.reason || '').toLowerCase().includes('unpaid')) ? 'UL' : 'A';
           totalAbsent++;
-        } else if (isMuStatus || (hasRecIn && !hasRecOut && shiftEnded) || (!hasRecIn && hasRecOut)) {
+        } else if (isMuStatus || (hasRecIn && !hasRecOut && sessionExpired) || (!hasRecIn && hasRecOut)) {
           state = 'MU';
           // Incomplete attendance / MU must not earn present days or hours
         } else if (stLower === 'holiday' || stLower === 'week off' || methodLower.includes('holiday')) {
@@ -485,8 +488,11 @@ export async function buildPagarBookMusterRollExcelData(
             const outM = parseTimeToMins(rec.checkOut);
             if (inM !== null && outM !== null) {
               let diff = outM - inM;
-              // Handle 12-hour evening punch-out without AM/PM (e.g. IN 09:30, OUT 06:30 -> 18:30)
-              if (diff <= 0 && outM < 12 * 60 && inM >= 6 * 60) {
+              const rawOutStr = String(rec.checkOut || '').trim().toUpperCase();
+              const hasExplicitMeridiemOrIso = rawOutStr.includes('AM') || rawOutStr.includes('PM') || rawOutStr.includes('T');
+              // Only infer PM (+12h) for ambiguous bare 12-hour strings (e.g. "06:30" without AM/PM);
+              // explicit "02:00 AM" or ISO next-day timestamps must roll +24h (e.g. 09:00 AM -> 02:00 AM = 17h)!
+              if (!hasExplicitMeridiemOrIso && diff <= 0 && outM < 12 * 60 && inM >= 6 * 60) {
                 diff = (outM + 12 * 60) - inM;
               } else if (diff < 0) {
                 diff += 24 * 60;

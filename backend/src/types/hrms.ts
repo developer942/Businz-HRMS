@@ -150,6 +150,12 @@ export interface ShiftWindowEvaluation {
   lateAfterDisplay?: string;
   expectedStatus?: 'Present' | 'Late';
   timeZone?: string;
+  attendanceDayStartTime?: string;
+  attendanceDayDate?: string;
+  attendanceDayStartIso?: string;
+  attendanceDayEndIso?: string;
+  sessionExpiresAt?: string;
+  expiredPreviousSession?: AttendanceLogRecord | null;
   isHoliday?: boolean;
   holidayName?: string;
   isOnApprovedLeave?: boolean;

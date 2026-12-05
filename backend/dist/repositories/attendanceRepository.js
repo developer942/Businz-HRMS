@@ -12,6 +12,9 @@ import { loadBackendOvertimePolicyContext } from '../services/overtimePolicyServ
 import { assertAttendanceTransition } from '../services/attendanceStateMachine.js';
 import { loadActiveLatePoliciesFromDb, resolveEffectiveLatePolicyForEmployee, countEmployeeMonthlyLateOccurrences, evaluateCheckInPunctualityAndPenalty, } from '../services/latePolicyService.js';
 import { isCeoOrOwnerEmployee } from '../services/calculationEngine.js';
+import { settingsRepository } from './settingsRepository.js';
+import { DEFAULT_ATTENDANCE_DAY_START_TIME, computeOpenSessionCutoff, normalizeAttendanceDayStartTime, resolveAttendanceDayWindow, } from '../services/attendanceDayEngine.js';
+import { expireOverdueAttendanceSessions } from '../services/attendanceSessionExpiryService.js';
 export function normalizeAttendancePhotoDataUri(raw) {
     if (!raw || typeof raw !== 'string')
         return undefined;
@@ -664,13 +667,32 @@ export class AttendanceRepository {
      * - 3-hour pre-shift check-in opening rule
      */
     async getShiftAttendanceStatus(employeeId, nowInput) {
-        const timeZone = await this.getCompanyTimezone();
-        const wallClockNow = toTimezoneWallClockDate(nowInput || new Date(), timeZone);
-        const todayStr = toDateStr(wallClockNow);
+        const nowInstant = nowInput || new Date();
+        const [configuredTz, attCfg] = await Promise.all([
+            this.getCompanyTimezone(),
+            settingsRepository.getAttendanceConfig().catch(() => ({
+                attendanceDayStartTime: DEFAULT_ATTENDANCE_DAY_START_TIME,
+                attendanceTimezone: DEFAULT_COMPANY_TIMEZONE,
+            })),
+        ]);
+        const timeZone = attCfg.attendanceTimezone || configuredTz || DEFAULT_COMPANY_TIMEZONE;
+        const dayStartTime = normalizeAttendanceDayStartTime(attCfg.attendanceDayStartTime);
+        const dayWindow = resolveAttendanceDayWindow(nowInstant, dayStartTime, timeZone);
+        const wallClockNow = dayWindow.wallClockNow;
+        const todayStr = dayWindow.attendanceDate;
         const emp = (await employeeRepository.getEmployeeById(employeeId)) ||
             (await employeeRepository.findByEmployeeId(employeeId));
         const canonicalEmpCode = emp?.employeeId || employeeId;
-        const windowStartDate = new Date(wallClockNow.getTime() - 2 * 24 * 60 * 60 * 1000);
+        // Auto-expire any overdue open previous-day attendance/GPS session (e.g. at 05:00 AM -> Missing Punch, check_out = NULL)
+        if (emp?.id) {
+            await expireOverdueAttendanceSessions({
+                employeeUuid: emp.id,
+                nowInstant,
+                dayStartTime,
+                timeZone,
+            }).catch(() => { });
+        }
+        const windowStartDate = new Date(wallClockNow.getTime() - 3 * 24 * 60 * 60 * 1000);
         const recentSinceDate = toDateStr(windowStartDate);
         const [assignedShift, policies, allLogs, holidayAndLeave] = await Promise.all([
             shiftRepository.resolveEmployeeShift({
@@ -702,17 +724,23 @@ export class AttendanceRepository {
             now: wallClockNow,
             policyGraceMinutes: effectivePolicy.graceTimeMinutes,
             timeZone,
+            attendanceDayStartTime: dayStartTime,
             useTimeZoneWallClock: false, // wallClockNow is already in timeZone
             holidayInfo,
             leaveInfo,
         });
         const methodPolicy = resolveAuthoritativeEmployeeAttendanceMethod(emp);
         let adjustedEvaluation = evaluation;
-        if (methodPolicy.bypassShiftWindow && evaluation.state === 'UPCOMING') {
+        if (methodPolicy.bypassShiftWindow &&
+            (evaluation.state === 'UPCOMING' ||
+                (evaluation.state === 'WAITING_FOR_NEXT_SHIFT' &&
+                    !evaluation.activeAttendance?.checkOut &&
+                    evaluation.shiftDate !== todayStr))) {
             adjustedEvaluation = {
                 ...evaluation,
                 state: 'CHECK_IN_AVAILABLE',
                 canCheckIn: true,
+                shiftDate: todayStr,
                 message: methodPolicy.canonical === 'TRACKING_FIELD'
                     ? 'Tracking Field active — punch in from any valid GPS location to begin duty tracking.'
                     : 'Flexible attendance active — punch in from any valid GPS location.',
@@ -721,13 +749,17 @@ export class AttendanceRepository {
         let activeTrackingSession = null;
         if (emp?.id && methodPolicy.dutyTrackingRequired) {
             try {
+                const activeAttId = adjustedEvaluation.activeAttendance?.id || null;
                 const tripRes = await query(`SELECT id, status, tracking_status, gps_status, gps_quality, total_km,
                   trip_start_time, start_address, attendance_record_id
            FROM public.field_trip_sessions
            WHERE employee_id = $1 AND status = 'Active'
-             AND trip_start_time::date = $2::date
+             AND (
+               ($2::uuid IS NOT NULL AND attendance_record_id = $2::uuid)
+               OR trip_start_time >= $3::timestamptz
+             )
            ORDER BY trip_start_time DESC
-           LIMIT 1`, [emp.id, todayStr]);
+           LIMIT 1`, [emp.id, activeAttId, dayWindow.dayStartInstant.toISOString()]);
                 const row = tripRes.rows[0];
                 if (row) {
                     activeTrackingSession = {
@@ -839,13 +871,29 @@ export class AttendanceRepository {
                     await client.query('ROLLBACK TO SAVEPOINT sp_idempotency_lookup');
                 }
             }
-            // 3. Resolve employee's assigned shift & effective Late Policy from PostgreSQL in parallel
+            // 3. Load Attendance Day Cycle config (default 05:00 AM Asia/Kolkata) & expire any overdue previous-day open session
+            const attCfg = await settingsRepository.getAttendanceConfig().catch(() => ({
+                attendanceDayStartTime: DEFAULT_ATTENDANCE_DAY_START_TIME,
+                attendanceTimezone: timeZone,
+            }));
+            const dayStartTime = normalizeAttendanceDayStartTime(attCfg.attendanceDayStartTime);
+            const dayWindow = resolveAttendanceDayWindow(serverInstant, dayStartTime, timeZone);
+            const attendanceDayStr = dayWindow.attendanceDate;
+            const previousAttendanceDayStr = dayWindow.previousAttendanceDate;
+            await expireOverdueAttendanceSessions({
+                employeeUuid: employee.id,
+                nowInstant: serverInstant,
+                dayStartTime,
+                timeZone,
+                client,
+            }).catch(() => { });
+            // Resolve employee's assigned shift & effective Late Policy from PostgreSQL in parallel
             const [assignedShift, activePolicies] = await Promise.all([
                 shiftRepository.resolveEmployeeShift({
                     id: employee.id,
                     employeeId: employee.employee_id,
                     workShift: employee.work_shift || undefined,
-                }, calendarTodayStr),
+                }, attendanceDayStr),
                 loadActiveLatePoliciesFromDb(client),
             ]);
             const effectivePolicy = resolveEffectiveLatePolicyForEmployee(activePolicies, {
@@ -859,13 +907,10 @@ export class AttendanceRepository {
                 ...assignedShift,
                 gracePeriodMins: effectivePolicy.graceTimeMinutes,
             };
-            // 4. Determine authoritative shiftDate (handling overnight shifts from yesterday)
-            const yesterdayWall = new Date(wallClockNow);
-            yesterdayWall.setDate(yesterdayWall.getDate() - 1);
-            const yesterdayStr = toDateStr(yesterdayWall);
+            // 4. Determine authoritative shiftDate using the 05:00 AM Attendance Day Cycle (handling overnight shifts cleanly)
             const recentRowsRes = await client.query(`SELECT * FROM public.attendance_records
-         WHERE employee_id = $1 AND date IN ($2::date, $3::date)
-         ORDER BY date DESC`, [employee.id, calendarTodayStr, yesterdayStr]);
+         WHERE employee_id = $1 AND date IN ($2::date, $3::date, $4::date)
+         ORDER BY date DESC`, [employee.id, attendanceDayStr, previousAttendanceDayStr, calendarTodayStr]);
             const recentLogs = recentRowsRes.rows.map((r) => this.mapRowToAttendance(r, employee.employee_id, fullName));
             const shiftEvaluation = evaluateBackendShiftAttendance({
                 employeeId: employee.employee_id,
@@ -874,12 +919,13 @@ export class AttendanceRepository {
                 now: wallClockNow,
                 policyGraceMinutes: effectivePolicy.graceTimeMinutes,
                 timeZone,
+                attendanceDayStartTime: dayStartTime,
                 useTimeZoneWallClock: false,
             });
             // Determine target shiftDate for this punch
             const targetShiftDate = shiftEvaluation.state === 'WAITING_FOR_NEXT_SHIFT'
-                ? calendarTodayStr
-                : shiftEvaluation.shiftDate || calendarTodayStr;
+                ? attendanceDayStr
+                : shiftEvaluation.shiftDate || attendanceDayStr;
             // Acquire transaction-scoped advisory lock for (employee.id, targetShiftDate)
             await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
                 `${employee.id}:${targetShiftDate}`,
@@ -1094,15 +1140,15 @@ export class AttendanceRepository {
                         const startAddr = resolvedInAddress;
                         const tripUuid = toDeterministicUuid(`perm-trip-${savedRow.id}`);
                         const startPointUuid = toDeterministicUuid(`perm-pt-${savedRow.id}-start`);
-                        // 0. Auto-close any stale previous-day hanging active sessions without fabricating checkout time
+                        // 0. Auto-close any stale previous-attendance-day hanging active sessions without fabricating checkout time
                         await client.query(`UPDATE public.field_trip_sessions
                SET status = 'Auto Closed',
-                   trip_end_time = COALESCE(trip_end_time, last_gps_update, trip_start_time + interval '8 hours 30 minutes'),
+                   trip_end_time = COALESCE(trip_end_time, last_gps_update, $2::timestamptz),
                    check_out_time = NULL,
                    tracking_status = 'Auto Closed (Missing Punch Out)',
                    gps_status = 'GPS Off',
                    updated_at = NOW()
-               WHERE employee_id = $1 AND status = 'Active' AND trip_start_time::date < $2::date`, [employee.id, targetShiftDate]);
+               WHERE employee_id = $1 AND status = 'Active' AND trip_start_time < $2::timestamptz`, [employee.id, dayWindow.dayStartInstant.toISOString()]);
                         // 1. Check for any scheduled client/site visit for this employee today
                         const assignedVisitRes = await client.query(`SELECT id FROM public.field_duty_assignments
                WHERE employee_id = $1 AND start_date <= $2::date AND end_date >= $2::date
@@ -1222,6 +1268,13 @@ export class AttendanceRepository {
                 const fallbackShiftHours = Number(assignedShift.workingHours) > 0 ? Number(assignedShift.workingHours) : 9;
                 const otPolicyCtx = await loadBackendOvertimePolicyContext(client, employee, targetShiftDate, fallbackShiftHours);
                 const shiftBreakMins = Math.max(0, Math.round(Number(assignedShift.breakDurationMins ?? 0) || 0));
+                const sessionCutoff = computeOpenSessionCutoff({
+                    recordDateStr: targetShiftDate,
+                    assignedShift: shiftWithPolicyGrace,
+                    dayStartTime,
+                    timeZone,
+                });
+                const withinAuthorizedDay = serverInstant.getTime() < sessionCutoff.cutoffInstant.getTime();
                 const sessionCalc = resolveOvernightAttendanceSession({
                     attendanceDate: targetShiftDate,
                     checkIn: currentRow.check_in,
@@ -1234,6 +1287,7 @@ export class AttendanceRepository {
                     otEligible: otPolicyCtx.eligible,
                     enforceDailyOtCap: otPolicyCtx.enforceDailyOtCap,
                     maxDailyOtHours: otPolicyCtx.maxDailyOtHours,
+                    maxSessionMinutes: withinAuthorizedDay ? 24 * 60 : undefined,
                     timeZone,
                 });
                 const workingHours = sessionCalc.isValid

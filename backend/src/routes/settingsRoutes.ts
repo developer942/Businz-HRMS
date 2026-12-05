@@ -4,6 +4,8 @@ import {
   updateCompanySettings,
   getGeofenceSettings,
   updateGeofenceSettings,
+  getAttendanceSettings,
+  updateAttendanceSettings,
   getCompanySmtpConfig,
   saveCompanySmtpConfig,
   testCompanySmtpConnection,
@@ -284,4 +286,12 @@ settingsRouter.post(
   '/sms-otp/test-connection',
   requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin']),
   testSmsOtpConnection
+);
+
+// Attendance Day Cycle & Global Attendance Settings
+settingsRouter.get('/attendance', getAttendanceSettings);
+settingsRouter.put(
+  '/attendance',
+  requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'HR']),
+  updateAttendanceSettings
 );

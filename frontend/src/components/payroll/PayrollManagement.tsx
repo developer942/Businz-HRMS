@@ -149,9 +149,10 @@ export const PayrollManagement: React.FC = () => {
     typeof window !== 'undefined' ? window.innerWidth <= 1024 : false
   );
   const [isProcessingBatch, setIsProcessingBatch] = useState<boolean>(false);
-  const [isRecalculatingBatch, setIsRecalculatingBatch] = useState<boolean>(false);
+  const [isAutoSyncingBatch, setIsAutoSyncingBatch] = useState<boolean>(false);
   const [isMarkingPaid, setIsMarkingPaid] = useState<boolean>(false);
   const batchActionLockRef = useRef<boolean>(false);
+  const lastAutoSyncedSigRef = useRef<string>('');
   const markPaidLockRef = useRef<boolean>(false);
   const savingAdvanceLockRef = useRef<boolean>(false);
 
@@ -399,7 +400,7 @@ export const PayrollManagement: React.FC = () => {
   const selectedUnpaidIds = selectedPayslipIds.filter(id => unpaidVisibleIds.includes(id));
 
   const handleProcessPayroll = async () => {
-    if (batchActionLockRef.current || isProcessingBatch || isRecalculatingBatch) return;
+    if (batchActionLockRef.current || isProcessingBatch || isAutoSyncingBatch) return;
     batchActionLockRef.current = true;
     setIsProcessingBatch(true);
     try {
@@ -410,17 +411,100 @@ export const PayrollManagement: React.FC = () => {
     }
   };
 
-  const handleRecalculatePayroll = async () => {
-    if (batchActionLockRef.current || isProcessingBatch || isRecalculatingBatch) return;
-    batchActionLockRef.current = true;
-    setIsRecalculatingBatch(true);
-    try {
-      await recalculatePayrollBatch(activeMonthName, activeYear);
-    } finally {
-      batchActionLockRef.current = false;
-      setIsRecalculatingBatch(false);
+  // Automatic silent payroll sync whenever attendance, leaves, or OT change for the selected unpaid batch
+  const activeMonthNum = resolveMonthNumber(activeMonthName);
+  const activeMonthPrefix = `${activeYear}-${String(activeMonthNum).padStart(2, '0')}`;
+  const unpaidBatchCount = useMemo(
+    () =>
+      payrollRecords.filter(
+        p =>
+          String(p.month || '').toLowerCase() === activeMonthName.toLowerCase() &&
+          Number(p.year) === activeYear &&
+          p.status !== 'Paid' &&
+          p.status !== 'Sent to Accounts' &&
+          !p.isLocked
+      ).length,
+    [payrollRecords, activeMonthName, activeYear]
+  );
+
+  const hasFlaggedNeedsRecalc = useMemo(
+    () =>
+      payrollRecords.some(
+        p =>
+          String(p.month || '').toLowerCase() === activeMonthName.toLowerCase() &&
+          Number(p.year) === activeYear &&
+          p.status !== 'Paid' &&
+          p.status !== 'Sent to Accounts' &&
+          Boolean((p as any).needsRecalculation)
+      ),
+    [payrollRecords, activeMonthName, activeYear]
+  );
+
+  const payrollAutoSyncSignature = useMemo(() => {
+    const attSig = (attendanceRecords || [])
+      .filter(a => String(a.date || a.shiftDate || '').startsWith(activeMonthPrefix))
+      .map(a => `${a.employeeId}|${a.date || a.shiftDate}|${a.status}|${a.checkIn || ''}|${a.checkOut || ''}|${a.workingHours || 0}|${a.method || ''}`)
+      .sort()
+      .join(';');
+    const leaveSig = (leaveRequests || [])
+      .filter(l => String(l.startDate || '').startsWith(activeMonthPrefix) || String(l.endDate || '').startsWith(activeMonthPrefix))
+      .map(l => `${l.employeeId}|${l.startDate}|${l.endDate}|${l.status}|${l.leaveType}`)
+      .sort()
+      .join(';');
+    const otSig = (overtimeRequests || [])
+      .filter(o => String((o as any).date || (o as any).otDate || '').startsWith(activeMonthPrefix))
+      .map(o => `${o.employeeId}|${(o as any).date || (o as any).otDate}|${o.status}|${(o as any).approvedHours ?? (o as any).requestedHours ?? 0}`)
+      .sort()
+      .join(';');
+    return `${activeMonthPrefix}::att=${attSig}::lv=${leaveSig}::ot=${otSig}`;
+  }, [attendanceRecords, leaveRequests, overtimeRequests, activeMonthPrefix]);
+
+  useEffect(() => {
+    if (!canProcessPayroll || unpaidBatchCount === 0) return;
+    const needsSync = hasFlaggedNeedsRecalc || (lastAutoSyncedSigRef.current !== '' && lastAutoSyncedSigRef.current !== payrollAutoSyncSignature);
+    if (!needsSync) {
+      lastAutoSyncedSigRef.current = payrollAutoSyncSignature;
+      return;
     }
+
+    const timer = window.setTimeout(async () => {
+      if (batchActionLockRef.current || isProcessingBatch) return;
+      batchActionLockRef.current = true;
+      setIsAutoSyncingBatch(true);
+      lastAutoSyncedSigRef.current = payrollAutoSyncSignature;
+      try {
+        await recalculatePayrollBatch(activeMonthName, activeYear, false, true);
+      } finally {
+        batchActionLockRef.current = false;
+        setIsAutoSyncingBatch(false);
+      }
+    }, 250);
+
+    return () => window.clearTimeout(timer);
+  }, [canProcessPayroll, unpaidBatchCount, hasFlaggedNeedsRecalc, payrollAutoSyncSignature, activeMonthName, activeYear, isProcessingBatch, recalculatePayrollBatch]);
+
+  const formatPayrollCompHeader = (comp: SalaryComponentConfig): string => {
+    const rawName = String(comp.name || '').trim();
+    const lower = rawName.toLowerCase();
+    let shortLabel = rawName;
+    if (lower.includes('basic')) shortLabel = 'Basic';
+    else if (lower.includes('house rent') || lower === 'hra') shortLabel = 'HRA';
+    else if (lower.includes('dearness') || lower === 'da') shortLabel = 'DA';
+    else if (lower.includes('conveyance')) shortLabel = 'Conveyance';
+    else if (rawName === rawName.toUpperCase()) {
+      shortLabel = rawName.replace(/\w\S*/g, w => w[0].toUpperCase() + w.slice(1).toLowerCase());
+    }
+    return comp.calculationMethod === 'PERCENTAGE' ? `${shortLabel} (${comp.defaultValue}%)` : shortLabel;
   };
+
+  const getEmployeeInitials = (name?: string): string => {
+    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return 'EM';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  };
+
+  const paidVisibleCount = visibleRecords.filter(p => p.status === 'Paid').length;
 
   const handleMarkPaid = (ids: string[]) => {
     if (!canMarkPaid || ids.length === 0 || markPaidLockRef.current) return;
@@ -1068,60 +1152,64 @@ export const PayrollManagement: React.FC = () => {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+    <div className="payroll-mgmt-page">
       {/* Page Header */}
-      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
+      <div className="payroll-mgmt-header">
         <div>
-          <h1 className="page-title">
-            {!canViewAllPayroll ? 'My Payroll & Payslips' : 'Payroll Management'}
-          </h1>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <h1 className="payroll-mgmt-title">
+              {!canViewAllPayroll ? 'My Payroll & Payslips' : 'Payroll Management'}
+            </h1>
+            {canProcessPayroll && visibleRecords.length > 0 && (
+              <span
+                className={`payroll-sync-pill ${isAutoSyncingBatch ? 'payroll-sync-pill--syncing' : ''}`}
+                title="Payroll automatically recalculates whenever Manual Attendance or Muster Roll is updated"
+              >
+                <span className="payroll-sync-dot" />
+                {isAutoSyncingBatch ? 'Syncing attendance changes...' : 'Auto-synced with attendance'}
+              </span>
+            )}
+          </div>
+          <p className="payroll-mgmt-subtitle">
+            {!canViewAllPayroll
+              ? 'Review your monthly salary breakdown, attendance deductions, and downloadable payslips.'
+              : `Manage ${activeMonthName} ${activeYear} salaries, overtime payouts, statutory deductions, and disbursement.`}
+          </p>
         </div>
 
-        <div className="header-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+        <div className="payroll-header-actions">
           {canProcessPayroll && (
-            <>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={isProcessingBatch || isRecalculatingBatch}
-                onClick={handleProcessPayroll}
-              >
-                <CreditCard size={16} /> {isProcessingBatch ? 'Processing...' : `Process ${activeMonthName} ${activeYear} Payroll Batch`}
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={isProcessingBatch || isRecalculatingBatch}
-                onClick={handleRecalculatePayroll}
-                title="Recalculate unpaid Processed payroll using latest Payroll Settings, OT policies, and corrected attendance (preserves Paid records)"
-              >
-                <Clock size={15} /> {isRecalculatingBatch ? 'Recalculating...' : 'Recalculate / Revise Payroll'}
-              </button>
-            </>
+            <button
+              type="button"
+              className={visibleRecords.length > 0 ? 'payroll-btn-secondary' : 'payroll-btn-primary'}
+              disabled={isProcessingBatch || isAutoSyncingBatch}
+              onClick={handleProcessPayroll}
+            >
+              <CreditCard size={15} />
+              <span>{isProcessingBatch ? 'Processing...' : `Process ${activeMonthName} ${activeYear} Batch`}</span>
+            </button>
           )}
           {canMarkPaid && (
-            <>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={unpaidVisibleIds.length === 0 || isMarkingPaid}
-                onClick={() => handleMarkPaid(unpaidVisibleIds)}
-                style={{ backgroundColor: '#0E7490', borderColor: '#0E7490', opacity: (unpaidVisibleIds.length === 0 || isMarkingPaid) ? 0.6 : 1 }}
-                title="Send all unpaid salary records to Accounts for payment distribution"
-              >
-                <IndianRupee size={16} /> {isMarkingPaid ? 'Sending...' : `Mark All as Paid (${unpaidVisibleIds.length})`}
-              </button>
-            </>
+            <button
+              type="button"
+              className="payroll-btn-primary"
+              disabled={unpaidVisibleIds.length === 0 || isMarkingPaid}
+              onClick={() => handleMarkPaid(unpaidVisibleIds)}
+              title="Send all unpaid salary records to Accounts for payment distribution"
+            >
+              <IndianRupee size={15} />
+              <span>{isMarkingPaid ? 'Sending...' : `Mark All as Paid (${unpaidVisibleIds.length})`}</span>
+            </button>
           )}
           {isAccountsUser && !isCEOUser && sentToAccountsCount > 0 && (
             <button
               type="button"
-              className="btn btn-secondary"
+              className="payroll-btn-secondary"
               onClick={() => setActiveModule('accounts_payment')}
-              style={{ borderColor: '#0E7490', color: '#0E7490', fontWeight: 700 }}
               title="Open Accounts Payment Disbursement to distribute salaries"
             >
-              <Send size={15} /> Go to Accounts Disbursement ({sentToAccountsCount})
+              <Send size={15} />
+              <span>Go to Accounts Disbursement ({sentToAccountsCount})</span>
             </button>
           )}
         </div>
@@ -1148,59 +1236,71 @@ export const PayrollManagement: React.FC = () => {
       )}
 
       {/* KPI Cards */}
-      <div className="kpi-grid">
-        <div className="kpi-card">
-          <div className="kpi-card-header">
-            <span>{canViewAllPayroll ? `Total ${activeMonthName} Net Payout` : 'My Total Net Pay'}</span>
-            <div className="kpi-icon-wrapper emerald"><IndianRupee size={20} /></div>
+      <div className="payroll-kpi-grid">
+        <div className="payroll-kpi-card">
+          <div className="payroll-kpi-top">
+            <span className="payroll-kpi-label">
+              {canViewAllPayroll ? `Total ${activeMonthName} Net Payout` : 'My Total Net Pay'}
+            </span>
+            <span className="payroll-kpi-icon payroll-kpi-icon--teal">
+              <IndianRupee size={17} />
+            </span>
           </div>
-          <div className="kpi-card-body">
-            <div className="kpi-value">{formatCurrency(totalPayout)}</div>
+          <div className="payroll-kpi-value">{formatCurrency(totalPayout)}</div>
+          <div className="payroll-kpi-meta">Net disbursable payout for {activeMonthName}</div>
+        </div>
+
+        <div className="payroll-kpi-card">
+          <div className="payroll-kpi-top">
+            <span className="payroll-kpi-label">
+              {canViewAllPayroll ? 'Total Staff Included' : 'Payslips Available'}
+            </span>
+            <span className="payroll-kpi-icon payroll-kpi-icon--blue">
+              <CreditCard size={17} />
+            </span>
+          </div>
+          <div className="payroll-kpi-value">{canViewAllPayroll ? totalStaffIncluded : visibleRecords.length}</div>
+          <div className="payroll-kpi-meta">Active employees in salary cycle</div>
+        </div>
+
+        <div className="payroll-kpi-card">
+          <div className="payroll-kpi-top">
+            <span className="payroll-kpi-label">Processed Payroll Runs</span>
+            <span className="payroll-kpi-icon payroll-kpi-icon--emerald">
+              <CheckCircle2 size={17} />
+            </span>
+          </div>
+          <div className="payroll-kpi-value">{processedCount}</div>
+          <div className="payroll-kpi-meta">
+            {paidVisibleCount} paid • {unpaidVisibleIds.length} awaiting payout
           </div>
         </div>
 
-        <div className="kpi-card">
-          <div className="kpi-card-header">
-            <span>{canViewAllPayroll ? 'Total Staff Included' : 'Payslips Available'}</span>
-            <div className="kpi-icon-wrapper blue"><CreditCard size={20} /></div>
+        <div className="payroll-kpi-card">
+          <div className="payroll-kpi-top">
+            <span className="payroll-kpi-label">
+              {canViewAllPayroll ? 'Approved Overtime' : 'My Approved Overtime'}
+            </span>
+            <span className="payroll-kpi-icon payroll-kpi-icon--amber">
+              <Clock size={17} />
+            </span>
           </div>
-          <div className="kpi-card-body">
-            <div className="kpi-value">{canViewAllPayroll ? totalStaffIncluded : visibleRecords.length}</div>
-          </div>
-        </div>
-
-        <div className="kpi-card">
-          <div className="kpi-card-header">
-            <span>Processed Payroll Runs</span>
-            <div className="kpi-icon-wrapper purple"><CheckCircle2 size={20} /></div>
-          </div>
-          <div className="kpi-card-body">
-            <div className="kpi-value">{processedCount}</div>
-          </div>
-        </div>
-
-        <div className="kpi-card">
-          <div className="kpi-card-header">
-            <span>{canViewAllPayroll ? 'Approved Overtime (Batch)' : 'My Approved Overtime'}</span>
-            <div className="kpi-icon-wrapper amber"><Clock size={20} /></div>
-          </div>
-          <div className="kpi-card-body">
-            <div className="kpi-value">{formatCurrency(totalBatchOtStats.amount)}</div>
-            <div style={{ fontSize: '0.74rem', color: '#64748B', marginTop: '2px', fontWeight: 600 }}>
-              {totalBatchOtStats.hours} hrs ({totalBatchOtStats.employeesCount} eligible)
-            </div>
+          <div className="payroll-kpi-value">{formatCurrency(totalBatchOtStats.amount)}</div>
+          <div className="payroll-kpi-meta">
+            {totalBatchOtStats.hours} hrs ({totalBatchOtStats.employeesCount} eligible)
           </div>
         </div>
       </div>
 
-      {/* Payroll Records Table */}
-      <div className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <div>
-              <h3 className="card-title" style={{ margin: 0 }}>
-                {!canViewAllPayroll ? 'My Payslips History' : `${activeMonthName} ${activeYear} Processed Salary Batch`}
+      {/* Payroll Records Table Card */}
+      <div className="payroll-table-card">
+        <div className="payroll-table-toolbar">
+          <div className="payroll-toolbar-left">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <h3 className="payroll-toolbar-title">
+                {!canViewAllPayroll ? 'My Payslips History' : `${activeMonthName} ${activeYear} Payroll`}
               </h3>
+              <span className="payroll-count-badge">{visibleRecords.length}</span>
             </div>
             <CalendarMonthYearFilter
               month={selectedMonth}
@@ -1220,59 +1320,30 @@ export const PayrollManagement: React.FC = () => {
             />
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            {/* Search Bar */}
+          <div className="payroll-toolbar-right">
             {canViewAllPayroll && (
-              <div style={{ position: 'relative', minWidth: '240px', flex: '1 1 240px' }}>
-                <Search
-                  size={15}
-                  color="#94A3B8"
-                  style={{ position: 'absolute', left: '11px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }}
-                />
+              <div className="payroll-search-box">
+                <Search size={15} color="#94A3B8" className="payroll-search-icon" />
                 <input
                   type="text"
+                  className="payroll-search-input"
                   value={searchQuery}
                   onChange={e => {
                     setSearchQuery(e.target.value);
                     setCurrentPage(1);
                   }}
-                  placeholder="Search employee name, ID, or dept..."
+                  placeholder="Search employee, ID, or dept..."
                   aria-label="Search payroll employees"
-                  style={{
-                    width: '100%',
-                    height: '36px',
-                    padding: '6px 30px 6px 34px',
-                    borderRadius: '8px',
-                    border: '1px solid #CBD5E1',
-                    backgroundColor: '#FFFFFF',
-                    fontSize: '0.82rem',
-                    color: '#0F172A',
-                    outline: 'none',
-                    boxSizing: 'border-box'
-                  }}
                 />
                 {searchQuery && (
                   <button
                     type="button"
+                    className="payroll-search-clear"
                     onClick={() => {
                       setSearchQuery('');
                       setCurrentPage(1);
                     }}
                     title="Clear search"
-                    style={{
-                      position: 'absolute',
-                      right: '8px',
-                      top: '50%',
-                      transform: 'translateY(-50%)',
-                      border: 'none',
-                      background: 'transparent',
-                      color: '#64748B',
-                      cursor: 'pointer',
-                      padding: '2px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center'
-                    }}
                   >
                     <X size={14} />
                   </button>
@@ -1291,12 +1362,12 @@ export const PayrollManagement: React.FC = () => {
           </div>
         </div>
 
-        <div className="table-responsive payroll-desktop-table" style={{ width: '100%', overflowX: 'auto', borderRadius: '12px', border: '1px solid #E2E8F0' }}>
-          <table className="hrms-table" style={{ width: '100%', minWidth: '1480px' }}>
+        <div className="table-responsive payroll-desktop-table payroll-table-scroll">
+          <table className="hrms-table payroll-clean-table">
             <thead>
-              <tr style={{ backgroundColor: '#F8FAFC' }}>
+              <tr>
                 {!isEmployeeRole && (
-                  <th style={{ width: '44px', minWidth: '44px', textAlign: 'center', padding: '12px 14px' }}>
+                  <th style={{ width: '44px', minWidth: '44px', textAlign: 'center', padding: '12px 10px' }}>
                     <input
                       type="checkbox"
                       checked={displayedRecords.length > 0 && displayedRecords.every(p => selectedPayslipIds.includes(p.id))}
@@ -1306,26 +1377,26 @@ export const PayrollManagement: React.FC = () => {
                     />
                   </th>
                 )}
-                <th style={{ textAlign: 'left', minWidth: '170px', padding: '12px 14px' }}>Employee</th>
-                <th style={{ textAlign: 'left', minWidth: '120px', padding: '12px 14px' }}>Department</th>
+                <th style={{ textAlign: 'left', minWidth: '185px' }}>Employee</th>
+                <th style={{ textAlign: 'left', minWidth: '105px' }}>Department</th>
                 {activeEarnings.length > 0 ? (
                   activeEarnings.map(comp => (
-                    <th key={comp.id} style={{ textAlign: 'right', minWidth: '130px', padding: '12px 14px' }}>
-                      {comp.name} {comp.calculationMethod === 'PERCENTAGE' ? `(${comp.defaultValue}%)` : ''}
+                    <th key={comp.id} style={{ textAlign: 'right', minWidth: '96px', whiteSpace: 'nowrap' }}>
+                      {formatPayrollCompHeader(comp)}
                     </th>
                   ))
                 ) : (
                   <>
-                    <th style={{ textAlign: 'right', minWidth: '130px', padding: '12px 14px' }}>Basic Salary</th>
-                    <th style={{ textAlign: 'right', minWidth: '130px', padding: '12px 14px' }}>Allowances</th>
+                    <th style={{ textAlign: 'right', minWidth: '96px' }}>Basic</th>
+                    <th style={{ textAlign: 'right', minWidth: '96px' }}>Allowances</th>
                   </>
                 )}
-                <th style={{ textAlign: 'right', minWidth: '135px', padding: '12px 14px' }}>Approved Overtime</th>
-                <th style={{ textAlign: 'right', minWidth: '120px', padding: '12px 14px' }}>Statutory & Tax</th>
-                <th style={{ textAlign: 'center', minWidth: '135px', padding: '12px 14px' }}>Payable Days</th>
-                <th style={{ textAlign: 'right', minWidth: '130px', padding: '12px 14px' }}>Net Salary</th>
-                <th style={{ textAlign: 'center', minWidth: '115px', padding: '12px 14px', whiteSpace: 'nowrap' }}>Status</th>
-                <th style={{ textAlign: 'center', minWidth: '115px', padding: '12px 14px' }}>Action</th>
+                <th style={{ textAlign: 'right', minWidth: '90px', whiteSpace: 'nowrap' }}>OT Pay</th>
+                <th style={{ textAlign: 'right', minWidth: '96px', whiteSpace: 'nowrap' }}>Deductions</th>
+                <th style={{ textAlign: 'center', minWidth: '132px', whiteSpace: 'nowrap' }}>Payable Days</th>
+                <th style={{ textAlign: 'right', minWidth: '108px', whiteSpace: 'nowrap' }}>Net Salary</th>
+                <th style={{ textAlign: 'center', minWidth: '112px', whiteSpace: 'nowrap' }}>Status</th>
+                <th className="payroll-sticky-action-col" style={{ textAlign: 'right', minWidth: '162px', whiteSpace: 'nowrap' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -1333,9 +1404,9 @@ export const PayrollManagement: React.FC = () => {
                 <tr>
                   <td
                     colSpan={isEmployeeRole ? (activeEarnings.length > 0 ? activeEarnings.length + 7 : 8) : (activeEarnings.length > 0 ? activeEarnings.length + 8 : 9)}
-                    style={{ textAlign: 'center', padding: '36px 20px', color: '#64748B' }}
+                    style={{ textAlign: 'center', padding: '44px 20px', color: '#64748B' }}
                   >
-                    No payslip records found.
+                    No payslip records found for {activeMonthName} {activeYear}.
                   </td>
                 </tr>
               ) : (
@@ -1350,14 +1421,10 @@ export const PayrollManagement: React.FC = () => {
                   return (
                     <tr
                       key={p.id}
-                      style={{
-                        backgroundColor: isSelected ? '#ECFEFF' : undefined,
-                        borderLeft: isSelected ? '4px solid #0E7490' : undefined,
-                        transition: 'background-color 0.15s ease'
-                      }}
+                      className={isSelected ? 'payroll-row-selected' : undefined}
                     >
                       {!isEmployeeRole && (
-                        <td style={{ textAlign: 'center', verticalAlign: 'middle', width: '44px', minWidth: '44px', padding: '12px 14px' }} onClick={e => e.stopPropagation()}>
+                        <td style={{ textAlign: 'center', verticalAlign: 'middle', width: '44px', minWidth: '44px', padding: '12px 10px' }} onClick={e => e.stopPropagation()}>
                           <input
                             type="checkbox"
                             checked={isSelected}
@@ -1367,135 +1434,116 @@ export const PayrollManagement: React.FC = () => {
                           />
                         </td>
                       )}
-                      <td style={{ textAlign: 'left', minWidth: '170px', padding: '12px 14px' }}>
-                        <div>
-                          <strong>{p.employeeName}</strong>
-                          <div style={{ display: 'flex', gap: '6px', alignItems: 'center', marginTop: '2px' }}>
-                            <span style={{ fontSize: '0.72rem', color: '#64748B' }}>{p.employeeId}</span>
-                            {p.withPf === false ? (
-                              <span style={{ fontSize: '0.65rem', padding: '1px 5px', borderRadius: '4px', backgroundColor: '#FEF3C7', color: '#92400E', fontWeight: 600 }}>
-                                No PF (&lt;6M)
-                              </span>
-                            ) : (
-                              <span style={{ fontSize: '0.65rem', padding: '1px 5px', borderRadius: '4px', backgroundColor: '#ECFDF5', color: '#065F46', fontWeight: 600 }}>
-                                PF Active
-                              </span>
-                            )}
+                      <td style={{ textAlign: 'left', minWidth: '185px' }}>
+                        <div className="payroll-emp-cell">
+                          <span className="payroll-emp-avatar" aria-hidden="true">
+                            {getEmployeeInitials(p.employeeName)}
+                          </span>
+                          <div style={{ minWidth: 0 }}>
+                            <div className="payroll-emp-name" title={p.employeeName}>{p.employeeName}</div>
+                            <div className="payroll-emp-meta">
+                              <span>{p.employeeId}</span>
+                              {p.withPf === false ? (
+                                <span className="payroll-pf-tag payroll-pf-tag--none">No PF</span>
+                              ) : (
+                                <span className="payroll-pf-tag payroll-pf-tag--active">PF</span>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </td>
-                      <td style={{ textAlign: 'left', minWidth: '120px', padding: '12px 14px' }}>{resolveDepartmentName(p.department, emp)}</td>
+                      <td style={{ textAlign: 'left', color: '#475569', fontSize: '0.80rem', fontWeight: 500 }}>
+                        {resolveDepartmentName(p.department, emp)}
+                      </td>
                       {activeEarnings.length > 0 ? (
                         activeEarnings.map(comp => {
                           const val = getComponentValue(comp, p, emp);
                           return (
-                            <td key={comp.id} style={{ textAlign: 'right', minWidth: '130px', padding: '12px 14px', fontVariantNumeric: 'tabular-nums' }}>
+                            <td key={comp.id} className="payroll-num-cell">
                               {formatCurrency(val)}
                             </td>
                           );
                         })
                       ) : (
                         <>
-                          <td style={{ textAlign: 'right', minWidth: '130px', padding: '12px 14px', fontVariantNumeric: 'tabular-nums' }}>{formatCurrency(basic)}</td>
-                          <td style={{ textAlign: 'right', minWidth: '130px', padding: '12px 14px', fontVariantNumeric: 'tabular-nums' }}>+{formatCurrency(p.allowances)}</td>
+                          <td className="payroll-num-cell">{formatCurrency(basic)}</td>
+                          <td className="payroll-num-cell">+{formatCurrency(p.allowances)}</td>
                         </>
                       )}
-                      <td style={{ textAlign: 'right', minWidth: '135px', padding: '12px 14px', fontVariantNumeric: 'tabular-nums' }}>
+                      <td className="payroll-num-cell">
                         {ot.hours > 0 || ot.amount > 0 ? (
                           <div>
                             <strong style={{ color: '#0E7490' }}>+{formatCurrency(ot.amount)}</strong>
-                            <div style={{ fontSize: '0.72rem', color: '#0369A1', fontWeight: 600 }}>
-                              {ot.hours} hrs{ot.rate > 0 ? ` @ ₹${ot.rate}/hr` : ''}
+                            <div style={{ fontSize: '0.70rem', color: '#0369A1', fontWeight: 600 }}>
+                              {ot.hours}h{ot.rate > 0 ? ` @ ₹${ot.rate}` : ''}
                             </div>
                           </div>
                         ) : (
-                          <span style={{ color: '#94A3B8', fontSize: '0.82rem' }}>₹0.00 (0 hrs)</span>
+                          <span style={{ color: '#94A3B8', fontSize: '0.78rem' }}>₹0.00</span>
                         )}
                       </td>
-                      <td style={{ textAlign: 'right', minWidth: '120px', padding: '12px 14px', fontVariantNumeric: 'tabular-nums', color: 'var(--accent-rose)' }}>
-                        -{formatCurrency(statutoryTax)}
+                      <td className="payroll-num-cell" style={{ color: statutoryTax > 0 ? '#DC2626' : '#94A3B8' }}>
+                        {statutoryTax > 0 ? `-${formatCurrency(statutoryTax)}` : '₹0.00'}
                       </td>
-                      <td style={{ textAlign: 'center', minWidth: '135px', padding: '12px 14px' }}>
-                        <div style={{ fontWeight: 700, color: '#0F172A' }}>
+                      <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
+                        <div style={{ fontWeight: 700, color: '#0F172A', fontSize: '0.82rem', fontVariantNumeric: 'tabular-nums' }}>
                           {cal.totalPaidDays} / {cal.calendarDays} days
                         </div>
-                        <div style={{ fontSize: '0.68rem', color: '#64748B', marginTop: '2px', whiteSpace: 'nowrap' }}>
-                          Work: {cal.workingDays} • Pres: {cal.presentDays} • WO: {cal.paidWeekOffDays}
-                          {cal.paidHolidayDays > 0 ? ` • Hol: ${cal.paidHolidayDays}` : ''}
-                          {cal.paidLeaveDays > 0 ? ` • PL: ${cal.paidLeaveDays}` : ''}
-                          {cal.lopDays > 0 ? ` • LOP: ${cal.lopDays}` : ''}
+                        <div style={{ fontSize: '0.68rem', color: '#64748B', marginTop: '2px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                          <span>P:{cal.presentDays} · WO:{cal.paidWeekOffDays}{cal.paidHolidayDays > 0 ? ` · H:${cal.paidHolidayDays}` : ''}{cal.paidLeaveDays > 0 ? ` · PL:${cal.paidLeaveDays}` : ''}</span>
+                          {cal.lopDays > 0 && (
+                            <span style={{ padding: '0 5px', borderRadius: '4px', backgroundColor: '#FEF2F2', color: '#B91C1C', fontWeight: 700 }}>
+                              LOP {cal.lopDays}
+                            </span>
+                          )}
                         </div>
                       </td>
-                      <td style={{ textAlign: 'right', minWidth: '130px', padding: '12px 14px', fontVariantNumeric: 'tabular-nums' }}>
-                        <strong style={{ color: 'var(--accent-emerald)', fontSize: '0.95rem' }}>{formatCurrency(p.netSalary)}</strong>
+                      <td className="payroll-num-cell">
+                        <strong style={{ color: '#0F172A', fontSize: '0.88rem' }}>{formatCurrency(p.netSalary)}</strong>
                       </td>
-                      <td style={{ textAlign: 'center', minWidth: '115px', padding: '12px 14px', whiteSpace: 'nowrap' }}>
+                      <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
                         <span
-                          className={`status-pill ${p.status === 'Paid' ? 'approved' : p.status === 'Sent to Accounts' ? 'pending' : 'cyan'}`}
-                          style={{
-                            whiteSpace: 'nowrap',
-                            display: 'inline-block',
-                            ...(p.status === 'Sent to Accounts' ? { backgroundColor: '#FEF3C7', color: '#B45309' } : {})
-                          }}
+                          className={`payroll-status-pill ${
+                            p.status === 'Paid'
+                              ? 'payroll-status-pill--paid'
+                              : p.status === 'Sent to Accounts'
+                                ? 'payroll-status-pill--accounts'
+                                : 'payroll-status-pill--processed'
+                          }`}
                         >
+                          <span className="payroll-status-dot" />
                           {p.status}
                         </span>
                       </td>
-                      <td style={{ textAlign: 'center', minWidth: '115px', padding: '12px 14px' }}>
-                        <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+                      <td className="payroll-sticky-action-col" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '5px' }}>
                           <button
                             type="button"
-                            className="btn btn-secondary btn-sm"
+                            className="payroll-icon-btn"
                             onClick={() => setPreviewRecord(p)}
                             title="Payroll Preview"
                             aria-label="Payroll Preview"
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              padding: '6px 10px',
-                              borderRadius: '8px',
-                              color: '#0E7490'
-                            }}
                           >
-                            <Eye size={16} />
+                            <Eye size={15} />
                           </button>
                           <button
-                            className="btn btn-secondary btn-sm"
+                            type="button"
+                            className="payroll-icon-btn"
                             onClick={() => setSelectedPayslip(p)}
                             title="View Payslip"
                             aria-label="View Payslip"
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              padding: '6px 10px',
-                              borderRadius: '8px',
-                              color: '#0E7490'
-                            }}
                           >
-                            <FileText size={16} />
+                            <FileText size={15} />
                           </button>
                           {canMarkPaid && p.status !== 'Paid' && p.status !== 'Sent to Accounts' && (
                             <button
                               type="button"
-                              className="btn btn-primary btn-sm"
+                              className="payroll-mark-paid-btn"
                               onClick={() => handleMarkPaid([p.id])}
-                              title={`Send ${formatCurrency(p.netSalary)} for ${p.employeeName} to Accounts for payment distribution`}
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px',
-                                padding: '6px 10px',
-                                borderRadius: '8px',
-                                fontSize: '0.75rem',
-                                fontWeight: 700,
-                                whiteSpace: 'nowrap',
-                                backgroundColor: '#0E7490',
-                                borderColor: '#0E7490'
-                              }}
+                              title={`Send ${formatCurrency(p.netSalary)} for ${p.employeeName} to Accounts`}
                             >
-                              <IndianRupee size={13} /> Mark Paid
+                              <IndianRupee size={12} />
+                              <span>Mark Paid</span>
                             </button>
                           )}
                         </div>

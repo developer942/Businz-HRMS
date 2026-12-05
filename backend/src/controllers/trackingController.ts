@@ -299,6 +299,18 @@ export const recordLocationPoints = async (req: Request, res: Response, next: Ne
 
     const result = await trackingRepository.recordLocationPoints(points);
 
+    if ((result as any)?.sessionExpired) {
+      res.status(409).json({
+        success: false,
+        error: {
+          code: 'TRACKING_SESSION_EXPIRED',
+          message: 'Attendance session expired at day cutoff. GPS tracking has been stopped automatically.',
+        },
+        data: result,
+      });
+      return;
+    }
+
     broadcastTrackingEvent({
       type: 'location_update',
       tripId: points[0]?.tripId,

@@ -968,6 +968,7 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
           !isHrAdmin &&
           (
             targetSettingKey === 'geofence_config' ||
+            targetSettingKey === 'attendance_config_data' ||
             targetSettingKey === 'rbac_permissions' ||
             targetSettingKey === 'overtime_records_data' ||
             (targetSettingKey === 'payroll_records_data' && !isFinanceAdmin)

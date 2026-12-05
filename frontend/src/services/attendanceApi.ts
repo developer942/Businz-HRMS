@@ -145,12 +145,42 @@ export const fetchCanonicalGeofenceSettings = async (): Promise<any | null> => {
   }
 };
 
+export const fetchAttendanceSettings = async (): Promise<{
+  attendanceDayStartTime: string;
+  attendanceTimezone: string;
+  [key: string]: any;
+} | null> => {
+  try {
+    if (!authService.getToken()) return null;
+    const response = await authService.authFetch(`${API_BASE_URL}/settings/attendance`);
+    if (!response.ok) return null;
+    const payload = await response.json().catch(() => null);
+    if (payload?.success && payload.data) {
+      return payload.data;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+export const updateAttendanceSettingsApi = async (
+  updates: Record<string, any>
+): Promise<{ attendanceDayStartTime: string; attendanceTimezone: string; [key: string]: any }> => {
+  return apiRequest('/settings/attendance', updates, 'PUT');
+};
+
 export interface AuthoritativeShiftStatusResponse {
   employeeId?: string;
   state: 'UPCOMING' | 'CHECK_IN_AVAILABLE' | 'CHECKED_IN' | 'COMPLETED' | 'WAITING_FOR_NEXT_SHIFT';
   canCheckIn: boolean;
   canCheckOut: boolean;
   shiftDate: string;
+  attendanceDayStartTime?: string;
+  attendanceDayDate?: string;
+  attendanceDayStartIso?: string;
+  attendanceDayEndIso?: string;
+  sessionExpiresAt?: string;
   message?: string;
   shiftStartDisplay?: string;
   shiftEndDisplay?: string;

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getCompanySettings, updateCompanySettings, getGeofenceSettings, updateGeofenceSettings, getCompanySmtpConfig, saveCompanySmtpConfig, testCompanySmtpConnection, getMetaAdsConfig, saveMetaAdsConfig, testMetaAdsConnection, getBiometricsConfig, saveBiometricsConfig, testBiometricsConnection, getAccountingConfig, saveAccountingConfig, testAccountingConnection, getSmsOtpConfig, saveSmsOtpConfig, testSmsOtpConnection, } from '../controllers/settingsController.js';
+import { getCompanySettings, updateCompanySettings, getGeofenceSettings, updateGeofenceSettings, getAttendanceSettings, updateAttendanceSettings, getCompanySmtpConfig, saveCompanySmtpConfig, testCompanySmtpConnection, getMetaAdsConfig, saveMetaAdsConfig, testMetaAdsConnection, getBiometricsConfig, saveBiometricsConfig, testBiometricsConnection, getAccountingConfig, saveAccountingConfig, testAccountingConnection, getSmsOtpConfig, saveSmsOtpConfig, testSmsOtpConnection, } from '../controllers/settingsController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import { requireRoles } from '../middleware/rbacMiddleware.js';
 import { parseGoogleMapsLink } from '../utils/googleMapsParser.js';
@@ -172,4 +172,7 @@ settingsRouter.post('/accounting/test-connection', requireRoles(['Super Admin', 
 settingsRouter.get('/sms-otp/config', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin']), getSmsOtpConfig);
 settingsRouter.post('/sms-otp/config', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin']), saveSmsOtpConfig);
 settingsRouter.post('/sms-otp/test-connection', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin']), testSmsOtpConnection);
+// Attendance Day Cycle & Global Attendance Settings
+settingsRouter.get('/attendance', getAttendanceSettings);
+settingsRouter.put('/attendance', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'HR']), updateAttendanceSettings);
 //# sourceMappingURL=settingsRoutes.js.map

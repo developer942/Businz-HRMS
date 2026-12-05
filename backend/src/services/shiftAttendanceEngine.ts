@@ -1,4 +1,10 @@
 import { ShiftRecord, AttendanceLogRecord, ShiftWindowState, ShiftWindowEvaluation } from '../types/hrms.js';
+import {
+  DEFAULT_ATTENDANCE_DAY_START_TIME,
+  computeOpenSessionCutoff,
+  normalizeAttendanceDayStartTime,
+  resolveAttendanceDayFromWallClock,
+} from './attendanceDayEngine.js';
 
 export const PRE_SHIFT_CHECKIN_BUFFER_MINUTES = 180; // Strictly 3 hours before shift start
 export const DEFAULT_COMPANY_TIMEZONE = 'Asia/Kolkata';
@@ -166,6 +172,7 @@ export function evaluateBackendShiftAttendance(params: {
   earlyWindowMinutes?: number;
   policyGraceMinutes?: number;
   timeZone?: string;
+  attendanceDayStartTime?: string;
   useTimeZoneWallClock?: boolean;
   holidayInfo?: { isHoliday: boolean; holidayName?: string };
   leaveInfo?: { isOnApprovedLeave: boolean; leaveType?: string };
@@ -178,6 +185,7 @@ export function evaluateBackendShiftAttendance(params: {
     earlyWindowMinutes = PRE_SHIFT_CHECKIN_BUFFER_MINUTES,
     policyGraceMinutes,
     timeZone = DEFAULT_COMPANY_TIMEZONE,
+    attendanceDayStartTime: rawDayStartTime = DEFAULT_ATTENDANCE_DAY_START_TIME,
     useTimeZoneWallClock = false,
     holidayInfo,
     leaveInfo,
@@ -186,13 +194,22 @@ export function evaluateBackendShiftAttendance(params: {
   const rawNow = nowInput || new Date();
   const now = useTimeZoneWallClock ? toTimezoneWallClockDate(rawNow, timeZone) : rawNow;
 
-  const todayStr = toDateStr(now);
-  const yesterdayDate = new Date(now);
-  yesterdayDate.setDate(yesterdayDate.getDate() - 1);
-  const yesterdayStr = toDateStr(yesterdayDate);
-  const tomorrowDate = new Date(now);
-  tomorrowDate.setDate(tomorrowDate.getDate() + 1);
-  const tomorrowStr = toDateStr(tomorrowDate);
+  // Resolve active Attendance Day using configurable day start time (default 05:00 AM Asia/Kolkata).
+  // Between 00:00 and 04:59:59, attendanceDate remains YESTERDAY so employees working past midnight
+  // (e.g. until 01:00 AM or 02:00 AM) stay linked to their original attendance day!
+  const dayStartTime = normalizeAttendanceDayStartTime(rawDayStartTime);
+  const dayWindow = resolveAttendanceDayFromWallClock(now, dayStartTime, timeZone);
+  const todayStr = dayWindow.attendanceDate;
+  const yesterdayStr = dayWindow.previousAttendanceDate;
+  const tomorrowStr = dayWindow.nextAttendanceDate;
+  const calendarDateStr = dayWindow.calendarDate;
+
+  const dayMeta = {
+    attendanceDayStartTime: dayWindow.dayStartTime,
+    attendanceDayDate: dayWindow.attendanceDate,
+    attendanceDayStartIso: dayWindow.dayStartInstant.toISOString(),
+    attendanceDayEndIso: dayWindow.dayEndInstant.toISOString(),
+  };
 
   const empIdLower = String(employeeId || '').trim().toLowerCase();
   const empLogs = attendanceLogs.filter(
@@ -203,59 +220,73 @@ export function evaluateBackendShiftAttendance(params: {
     Boolean(r?.checkIn && r.checkIn !== '--:--' && r.checkIn.trim() !== '');
   const hasValidOut = (r?: AttendanceLogRecord) =>
     Boolean(r?.checkOut && r.checkOut !== '--:--' && r.checkOut.trim() !== '');
+  const isMissingPunchOutRecord = (r?: AttendanceLogRecord) => {
+    const st = String(r?.status || '').trim().toLowerCase();
+    return st === 'missing punch' || st === 'missed punch-out' || st === 'missed punch out' || st === 'mu';
+  };
 
   const pickBestRecordForDate = (targetDate: string): AttendanceLogRecord | undefined => {
     const matches = empLogs.filter((r) => (r.shiftDate || r.date) === targetDate || r.date === targetDate);
     if (matches.length <= 1) return matches[0];
     return (
-      matches.find((r) => hasValidIn(r) && !hasValidOut(r)) ||
+      matches.find((r) => hasValidIn(r) && !hasValidOut(r) && !isMissingPunchOutRecord(r)) ||
       matches.find((r) => hasValidIn(r) && hasValidOut(r)) ||
       matches.find((r) => hasValidIn(r)) ||
       matches[0]
     );
   };
 
-  // 1. Check if employee has an open check-in from yesterday (overnight shift still in progress)
+  // 1. Check active attendance day & previous attendance day records
   const yesterdayRecord = pickBestRecordForDate(yesterdayStr);
   const todayRecord = pickBestRecordForDate(todayStr);
 
   let targetShiftDateStr = todayStr;
   let activeRecord: AttendanceLogRecord | undefined = todayRecord;
+  let expiredPreviousSession: AttendanceLogRecord | null = null;
 
-  if (yesterdayRecord && hasValidIn(yesterdayRecord) && !hasValidOut(yesterdayRecord) && (!todayRecord || !hasValidIn(todayRecord))) {
-    const yTimes = calculateShiftDateTimes(yesterdayStr, assignedShift, earlyWindowMinutes, policyGraceMinutes);
-    const todayTimes = calculateShiftDateTimes(todayStr, assignedShift, earlyWindowMinutes, policyGraceMinutes);
+  if (
+    yesterdayRecord &&
+    hasValidIn(yesterdayRecord) &&
+    !hasValidOut(yesterdayRecord) &&
+    !isMissingPunchOutRecord(yesterdayRecord) &&
+    (!todayRecord || !hasValidIn(todayRecord))
+  ) {
     const [yYear, yMonth, yDay] = yesterdayStr.split('-').map(Number);
     const yInParsed = parseShiftTime(yesterdayRecord.checkIn || assignedShift.startTime);
     const yCheckInWall = new Date(yYear, (yMonth || 1) - 1, yDay || 1, yInParsed.hours, yInParsed.minutes, 0, 0);
-    const elapsedSinceYesterdayInMs = now.getTime() - yCheckInWall.getTime();
-    const maxOvernightElapsedMs = MAX_OVERNIGHT_SESSION_MINUTES * 60 * 1000;
+    const prevCutoff = computeOpenSessionCutoff({
+      recordDateStr: yesterdayStr,
+      assignedShift,
+      dayStartTime,
+      timeZone,
+      checkInWallClock: yCheckInWall,
+    });
 
-    if (yTimes.isNightShift) {
-      const maxCheckoutCutoff = new Date(yTimes.shiftEndDateTime.getTime() + 8 * 60 * 60 * 1000);
-      if (now.getTime() <= maxCheckoutCutoff.getTime() && elapsedSinceYesterdayInMs <= maxOvernightElapsedMs) {
-        targetShiftDateStr = yesterdayStr;
-        activeRecord = yesterdayRecord;
-      }
+    if (now.getTime() < prevCutoff.cutoffWallClock.getTime()) {
+      // Valid overnight shift still within its authorized shift boundary (even past 05:00 AM!) -> keep active for Punch Out
+      targetShiftDateStr = yesterdayStr;
+      activeRecord = yesterdayRecord;
     } else {
-      // Day shift working extended overnight overtime past midnight (e.g., 10:04 AM to 01:00 AM next day):
-      // Keep yesterday's unclosed session active for punch-out until today's early check-in window opens (and within 18h max session).
-      const maxCheckoutCutoffMs = Math.min(
-        yCheckInWall.getTime() + maxOvernightElapsedMs,
-        todayTimes.earlyCheckInDateTime.getTime() - 60 * 1000
-      );
-      if (elapsedSinceYesterdayInMs > 0 && now.getTime() <= maxCheckoutCutoffMs) {
-        targetShiftDateStr = yesterdayStr;
-        activeRecord = yesterdayRecord;
-      }
+      // Session expired at 05:00 AM (or overnight boundary) -> Miss Punch Out! Do NOT show yesterday's Punch Out.
+      expiredPreviousSession = yesterdayRecord;
+    }
+  } else if (
+    dayWindow.isBeforeDayCutoff &&
+    (!todayRecord || !hasValidIn(todayRecord))
+  ) {
+    const calTimes = calculateShiftDateTimes(calendarDateStr, assignedShift, earlyWindowMinutes, policyGraceMinutes);
+    const calRecord = pickBestRecordForDate(calendarDateStr);
+    if (!calTimes.isNightShift && now.getTime() >= calTimes.earlyCheckInDateTime.getTime()) {
+      targetShiftDateStr = calendarDateStr;
+      activeRecord = calRecord;
     }
   } else if (!todayRecord) {
-    // Also check if assignedShift is an overnight shift that started yesterday and is STILL within its active shift window right now
     const yTimes = calculateShiftDateTimes(yesterdayStr, assignedShift, earlyWindowMinutes, policyGraceMinutes);
     const yesterdayCompleted = Boolean(yesterdayRecord && hasValidIn(yesterdayRecord) && hasValidOut(yesterdayRecord));
     if (
       yTimes.isNightShift &&
       !yesterdayCompleted &&
+      !isMissingPunchOutRecord(yesterdayRecord) &&
       now.getTime() >= yTimes.earlyCheckInDateTime.getTime() &&
       now.getTime() <= yTimes.shiftEndDateTime.getTime()
     ) {
@@ -264,9 +295,12 @@ export function evaluateBackendShiftAttendance(params: {
     }
   }
 
-  // 2. If today's shift is already completed (checked in AND checked out), advance to tomorrow's shift
+  const isActiveRecordExpiredMissPunch = Boolean(activeRecord && isMissingPunchOutRecord(activeRecord));
+
+  // 2. If active attendance day shift is already completed (checked in AND checked out), advance to next attendance day
   if (activeRecord && hasValidIn(activeRecord) && hasValidOut(activeRecord)) {
-    const nextTimes = calculateShiftDateTimes(tomorrowStr, assignedShift, earlyWindowMinutes, policyGraceMinutes);
+    const nextShiftDate = targetShiftDateStr === yesterdayStr ? todayStr : tomorrowStr;
+    const nextTimes = calculateShiftDateTimes(nextShiftDate, assignedShift, earlyWindowMinutes, policyGraceMinutes);
     const diffMs = Math.max(0, nextTimes.earlyCheckInDateTime.getTime() - now.getTime());
     const countdownSeconds = Math.floor(diffMs / 1000);
 
@@ -275,7 +309,7 @@ export function evaluateBackendShiftAttendance(params: {
       canCheckIn: false,
       canCheckOut: false,
       assignedShift,
-      shiftDate: tomorrowStr,
+      shiftDate: nextShiftDate,
       shiftStartDateTime: nextTimes.shiftStartDateTime.toISOString(),
       shiftEndDateTime: nextTimes.shiftEndDateTime.toISOString(),
       earlyCheckInDateTime: nextTimes.earlyCheckInDateTime.toISOString(),
@@ -292,6 +326,8 @@ export function evaluateBackendShiftAttendance(params: {
       lateAfterDisplay: formatMinutesOrDateToAmPm(nextTimes.graceEndDateTime),
       expectedStatus: 'Present',
       timeZone,
+      ...dayMeta,
+      expiredPreviousSession,
       isHoliday: Boolean(holidayInfo?.isHoliday),
       holidayName: holidayInfo?.holidayName,
       isOnApprovedLeave: Boolean(leaveInfo?.isOnApprovedLeave),
@@ -301,35 +337,52 @@ export function evaluateBackendShiftAttendance(params: {
 
   const times = calculateShiftDateTimes(targetShiftDateStr, assignedShift, earlyWindowMinutes, policyGraceMinutes);
 
-  // 3. If employee is currently Checked In (and not Checked Out)
-  if (activeRecord && hasValidIn(activeRecord) && !hasValidOut(activeRecord)) {
-    return {
-      state: 'CHECKED_IN',
-      canCheckIn: false,
-      canCheckOut: true,
+  // 3. If employee is currently Checked In (and not Checked Out, and not expired Missing Punch)
+  if (activeRecord && hasValidIn(activeRecord) && !hasValidOut(activeRecord) && !isActiveRecordExpiredMissPunch) {
+    const [aYear, aMonth, aDay] = targetShiftDateStr.split('-').map(Number);
+    const aInParsed = parseShiftTime(activeRecord.checkIn || assignedShift.startTime);
+    const aCheckInWall = new Date(aYear, (aMonth || 1) - 1, aDay || 1, aInParsed.hours, aInParsed.minutes, 0, 0);
+    const activeCutoff = computeOpenSessionCutoff({
+      recordDateStr: targetShiftDateStr,
       assignedShift,
-      shiftDate: targetShiftDateStr,
-      shiftStartDateTime: times.shiftStartDateTime.toISOString(),
-      shiftEndDateTime: times.shiftEndDateTime.toISOString(),
-      earlyCheckInDateTime: times.earlyCheckInDateTime.toISOString(),
-      graceEndDateTime: times.graceEndDateTime.toISOString(),
-      countdownSeconds: 0,
-      isWithinGrace: false,
-      isLateCheckIn: false,
-      activeAttendance: activeRecord,
-      message: `Checked in at ${activeRecord.checkIn}. Shift ends at ${formatMinutesOrDateToAmPm(times.shiftEndDateTime)}.`,
-      shiftStartDisplay: formatMinutesOrDateToAmPm(times.shiftStartDateTime),
-      shiftEndDisplay: formatMinutesOrDateToAmPm(times.shiftEndDateTime),
-      checkInOpenDisplay: formatMinutesOrDateToAmPm(times.earlyCheckInDateTime),
-      gracePeriodMins: times.effectiveGraceMins,
-      lateAfterDisplay: formatMinutesOrDateToAmPm(times.graceEndDateTime),
-      expectedStatus: (activeRecord.status === 'Late' ? 'Late' : 'Present'),
+      dayStartTime,
       timeZone,
-      isHoliday: Boolean(holidayInfo?.isHoliday),
-      holidayName: holidayInfo?.holidayName,
-      isOnApprovedLeave: Boolean(leaveInfo?.isOnApprovedLeave),
-      leaveType: leaveInfo?.leaveType,
-    };
+      checkInWallClock: aCheckInWall,
+    });
+
+    if (now.getTime() < activeCutoff.cutoffWallClock.getTime()) {
+      return {
+        state: 'CHECKED_IN',
+        canCheckIn: false,
+        canCheckOut: true,
+        assignedShift,
+        shiftDate: targetShiftDateStr,
+        shiftStartDateTime: times.shiftStartDateTime.toISOString(),
+        shiftEndDateTime: times.shiftEndDateTime.toISOString(),
+        earlyCheckInDateTime: times.earlyCheckInDateTime.toISOString(),
+        graceEndDateTime: times.graceEndDateTime.toISOString(),
+        countdownSeconds: 0,
+        isWithinGrace: false,
+        isLateCheckIn: false,
+        activeAttendance: activeRecord,
+        message: `Checked in at ${activeRecord.checkIn}. Shift ends at ${formatMinutesOrDateToAmPm(times.shiftEndDateTime)}.`,
+        shiftStartDisplay: formatMinutesOrDateToAmPm(times.shiftStartDateTime),
+        shiftEndDisplay: formatMinutesOrDateToAmPm(times.shiftEndDateTime),
+        checkInOpenDisplay: formatMinutesOrDateToAmPm(times.earlyCheckInDateTime),
+        gracePeriodMins: times.effectiveGraceMins,
+        lateAfterDisplay: formatMinutesOrDateToAmPm(times.graceEndDateTime),
+        expectedStatus: (activeRecord.status === 'Late' ? 'Late' : 'Present'),
+        timeZone,
+        ...dayMeta,
+        sessionExpiresAt: activeCutoff.cutoffInstant.toISOString(),
+        expiredPreviousSession,
+        isHoliday: Boolean(holidayInfo?.isHoliday),
+        holidayName: holidayInfo?.holidayName,
+        isOnApprovedLeave: Boolean(leaveInfo?.isOnApprovedLeave),
+        leaveType: leaveInfo?.leaveType,
+      };
+    }
+    expiredPreviousSession = activeRecord;
   }
 
   // 4. Employee has NOT checked in yet for targetShiftDateStr:
@@ -359,6 +412,8 @@ export function evaluateBackendShiftAttendance(params: {
       lateAfterDisplay: formatMinutesOrDateToAmPm(times.graceEndDateTime),
       expectedStatus: 'Present',
       timeZone,
+      ...dayMeta,
+      expiredPreviousSession,
       isHoliday: Boolean(holidayInfo?.isHoliday),
       holidayName: holidayInfo?.holidayName,
       isOnApprovedLeave: Boolean(leaveInfo?.isOnApprovedLeave),
@@ -366,8 +421,7 @@ export function evaluateBackendShiftAttendance(params: {
     };
   }
 
-  // B) Within the active shift attendance window (from 3h before shiftStart up to shiftEnd + 4h buffer,
-  //    or before next day's 3-hour early check-in window opens)
+  // B) Within the active shift attendance window (from 3h before shiftStart up to shiftEnd + 2h buffer)
   const postShiftCheckInCutoff = new Date(times.shiftEndDateTime.getTime() + 2 * 60 * 60 * 1000);
   if (now.getTime() <= postShiftCheckInCutoff.getTime()) {
     const isWithinGrace = now.getTime() <= times.graceEndDateTime.getTime();
@@ -404,6 +458,8 @@ export function evaluateBackendShiftAttendance(params: {
       lateAfterDisplay: formatMinutesOrDateToAmPm(times.graceEndDateTime),
       expectedStatus,
       timeZone,
+      ...dayMeta,
+      expiredPreviousSession,
       isHoliday: Boolean(holidayInfo?.isHoliday),
       holidayName: holidayInfo?.holidayName,
       isOnApprovedLeave: Boolean(leaveInfo?.isOnApprovedLeave),
@@ -437,6 +493,8 @@ export function evaluateBackendShiftAttendance(params: {
     lateAfterDisplay: formatMinutesOrDateToAmPm(nextTimes.graceEndDateTime),
     expectedStatus: 'Present',
     timeZone,
+    ...dayMeta,
+    expiredPreviousSession,
     isHoliday: Boolean(holidayInfo?.isHoliday),
     holidayName: holidayInfo?.holidayName,
     isOnApprovedLeave: Boolean(leaveInfo?.isOnApprovedLeave),

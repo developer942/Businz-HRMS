@@ -227,6 +227,12 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
     if (readiness == LocationReadiness.ready) {
       _prewarmGps();
     }
+
+    // Refresh authoritative shift status on app resume so midnight / 05:00 AM transitions
+    // immediately reflect the current attendance session (Punch Out vs fresh Punch In).
+    if (widget.autoPunch) {
+      await _loadShiftStatus();
+    }
   }
 
   @override
@@ -332,14 +338,18 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
       }
 
       final repo = ref.read(hrmsRepositoryProvider);
+      // Always refresh authoritative shift status right before punching so 05:00 AM day cutoffs
+      // or expired sessions never submit a stale action/shiftDate.
+      if (mounted) setState(() => _statusStep = 'Checking shift status…');
       var status = _shiftStatus;
-      if (status == null) {
-        if (mounted) setState(() => _statusStep = 'Checking shift status…');
+      try {
         final raw = await repo.shiftStatus(user.employeeId);
         status = raw['data'] is Map
             ? Map<String, dynamic>.from(raw['data'] as Map)
             : Map<String, dynamic>.from(raw);
         if (mounted) _shiftStatus = status;
+      } catch (_) {
+        if (status == null) rethrow;
       }
 
       final canOut = status['canCheckOut'] == true;

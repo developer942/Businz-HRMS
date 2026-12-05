@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/storage/secure_session_store.dart';
+import '../../../core/utils/attendance_day_engine.dart';
 import '../../shared/data/hrms_repository.dart';
 
 class DutyTrackingState {
@@ -279,7 +280,11 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         totalKm: nextKm,
       );
       await flushOfflineQueue(employeeId: empId);
-    } catch (_) {
+    } catch (err) {
+      if (AttendanceDayEngine.isSessionExpiredTrackingError(err)) {
+        await stopForSessionExpired();
+        return;
+      }
       await _enqueueOfflinePoint(empId, point);
       state = state.copyWith(
         isActivelyCollecting: true,
@@ -350,9 +355,34 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         queuedOfflineCount: 0,
         pointsUploaded: state.pointsUploaded + points.length,
       );
-    } catch (_) {
+    } catch (err) {
+      if (AttendanceDayEngine.isSessionExpiredTrackingError(err)) {
+        await _store.deleteProtectedValue(key);
+        await stopForSessionExpired();
+        return;
+      }
       // Keep queued offline until connectivity is restored
     }
+  }
+
+  /// Stops active GPS collection immediately when the backend expires the attendance session
+  /// (e.g. at 05:00 AM cutoff or Miss Punch Out) without retrying dead points.
+  Future<void> stopForSessionExpired() async {
+    final empId = state.employeeId;
+    await _subscription?.cancel();
+    _subscription = null;
+    _lastAcceptedPosition = null;
+    if (empId != null && empId.isNotEmpty) {
+      await _store.deleteProtectedValue(_queueKey(empId));
+    }
+    state = DutyTrackingState(
+      isActivelyCollecting: false,
+      isInterrupted: false,
+      statusMessage: 'Tracking stopped — attendance session expired',
+      totalKm: state.totalKm,
+      pointsUploaded: state.pointsUploaded,
+      queuedOfflineCount: 0,
+    );
   }
 
   /// Stops active GPS collection immediately upon Punch Out.

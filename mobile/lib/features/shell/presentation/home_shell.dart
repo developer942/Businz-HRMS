@@ -22,7 +22,8 @@ class HomeShell extends ConsumerStatefulWidget {
   ConsumerState<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends ConsumerState<HomeShell> {
+class _HomeShellState extends ConsumerState<HomeShell>
+    with WidgetsBindingObserver {
   int _index = 0;
   final Set<int> _visitedTabs = {0};
   bool _checkedActiveTracking = false;
@@ -30,25 +31,45 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _resumeActiveTrackingFieldIfNeeded();
     });
   }
 
-  Future<void> _resumeActiveTrackingFieldIfNeeded() async {
-    if (_checkedActiveTracking || !mounted) return;
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _resumeActiveTrackingFieldIfNeeded(force: true);
+    }
+  }
+
+  Future<void> _resumeActiveTrackingFieldIfNeeded({bool force = false}) async {
+    if ((!force && _checkedActiveTracking) || !mounted) return;
     _checkedActiveTracking = true;
     final user = ref.read(authControllerProvider).value;
     if (user == null || !user.canPunchAttendance) return;
     final empId = user.employeeId.trim().isNotEmpty ? user.employeeId.trim() : user.id.trim();
     if (empId.isEmpty) return;
     try {
-      final status = await ref
+      final raw = await ref
           .read(hrmsRepositoryProvider)
           .shiftStatus(empId);
+      final status = raw['data'] is Map
+          ? Map<String, dynamic>.from(raw['data'] as Map)
+          : Map<String, dynamic>.from(raw);
       final trackingRequired = status['trackingRequired'] == true;
       final active = status['activeTrackingSession'];
-      if (trackingRequired && active is Map) {
+      final activeStatus = active is Map
+          ? (active['status'] ?? 'active').toString().trim().toLowerCase()
+          : '';
+      if (trackingRequired && active is Map && activeStatus == 'active') {
         final tripId = (active['id'] ?? '').toString().trim();
         final km = double.tryParse('${active['totalKm'] ?? 0}') ?? 0.0;
         if (tripId.isNotEmpty) {
@@ -60,6 +81,16 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                 initialTotalKm: km,
                 isTrackingAuthorized: true,
               );
+        }
+      } else {
+        // Server confirms no active GPS session (e.g. punched out or expired at 05:00 AM cutoff)
+        final currentTracking = ref.read(dutyTrackingControllerProvider);
+        if (currentTracking.isActivelyCollecting ||
+            (currentTracking.activeTripId != null &&
+                currentTracking.activeTripId!.isNotEmpty)) {
+          await ref
+              .read(dutyTrackingControllerProvider.notifier)
+              .stopForPunchOut();
         }
       }
     } catch (_) {

@@ -1,16 +1,26 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { AttendancePolicy } from '../../types/settings';
 import { GPSGeofenceSettings } from './GPSGeofenceSettings';
-import { 
-  Clock, 
-  CalendarCheck, 
+import {
+  DEFAULT_ATTENDANCE_DAY_START_TIME,
+  DEFAULT_ATTENDANCE_TIMEZONE,
+  formatTime24To12,
+  normalizeAttendanceDayStartTime,
+} from '../../services/attendanceDayEngine';
+import {
+  fetchAttendanceSettings,
+  updateAttendanceSettingsApi,
+} from '../../services/attendanceApi';
+import {
+  Clock,
+  CalendarCheck,
   Calendar,
-  Plus, 
-  Edit3, 
-  Trash2, 
-  CheckCircle2, 
-  XCircle, 
+  Plus,
+  Edit3,
+  Trash2,
+  CheckCircle2,
+  XCircle,
   AlertCircle,
   AlertTriangle,
   ShieldCheck,
@@ -67,30 +77,89 @@ const ToggleSwitch: React.FC<{ checked: boolean; onChange: (val: boolean) => voi
 };
 
 export const AttendanceTimeSettings: React.FC = () => {
-  const { 
-    masterAttendancePolicies, 
-    addMasterAttendancePolicy, 
-    updateMasterAttendancePolicy, 
+  const {
+    masterAttendancePolicies,
+    addMasterAttendancePolicy,
+    updateMasterAttendancePolicy,
     toggleMasterAttendancePolicyStatus,
     deleteMasterAttendancePolicy,
     shifts,
     departments,
     employees,
-    currentUser
+    currentUser,
+    attendanceConfig,
+    updateAttendanceConfig
   } = useHRMS();
 
-  const userRole = (currentUser?.role as string) || '';
-  const isCEO = userRole === 'CEO' || 
-                userRole === 'Super Admin' || 
-                currentUser?.designation === 'CEO' || 
-                currentUser?.employeeId === 'EMP-000' ||
-                userRole.toLowerCase().includes('ceo');
+  const [dayStartTimeInput, setDayStartTimeInput] = useState<string>(() =>
+    normalizeAttendanceDayStartTime(attendanceConfig?.attendanceDayStartTime || DEFAULT_ATTENDANCE_DAY_START_TIME)
+  );
+  const [isSavingDayCycle, setIsSavingDayCycle] = useState<boolean>(false);
+  const [dayCycleFeedback, setDayCycleFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  const isHR = userRole === 'HR Admin' || 
-               userRole === 'HR Manager' || 
-               userRole === 'HR' || 
-               userRole.toLowerCase().includes('hr') ||
-               currentUser?.department?.toLowerCase().includes('hr');
+  useEffect(() => {
+    setDayStartTimeInput(
+      normalizeAttendanceDayStartTime(attendanceConfig?.attendanceDayStartTime || DEFAULT_ATTENDANCE_DAY_START_TIME)
+    );
+  }, [attendanceConfig?.attendanceDayStartTime]);
+
+  useEffect(() => {
+    let mounted = true;
+    fetchAttendanceSettings().then(srv => {
+      if (!mounted || !srv?.attendanceDayStartTime) return;
+      const norm = normalizeAttendanceDayStartTime(srv.attendanceDayStartTime);
+      setDayStartTimeInput(norm);
+      if (norm !== attendanceConfig?.attendanceDayStartTime) {
+        updateAttendanceConfig({
+          attendanceDayStartTime: norm,
+          attendanceTimezone: srv.attendanceTimezone || DEFAULT_ATTENDANCE_TIMEZONE,
+        });
+      }
+    }).catch(() => { });
+    return () => { mounted = false; };
+  }, []);
+
+  const handleSaveDayCycle = async () => {
+    if (!isPrivileged || isSavingDayCycle) return;
+    const normalized = normalizeAttendanceDayStartTime(dayStartTimeInput);
+    setIsSavingDayCycle(true);
+    setDayCycleFeedback(null);
+    try {
+      await updateAttendanceSettingsApi({
+        attendanceDayStartTime: normalized,
+        attendanceTimezone: DEFAULT_ATTENDANCE_TIMEZONE,
+      }).catch(() => null);
+      updateAttendanceConfig({
+        attendanceDayStartTime: normalized,
+        attendanceTimezone: DEFAULT_ATTENDANCE_TIMEZONE,
+      });
+      setDayStartTimeInput(normalized);
+      setDayCycleFeedback({
+        type: 'success',
+        text: `Attendance day cycle updated: ${formatTime24To12(normalized)} to Next Day ${formatTime24To12(normalized)} (Asia/Kolkata).`,
+      });
+    } catch (err: any) {
+      setDayCycleFeedback({
+        type: 'error',
+        text: err?.message || 'Failed to save attendance day start time.',
+      });
+    } finally {
+      setIsSavingDayCycle(false);
+    }
+  };
+
+  const userRole = (currentUser?.role as string) || '';
+  const isCEO = userRole === 'CEO' ||
+    userRole === 'Super Admin' ||
+    currentUser?.designation === 'CEO' ||
+    currentUser?.employeeId === 'EMP-000' ||
+    userRole.toLowerCase().includes('ceo');
+
+  const isHR = userRole === 'HR Admin' ||
+    userRole === 'HR Manager' ||
+    userRole === 'HR' ||
+    userRole.toLowerCase().includes('hr') ||
+    currentUser?.department?.toLowerCase().includes('hr');
 
   const isPrivileged = isCEO || isHR || userRole === 'Management' || userRole === 'Super Admin' || userRole !== 'Employee';
   const [activeSubTab, setActiveSubTab] = useState<'policies' | 'week_off' | 'ot_policies' | 'gps'>('policies');
@@ -155,13 +224,13 @@ export const AttendanceTimeSettings: React.FC = () => {
         const p2 = active[j];
 
         const p1All = (!p1.applicableEmployees || p1.applicableEmployees === 'ALL') &&
-                      (!p1.applicableDepartments || p1.applicableDepartments === 'ALL') &&
-                      (!p1.applicableDesignations || p1.applicableDesignations === 'ALL') &&
-                      (!p1.applicableShifts || p1.applicableShifts === 'ALL');
+          (!p1.applicableDepartments || p1.applicableDepartments === 'ALL') &&
+          (!p1.applicableDesignations || p1.applicableDesignations === 'ALL') &&
+          (!p1.applicableShifts || p1.applicableShifts === 'ALL');
         const p2All = (!p2.applicableEmployees || p2.applicableEmployees === 'ALL') &&
-                      (!p2.applicableDepartments || p2.applicableDepartments === 'ALL') &&
-                      (!p2.applicableDesignations || p2.applicableDesignations === 'ALL') &&
-                      (!p2.applicableShifts || p2.applicableShifts === 'ALL');
+          (!p2.applicableDepartments || p2.applicableDepartments === 'ALL') &&
+          (!p2.applicableDesignations || p2.applicableDesignations === 'ALL') &&
+          (!p2.applicableShifts || p2.applicableShifts === 'ALL');
 
         if (p1All && p2All) {
           conflicts.add(p1.id);
@@ -408,7 +477,7 @@ export const AttendanceTimeSettings: React.FC = () => {
           <button
             type="button"
             onClick={openAddPolicyModal}
-            style={{ 
+            style={{
               backgroundColor: '#0E7490',
               color: '#FFFFFF',
               border: 'none',
@@ -435,6 +504,102 @@ export const AttendanceTimeSettings: React.FC = () => {
       {/* TAB 1: LATE ATTENDANCE POLICIES LIST */}
       {activeSubTab === 'policies' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {/* Attendance Day Cycle Configuration Card (Default 05:00 AM -> Next Day 05:00 AM, Asia/Kolkata) */}
+          <div style={{
+            backgroundColor: '#FFFFFF',
+            border: '1px solid #E7ECF3',
+            borderRadius: '16px',
+            padding: '18px 20px',
+            boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '12px'
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div style={{
+                  width: '36px',
+                  height: '36px',
+                  borderRadius: '10px',
+                  backgroundColor: '#ECFEFF',
+                  color: '#0E7490',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0
+                }}>
+                  <Clock size={18} />
+                </div>
+                <div>
+                  <h4 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 750, color: '#0F172A' }}>
+                    Attendance Day Cycle
+                  </h4>
+                  <p style={{ margin: '2px 0 0', fontSize: '0.80rem', color: '#64748B' }}>
+                    Active window: <strong style={{ color: '#0E7490' }}>{formatTime24To12(dayStartTimeInput)} → Next Day {formatTime24To12(dayStartTimeInput)}</strong> (Asia/Kolkata). Prevents midnight reset for late-night Punch Outs while preserving valid overnight shifts.
+                  </p>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '0.80rem', fontWeight: 650, color: '#334155', margin: 0 }}>
+                  <span>Day Start Time</span>
+                  <input
+                    type="time"
+                    aria-label="Attendance Day Start Time"
+                    value={dayStartTimeInput}
+                    disabled={!isPrivileged || isSavingDayCycle}
+                    onChange={(e) => setDayStartTimeInput(e.target.value)}
+                    style={{
+                      height: '36px',
+                      padding: '0 10px',
+                      borderRadius: '10px',
+                      border: '1px solid #CBD5E1',
+                      fontSize: '0.84rem',
+                      fontWeight: 650,
+                      color: '#0F172A',
+                      backgroundColor: '#FFFFFF'
+                    }}
+                  />
+                </label>
+                {isPrivileged && (
+                  <button
+                    type="button"
+                    disabled={isSavingDayCycle}
+                    onClick={handleSaveDayCycle}
+                    style={{
+                      height: '36px',
+                      padding: '0 14px',
+                      borderRadius: '10px',
+                      border: 'none',
+                      backgroundColor: '#0E7490',
+                      color: '#FFFFFF',
+                      fontSize: '0.80rem',
+                      fontWeight: 700,
+                      cursor: isSavingDayCycle ? 'not-allowed' : 'pointer',
+                      opacity: isSavingDayCycle ? 0.65 : 1,
+                    }}
+                  >
+                    {isSavingDayCycle ? 'Saving...' : 'Save Day Cycle'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {dayCycleFeedback && (
+              <div style={{
+                padding: '8px 12px',
+                borderRadius: '10px',
+                fontSize: '0.80rem',
+                fontWeight: 600,
+                backgroundColor: dayCycleFeedback.type === 'success' ? '#F0FDF4' : '#FEF2F2',
+                border: `1px solid ${dayCycleFeedback.type === 'success' ? '#BBF7D0' : '#FECACA'}`,
+                color: dayCycleFeedback.type === 'success' ? '#15803D' : '#B91C1C',
+              }}>
+                {dayCycleFeedback.text}
+              </div>
+            )}
+          </div>
+
           {/* Policy Conflict Alert Banner */}
           {conflictingPolicyIds.size > 0 && (
             <div style={{
@@ -658,12 +823,12 @@ export const AttendanceTimeSettings: React.FC = () => {
                             <button
                               type="button"
                               className="btn btn-primary btn-sm"
-                              style={{ 
-                                fontSize: '0.78rem', 
-                                padding: '6px 14px', 
-                                borderRadius: '8px', 
-                                backgroundColor: '#0E7490', 
-                                color: '#FFFFFF', 
+                              style={{
+                                fontSize: '0.78rem',
+                                padding: '6px 14px',
+                                borderRadius: '8px',
+                                backgroundColor: '#0E7490',
+                                color: '#FFFFFF',
                                 border: 'none',
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -679,13 +844,13 @@ export const AttendanceTimeSettings: React.FC = () => {
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm"
-                              style={{ 
-                                fontSize: '0.78rem', 
-                                padding: '6px 12px', 
-                                borderRadius: '8px', 
-                                backgroundColor: '#F8FAFC', 
-                                border: '1px solid #CBD5E1', 
-                                color: '#334155', 
+                              style={{
+                                fontSize: '0.78rem',
+                                padding: '6px 12px',
+                                borderRadius: '8px',
+                                backgroundColor: '#F8FAFC',
+                                border: '1px solid #CBD5E1',
+                                color: '#334155',
                                 cursor: 'pointer',
                                 fontWeight: 600
                               }}
@@ -706,9 +871,9 @@ export const AttendanceTimeSettings: React.FC = () => {
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
-                          style={{ 
-                            color: '#EF4444', 
-                            padding: '6px 12px', 
+                          style={{
+                            color: '#EF4444',
+                            padding: '6px 12px',
                             borderRadius: '8px',
                             display: 'inline-flex',
                             alignItems: 'center',
@@ -767,7 +932,7 @@ export const AttendanceTimeSettings: React.FC = () => {
 
             <form onSubmit={handleSavePolicy}>
               <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                
+
                 {/* 1. Policy Name */}
                 <div>
                   <label className="form-label" style={{ fontWeight: 700, fontSize: '0.86rem', color: '#0F172A' }}>

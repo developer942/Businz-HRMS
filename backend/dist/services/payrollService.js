@@ -631,70 +631,8 @@ export class PayrollService {
         const oldNet = Number(existingRec?.net_salary ?? 0);
         const oldLate = Number(existingRec?.late_attendance_deduction ?? 0);
         const netDiff = Number((proposed.netSalary - oldNet).toFixed(2));
-        if (rawStatus === 'DRAFT') {
-            if (existingRec?.id) {
-                if (hasPayrollYear) {
-                    await query(`UPDATE public.payroll_records
-                SET basic_salary = $2, da = $3, conveyance = $4, hra = $5,
-                    overtime_amount = $6, gross_salary = $7,
-                    pf_base = $8, pf_rate = $9, pf_amount = $10,
-                    esic_base = $11, esic_rate = $12, esic_amount = $13,
-                    professional_tax = $14, lop_days = $15, lop_amount = $16,
-                    late_attendance_deduction = $17, total_deductions = $18,
-                    net_salary = $19, needs_recalculation = FALSE,
-                    calculation_version = COALESCE(calculation_version, 1) + 1,
-                    calculation_snapshot = $20::jsonb,
-                    updated_at = NOW()
-              WHERE id = $1::uuid AND UPPER(status::text) = 'DRAFT'`, [
-                        existingRec.id,
-                        proposed.basicSalary, proposed.da, proposed.conveyance, proposed.hra,
-                        proposed.overtimeAmount, proposed.grossSalary,
-                        proposed.pfBase, proposed.pfRate, proposed.pfAmount,
-                        proposed.esicBase, proposed.esicRate, proposed.esicAmount,
-                        proposed.professionalTax, proposed.lopDays, proposed.lopAmount,
-                        proposed.lateAttendanceDeduction ?? 0, proposed.totalDeductions,
-                        proposed.netSalary, JSON.stringify(proposed),
-                    ]).catch(() => { });
-                }
-                else {
-                    await query(`UPDATE public.payroll_records
-                SET basic_salary = $2,
-                    allowances = $3,
-                    tax_deduction = $4,
-                    leave_deduction = $5,
-                    overtime_hours = $6,
-                    overtime_rate = $7,
-                    ot_variable_amount = $8,
-                    net_salary = $9,
-                    updated_at = NOW()
-              WHERE id = $1::uuid AND UPPER(status::text) = 'DRAFT'`, [
-                        existingRec.id,
-                        proposed.basicSalary,
-                        proposed.da + proposed.conveyance + proposed.hra,
-                        proposed.pfAmount + proposed.esicAmount + proposed.professionalTax,
-                        proposed.lopAmount,
-                        proposed.overtimeHours,
-                        proposed.overtimeRate,
-                        proposed.overtimeAmount,
-                        proposed.netSalary,
-                    ]).catch(() => { });
-                }
-            }
-            return {
-                lifecycle: 'DRAFT',
-                recalculated: true,
-                needsRevision: false,
-                requiresAdjustment: false,
-                oldNetSalary: oldNet,
-                newNetSalary: proposed.netSalary,
-                oldLateDeduction: oldLate,
-                newLateDeduction: proposed.lateAttendanceDeduction ?? 0,
-                netDifference: netDiff,
-                payrollRunId: existingRun?.id,
-            };
-        }
-        if (rawStatus === 'PAID') {
-            // NEVER overwrite PAID payroll — persist an auditable, idempotent payroll_adjustments record for Accounts!
+        if (rawStatus === 'PAID' || rawStatus === 'SENT TO ACCOUNTS') {
+            // NEVER overwrite PAID or SENT TO ACCOUNTS payroll — persist an auditable, idempotent payroll_adjustments record for Accounts!
             const requiresAdj = Math.abs(netDiff) > 0.005;
             let adjustmentId;
             let adjustmentStatus;
@@ -765,25 +703,68 @@ export class PayrollService {
                 idempotencyKey,
             };
         }
-        // PROCESSED or APPROVED (unpaid): preserve snapshot and flag needs_recalculation for authorized revision
+        // Any unpaid payroll record (DRAFT, PROCESSED, APPROVED): auto-recalculate immediately on attendance changes
+        // so Muster Roll & Manual Attendance edits propagate automatically without a manual Recalculate button.
         if (existingRec?.id) {
-            await query(`UPDATE public.payroll_records
-            SET needs_recalculation = TRUE,
-                recalculation_reason = $2,
-                updated_at = NOW()
-          WHERE id = $1::uuid AND UPPER(status::text) <> 'PAID'`, [existingRec.id, params.reason]).catch(() => { });
+            if (hasPayrollYear) {
+                await query(`UPDATE public.payroll_records
+              SET basic_salary = $2, da = $3, conveyance = $4, hra = $5,
+                  overtime_amount = $6, gross_salary = $7,
+                  pf_base = $8, pf_rate = $9, pf_amount = $10,
+                  esic_base = $11, esic_rate = $12, esic_amount = $13,
+                  professional_tax = $14, lop_days = $15, lop_amount = $16,
+                  late_attendance_deduction = $17, total_deductions = $18,
+                  net_salary = $19, needs_recalculation = FALSE,
+                  recalculation_reason = $21,
+                  calculation_version = COALESCE(calculation_version, 1) + 1,
+                  calculation_snapshot = $20::jsonb,
+                  updated_at = NOW()
+            WHERE id = $1::uuid AND UPPER(status::text) NOT IN ('PAID', 'SENT TO ACCOUNTS')`, [
+                    existingRec.id,
+                    proposed.basicSalary, proposed.da, proposed.conveyance, proposed.hra,
+                    proposed.overtimeAmount, proposed.grossSalary,
+                    proposed.pfBase, proposed.pfRate, proposed.pfAmount,
+                    proposed.esicBase, proposed.esicRate, proposed.esicAmount,
+                    proposed.professionalTax, proposed.lopDays, proposed.lopAmount,
+                    proposed.lateAttendanceDeduction ?? 0, proposed.totalDeductions,
+                    proposed.netSalary, JSON.stringify(proposed), params.reason,
+                ]).catch(() => { });
+            }
+            else {
+                await query(`UPDATE public.payroll_records
+              SET basic_salary = $2,
+                  allowances = $3,
+                  tax_deduction = $4,
+                  leave_deduction = $5,
+                  overtime_hours = $6,
+                  overtime_rate = $7,
+                  ot_variable_amount = $8,
+                  net_salary = $9,
+                  updated_at = NOW()
+            WHERE id = $1::uuid AND UPPER(status::text) NOT IN ('PAID', 'SENT TO ACCOUNTS')`, [
+                    existingRec.id,
+                    proposed.basicSalary,
+                    proposed.da + proposed.conveyance + proposed.hra,
+                    proposed.pfAmount + proposed.esicAmount + proposed.professionalTax,
+                    proposed.lopAmount,
+                    proposed.overtimeHours,
+                    proposed.overtimeRate,
+                    proposed.overtimeAmount,
+                    proposed.netSalary,
+                ]).catch(() => { });
+            }
         }
         if (existingRun?.id) {
             await query(`UPDATE public.payroll_runs
-            SET needs_recalculation = TRUE,
+            SET needs_recalculation = FALSE,
                 recalculation_reason = $2,
                 updated_at = NOW()
-          WHERE id = $1 AND UPPER(status::text) <> 'PAID'`, [existingRun.id, params.reason]).catch(() => { });
+          WHERE id = $1 AND UPPER(status::text) NOT IN ('PAID', 'SENT TO ACCOUNTS')`, [existingRun.id, params.reason]).catch(() => { });
         }
         return {
-            lifecycle: rawStatus === 'APPROVED' ? 'APPROVED' : 'PROCESSED',
-            recalculated: false,
-            needsRevision: true,
+            lifecycle: rawStatus === 'DRAFT' ? 'DRAFT' : rawStatus === 'APPROVED' ? 'APPROVED' : 'PROCESSED',
+            recalculated: true,
+            needsRevision: false,
             requiresAdjustment: false,
             oldNetSalary: oldNet,
             newNetSalary: proposed.netSalary,

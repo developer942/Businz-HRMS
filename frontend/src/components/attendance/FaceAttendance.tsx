@@ -3,6 +3,10 @@ import { StandardTablePagination } from '../common/StandardTablePagination';
 import { useHRMS } from '../../context/HRMSContext';
 import type { AttendanceRecord } from '../../types/hrms';
 import {
+  DEFAULT_ATTENDANCE_DAY_START_TIME,
+  getAttendanceDayDateStr,
+} from '../../services/attendanceDayEngine';
+import {
   acquireHighAccuracyGps,
   acquireGpsWithBoundedRetry,
   cancelActiveGpsAcquisition,
@@ -295,7 +299,8 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     tripSessions,
     liveTrackingRuntimeState,
     adoptServerTrackingSession,
-    finalizeServerTrackingSession
+    finalizeServerTrackingSession,
+    attendanceConfig
   } = useHRMS();
   const [inspectingRouteModal, setInspectingRouteModal] = useState<{
     assignment: FieldAssignment;
@@ -313,8 +318,12 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
   });
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [scanResult, setScanResult] = useState<{ status: 'success' | 'error' | null; message: string }>({ status: null, message: '' });
+  const configuredDayStartTime = attendanceConfig?.attendanceDayStartTime || DEFAULT_ATTENDANCE_DAY_START_TIME;
+  const configuredTimezone = attendanceConfig?.attendanceTimezone || 'Asia/Kolkata';
   const [punchType, setPunchType] = useState<'Check-In' | 'Check-Out'>('Check-In');
-  const [todayStr, setTodayStr] = useState<string>(() => getLocalDateString());
+  const [todayStr, setTodayStr] = useState<string>(() =>
+    getAttendanceDayDateStr(new Date(), configuredDayStartTime, configuredTimezone)
+  );
   const isCEO = isOwnerOrCEO(currentUser);
   const isHrOrAdmin = useMemo(() => {
     const role = String(currentUser.role || '').trim();
@@ -391,25 +400,27 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     setSelectedMonth(`${y}-${m}`);
   };
 
-  // Reactively track current date so at midnight the view automatically flips to tomorrow
+  // Reactively track current Attendance Day (05:00 AM cycle in Asia/Kolkata — NEVER flips at midnight!)
   useEffect(() => {
-    const timer = setInterval(() => {
-      const cur = getLocalDateString();
+    const syncAttDay = () => {
+      const cur = getAttendanceDayDateStr(new Date(), configuredDayStartTime, configuredTimezone);
       setTodayStr(prev => prev !== cur ? cur : prev);
-    }, 10000);
+    };
+    syncAttDay();
+    const timer = setInterval(syncAttDay, 10000);
     return () => clearInterval(timer);
-  }, []);
+  }, [configuredDayStartTime, configuredTimezone]);
 
   const selectedEmp = employees.find(e =>
     String(e.employeeId || '').trim().toLowerCase() === String(selectedEmpId || '').trim().toLowerCase() ||
     String(e.id || '').trim().toLowerCase() === String(selectedEmpId || '').trim().toLowerCase()
   );
 
-  // Local immediate committed record for today so UI buttons (Punch In / Punch Out) never lag or flicker during cloud sync
+  // Local immediate committed record for current Attendance Day so UI buttons (Punch In / Punch Out) never lag or flicker during cloud sync
   const [committedTodayRecord, setCommittedTodayRecord] = useState<any | null>(() =>
     readCachedTodayPunchFromStorage(
       [currentUser.employeeId, currentUser.id, selectedEmpId],
-      getLocalDateString()
+      getAttendanceDayDateStr(new Date(), configuredDayStartTime, configuredTimezone)
     )
   );
   const [serverShiftStatus, setServerShiftStatus] = useState<AuthoritativeShiftStatusResponse | null>(null);
@@ -503,27 +514,45 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         .filter(Boolean)
         .map(v => String(v).trim().toLowerCase())
     );
+    // Also honor an active overnight shift anchored on yesterday (e.g. 10 PM -> 7 AM still running at 5:30 AM)
+    const activeShiftDate =
+      (serverShiftStatus?.state === 'CHECKED_IN' && serverShiftStatus?.shiftDate) || todayStr;
     const matches = attendanceRecords.filter(a => {
       const aEmp = String(a.employeeId || '').trim().toLowerCase();
       const matchesEmp = Boolean(aEmp && candidateIds.has(aEmp));
-      const matchesDate = normalizeToYYYYMMDD(a.shiftDate) === todayStr || normalizeToYYYYMMDD(a.date) === todayStr;
+      const recShift = normalizeToYYYYMMDD(a.shiftDate);
+      const recDate = normalizeToYYYYMMDD(a.date);
+      const stLower = String(a.status || '').trim().toLowerCase();
+      if (stLower === 'missing punch' || stLower === 'missed punch-out' || stLower === 'mu') {
+        return false;
+      }
+      const matchesDate =
+        recShift === activeShiftDate ||
+        recDate === activeShiftDate ||
+        recShift === todayStr ||
+        recDate === todayStr;
       return matchesEmp && matchesDate;
     });
 
     const fromRecords = matches.length <= 1
       ? matches[0]
       : (
+        matches.find(a => a.checkIn && a.checkIn !== '--:--' && a.checkIn.trim() !== '' && (!a.checkOut || a.checkOut === '--:--')) ||
         matches.find(a => a.checkIn && a.checkIn !== '--:--' && a.checkIn.trim() !== '') ||
         matches.find(a => (a.method as string) === 'Manual Override' || a.method === 'Manual Punch' || Boolean(a.reason)) ||
         matches[0]
       );
 
-    const cachedFromStorage = readCachedTodayPunchFromStorage(Array.from(candidateIds), todayStr);
+    const cachedFromStorage = readCachedTodayPunchFromStorage(Array.from(candidateIds), activeShiftDate);
     const activeCommitted = committedTodayRecord || cachedFromStorage;
 
     const isCommittedForToday =
       activeCommitted &&
-      (normalizeToYYYYMMDD(activeCommitted.shiftDate) === todayStr || normalizeToYYYYMMDD(activeCommitted.date) === todayStr) &&
+      String(activeCommitted.status || '').toLowerCase() !== 'missing punch' &&
+      (normalizeToYYYYMMDD(activeCommitted.shiftDate) === activeShiftDate ||
+        normalizeToYYYYMMDD(activeCommitted.date) === activeShiftDate ||
+        normalizeToYYYYMMDD(activeCommitted.shiftDate) === todayStr ||
+        normalizeToYYYYMMDD(activeCommitted.date) === todayStr) &&
       (candidateIds.size === 0 || candidateIds.has(String(activeCommitted.employeeId || '').trim().toLowerCase()));
 
     if (!fromRecords) {
@@ -641,6 +670,20 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
               gpsStatus: statusRes.activeTrackingSession.gpsStatus,
               gpsQuality: statusRes.activeTrackingSession.gpsQuality,
             });
+          } else if (statusRes.trackingRequired && !statusRes.activeTrackingSession) {
+            // Server confirms no active GPS tracking session (e.g. expired at 05:00 AM or already punched out) -> stop local watcher
+            const staleActive = tripSessions.find(
+              t =>
+                t.status === 'Active' &&
+                (String(t.employeeId || '').toLowerCase() === String(statusRes.employeeId || targetId).toLowerCase() ||
+                  String(t.employeeId || '').toLowerCase() === String(selectedEmp?.id || '').toLowerCase())
+            );
+            if (staleActive?.id) {
+              finalizeServerTrackingSession(staleActive.id, {
+                totalKm: staleActive.totalKm,
+                endAddress: staleActive.endAddress,
+              });
+            }
           }
           const srvRec = statusRes.todayRecord || statusRes.activeAttendance;
           if (srvRec && (srvRec.checkIn || srvRec.checkOut)) {
@@ -1555,22 +1598,22 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     setPunchType(type);
     setUncertainContext(null);
 
-    // 1. Prevent duplicate punch in current session
-    if (type === 'Check-In' && isCheckedIn) {
+    // 1. Prevent duplicate punch in current session (use hasActiveCheckIn so extended/overnight Punch Out works past midnight!)
+    if (type === 'Check-In' && hasActiveCheckIn) {
       setScanResult({
         status: 'error',
-        message: 'Already punched in today.'
+        message: 'Already punched in for the active attendance session.'
       });
       return;
     }
-    if (type === 'Check-Out' && !isCheckedIn) {
+    if (type === 'Check-Out' && !hasActiveCheckIn) {
       setScanResult({
         status: 'error',
         message: 'Please Punch In first.'
       });
       return;
     }
-    if (type === 'Check-Out' && isCheckedOut) {
+    if (type === 'Check-Out' && isCheckedOut && !hasActiveCheckIn) {
       setScanResult({
         status: 'error',
         message: 'Already punched out today.'
@@ -3568,20 +3611,25 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     return c;
   }, [selectedDeptFilter, selectedEmpFilter, selectedStatusFilter]);
 
-  const getStatusDotColor = (statusStr: string): string => {
-    if (statusStr === 'Present') return '#16a34a';
-    if (statusStr === 'Late') return '#d97706';
-    if (statusStr === 'Half Day') return '#d97706';
-    if (statusStr === 'Paid Leave') return '#7c3aed';
-    if (statusStr === 'Unpaid Leave' || statusStr === 'Pending Leave') return '#d97706';
-    if (statusStr === 'Holiday') return '#2563eb';
-    if (statusStr === 'MU' || statusStr === 'Missed Punch-Out' || statusStr === 'Missing Punch') return '#f59e0b';
-    return '#dc2626';
+  const getStatusPillStyle = (statusStr: string): { dot: string; bg: string; color: string; border: string } => {
+    if (statusStr === 'Present') {
+      return { dot: '#16a34a', bg: '#f0fdf4', color: '#15803d', border: '#bbf7d0' };
+    }
+    if (statusStr === 'Late' || statusStr === 'Half Day' || statusStr === 'Unpaid Leave' || statusStr === 'Pending Leave' || statusStr === 'MU' || statusStr === 'Missed Punch-Out' || statusStr === 'Missing Punch') {
+      return { dot: '#d97706', bg: '#fffbeb', color: '#b45309', border: '#fde68a' };
+    }
+    if (statusStr === 'Paid Leave') {
+      return { dot: '#7c3aed', bg: '#f5f3ff', color: '#6d28d9', border: '#ddd6fe' };
+    }
+    if (statusStr === 'Holiday') {
+      return { dot: '#2563eb', bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe' };
+    }
+    return { dot: '#dc2626', bg: '#fef2f2', color: '#b91c1c', border: '#fecaca' };
   };
 
   const renderPlainStatus = (statusStr: string) => {
     const label = statusStr || 'Absent';
-    const dotColor = getStatusDotColor(label);
+    const pill = getStatusPillStyle(label);
     return (
       <span
         data-testid="record-status"
@@ -3589,13 +3637,13 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
           display: 'inline-flex',
           alignItems: 'center',
           gap: '6px',
-          fontSize: '0.82rem',
-          fontWeight: 600,
-          color: '#0f172a',
-          background: 'transparent',
-          border: 'none',
-          padding: 0,
-          borderRadius: 0,
+          fontSize: '0.74rem',
+          fontWeight: 700,
+          color: pill.color,
+          backgroundColor: pill.bg,
+          border: `1px solid ${pill.border}`,
+          padding: '3px 10px',
+          borderRadius: '9999px',
           whiteSpace: 'nowrap'
         }}
       >
@@ -3604,7 +3652,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
             width: '6px',
             height: '6px',
             borderRadius: '50%',
-            backgroundColor: dotColor,
+            backgroundColor: pill.dot,
             display: 'inline-block',
             flexShrink: 0
           }}
@@ -4233,31 +4281,32 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       <div
         data-testid="attendance-log-records-list"
         style={{
-          border: '1px solid #e2e8f0',
-          borderRadius: '12px',
+          border: '1px solid #e7ecf3',
+          borderRadius: '14px',
           overflow: 'hidden',
-          backgroundColor: '#ffffff'
+          backgroundColor: '#ffffff',
+          boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)'
         }}
       >
         <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+          <table className="attendance-log-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
             <thead>
-              <tr style={{ backgroundColor: '#ffffff', borderBottom: '1px solid #e2e8f0', textAlign: 'left' }}>
-                <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>Date</th>
+              <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', textAlign: 'left' }}>
+                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Date</th>
                 {showEmployeeCol && (
                   <>
-                    <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>Employee</th>
-                    <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>Department</th>
+                    <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Employee</th>
+                    <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Department</th>
                   </>
                 )}
-                <th style={{ padding: '12px 14px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>Method</th>
-                <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>Check-In</th>
-                <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>Check-Out</th>
-                <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>Working Hrs</th>
-                <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>OT Hrs</th>
-                <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>OT Amount</th>
-                <th style={{ padding: '12px 14px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem' }}>Field Tracking</th>
-                <th style={{ padding: '12px 16px', fontWeight: 600, color: '#64748b', fontSize: '0.76rem', textAlign: 'left' }}>Status</th>
+                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Method</th>
+                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Check-In</th>
+                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>Check-Out</th>
+                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'right' }}>Working Hrs</th>
+                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'right' }}>OT Hrs</th>
+                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'right' }}>OT Amount</th>
+                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', minWidth: '250px' }}>Field Tracking</th>
+                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'left' }}>Status</th>
               </tr>
             </thead>
             <tbody>
@@ -4378,7 +4427,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                     <td
                       data-testid="record-working-hours"
                       title={formatRecordWorkingAndOtDurations(rec).workingDuration}
-                      style={{ padding: '11px 16px', whiteSpace: 'nowrap', color: '#334155', fontWeight: 500 }}
+                      style={{ padding: '11px 14px', whiteSpace: 'nowrap', color: '#334155', fontWeight: 600, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
                     >
                       {formatRecordWorkingAndOtDurations(rec).workingDuration}
                     </td>
@@ -4386,18 +4435,18 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                     {/* Daily OT Hours */}
                     <td
                       title={dailyOt.otHrs > 0 ? formatHoursAndMinutes(dailyOt.otHrs) : undefined}
-                      style={{ padding: '11px 16px', whiteSpace: 'nowrap', fontWeight: 500, color: '#334155' }}
+                      style={{ padding: '11px 14px', whiteSpace: 'nowrap', fontWeight: 500, color: dailyOt.otHrs > 0 ? '#0E7490' : '#64748b', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
                     >
                       {dailyOt.otHrs > 0 ? formatHoursAndMinutes(dailyOt.otHrs) : '0h 00m'}
                     </td>
 
                     {/* Daily OT Amount */}
-                    <td style={{ padding: '11px 16px', whiteSpace: 'nowrap', fontWeight: 500, color: '#334155' }}>
+                    <td style={{ padding: '11px 14px', whiteSpace: 'nowrap', fontWeight: 600, color: dailyOt.otAmount > 0 ? '#0f172a' : '#64748b', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                       {formatCurrency(dailyOt.otAmount)}
                     </td>
 
                     {/* Field Tracking (Tracking Field rows only) */}
-                    <td style={{ padding: '11px 14px', whiteSpace: 'nowrap' }}>
+                    <td style={{ padding: '11px 14px', whiteSpace: 'nowrap', minWidth: '250px' }}>
                       {(() => {
                         const recDateNorm = normalizeToYYYYMMDD(recDate) || recDate;
                         const matchedTrip = tripSessions.find(
@@ -4412,7 +4461,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                           String((rec as any).attendanceMethod || empMatch?.attendanceMethod || '').toLowerCase() === 'tracking field' ||
                           Boolean(matchedTrip);
                         if (!isTrackRow) {
-                          return <span style={{ color: '#94a3b8', fontSize: '0.75rem' }}>—</span>;
+                          return <span style={{ color: '#cbd5e1', fontSize: '0.8rem' }}>—</span>;
                         }
                         const kmVal = typeof (rec as any).travelKm === 'number'
                           ? (rec as any).travelKm
@@ -4420,17 +4469,46 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                         const trackStatus = (rec as any).trackingSessionStatus || matchedTrip?.status || (hasIn && !rec.checkOut ? 'Active' : 'Completed');
                         const qualityVal = (rec as any).gpsQuality || matchedTrip?.gpsQuality || 'Partial GPS Data';
                         return (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <div>
-                              <div data-testid="record-travel-km" style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.78rem' }}>
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: '12px',
+                              width: '100%'
+                            }}
+                          >
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div
+                                data-testid="record-travel-km"
+                                style={{
+                                  fontWeight: 700,
+                                  color: '#0f172a',
+                                  fontSize: '0.80rem',
+                                  fontVariantNumeric: 'tabular-nums',
+                                  lineHeight: 1.25
+                                }}
+                              >
                                 {kmVal.toFixed(2)} km
                               </div>
-                              <div style={{ fontSize: '0.68rem', color: '#64748b' }}>
+                              <div
+                                title={`${trackStatus} • ${qualityVal}`}
+                                style={{
+                                  fontSize: '0.69rem',
+                                  color: '#64748b',
+                                  marginTop: '2px',
+                                  whiteSpace: 'nowrap',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  maxWidth: '150px'
+                                }}
+                              >
                                 {trackStatus} • {qualityVal}
                               </div>
                             </div>
                             <button
                               type="button"
+                              className="attendance-route-btn"
                               data-testid="attendance-log-view-route-btn"
                               onClick={() => {
                                 const synthAssign: FieldAssignment = {
@@ -4459,7 +4537,8 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                                 setInspectingRouteModal({ assignment: synthAssign, trip: matchedTrip });
                               }}
                               style={{
-                                padding: '5px 9px',
+                                height: '30px',
+                                padding: '0 10px',
                                 borderRadius: '8px',
                                 border: '1px solid #A5F3FC',
                                 backgroundColor: '#ECFEFF',
@@ -4469,7 +4548,10 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                                 cursor: 'pointer',
                                 display: 'inline-flex',
                                 alignItems: 'center',
-                                gap: '4px'
+                                justifyContent: 'center',
+                                gap: '5px',
+                                flexShrink: 0,
+                                whiteSpace: 'nowrap'
                               }}
                             >
                               <Route size={12} />

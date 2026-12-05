@@ -1,4 +1,9 @@
 import { mapToCanonicalEmploymentType } from '../utils/employmentTypeUtils';
+import {
+  DEFAULT_ATTENDANCE_DAY_START_TIME,
+  getAttendanceDayDateStr,
+  resolveAttendanceDayWindow,
+} from '../services/attendanceDayEngine';
 import { normalizeImageDataUri } from '../utils/imageUtils';
 import { notificationToastManager } from '../utils/notificationToastManager';
 import { notificationService } from '../services/notificationService';
@@ -675,6 +680,8 @@ const INITIAL_WEEKLY_SCHEDULES: WeeklyScheduleItem[] = [
 ];
 
 const INITIAL_GLOBAL_ATTENDANCE_CONFIG: GlobalAttendanceConfig = {
+  attendanceDayStartTime: DEFAULT_ATTENDANCE_DAY_START_TIME,
+  attendanceTimezone: 'Asia/Kolkata',
   trackInOutTime: true,
   noAttendanceWithoutPunchOut: true,
   allowMultiplePunches: false,
@@ -1046,7 +1053,7 @@ interface HRMSContextType {
 
   payrollRecords: PayrollRecord[];
   processPayrollBatch: (targetMonth?: string, targetYear?: number) => void | Promise<void>;
-  recalculatePayrollBatch: (targetMonth?: string, targetYear?: number, forceApproved?: boolean) => void | Promise<void>;
+  recalculatePayrollBatch: (targetMonth?: string, targetYear?: number, forceApproved?: boolean, silent?: boolean) => void | Promise<void>;
   updateEmployeeSalaryScheme: (employeeId: string, withPf: boolean) => void;
   updatePayrollRecordAdvanceDeduction: (recordId: string, amount: number) => void;
   sendPayrollRecordsToAccounts: (recordIds: string[]) => void;
@@ -2636,12 +2643,16 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       ''
     ).trim().toLowerCase();
 
+    const configuredDayStartTime = attendanceConfig?.attendanceDayStartTime || DEFAULT_ATTENDANCE_DAY_START_TIME;
+    const configuredTimezone = attendanceConfig?.attendanceTimezone || (companyInfo as any)?.timezone || 'Asia/Kolkata';
+
     if (
       resolvedAttMethod === 'flexible' ||
       resolvedAttMethod === 'tracking field' ||
       resolvedAttMethod === 'tracking_field'
     ) {
-      const todayStr = getTrustedNow().toISOString().split('T')[0];
+      // Strictly use configured 05:00 AM Asia/Kolkata Attendance Day Cycle (NEVER UTC midnight!)
+      const attDayStr = getAttendanceDayDateStr(getTrustedNow(), configuredDayStartTime, configuredTimezone);
       const empCodeLower = String(emp.employeeId || '').trim().toLowerCase();
       const empUuidLower = String(emp.id || '').trim().toLowerCase();
       const todayPunch = attendanceRecords.find(a => {
@@ -2649,7 +2660,11 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const matchesEmp = aEmpLower === empCodeLower || aEmpLower === empUuidLower || aEmpLower === targetLower;
         const recDate = normalizeToYYYYMMDD(a.date) || a.date;
         const recShiftDate = normalizeToYYYYMMDD(a.shiftDate) || a.shiftDate;
-        return matchesEmp && (recDate === todayStr || recShiftDate === todayStr);
+        const stLower = String(a.status || '').trim().toLowerCase();
+        if (stLower === 'missing punch' || stLower === 'missed punch-out' || stLower === 'mu') {
+          return false;
+        }
+        return matchesEmp && (recDate === attDayStr || recShiftDate === attDayStr);
       });
       const isCheckedIn = Boolean(todayPunch && todayPunch.checkIn && !todayPunch.checkOut);
       const isCheckedOut = Boolean(todayPunch && todayPunch.checkOut);
@@ -2669,7 +2684,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         checkInCloseDisplay: 'Flexible',
         expectedCheckInTime: 'Flexible',
         effectiveGracePeriodMins: 0,
-        todayShiftDate: todayStr
+        shiftDate: attDayStr,
+        todayShiftDate: attDayStr
       } as any;
     }
 
@@ -2687,7 +2703,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       weeklySchedules,
       leaves: leaveRequests,
       gracePeriodMinutes,
-      timeZone: (companyInfo as any)?.timezone || 'Asia/Kolkata'
+      timeZone: configuredTimezone,
+      attendanceDayStartTime: configuredDayStartTime
     });
   };
 
@@ -4295,25 +4312,169 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       timestamp: `${dateStr} ${timeStr}`
     }, ...prev]);
 
-    // Flag matching unpaid payroll month for recalculation instead of monotonically incrementing LOP across all months
+    // Automatically recalculate matching unpaid/unlocked payroll record for this employee & month immediately
+    // whenever attendance is modified via Manual Attendance Entry or Muster Roll (no manual Recalculate button needed!)
     const [entryYearStr, entryMonthStr] = String(entry.date || '').split('-');
     const entryYear = Number(entryYearStr);
     const entryMonth = Number(entryMonthStr);
-    setPayrollRecords(prev => prev.map(p => {
-      if (
-        p.employeeId === entry.employeeId &&
-        Number(p.year) === entryYear &&
-        resolveMonthNumber(p.month) === entryMonth &&
-        p.status !== 'Paid' &&
-        !p.isLocked
-      ) {
-        return {
-          ...p,
-          needsRecalculation: true,
-        } as any;
+    const entryEmpCodes = new Set(
+      [canonicalEmployeeId, emp.employeeId, emp.id, entry.employeeId]
+        .map(v => String(v || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const targetNormDateForPayroll = normalizeToYYYYMMDD(entry.date) || entry.date;
+    const nextAttendanceSnapshot: AttendanceRecord[] = [
+      committedRecord,
+      ...attendanceRecords.filter(a => {
+        const aEmp = String(a.employeeId || '').trim().toLowerCase();
+        const aDate = normalizeToYYYYMMDD(a.date || a.shiftDate) || a.date || a.shiftDate;
+        return !(entryEmpCodes.has(aEmp) && aDate === targetNormDateForPayroll);
+      }),
+    ];
+
+    setPayrollRecords(prev => {
+      let didRecalculate = false;
+      const updatedRecords = prev.map(p => {
+        const pEmp = String(p.employeeId || '').trim().toLowerCase();
+        if (
+          entryEmpCodes.has(pEmp) &&
+          Number(p.year) === entryYear &&
+          resolveMonthNumber(p.month) === entryMonth &&
+          p.status !== 'Paid' &&
+          p.status !== 'Sent to Accounts' &&
+          !p.isLocked
+        ) {
+          const activeAttPolicy = masterAttendancePolicies.find(ap => ap.status === 'Active');
+          const isEmpProvisional =
+            (emp.employmentType as string) === 'Provisional' ||
+            (emp.employmentType as string) === 'Probation' ||
+            (emp as any).status === 'Probation';
+          const empLeavePolicy =
+            masterLeavePolicies.find(lp => {
+              if (lp.status !== 'Active') return false;
+              if (isEmpProvisional) {
+                return (
+                  lp.applicableEmploymentType === 'Provisional' ||
+                  lp.id === 'LP-MASTER-PROVISIONAL' ||
+                  lp.policyName.toLowerCase().includes('provisional') ||
+                  lp.policyName.toLowerCase().includes('probation')
+                );
+              }
+              return (
+                lp.applicableEmploymentType === 'Confirmed' ||
+                lp.id === 'LP-MASTER-CONFIRMED' ||
+                (!lp.policyName.toLowerCase().includes('provisional') &&
+                  !lp.policyName.toLowerCase().includes('probation'))
+              );
+            }) || masterLeavePolicies.find(lp => lp.status === 'Active');
+          const resolvedAttPolicy =
+            resolveEffectiveLatePolicy(emp, masterAttendancePolicies).policy || activeAttPolicy;
+
+          const calc = calculateEmployeePayroll(
+            emp,
+            nextAttendanceSnapshot,
+            leaveRequests,
+            loanRecords,
+            employeeRewardRecords,
+            resolvedAttPolicy,
+            empLeavePolicy,
+            payrollSettingsConfig,
+            p.month,
+            entryYear,
+            shifts,
+            {
+              overtimeRequests,
+              departmentOtPolicies,
+              employeeOtPolicies,
+              overtimePolicy,
+              holidays: holidayPolicies,
+              weeklySchedules,
+              sandwichPolicies,
+              includePaidRequests: true,
+            }
+          );
+
+          didRecalculate = true;
+          const refreshed: PayrollRecord = {
+            ...p,
+            basicSalary: calc.basicSalary,
+            allowances: calc.allowances,
+            da: calc.da,
+            conveyance: calc.conveyance,
+            hra: calc.hra,
+            withPf: calc.withPf,
+            bonus: calc.bonus,
+            attendanceBonus: calc.attendanceBonus || 0,
+            rewardEarnings: calc.rewardEarnings,
+            overtimeHours: calc.overtimeHours,
+            overtimeAmount: calc.overtimeAmount,
+            overtimeRate: calc.overtimeRate,
+            calendarDays: calc.calendarDays,
+            calendarDaysInMonth: calc.calendarDaysInMonth,
+            eligibleDays: calc.eligibleDays,
+            salaryDivisorUsed: calc.salaryDivisorUsed,
+            salaryDivisorMode: calc.salaryDivisorMode,
+            grossSalary: calc.grossSalary,
+            taxDeduction: calc.statutoryDeductions,
+            leaveDeduction: calc.unpaidLeaveDeduction,
+            advanceDeduction: calc.advanceDeduction,
+            lateAttendanceDeduction: calc.lateAttendanceDeduction,
+            epfDeduction: calc.epfDeduction,
+            esiDeduction: calc.esiDeduction,
+            professionalTax: calc.professionalTax,
+            workingDays: calc.workingDays,
+            scheduledWorkingDays: calc.scheduledWorkingDays,
+            presentDays: calc.presentDays,
+            paidWeekOffDays: calc.paidWeekOffDays,
+            paidHolidayDays: calc.paidHolidayDays,
+            overlappingHolidayDays: calc.overlappingHolidayDays,
+            paidLeaveDays: calc.paidLeaveDays,
+            lopDays: calc.lopDays,
+            paidDays: calc.paidDays,
+            totalPaidDays: calc.totalPaidDays,
+            pendingAttendanceDays: calc.pendingAttendanceDays,
+            paidLeaves: calc.paidLeaves,
+            unpaidLeaves: calc.unpaidLeaves,
+            totalDeductions: calc.totalDeductions,
+            earningsBreakdown: calc.earningsBreakdown,
+            deductionsBreakdown: calc.deductionsBreakdown,
+            netSalary: calc.netSalary,
+            internalDetails: {
+              lateDetails: calc.lateDetails,
+              leaveDetails: calc.leaveDetails,
+              statutoryDetails: calc.statutoryDetails,
+              rewardDetails: calc.rewardDetails,
+            },
+            needsRecalculation: false,
+          } as any;
+
+          const monthPad = String(entryMonth).padStart(2, '0');
+          supabaseDirect.insertPayrollRecord({
+            employee_id: emp.id || emp.employeeId,
+            payroll_month: `${entryYear}-${monthPad}-01`,
+            basic_salary: refreshed.basicSalary,
+            allowances: refreshed.allowances,
+            bonus: refreshed.bonus,
+            tax_deduction: refreshed.taxDeduction,
+            leave_deduction: refreshed.leaveDeduction,
+            working_days: refreshed.workingDays,
+            present_days: refreshed.presentDays,
+            paid_leaves: refreshed.paidLeaves,
+            unpaid_leaves: refreshed.unpaidLeaves,
+            net_salary: refreshed.netSalary,
+            status: refreshed.status,
+          }).catch(() => { });
+
+          return refreshed;
+        }
+        return p;
+      });
+
+      if (didRecalculate) {
+        supabaseDirect.saveCompanySetting('payroll_records_data', updatedRecords).catch(() => { });
       }
-      return p;
-    }));
+      return updatedRecords;
+    });
 
     addNotification({
       title: 'Manual Attendance Recorded',
@@ -11965,7 +12126,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const recalculatePayrollBatch = async (
     targetMonth?: string,
     targetYear?: number,
-    forceApproved = false
+    forceApproved = false,
+    silent = false
   ) => {
     if (payrollBatchLockRef.current) return;
     payrollBatchLockRef.current = true;
@@ -11994,7 +12156,12 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               String(p.month || '').toLowerCase() === batchMonthName.toLowerCase() &&
               Number(p.year) === batchYear
           );
-          if (existingPayrollRec && (existingPayrollRec.status === 'Paid' || (existingPayrollRec.isLocked && !forceApproved))) {
+          if (
+            existingPayrollRec &&
+            (existingPayrollRec.status === 'Paid' ||
+              existingPayrollRec.status === 'Sent to Accounts' ||
+              (existingPayrollRec.isLocked && !forceApproved))
+          ) {
             return existingPayrollRec;
           }
 
@@ -12107,7 +12274,12 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               statutoryDetails: calc.statutoryDetails,
               rewardDetails: calc.rewardDetails,
             },
-            status: existingPayrollRec?.status === 'Paid' ? 'Paid' : 'Processed',
+            status:
+              existingPayrollRec?.status === 'Paid'
+                ? 'Paid'
+                : existingPayrollRec?.status === 'Sent to Accounts'
+                  ? 'Sent to Accounts'
+                  : 'Processed',
           };
         });
 
@@ -12125,7 +12297,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       });
 
       recalculatedForPeriod.forEach(rec => {
-        if (rec.status === 'Paid') return;
+        if (rec.status === 'Paid' || rec.status === 'Sent to Accounts') return;
         const emp = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
         const targetEmpId = emp?.id || emp?.employeeId || rec.employeeId;
         if (targetEmpId) {
@@ -12147,12 +12319,14 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
       });
 
-      addNotification({
-        title: 'Payroll Batch Recalculated',
-        message: `${batchMonthName} ${batchYear} payroll recalculated using Calendar Day Based Payroll rules. Paid/Locked records were preserved.`,
-        priority: 'Important',
-        category: 'Payroll',
-      });
+      if (!silent) {
+        addNotification({
+          title: 'Payroll Batch Recalculated',
+          message: `${batchMonthName} ${batchYear} payroll recalculated using Calendar Day Based Payroll rules. Paid/Locked records were preserved.`,
+          priority: 'Important',
+          category: 'Payroll',
+        });
+      }
     } finally {
       payrollBatchLockRef.current = false;
     }
@@ -13624,24 +13798,30 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   // Global Active-Trip Foreground GPS Watcher & Offline Queue Sync
-  // Keeps active trip tracking alive while app is in the foreground and honestly reports pauses/gaps.
+  // Keeps active trip tracking alive across midnight (12 AM - 5 AM) under the configured 05:00 AM Attendance Day Cycle
+  // and stops automatically once the attendance day rolls at 05:00 AM or the session expires.
+  const [trackingDayClockTick, setTrackingDayClockTick] = useState<number>(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setTrackingDayClockTick(prev => prev + 1), 60_000);
+    return () => window.clearInterval(t);
+  }, []);
+
   const activeEmployeeTrip = useMemo(() => {
-    const todayStr = new Date().toISOString().split('T')[0];
+    const dayStartTime = attendanceConfig?.attendanceDayStartTime || DEFAULT_ATTENDANCE_DAY_START_TIME;
+    const tz = attendanceConfig?.attendanceTimezone || (companyInfo as any)?.timezone || 'Asia/Kolkata';
+    const currentAttDay = resolveAttendanceDayWindow(getTrustedNow(), dayStartTime, tz).attendanceDate;
     const keys = [currentUser.employeeId, currentUser.id, currentUser.name]
       .filter(Boolean)
       .map(v => String(v).trim().toLowerCase());
     return tripSessions.find(t => {
       if (t.status !== 'Active') return false;
-      // Canonical check: Trip must be from today
-      const isToday = t.tripStartTime && (
-        t.tripStartTime.startsWith(todayStr) ||
-        new Date(t.tripStartTime).toDateString() === new Date().toDateString()
-      );
-      if (!isToday) return false;
+      if (!t.tripStartTime) return false;
+      const tripAttDay = resolveAttendanceDayWindow(new Date(t.tripStartTime), dayStartTime, tz).attendanceDate;
+      if (tripAttDay !== currentAttDay) return false;
       const tKeys = [t.employeeId, t.employeeName].map(v => String(v || '').trim().toLowerCase());
       return tKeys.some(k => keys.includes(k));
     });
-  }, [tripSessions, currentUser.employeeId, currentUser.id, currentUser.name]);
+  }, [tripSessions, currentUser.employeeId, currentUser.id, currentUser.name, attendanceConfig?.attendanceDayStartTime, attendanceConfig?.attendanceTimezone, companyInfo, trackingDayClockTick]);
 
   useEffect(() => {
     if (!activeEmployeeTrip || activeEmployeeTrip.status !== 'Active') {

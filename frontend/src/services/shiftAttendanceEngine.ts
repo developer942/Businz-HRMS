@@ -7,6 +7,12 @@ import { AttendanceRecord, AttendanceShiftState, Employee, HolidayItem, LeaveReq
 import { WeeklyScheduleItem } from '../types/hrms';
 import { isDateWeeklyOffBySchedule } from '../utils/weeklyScheduleUtils';
 import { normalizeToYYYYMMDD } from '../utils/dateUtils';
+import {
+  DEFAULT_ATTENDANCE_DAY_START_TIME,
+  computeOpenSessionCutoff,
+  normalizeAttendanceDayStartTime,
+  resolveAttendanceDayFromWallClock,
+} from './attendanceDayEngine';
 
 export interface ShiftTimeComponents {
   hours: number;     // 0 - 23
@@ -350,10 +356,15 @@ export function evaluateShiftAttendance(params: {
   leaves?: LeaveRequest[];
   gracePeriodMinutes?: number;
   timeZone?: string;
+  attendanceDayStartTime?: string;
 }): ShiftWindowEvaluation {
   const now = params.now ? new Date(params.now) : new Date();
   const timeZone = params.timeZone || 'Asia/Kolkata';
-  const todayStr = formatDateISO(now);
+  const dayStartTime = normalizeAttendanceDayStartTime(params.attendanceDayStartTime || DEFAULT_ATTENDANCE_DAY_START_TIME);
+  const dayWindow = resolveAttendanceDayFromWallClock(now, dayStartTime, timeZone);
+  const todayStr = dayWindow.attendanceDate;
+  const yesterdayStr = dayWindow.previousAttendanceDate;
+  const calendarDateStr = dayWindow.calendarDate;
   const employee = params.employee;
   const empId = employee?.employeeId || employee?.id || 'EMP-001';
   const candidateEmpIds = new Set(
@@ -370,14 +381,18 @@ export function evaluateShiftAttendance(params: {
   const endComp = parseShiftTime(assignedShift.endTime, '18:00');
   const shiftTimingDisplay = `Shift: ${startComp.display12} – ${endComp.display12}`;
 
-  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  const yesterdayStr = formatDateISO(yesterday);
+  const isMissingPunchRecord = (a?: AttendanceRecord | null) => {
+    const st = String(a?.status || '').trim().toLowerCase();
+    return st === 'missing punch' || st === 'missed punch-out' || st === 'missed punch out' || st === 'mu';
+  };
 
-  // 1. Check for an ACTIVE unclosed check-in (checkOut is NULL or empty)
-  // An active attendance can strictly belong ONLY to today or yesterday's overnight / extended overtime session!
-  // Any unclosed check-ins from past dates must NEVER hijack today's check-in once today's early check-in window opens.
+  // 1. Check for an ACTIVE unclosed check-in (checkOut is NULL or empty) under the 05:00 AM Attendance Day Cycle.
+  // - Standard day shifts stay active across midnight until next day 05:00 AM (dayEnd).
+  // - At 05:00 AM, expired previous-day open punches are ignored (Miss Punch Out) so next eligible day shows Punch In.
+  // - Valid overnight shifts (end <= start) stay active across 05:00 AM until shiftEnd + overnight grace.
   const hasTodayCheckInRecord = params.attendanceRecords.some(a => {
     if (!matchesTargetEmployee(a.employeeId)) return false;
+    if (isMissingPunchRecord(a)) return false;
     const recDate = normalizeToYYYYMMDD(a.shiftDate) || normalizeToYYYYMMDD(a.date);
     const hasCheckIn = Boolean(a.checkIn && a.checkIn.trim() !== '' && a.checkIn !== '--:--');
     return recDate === todayStr && hasCheckIn;
@@ -385,34 +400,37 @@ export function evaluateShiftAttendance(params: {
 
   const activeAttendance = params.attendanceRecords.find(a => {
     if (!matchesTargetEmployee(a.employeeId)) return false;
+    if (isMissingPunchRecord(a)) return false;
     const hasCheckIn = Boolean(a.checkIn && a.checkIn.trim() !== '' && a.checkIn !== '--:--');
     const hasNoCheckOut = !a.checkOut || a.checkOut.trim() === '' || a.checkOut === '--:--';
     if (!hasCheckIn || !hasNoCheckOut) return false;
 
     const recDate = normalizeToYYYYMMDD(a.shiftDate) || normalizeToYYYYMMDD(a.date);
     if (recDate === todayStr) {
-      return true;
+      const [tYear, tMonth, tDay] = todayStr.split('-').map(Number);
+      const tInComp = parseShiftTime(a.checkIn, assignedShift.startTime || '09:00');
+      const tCheckInWall = new Date(tYear, (tMonth || 1) - 1, tDay || 1, tInComp.hours, tInComp.minutes, 0, 0);
+      const cutoff = computeOpenSessionCutoff({
+        recordDateStr: todayStr,
+        assignedShift,
+        dayStartTime,
+        timeZone,
+        checkInWallClock: tCheckInWall,
+      });
+      return now.getTime() < cutoff.cutoffWallClock.getTime();
     }
     if (recDate === yesterdayStr && !hasTodayCheckInRecord) {
-      const { isNightShift, endDateTime } = calculateShiftDateTimes(yesterdayStr, assignedShift, effectiveGraceMins);
-      const todayTiming = calculateShiftDateTimes(todayStr, assignedShift, effectiveGraceMins);
       const [yYear, yMonth, yDay] = yesterdayStr.split('-').map(Number);
       const yInComp = parseShiftTime(a.checkIn, assignedShift.startTime || '09:00');
       const yCheckInWall = new Date(yYear, (yMonth || 1) - 1, yDay || 1, yInComp.hours, yInComp.minutes, 0, 0);
-      const elapsedSinceYesterdayInMs = now.getTime() - yCheckInWall.getTime();
-      const maxOvernightElapsedMs = 18 * 3600 * 1000;
-
-      if (isNightShift) {
-        // Active night shift from yesterday running into today morning
-        return now.getTime() <= endDateTime.getTime() + 8 * 3600 * 1000 && elapsedSinceYesterdayInMs <= maxOvernightElapsedMs;
-      }
-      // Day shift working extended overnight overtime past midnight (e.g., 10:04 AM to 01:00 AM next day):
-      // Keep active for punch-out until today's early check-in window opens (and within 18h max session).
-      const maxCheckoutCutoffMs = Math.min(
-        yCheckInWall.getTime() + maxOvernightElapsedMs,
-        todayTiming.earlyCheckInDateTime.getTime() - 60 * 1000
-      );
-      return elapsedSinceYesterdayInMs > 0 && now.getTime() <= maxCheckoutCutoffMs;
+      const prevCutoff = computeOpenSessionCutoff({
+        recordDateStr: yesterdayStr,
+        assignedShift,
+        dayStartTime,
+        timeZone,
+        checkInWallClock: yCheckInWall,
+      });
+      return now.getTime() < prevCutoff.cutoffWallClock.getTime();
     }
     return false;
   }) || null;
@@ -536,17 +554,28 @@ export function evaluateShiftAttendance(params: {
     }
   }
 
-  // 2. Check if today's shift has already been COMPLETED (checkOut is present)
+  // 2. Check if active attendance day's shift has already been COMPLETED (checkOut is present)
+  // Also handle ultra-early morning shifts whose early window opens before dayStartTime (e.g. 07:00 AM shift -> 04:00 AM)
+  let evalTargetDateStr = todayStr;
+  if (dayWindow.isBeforeDayCutoff && !hasTodayCheckInRecord) {
+    const calTiming = calculateShiftDateTimes(calendarDateStr, assignedShift, effectiveGraceMins);
+    if (!calTiming.isNightShift && now.getTime() >= calTiming.earlyCheckInDateTime.getTime()) {
+      evalTargetDateStr = calendarDateStr;
+    }
+  }
+
   const todayCompleted = params.attendanceRecords.find(a => {
     if (!matchesTargetEmployee(a.employeeId)) return false;
     const recShiftDate = normalizeToYYYYMMDD(a.shiftDate) || normalizeToYYYYMMDD(a.date);
-    return recShiftDate === todayStr && Boolean(a.checkOut && a.checkOut.trim() !== '' && a.checkOut !== '--:--');
+    return recShiftDate === evalTargetDateStr && Boolean(a.checkOut && a.checkOut.trim() !== '' && a.checkOut !== '--:--');
   }) || null;
 
   // Also check if today is a non-working day (Weekly Off, Holiday, Approved Leave)
-  const isTodayOff = isDateWeeklyOff(now, params.weeklySchedules, (employee as any)?.workingDays);
-  const isTodayHoliday = isDateHoliday(now, params.holidays);
-  const isTodayLeave = isDateApprovedLeave(now, empId, params.leaves);
+  const evalDateParts = evalTargetDateStr.split('-').map(Number);
+  const evalRefDate = new Date(evalDateParts[0], (evalDateParts[1] || 1) - 1, evalDateParts[2] || 1, 12, 0, 0);
+  const isTodayOff = isDateWeeklyOff(evalRefDate, params.weeklySchedules, (employee as any)?.workingDays);
+  const isTodayHoliday = isDateHoliday(evalRefDate, params.holidays);
+  const isTodayLeave = isDateApprovedLeave(evalRefDate, empId, params.leaves);
   const isTodayWorkable = !isTodayOff && !isTodayHoliday && !isTodayLeave;
 
   // 3. If today's shift is workable and NOT completed yet:
@@ -562,7 +591,7 @@ export function evaluateShiftAttendance(params: {
       checkInOpenDisplay,
       lateAfterDisplay,
       isNightShift
-    } = calculateShiftDateTimes(todayStr, assignedShift, effectiveGraceMins);
+    } = calculateShiftDateTimes(evalTargetDateStr, assignedShift, effectiveGraceMins);
     const earlyTimeStr = checkInOpenDisplay;
 
     // A. Check if current time is BEFORE the 3-hour early check-in window
@@ -575,7 +604,7 @@ export function evaluateShiftAttendance(params: {
         activeAttendance: null,
         completedAttendance: null,
         assignedShift,
-        shiftDate: todayStr,
+        shiftDate: evalTargetDateStr,
         shiftStartDateTime: startDateTime,
         shiftEndDateTime: endDateTime,
         earlyCheckInDateTime,
@@ -612,7 +641,7 @@ export function evaluateShiftAttendance(params: {
       activeAttendance: null,
       completedAttendance: null,
       assignedShift,
-      shiftDate: todayStr,
+      shiftDate: evalTargetDateStr,
       shiftStartDateTime: startDateTime,
       shiftEndDateTime: endDateTime,
       earlyCheckInDateTime,
@@ -655,7 +684,7 @@ export function evaluateShiftAttendance(params: {
   let nextDateStr = '';
 
   for (let offset = 1; offset <= 14; offset++) {
-    const candidate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, 12, 0, 0);
+    const candidate = new Date(evalRefDate.getFullYear(), evalRefDate.getMonth(), evalRefDate.getDate() + offset, 12, 0, 0);
     const candidateStr = formatDateISO(candidate);
 
     const off = isDateWeeklyOff(candidate, params.weeklySchedules, (employee as any)?.workingDays);
@@ -669,9 +698,9 @@ export function evaluateShiftAttendance(params: {
     }
   }
 
-  // Fallback to tomorrow if no candidate found
+  // Fallback to next attendance day if no candidate found
   if (!nextWorkDate) {
-    nextWorkDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12, 0, 0);
+    nextWorkDate = new Date(evalRefDate.getFullYear(), evalRefDate.getMonth(), evalRefDate.getDate() + 1, 12, 0, 0);
     nextDateStr = formatDateISO(nextWorkDate);
   }
 

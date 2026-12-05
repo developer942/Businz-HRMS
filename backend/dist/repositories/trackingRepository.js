@@ -6,6 +6,9 @@ import { query, withTransaction, hasDatabaseColumn } from '../config/database.js
 import { employeeRepository } from './employeeRepository.js';
 import { validateLocationPoint, calculateHaversineMeters, metersToKm, deriveAccurateGpsStatus, } from '../services/gpsAccuracyEngine.js';
 import { isGenericLocationLabel, isValidGpsCoordinate, reverseGeocodeCoordinates, } from '../services/reverseGeocodeService.js';
+import { settingsRepository } from './settingsRepository.js';
+import { shiftRepository } from './shiftRepository.js';
+import { DEFAULT_ATTENDANCE_DAY_START_TIME, DEFAULT_ATTENDANCE_TIMEZONE, computeOpenSessionCutoff, resolveAttendanceDayWindow, } from '../services/attendanceDayEngine.js';
 const isUuid = (val) => Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
 /**
  * Converts any string identifier (e.g. 'FA-2026-001', 'TRIP-1793021575710', 'pt-1')
@@ -304,15 +307,20 @@ export class TrackingRepository {
         }
         const assignmentUuid = toDeterministicUuid(params.assignmentId);
         const requestedTripUuid = params.tripId ? toDeterministicUuid(params.tripId) : crypto.randomUUID();
-        // 1. Auto-close previous-day active sessions that were left hanging (do NOT fabricate checkout time)
+        // 1. Auto-close previous-attendance-day active sessions that were left hanging (respecting 05:00 AM IST cycle, never fabricating checkout time)
+        const startAttCfg = await settingsRepository.getAttendanceConfig().catch(() => ({
+            attendanceDayStartTime: DEFAULT_ATTENDANCE_DAY_START_TIME,
+            attendanceTimezone: DEFAULT_ATTENDANCE_TIMEZONE,
+        }));
+        const startDayWindow = resolveAttendanceDayWindow(new Date(), startAttCfg.attendanceDayStartTime, startAttCfg.attendanceTimezone);
         await query(`UPDATE public.field_trip_sessions
        SET status = 'Auto Closed',
-           trip_end_time = COALESCE(trip_end_time, last_gps_update, trip_start_time + interval '8 hours 30 minutes'),
+           trip_end_time = COALESCE(trip_end_time, last_gps_update, $2::timestamptz),
            check_out_time = NULL,
-           tracking_status = 'Auto Closed (Cutoff Reached)',
+           tracking_status = 'Auto Closed (Missing Punch Out)',
            gps_status = 'GPS Off',
            updated_at = NOW()
-       WHERE employee_id = $1 AND status = 'Active' AND trip_start_time::date < CURRENT_DATE`, [empInfo.uuid]);
+       WHERE employee_id = $1 AND status = 'Active' AND trip_start_time < $2::timestamptz`, [empInfo.uuid, startDayWindow.dayStartInstant.toISOString()]);
         // 2. Canonical Session Rule: Check if ANY active trip already exists for this employee today
         const checkSql = `
       SELECT * FROM public.field_trip_sessions
@@ -443,6 +451,79 @@ export class TrackingRepository {
                 return { added: 0, accepted: 0, totalKm: 0, recordedKm: 0, roadMatchedKm: 0 };
             }
             const trip = tripRes.rows[0];
+            // Enforce Attendance Day / authorized overnight shift expiration on live GPS point uploads:
+            // Stop tracking cleanly if the linked attendance session already expired at 05:00 AM (or overnight boundary).
+            try {
+                const attCfg = await settingsRepository.getAttendanceConfig().catch(() => ({
+                    attendanceDayStartTime: DEFAULT_ATTENDANCE_DAY_START_TIME,
+                    attendanceTimezone: DEFAULT_ATTENDANCE_TIMEZONE,
+                }));
+                const nowInstant = new Date();
+                let recordDateStr = '';
+                let linkedAttClosed = false;
+                let assignedShift = null;
+                if (trip.attendance_record_id) {
+                    const attRes = await client.query(`SELECT ar.id, ar.date, ar.shift_date, ar.shift_id, ar.check_out, ar.status, e.employee_id AS employee_code, e.work_shift
+               FROM public.attendance_records ar
+               JOIN public.employees e ON e.id = ar.employee_id
+              WHERE ar.id = $1::uuid
+              LIMIT 1`, [trip.attendance_record_id]);
+                    const att = attRes.rows[0];
+                    if (att) {
+                        const st = String(att.status || '').toLowerCase();
+                        if (att.check_out || st === 'missing punch' || st === 'absent') {
+                            linkedAttClosed = true;
+                        }
+                        const rawDate = att.shift_date || att.date;
+                        recordDateStr = rawDate instanceof Date
+                            ? resolveAttendanceDayWindow(rawDate, '00:00', attCfg.attendanceTimezone).calendarDate
+                            : String(rawDate || '').slice(0, 10);
+                        if (recordDateStr) {
+                            assignedShift = await shiftRepository.resolveEmployeeShift({ id: trip.employee_id, employeeId: att.employee_code || trip.employee_id, workShift: att.work_shift || undefined }, recordDateStr).catch(() => null);
+                        }
+                    }
+                }
+                if (!recordDateStr && trip.trip_start_time) {
+                    recordDateStr = resolveAttendanceDayWindow(new Date(trip.trip_start_time), attCfg.attendanceDayStartTime, attCfg.attendanceTimezone).attendanceDate;
+                }
+                const cutoff = recordDateStr
+                    ? computeOpenSessionCutoff({
+                        recordDateStr,
+                        assignedShift,
+                        dayStartTime: attCfg.attendanceDayStartTime,
+                        timeZone: attCfg.attendanceTimezone,
+                    })
+                    : null;
+                if (linkedAttClosed || (cutoff && nowInstant.getTime() >= cutoff.cutoffInstant.getTime())) {
+                    await client.query(`UPDATE public.field_trip_sessions
+                SET status = 'Auto Closed',
+                    tracking_status = 'Auto Closed (Missing Punch Out)',
+                    gps_status = 'GPS Off',
+                    check_out_time = NULL,
+                    trip_end_time = COALESCE(trip_end_time, last_gps_update, $2::timestamptz),
+                    updated_at = NOW()
+              WHERE id = $1::uuid AND status = 'Active'`, [tripId, (cutoff?.cutoffInstant || nowInstant).toISOString()]);
+                    if (trip.attendance_record_id && !linkedAttClosed) {
+                        await client.query(`UPDATE public.attendance_records
+                  SET status = 'Missing Punch'::hr_attendance_status,
+                      working_hours = 0,
+                      calculated_ot_hours = 0,
+                      updated_at = NOW()
+                WHERE id = $1::uuid AND check_out IS NULL`, [trip.attendance_record_id]).catch(() => { });
+                    }
+                    return {
+                        added: 0,
+                        accepted: 0,
+                        totalKm: metersToKm(Number(trip.road_matched_distance_meters || trip.recorded_distance_meters || 0)),
+                        recordedKm: metersToKm(Number(trip.recorded_distance_meters || 0)),
+                        roadMatchedKm: metersToKm(Number(trip.road_matched_distance_meters || trip.recorded_distance_meters || 0)),
+                        sessionExpired: true,
+                    };
+                }
+            }
+            catch {
+                // Non-blocking guard if optional tables unavailable
+            }
             const lastPtRes = await client.query(`SELECT * FROM public.field_location_points 
          WHERE trip_id = $1 AND is_rejected = FALSE 
          ORDER BY recorded_at DESC LIMIT 1`, [tripId]);
@@ -908,7 +989,9 @@ export class TrackingRepository {
                     dept: row.department,
                 });
                 trip.locationPoints = pointsByTripId.get(String(row.id)) || [];
-                const tripDate = trip.tripStartTime ? String(trip.tripStartTime).substring(0, 10) : '';
+                const tripDate = trip.tripStartTime
+                    ? resolveAttendanceDayWindow(new Date(trip.tripStartTime)).attendanceDate
+                    : '';
                 const empKey = String(trip.employeeId || '').trim().toLowerCase();
                 if (trip.isPermanentField && tripDate && empKey) {
                     const canonicalKey = `${empKey}__${tripDate}`;
@@ -1074,15 +1157,20 @@ export class TrackingRepository {
     }
     async getTrackingOverview() {
         try {
+            const ovCfg = await settingsRepository.getAttendanceConfig().catch(() => ({
+                attendanceDayStartTime: DEFAULT_ATTENDANCE_DAY_START_TIME,
+                attendanceTimezone: DEFAULT_ATTENDANCE_TIMEZONE,
+            }));
+            const ovDay = resolveAttendanceDayWindow(new Date(), ovCfg.attendanceDayStartTime, ovCfg.attendanceTimezone);
             const activeRes = await query(`SELECT COUNT(DISTINCT employee_id) FROM public.field_trip_sessions WHERE status = 'Active'`);
             const alertsRes = await query(`SELECT COUNT(*) FROM public.field_tracking_alerts WHERE status = 'Open'`);
-            const totalKmRes = await query(`SELECT COALESCE(SUM(total_km), 0) AS total_km FROM public.field_trip_sessions WHERE trip_start_time::date = CURRENT_DATE AND status != 'Cancelled'`);
+            const totalKmRes = await query(`SELECT COALESCE(SUM(total_km), 0) AS total_km FROM public.field_trip_sessions WHERE trip_start_time >= $1::timestamptz AND status != 'Cancelled'`, [ovDay.dayStartInstant.toISOString()]);
             // Unique field employees today: count distinct employees across active sessions or scheduled assignments (no duplicate counts for site visits)
             const uniqueEmpsRes = await query(`SELECT COUNT(DISTINCT emp_id) FROM (
-           SELECT employee_id AS emp_id FROM public.field_trip_sessions WHERE trip_start_time::date = CURRENT_DATE AND status != 'Cancelled'
+           SELECT employee_id AS emp_id FROM public.field_trip_sessions WHERE trip_start_time >= $1::timestamptz AND status != 'Cancelled'
            UNION
-           SELECT employee_id AS emp_id FROM public.field_duty_assignments WHERE CURRENT_DATE >= start_date AND CURRENT_DATE <= end_date AND status NOT IN ('Cancelled', 'Archived')
-         ) u`);
+           SELECT employee_id AS emp_id FROM public.field_duty_assignments WHERE $2::date >= start_date AND $2::date <= end_date AND status NOT IN ('Cancelled', 'Archived')
+         ) u`, [ovDay.dayStartInstant.toISOString(), ovDay.attendanceDate]);
             return {
                 fieldEmployeesToday: Number(uniqueEmpsRes.rows[0]?.count || 0),
                 currentlyTravelling: Number(activeRes.rows[0]?.count || 0),
@@ -1104,8 +1192,12 @@ export class TrackingRepository {
     // Row Mappers
     // --------------------------------------------------------------------------
     mapTripRow(row, empInfo) {
-        const isPastDay = row.trip_start_time && new Date(row.trip_start_time).toDateString() !== new Date().toDateString();
-        // For past days with missing punch-out, status is 'Auto Closed' (never falsely claim Completed!)
+        // Use Asia/Kolkata 05:00 AM Attendance Day Cycle (NEVER OS local midnight!) so active extended trips
+        // between 12:00 AM and 04:59 AM stay Active instead of being falsely coerced to Auto Closed.
+        const nowDay = resolveAttendanceDayWindow(new Date());
+        const tripDay = row.trip_start_time ? resolveAttendanceDayWindow(new Date(row.trip_start_time)) : null;
+        const isPastDay = Boolean(tripDay && tripDay.attendanceDate < nowDay.attendanceDate);
+        // For past attendance days with missing punch-out, status is 'Auto Closed' (never falsely claim Completed!)
         const effectiveStatus = (isPastDay && row.status === 'Active') ? 'Auto Closed' : row.status;
         const accurate = deriveAccurateGpsStatus({
             tripStatus: effectiveStatus,

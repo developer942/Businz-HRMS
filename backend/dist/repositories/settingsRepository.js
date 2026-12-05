@@ -1,5 +1,6 @@
 import { getSupabaseAdmin, isRealSupabaseConfigured } from '../config/supabase.js';
 import { query } from '../config/database.js';
+import { DEFAULT_ATTENDANCE_DAY_START_TIME, DEFAULT_ATTENDANCE_TIMEZONE, normalizeAttendanceDayStartTime, } from '../services/attendanceDayEngine.js';
 import { memoryCache } from '../services/cacheService.js';
 import { encryptCredential } from '../utils/crypto.js';
 import { parseGoogleMapsLink, compareOfficeCoordinates, buildCanonicalGoogleMapsUrl, isValidCoord, } from '../utils/googleMapsParser.js';
@@ -823,6 +824,71 @@ export class SettingsRepository {
             }
         }
         return newConfig;
+    }
+    attendanceConfigCache = null;
+    clearAttendanceConfigCache() {
+        this.attendanceConfigCache = null;
+    }
+    async getAttendanceConfig() {
+        const isTestEnv = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
+        const nowMs = Date.now();
+        if (!isTestEnv && this.attendanceConfigCache && nowMs - this.attendanceConfigCache.fetchedAt < 30_000) {
+            return this.attendanceConfigCache.value;
+        }
+        const defaults = {
+            attendanceDayStartTime: DEFAULT_ATTENDANCE_DAY_START_TIME,
+            attendanceTimezone: DEFAULT_ATTENDANCE_TIMEZONE,
+        };
+        try {
+            const res = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = 'attendance_config_data' LIMIT 1`);
+            const raw = res.rows?.[0]?.setting_val;
+            if (raw && typeof raw === 'object') {
+                const merged = {
+                    ...defaults,
+                    ...raw,
+                    attendanceDayStartTime: normalizeAttendanceDayStartTime(raw.attendanceDayStartTime || raw.attendance_day_start_time),
+                    attendanceTimezone: typeof raw.attendanceTimezone === 'string' && raw.attendanceTimezone.trim()
+                        ? raw.attendanceTimezone.trim()
+                        : typeof raw.attendance_timezone === 'string' && raw.attendance_timezone.trim()
+                            ? raw.attendance_timezone.trim()
+                            : DEFAULT_ATTENDANCE_TIMEZONE,
+                };
+                this.attendanceConfigCache = { value: merged, fetchedAt: nowMs };
+                return merged;
+            }
+        }
+        catch {
+            // Fallback to defaults if table/column unavailable in test env
+        }
+        this.attendanceConfigCache = { value: defaults, fetchedAt: nowMs };
+        return defaults;
+    }
+    async updateAttendanceConfig(updates, updatedBy) {
+        const existing = await this.getAttendanceConfig();
+        const nextDayStart = normalizeAttendanceDayStartTime(updates.attendanceDayStartTime ?? updates.attendance_day_start_time ?? existing.attendanceDayStartTime);
+        const nextTimezone = typeof (updates.attendanceTimezone ?? updates.attendance_timezone) === 'string' &&
+            String(updates.attendanceTimezone ?? updates.attendance_timezone).trim()
+            ? String(updates.attendanceTimezone ?? updates.attendance_timezone).trim()
+            : existing.attendanceTimezone || DEFAULT_ATTENDANCE_TIMEZONE;
+        const merged = {
+            ...existing,
+            ...updates,
+            attendanceDayStartTime: nextDayStart,
+            attendanceTimezone: nextTimezone,
+            updatedBy: updatedBy || existing.updatedBy || 'Admin',
+            updatedAt: new Date().toISOString(),
+        };
+        try {
+            await query(`INSERT INTO public.company_settings (setting_key, setting_val, created_at, updated_at)
+         VALUES ('attendance_config_data', $1::jsonb, NOW(), NOW())
+         ON CONFLICT (setting_key)
+         DO UPDATE SET setting_val = $1::jsonb, updated_at = NOW()`, [JSON.stringify(merged)]);
+        }
+        catch (err) {
+            console.warn('PostgreSQL save error in updateAttendanceConfig:', err?.message || err);
+        }
+        this.attendanceConfigCache = { value: merged, fetchedAt: Date.now() };
+        return merged;
     }
 }
 export const settingsRepository = new SettingsRepository();

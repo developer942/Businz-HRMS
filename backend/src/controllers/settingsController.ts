@@ -11,6 +11,7 @@ import {
   accountingConfigSchema,
 } from '../validators/integrationValidators.js';
 import { integrationService } from '../services/integrationService.js';
+import { normalizeAttendanceDayStartTime } from '../services/attendanceDayEngine.js';
 
 export const getCompanySettings = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
@@ -66,6 +67,53 @@ export const updateGeofenceSettings = async (req: Request, res: Response, next: 
       updatedBy: actorName,
       confirmedBy: actorName,
     });
+    res.status(200).json({
+      success: true,
+      data: updated,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getAttendanceSettings = async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const config = await settingsRepository.getAttendanceConfig();
+    res.status(200).json({
+      success: true,
+      data: config,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const updateAttendanceSettings = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const body = (req.body && typeof req.body === 'object') ? req.body : {};
+    const rawStart = body.attendanceDayStartTime ?? body.attendance_day_start_time;
+    if (rawStart !== undefined && rawStart !== null) {
+      const str = String(rawStart).trim();
+      const validFormat = /^([01]?\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(str) || /^(0?[1-9]|1[0-2]):[0-5]\d\s*(AM|PM)$/i.test(str);
+      if (!validFormat) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'INVALID_DAY_START_TIME',
+            message: 'Attendance Day Start Time must be a valid time in HH:MM format (e.g. 05:00).',
+          },
+        });
+        return;
+      }
+      body.attendanceDayStartTime = normalizeAttendanceDayStartTime(str);
+    }
+
+    const actor =
+      (req.user as any)?.name ||
+      (req.user as any)?.email ||
+      (req.user as any)?.role ||
+      'Authorized Admin';
+    const updated = await settingsRepository.updateAttendanceConfig(body, actor);
     res.status(200).json({
       success: true,
       data: updated,

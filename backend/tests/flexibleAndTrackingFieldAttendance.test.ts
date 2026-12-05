@@ -306,6 +306,14 @@ describe('BUSINZ HRMS — Flexible & Tracking Field Attendance End-to-End API Su
           });
           return { rows: enriched, rowCount: enriched.length };
         }
+        if (sql.includes('WHERE ar.id = $1')) {
+          const attId = params[0];
+          const found = state.attendanceRecords.filter((r) => r.id === attId).map((r) => {
+            const emp = state.employees.find((e) => e.id === r.employee_id);
+            return { ...r, employee_code: emp?.employee_id, work_shift: emp?.work_shift };
+          });
+          return { rows: found, rowCount: found.length };
+        }
         // Per-employee date lookup inside transaction
         const empUuid = params[0];
         const rows = state.attendanceRecords.filter((r) => r.employee_id === empUuid);
@@ -419,8 +427,8 @@ describe('BUSINZ HRMS — Flexible & Tracking Field Attendance End-to-End API Su
         }
         if (sql.startsWith('SELECT')) {
           let rows = state.trips.slice();
-          if (sql.includes('WHERE id = $1')) {
-            rows = rows.filter((t) => t.id === params[0]);
+          if (sql.includes('WHERE ts.id = $1') || sql.includes('WHERE id = $1')) {
+            rows = rows.filter((t) => t.id === params[0] || (params[1] && t.id === params[1]));
             if (sql.includes("status = 'Active'")) {
               rows = rows.filter((t) => t.status === 'Active');
             }
@@ -450,6 +458,7 @@ describe('BUSINZ HRMS — Flexible & Tracking Field Attendance End-to-End API Su
             const emp = state.employees.find((e) => e.id === t.employee_id);
             return {
               ...t,
+              employee_uuid: t.employee_id,
               employee_code: emp?.employee_id || t.employee_id,
               employee_name: emp ? `${emp.first_name} ${emp.last_name}`.trim() : 'Staff',
               department: emp?.department_name || 'Operations',

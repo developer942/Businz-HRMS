@@ -2,18 +2,18 @@ import React, { useState, useMemo, useEffect, useDeferredValue } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { FilterReportsModal, FilterReportsState, initialFilterReportsState } from '../common/FilterReportsModal';
 import { DateInput } from '../common/DateInput';
-import { 
-  Calendar, 
-  UserX, 
-  UserCheck, 
-  Clock, 
-  LogOut, 
-  CircleDot, 
-  Timer, 
-  ClipboardList, 
-  SlidersHorizontal, 
-  Download, 
-  FileText, 
+import {
+  Calendar,
+  UserX,
+  UserCheck,
+  Clock,
+  LogOut,
+  CircleDot,
+  Timer,
+  ClipboardList,
+  SlidersHorizontal,
+  Download,
+  FileText,
   Search,
   CheckCircle2,
   AlertCircle,
@@ -41,14 +41,14 @@ import {
   resolveOvernightAttendanceSession
 } from '../../services/attendanceCalculationEngine';
 
-export type ReportTypeKey = 
-  | 'muster' 
-  | 'absent' 
-  | 'present' 
-  | 'late' 
-  | 'early' 
-  | 'halfday' 
-  | 'overtime' 
+export type ReportTypeKey =
+  | 'muster'
+  | 'absent'
+  | 'present'
+  | 'late'
+  | 'early'
+  | 'halfday'
+  | 'overtime'
   | 'leave'
   | 'remote';
 
@@ -59,8 +59,8 @@ interface AttendanceReportsViewProps {
   subtitle?: string;
 }
 
-export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({ 
-  onOpenFilter, 
+export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
+  onOpenFilter,
   filterReports: externalFilterReports,
   title,
   subtitle
@@ -303,13 +303,13 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
 
       // Shift filter based on Company Shifts
       if (activeFilters.shifts && activeFilters.shifts.length > 0) {
-        const empShift = emp.workShift || 
-          shifts.find(s => s.assignments?.some(a => a.employeeId === emp.employeeId || a.employeeId === emp.id))?.shiftName || 
+        const empShift = emp.workShift ||
+          shifts.find(s => s.assignments?.some(a => a.employeeId === emp.employeeId || a.employeeId === emp.id))?.shiftName ||
           shifts[0]?.shiftName;
-        const matchesShift = activeFilters.shifts.some(selectedShift => 
+        const matchesShift = activeFilters.shifts.some(selectedShift =>
           empShift && (
-            empShift === selectedShift || 
-            empShift.toLowerCase().includes(selectedShift.toLowerCase()) || 
+            empShift === selectedShift ||
+            empShift.toLowerCase().includes(selectedShift.toLowerCase()) ||
             selectedShift.toLowerCase().includes(empShift.toLowerCase())
           )
         );
@@ -592,14 +592,14 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
 
     const policyMult =
       overtimePolicy?.defaultMultiplier === '2x Salary' ||
-      overtimePolicy?.defaultMultiplier === '1.5x Salary' ||
-      overtimePolicy?.defaultMultiplier === '1x Salary'
+        overtimePolicy?.defaultMultiplier === '1.5x Salary' ||
+        overtimePolicy?.defaultMultiplier === '1x Salary'
         ? overtimePolicy.defaultMultiplier
         : overtimePolicy?.regularMultiplier === 2
-        ? '2x Salary'
-        : overtimePolicy?.regularMultiplier === 1.5
-        ? '1.5x Salary'
-        : '1x Salary';
+          ? '2x Salary'
+          : overtimePolicy?.regularMultiplier === 1.5
+            ? '1.5x Salary'
+            : '1x Salary';
 
     const otCalc = calculateEnterpriseOvertimeRateAndAmount({
       employee: empObj || { employeeId: r.employeeId, department: r.department },
@@ -617,8 +617,8 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
       otCalc.multiplierFactor === 2
         ? '2x Salary (Statutory Rate)'
         : otCalc.multiplierFactor === 1.5
-        ? '1.5x Salary'
-        : '1x Salary (Standard Rate)';
+          ? '1.5x Salary'
+          : '1x Salary (Standard Rate)';
 
     return {
       record: r,
@@ -656,18 +656,18 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
       const byAssignment = (empCode ? shiftByAssignedEmp.get(empCode) : undefined) || (empUid ? shiftByAssignedEmp.get(empUid) : undefined);
       const byName = !byAssignment && cleanShiftName
         ? shifts.find(s => {
-            const sId = (s.id || '').toLowerCase().trim();
-            const sName = (s.shiftName || '').toLowerCase().trim();
-            return sId === cleanShiftName || sName === cleanShiftName || sName === rawShiftName.toLowerCase() || sName.includes(cleanShiftName) || cleanShiftName.includes(sName);
-          })
+          const sId = (s.id || '').toLowerCase().trim();
+          const sName = (s.shiftName || '').toLowerCase().trim();
+          return sId === cleanShiftName || sName === cleanShiftName || sName === rawShiftName.toLowerCase() || sName.includes(cleanShiftName) || cleanShiftName.includes(sName);
+        })
         : undefined;
       const matchedShift = byAssignment || byName;
       const resolvedHours =
         Number(matchedShift?.workingHours) > 0
           ? Number(matchedShift?.workingHours)
           : rawShiftName.toLowerCase().includes('9:30-6') || rawShiftName.includes('09:30 - 18:00')
-          ? 8.5
-          : 9;
+            ? 8.5
+            : 9;
       const info = {
         name: matchedShift?.shiftName || rawShiftName || 'General Shift',
         startTime: matchedShift?.startTime || '09:00 AM',
@@ -710,9 +710,16 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
     if (!hasCompletedPunchOut(record)) return false;
 
     const shift = getEmployeeShift(record.employeeId);
-    const outM = parseTimeToMinutes(record.checkOut);
+    const inM = parseTimeToMinutes(record.checkIn);
+    let outM = parseTimeToMinutes(record.checkOut);
     const endM = parseTimeToMinutes(shift.endTime);
     if (outM <= 0 || endM <= 0) return false;
+
+    // Cross-midnight checkout (e.g., 09:00 AM -> 02:00 AM next day): add 24h so post-midnight OT
+    // is NEVER falsely flagged as an Early Departure!
+    if (inM > 0 && outM < inM) {
+      outM += 24 * 60;
+    }
 
     // Early departure is about leaving before shift end. Short duration after a late
     // arrival belongs in Late Arrivals, not Early Departures.
@@ -1044,14 +1051,14 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
         );
         const otCalc = otHrs > 0
           ? calculateEnterpriseOvertimeRateAndAmount({
-              employee: empObj || { employeeId: r.employeeId, department: r.department },
-              approvedOtHours: otHrs,
-              dateStr: rDate,
-              payrollConfig: payrollSettingsConfig,
-              overtimePolicy,
-              departmentOtPolicies,
-              employeeOtPolicies
-            })
+            employee: empObj || { employeeId: r.employeeId, department: r.department },
+            approvedOtHours: otHrs,
+            dateStr: rDate,
+            payrollConfig: payrollSettingsConfig,
+            overtimePolicy,
+            departmentOtPolicies,
+            employeeOtPolicies
+          })
           : { overtimeAmount: 0 };
         const fineAmt = toNum((r as any).fineAmount ?? (r as any).penaltyAmount ?? (r as any).lateFine ?? 0);
 
@@ -1232,8 +1239,8 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
             r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress')
               ? formatTimeDisplay(r.checkOut, '--:--')
               : r.checkOut && r.checkOut.toLowerCase().includes('progress')
-              ? 'In Progress'
-              : '--:--';
+                ? 'In Progress'
+                : '--:--';
           data.push({
             empId: r.employeeId,
             name: r.employeeName,
@@ -1385,7 +1392,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
 
   return (
     <div style={{ backgroundColor: '#ffffff', borderRadius: '14px', border: '1px solid #e2e8f0', padding: '28px', marginTop: '12px' }}>
-      
+
       {/* 1. Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '24px', flexWrap: 'wrap', gap: '16px' }}>
         <div>
@@ -1425,7 +1432,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
             </button>
           )}
 
-          <ExportDropdown 
+          <ExportDropdown
             onExportExcel={handleExportExcel}
             onExportPDF={handleExportPDF}
             onExportCSV={handleExportCSV}
@@ -1436,7 +1443,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
 
       {/* 2. FROM DATE / TO DATE */}
       <div className="attendance-report-date-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '20px', marginBottom: '20px' }}>
-        
+
         {/* FROM DATE */}
         <div>
           <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: '6px' }}>
@@ -1530,7 +1537,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
               </button>
             )}
           </div>
-          <button 
+          <button
             type="button"
             onClick={handleOpenFilter}
             style={{
@@ -1648,21 +1655,21 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
 
       {/* 5. GENERATED REPORT DATA TABLE */}
       <div>
-        
+
         {/* Table Toolbar */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
             <h3 style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a', margin: 0 }}>
               {reportCards.find(c => c.key === selectedReportType)?.title}
             </h3>
-            <span style={{ 
-              backgroundColor: '#f0fdf4', 
-              color: '#15803d', 
-              border: '1px solid #bbf7d0', 
-              fontSize: '0.72rem', 
-              fontWeight: 700, 
-              padding: '2px 8px', 
-              borderRadius: '6px' 
+            <span style={{
+              backgroundColor: '#f0fdf4',
+              color: '#15803d',
+              border: '1px solid #bbf7d0',
+              fontSize: '0.72rem',
+              fontWeight: 700,
+              padding: '2px 8px',
+              borderRadius: '6px'
             }}>
               {formatDateDisplay(fromDate)} to {formatDateDisplay(toDate)}
             </span>
@@ -1711,7 +1718,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
 
           <div style={{ position: 'relative', minWidth: '260px' }}>
             <Search size={15} color="#94a3b8" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
-            <input 
+            <input
               type="text"
               placeholder="Search employee, ID, or dept..."
               className="form-control"
@@ -1747,7 +1754,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
 
         {/* Dynamic Table Content based on Report Type */}
         {selectedReportType === 'muster' ? (
-          <MusterRollModule 
+          <MusterRollModule
             searchQueryProp={deferredSearchQuery}
             fromDateProp={fromDate}
             toDateProp={toDate}
@@ -1755,382 +1762,156 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
         ) : (
           <div style={{ overflowX: 'auto', border: '1px solid #e2e8f0', borderRadius: '10px' }}>
             {/* B. ABSENT REPORT VIEW */}
-          {selectedReportType === 'absent' && (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-              <thead>
-                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
-                  <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Department</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date of Absence</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Contact Info</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(() => {
-                  const absentRows: Array<{ emp: any; date: string }> = [];
-                  filteredEmployees.forEach(emp => {
-                    const empCode = (emp.employeeId || '').toLowerCase().trim();
-                    const empUid = (emp.id || '').toLowerCase().trim();
+            {selectedReportType === 'absent' && (
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Department</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date of Absence</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Contact Info</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(() => {
+                    const absentRows: Array<{ emp: any; date: string }> = [];
+                    filteredEmployees.forEach(emp => {
+                      const empCode = (emp.employeeId || '').toLowerCase().trim();
+                      const empUid = (emp.id || '').toLowerCase().trim();
 
-                    dateRangeList.forEach(d => {
-                      // 1. Exclude future dates
-                      if (d > currentMonthInfo.today) return;
+                      dateRangeList.forEach(d => {
+                        // 1. Exclude future dates
+                        if (d > currentMonthInfo.today) return;
 
-                      // 2. Find any attendance record for this employee and date
-                      const rec = filteredAttendance.find(r => {
-                        const rEmp = (r.employeeId || '').toLowerCase().trim();
-                        const rDate = normalizeToYYYYMMDD(r.date || r.shiftDate);
-                        return (rEmp === empCode || rEmp === empUid) && rDate === d;
+                        // 2. Find any attendance record for this employee and date
+                        const rec = filteredAttendance.find(r => {
+                          const rEmp = (r.employeeId || '').toLowerCase().trim();
+                          const rDate = normalizeToYYYYMMDD(r.date || r.shiftDate);
+                          return (rEmp === empCode || rEmp === empUid) && rDate === d;
+                        });
+
+                        // 3. Exclude Sundays (Weekly Off) and Official Company Holidays unless HR/CEO explicitly marked Absent
+                        const dateObj = new Date(d + 'T12:00:00');
+                        const isSunday = dateObj.getDay() === 0;
+                        const isHoliday = (holidayPolicies || []).some(h => normalizeToYYYYMMDD(h.date) === d);
+                        if ((isSunday || isHoliday) && rec?.status !== 'Absent') return;
+
+                        // 4. Check if employee is present, late, WFO, Field Visit, or has a valid punch
+                        const recStatus = (rec?.status as string || '').toLowerCase();
+                        const isPresentOrDuty = Boolean(rec && (
+                          recStatus === 'present' ||
+                          recStatus === 'late' ||
+                          recStatus.includes('wfo') ||
+                          recStatus.includes('office') ||
+                          recStatus.includes('field') ||
+                          recStatus.includes('visit') ||
+                          recStatus.includes('duty') ||
+                          recStatus.includes('home') ||
+                          recStatus === 'half day' ||
+                          (rec.checkIn && rec.checkIn !== '--:--')
+                        ));
+                        if (isPresentOrDuty) return;
+
+                        // 5. Check if employee is on approved leave or WFO/Field Visit
+                        const isLeaveOrDuty = filteredLeaveRequests.some(l => {
+                          const lEmp = (l.employeeId || '').toLowerCase().trim();
+                          if (lEmp !== empCode && lEmp !== empUid) return false;
+                          if (l.status !== 'Approved') return false;
+                          const s = normalizeToYYYYMMDD(l.startDate);
+                          const e = normalizeToYYYYMMDD(l.endDate) || s;
+                          return s <= d && e >= d;
+                        });
+                        if (isLeaveOrDuty) return;
+
+                        // If no punch or marked Absent on a past working day -> Absent!
+                        if (!rec || rec.status === 'Absent') {
+                          absentRows.push({ emp, date: d });
+                        }
                       });
+                    });
 
-                      // 3. Exclude Sundays (Weekly Off) and Official Company Holidays unless HR/CEO explicitly marked Absent
-                      const dateObj = new Date(d + 'T12:00:00');
-                      const isSunday = dateObj.getDay() === 0;
-                      const isHoliday = (holidayPolicies || []).some(h => normalizeToYYYYMMDD(h.date) === d);
-                      if ((isSunday || isHoliday) && rec?.status !== 'Absent') return;
+                    absentRows.sort((a, b) =>
+                      compareDateAndEmp(a.date, a.emp.employeeId, b.date, b.emp.employeeId, reportSortMode)
+                    );
 
-                      // 4. Check if employee is present, late, WFO, Field Visit, or has a valid punch
-                      const recStatus = (rec?.status as string || '').toLowerCase();
-                      const isPresentOrDuty = Boolean(rec && (
-                        recStatus === 'present' ||
-                        recStatus === 'late' ||
-                        recStatus.includes('wfo') ||
-                        recStatus.includes('office') ||
-                        recStatus.includes('field') ||
-                        recStatus.includes('visit') ||
-                        recStatus.includes('duty') ||
-                        recStatus.includes('home') ||
-                        recStatus === 'half day' ||
-                        (rec.checkIn && rec.checkIn !== '--:--')
-                      ));
-                      if (isPresentOrDuty) return;
+                    if (absentRows.length === 0) {
+                      return (
+                        <tr>
+                          <td colSpan={6} style={{ padding: '36px', textAlign: 'center', color: '#16a34a', fontWeight: 700 }}>
+                            ✅ No absentees logged for the selected working dates!
+                          </td>
+                        </tr>
+                      );
+                    }
 
-                      // 5. Check if employee is on approved leave or WFO/Field Visit
-                      const isLeaveOrDuty = filteredLeaveRequests.some(l => {
-                        const lEmp = (l.employeeId || '').toLowerCase().trim();
-                        if (lEmp !== empCode && lEmp !== empUid) return false;
-                        if (l.status !== 'Approved') return false;
+                    return absentRows.map((item, idx) => (
+                      <tr key={`${item.emp.id}-${item.date}-${idx}`} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                        <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
+                        <td style={{ padding: '10px 14px' }}>
+                          <div style={{ fontWeight: 700, color: '#0f172a' }}>{item.emp.firstName} {item.emp.lastName}</div>
+                          <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{item.emp.employeeId}</div>
+                        </td>
+                        <td style={{ padding: '10px 14px', color: '#475569' }}>{item.emp.department}</td>
+                        <td style={{ padding: '10px 14px', color: '#0f172a', fontWeight: 600 }}>{formatDateDisplay(item.date)}</td>
+                        <td style={{ padding: '10px 14px', color: '#64748b' }}>{item.emp.phone || item.emp.email || 'N/A'}</td>
+                        <td style={{ padding: '10px 14px' }}>
+                          <span style={{ backgroundColor: '#fee2e2', color: '#b91c1c', border: '1px solid #fca5a5', padding: '3px 10px', borderRadius: '6px', fontWeight: 700, fontSize: '0.75rem' }}>
+                            Absent
+                          </span>
+                        </td>
+                      </tr>
+                    ));
+                  })()}
+                </tbody>
+              </table>
+            )}
+
+            {/* C. PRESENT REPORT VIEW */}
+            {selectedReportType === 'present' && (
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Check In</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Check Out</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Working Hours</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Verification / Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(() => {
+                    const presentList = filteredAttendance.filter(r => {
+                      const st = (r.status || '').toLowerCase();
+                      const hasPunch = Boolean(r.checkIn && r.checkIn !== '--:--');
+                      return st === 'present' || st === 'late' || st.includes('wfo') || st.includes('office') || st.includes('field') || st.includes('visit') || st.includes('duty') || st.includes('home') || hasPunch;
+                    });
+
+                    if (presentList.length === 0) {
+                      return (
+                        <tr>
+                          <td colSpan={7} style={{ padding: '36px', textAlign: 'center', color: '#94a3b8', fontWeight: 600 }}>
+                            No present records found for this date range.
+                          </td>
+                        </tr>
+                      );
+                    }
+
+                    return presentList.map((r, idx) => {
+                      const st = (r.status || '').toLowerCase();
+                      const rDate = normalizeToYYYYMMDD(r.date || r.shiftDate);
+                      const hasApprovedWfh = filteredLeaveRequests.some(l => {
+                        if (l.status !== 'Approved' || !isWorkFromHomeRequest(l.leaveType)) return false;
                         const s = normalizeToYYYYMMDD(l.startDate);
                         const e = normalizeToYYYYMMDD(l.endDate) || s;
-                        return s <= d && e >= d;
+                        return l.employeeId === r.employeeId && rDate >= s && rDate <= e;
                       });
-                      if (isLeaveOrDuty) return;
-
-                      // If no punch or marked Absent on a past working day -> Absent!
-                      if (!rec || rec.status === 'Absent') {
-                        absentRows.push({ emp, date: d });
-                      }
-                    });
-                  });
-
-                  absentRows.sort((a, b) =>
-                    compareDateAndEmp(a.date, a.emp.employeeId, b.date, b.emp.employeeId, reportSortMode)
-                  );
-
-                  if (absentRows.length === 0) {
-                    return (
-                      <tr>
-                        <td colSpan={6} style={{ padding: '36px', textAlign: 'center', color: '#16a34a', fontWeight: 700 }}>
-                          ✅ No absentees logged for the selected working dates!
-                        </td>
-                      </tr>
-                    );
-                  }
-
-                  return absentRows.map((item, idx) => (
-                    <tr key={`${item.emp.id}-${item.date}-${idx}`} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                      <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
-                      <td style={{ padding: '10px 14px' }}>
-                        <div style={{ fontWeight: 700, color: '#0f172a' }}>{item.emp.firstName} {item.emp.lastName}</div>
-                        <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{item.emp.employeeId}</div>
-                      </td>
-                      <td style={{ padding: '10px 14px', color: '#475569' }}>{item.emp.department}</td>
-                      <td style={{ padding: '10px 14px', color: '#0f172a', fontWeight: 600 }}>{formatDateDisplay(item.date)}</td>
-                      <td style={{ padding: '10px 14px', color: '#64748b' }}>{item.emp.phone || item.emp.email || 'N/A'}</td>
-                      <td style={{ padding: '10px 14px' }}>
-                        <span style={{ backgroundColor: '#fee2e2', color: '#b91c1c', border: '1px solid #fca5a5', padding: '3px 10px', borderRadius: '6px', fontWeight: 700, fontSize: '0.75rem' }}>
-                          Absent
-                        </span>
-                      </td>
-                    </tr>
-                  ));
-                })()}
-              </tbody>
-            </table>
-          )}
-
-          {/* C. PRESENT REPORT VIEW */}
-          {selectedReportType === 'present' && (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-              <thead>
-                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
-                  <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Check In</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Check Out</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Working Hours</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Verification / Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(() => {
-                  const presentList = filteredAttendance.filter(r => {
-                    const st = (r.status || '').toLowerCase();
-                    const hasPunch = Boolean(r.checkIn && r.checkIn !== '--:--');
-                    return st === 'present' || st === 'late' || st.includes('wfo') || st.includes('office') || st.includes('field') || st.includes('visit') || st.includes('duty') || st.includes('home') || hasPunch;
-                  });
-
-                  if (presentList.length === 0) {
-                    return (
-                      <tr>
-                        <td colSpan={7} style={{ padding: '36px', textAlign: 'center', color: '#94a3b8', fontWeight: 600 }}>
-                          No present records found for this date range.
-                        </td>
-                      </tr>
-                    );
-                  }
-
-                  return presentList.map((r, idx) => {
-                    const st = (r.status || '').toLowerCase();
-                    const rDate = normalizeToYYYYMMDD(r.date || r.shiftDate);
-                    const hasApprovedWfh = filteredLeaveRequests.some(l => {
-                      if (l.status !== 'Approved' || !isWorkFromHomeRequest(l.leaveType)) return false;
-                      const s = normalizeToYYYYMMDD(l.startDate);
-                      const e = normalizeToYYYYMMDD(l.endDate) || s;
-                      return l.employeeId === r.employeeId && rDate >= s && rDate <= e;
-                    });
-                    const isWfo = st.includes('wfo') || st.includes('office') || st.includes('wfh') || st.includes('home') || hasApprovedWfh;
-                    const isField = st.includes('field') || st.includes('visit') || st.includes('duty') || (r.method || '').toLowerCase().includes('field');
-                    const isLate = isLateArrivalRecord(r);
-                    const dur = getRecordWorkingDuration(r);
-
-                    return (
-                      <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
-                        <td style={{ padding: '10px 14px' }}>
-                          <div style={{ fontWeight: 700, color: '#0f172a' }}>{r.employeeName}</div>
-                          <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(r.employeeId)} • {r.department}</div>
-                        </td>
-                        <td style={{ padding: '10px 14px', fontWeight: 600 }}>{formatDateDisplay(r.date)}</td>
-                        <td style={{ padding: '10px 14px', color: isField ? '#0E7490' : isWfo ? '#4338CA' : isLate ? '#D97706' : '#15803d', fontWeight: 700 }}>
-                          {formatTimeDisplay(r.checkIn, '--:--')}
-                        </td>
-                        <td style={{ padding: '10px 14px', color: '#475569' }}>
-                          {r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress') ? formatTimeDisplay(r.checkOut, '--:--') : 'In Progress'}
-                        </td>
-                        <td style={{ padding: '10px 14px', fontWeight: 700, color: dur.isPending ? '#0284c7' : '#0f172a' }}>
-                          {dur.isPending ? 'In Progress' : dur.text}
-                        </td>
-                        <td style={{ padding: '10px 14px' }}>
-                          {isField ? (
-                            <span style={{ backgroundColor: '#CFFAFE', color: '#0E7490', border: '1px solid #67E8F9', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
-                              🚗 Field Visit
-                            </span>
-                          ) : isWfo ? (
-                            <span style={{ backgroundColor: '#E0E7FF', color: '#4338CA', border: '1px solid #A5B4FC', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
-                              🏠 Work From Home (WFH)
-                            </span>
-                          ) : isLate ? (
-                            <span style={{ backgroundColor: '#FEF3C7', color: '#B45309', border: '1px solid #FDE68A', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
-                              ⏱️ Late Punch
-                            </span>
-                          ) : (
-                            <span style={{ backgroundColor: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 600 }}>
-                              {r.method || 'Face Recognition'}
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  });
-                })()}
-              </tbody>
-            </table>
-          )}
-
-          {/* D. LATE REPORT VIEW */}
-          {selectedReportType === 'late' && (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-              <thead>
-                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
-                  <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Shift Time</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Actual Punch In</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Delay Duration</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredAttendance.filter(r => {
-                  return isLateArrivalRecord(r);
-                }).length === 0 ? (
-                  <tr>
-                    <td colSpan={6} style={{ padding: '30px', textAlign: 'center', color: '#16a34a', fontWeight: 600 }}>
-                      No latecomers recorded in this timeframe!
-                    </td>
-                  </tr>
-                ) : (
-                  filteredAttendance.filter(r => {
-                    return isLateArrivalRecord(r);
-                  }).map((r, idx) => {
-                    const shift = getEmployeeShift(r.employeeId);
-                    const inM = parseTimeToMinutes(r.checkIn);
-                    const startM = parseTimeToMinutes(shift.startTime);
-                    const diff = Math.max(0, inM - startM);
-                    const h = Math.floor(diff / 60);
-                    const m = diff % 60;
-                    return (
-                      <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
-                        <td style={{ padding: '10px 14px' }}>
-                          <div style={{ fontWeight: 700, color: '#0f172a' }}>{r.employeeName}</div>
-                          <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(r.employeeId)} • {r.department}</div>
-                        </td>
-                        <td style={{ padding: '10px 14px', fontWeight: 600 }}>{formatDateDisplay(r.date)}</td>
-                        <td style={{ padding: '10px 14px', color: '#64748b' }}>{shift.startTime}</td>
-                        <td style={{ padding: '10px 14px', color: '#d97706', fontWeight: 700 }}>{formatTimeDisplay(r.checkIn, '--:--')}</td>
-                        <td style={{ padding: '10px 14px', color: '#b45309', fontWeight: 700 }}>
-                          {diff > 0 ? (h > 0 ? `+${h}h ${m}m` : `+${m} mins`) : 'On Time'}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          )}
-
-          {/* E. EARLY DEPARTURES REPORT VIEW */}
-          {selectedReportType === 'early' && (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-              <thead>
-                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
-                  <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Shift Timing</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Punch In</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Punch Out</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Early Departure</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Working Hours</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(() => {
-                  const earlyList = filteredAttendance.filter(r => {
-                    return isEarlyDepartureRecord(r);
-                  });
-
-                  if (earlyList.length === 0) {
-                    return (
-                      <tr>
-                        <td colSpan={8} style={{ padding: '36px', textAlign: 'center', color: '#0891b2', fontWeight: 600 }}>
-                          No early departures recorded for this date range!
-                        </td>
-                      </tr>
-                    );
-                  }
-
-                  return earlyList.map((r, idx) => {
-                    const shift = getEmployeeShift(r.employeeId);
-                    const outM = parseTimeToMinutes(r.checkOut);
-                    const endM = parseTimeToMinutes(shift.endTime);
-                    const diff = Math.max(0, endM - outM);
-                    const h = Math.floor(diff / 60);
-                    const m = diff % 60;
-                    const dur = getRecordWorkingDuration(r);
-                    return (
-                      <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
-                        <td style={{ padding: '10px 14px' }}>
-                          <div style={{ fontWeight: 700, color: '#0f172a' }}>{r.employeeName}</div>
-                          <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(r.employeeId)} • {r.department}</div>
-                        </td>
-                        <td style={{ padding: '10px 14px', fontWeight: 600 }}>{formatDateDisplay(r.date)}</td>
-                        <td style={{ padding: '10px 14px', color: '#64748b' }}>{shift.startTime} - {shift.endTime}</td>
-                        <td style={{ padding: '10px 14px', color: '#0f172a', fontWeight: 600 }}>{formatTimeDisplay(r.checkIn, '--:--')}</td>
-                        <td style={{ padding: '10px 14px', color: '#0e7490', fontWeight: 700 }}>{formatTimeDisplay(r.checkOut, '--:--')}</td>
-                        <td style={{ padding: '10px 14px', color: '#0891b2', fontWeight: 700 }}>
-                          {h > 0 ? `${h}h ${m}m early` : `${m} mins early`}
-                        </td>
-                        <td style={{ padding: '10px 14px', fontWeight: 700 }}>{dur.text}</td>
-                      </tr>
-                    );
-                  });
-                })()}
-              </tbody>
-            </table>
-          )}
-
-          {/* F. FIELD VISIT, WFO & WFH REPORT VIEW */}
-          {selectedReportType === 'remote' && (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-              <thead>
-                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
-                  <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Check In</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Check Out</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Working Hours</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Log Type / Deployment</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(() => {
-                  const attendanceRemoteList = filteredAttendance.filter(r => {
-                    const st = (r.status || '').toLowerCase();
-                    const method = (r.method || '').toLowerCase();
-                    const isField = st.includes('field') || st.includes('visit') || st.includes('duty') || method.includes('field');
-                    const isWfo = st.includes('wfo') || st.includes('office');
-                    const isWfh = st.includes('wfh') || st.includes('home');
-                    const rDate = normalizeToYYYYMMDD(r.date || r.shiftDate);
-                    const isLeaveMatch = filteredLeaveRequests.some(l => {
-                      if (l.employeeId !== r.employeeId || !isRemoteDutyRequest(l.leaveType) || l.status !== 'Approved') return false;
-                      const s = normalizeToYYYYMMDD(l.startDate);
-                      const e = normalizeToYYYYMMDD(l.endDate) || s;
-                      return rDate >= s && rDate <= e;
-                    });
-                    return isField || isWfo || isWfh || isLeaveMatch;
-                  });
-
-                  const remoteLeaveList = filteredLeaveRequests.filter(l => {
-                    if (l.status !== 'Approved' || !isRemoteDutyRequest(l.leaveType)) return false;
-                    return !attendanceRemoteList.some(r => {
-                      if (r.employeeId !== l.employeeId) return false;
-                      const rDate = normalizeToYYYYMMDD(r.date || r.shiftDate);
-                      const start = normalizeToYYYYMMDD(l.startDate);
-                      const end = normalizeToYYYYMMDD(l.endDate) || start;
-                      return !!rDate && rDate >= start && rDate <= end;
-                    });
-                  });
-
-                  if (attendanceRemoteList.length === 0 && remoteLeaveList.length === 0) {
-                    return (
-                      <tr>
-                        <td colSpan={7} style={{ padding: '36px', textAlign: 'center', color: '#0e7490', fontWeight: 600 }}>
-                          No Field Visit or WFH records logged for this date range.
-                        </td>
-                      </tr>
-                    );
-                  }
-
-                  const combinedRemoteItems = [
-                    ...attendanceRemoteList.map(r => ({ kind: 'attendance' as const, r, sortDate: r.date || r.shiftDate, sortEmp: r.employeeId })),
-                    ...remoteLeaveList.map(l => ({ kind: 'leave' as const, l, sortDate: l.startDate, sortEmp: l.employeeId }))
-                  ].sort((a, b) => compareDateAndEmp(a.sortDate, a.sortEmp, b.sortDate, b.sortEmp, reportSortMode));
-
-                  return combinedRemoteItems.map((item, idx) => {
-                    if (item.kind === 'attendance') {
-                      const r = item.r;
-                      const st = (r.status || '').toLowerCase();
-                      const method = (r.method || '').toLowerCase();
-                      const isField = st.includes('field') || st.includes('visit') || st.includes('duty') || method.includes('field');
-                      const isWfo = st.includes('wfo') || st.includes('office') || st.includes('wfh') || st.includes('home');
+                      const isWfo = st.includes('wfo') || st.includes('office') || st.includes('wfh') || st.includes('home') || hasApprovedWfh;
+                      const isField = st.includes('field') || st.includes('visit') || st.includes('duty') || (r.method || '').toLowerCase().includes('field');
+                      const isLate = isLateArrivalRecord(r);
                       const dur = getRecordWorkingDuration(r);
 
                       return (
@@ -2141,7 +1922,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                             <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(r.employeeId)} • {r.department}</div>
                           </td>
                           <td style={{ padding: '10px 14px', fontWeight: 600 }}>{formatDateDisplay(r.date)}</td>
-                          <td style={{ padding: '10px 14px', color: isField ? '#0E7490' : isWfo ? '#4338CA' : '#6D28D9', fontWeight: 700 }}>
+                          <td style={{ padding: '10px 14px', color: isField ? '#0E7490' : isWfo ? '#4338CA' : isLate ? '#D97706' : '#15803d', fontWeight: 700 }}>
                             {formatTimeDisplay(r.checkIn, '--:--')}
                           </td>
                           <td style={{ padding: '10px 14px', color: '#475569' }}>
@@ -2155,277 +1936,503 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                               <span style={{ backgroundColor: '#CFFAFE', color: '#0E7490', border: '1px solid #67E8F9', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
                                 🚗 Field Visit
                               </span>
-                            ) : (
+                            ) : isWfo ? (
                               <span style={{ backgroundColor: '#E0E7FF', color: '#4338CA', border: '1px solid #A5B4FC', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
                                 🏠 Work From Home (WFH)
+                              </span>
+                            ) : isLate ? (
+                              <span style={{ backgroundColor: '#FEF3C7', color: '#B45309', border: '1px solid #FDE68A', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
+                                ⏱️ Late Punch
+                              </span>
+                            ) : (
+                              <span style={{ backgroundColor: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 600 }}>
+                                {r.method || 'Face Recognition'}
                               </span>
                             )}
                           </td>
                         </tr>
                       );
+                    });
+                  })()}
+                </tbody>
+              </table>
+            )}
+
+            {/* D. LATE REPORT VIEW */}
+            {selectedReportType === 'late' && (
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Shift Time</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Actual Punch In</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Delay Duration</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredAttendance.filter(r => {
+                    return isLateArrivalRecord(r);
+                  }).length === 0 ? (
+                    <tr>
+                      <td colSpan={6} style={{ padding: '30px', textAlign: 'center', color: '#16a34a', fontWeight: 600 }}>
+                        No latecomers recorded in this timeframe!
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredAttendance.filter(r => {
+                      return isLateArrivalRecord(r);
+                    }).map((r, idx) => {
+                      const shift = getEmployeeShift(r.employeeId);
+                      const inM = parseTimeToMinutes(r.checkIn);
+                      const startM = parseTimeToMinutes(shift.startTime);
+                      const diff = Math.max(0, inM - startM);
+                      const h = Math.floor(diff / 60);
+                      const m = diff % 60;
+                      return (
+                        <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                          <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
+                          <td style={{ padding: '10px 14px' }}>
+                            <div style={{ fontWeight: 700, color: '#0f172a' }}>{r.employeeName}</div>
+                            <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(r.employeeId)} • {r.department}</div>
+                          </td>
+                          <td style={{ padding: '10px 14px', fontWeight: 600 }}>{formatDateDisplay(r.date)}</td>
+                          <td style={{ padding: '10px 14px', color: '#64748b' }}>{shift.startTime}</td>
+                          <td style={{ padding: '10px 14px', color: '#d97706', fontWeight: 700 }}>{formatTimeDisplay(r.checkIn, '--:--')}</td>
+                          <td style={{ padding: '10px 14px', color: '#b45309', fontWeight: 700 }}>
+                            {diff > 0 ? (h > 0 ? `+${h}h ${m}m` : `+${m} mins`) : 'On Time'}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            )}
+
+            {/* E. EARLY DEPARTURES REPORT VIEW */}
+            {selectedReportType === 'early' && (
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Shift Timing</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Punch In</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Punch Out</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Early Departure</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Working Hours</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(() => {
+                    const earlyList = filteredAttendance.filter(r => {
+                      return isEarlyDepartureRecord(r);
+                    });
+
+                    if (earlyList.length === 0) {
+                      return (
+                        <tr>
+                          <td colSpan={8} style={{ padding: '36px', textAlign: 'center', color: '#0891b2', fontWeight: 600 }}>
+                            No early departures recorded for this date range!
+                          </td>
+                        </tr>
+                      );
                     }
 
-                    const l = item.l;
-                    const isWfh = isWorkFromHomeRequest(l.leaveType);
-                    const isWfo = (l.leaveType || '').toLowerCase().includes('office') || (l.leaveType || '').toLowerCase().includes('wfo');
-                    return (
-                      <tr key={`remote-leave-${l.id}`} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
-                        <td style={{ padding: '10px 14px' }}>
-                          <div style={{ fontWeight: 700, color: '#0f172a' }}>{l.employeeName}</div>
-                          <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(l.employeeId)} - {l.department}</div>
-                        </td>
-                        <td style={{ padding: '10px 14px', fontWeight: 600 }}>
-                          {l.startDate === l.endDate ? formatDateDisplay(l.startDate) : `${formatDateDisplay(l.startDate)} - ${formatDateDisplay(l.endDate)}`}
-                        </td>
-                        <td style={{ padding: '10px 14px', color: '#94a3b8', fontWeight: 700 }}>--:--</td>
-                        <td style={{ padding: '10px 14px', color: '#94a3b8' }}>--:--</td>
-                        <td style={{ padding: '10px 14px', fontWeight: 700, color: '#0f172a' }}>Approved Request</td>
-                        <td style={{ padding: '10px 14px' }}>
-                          <span style={{
-                            backgroundColor: (isWfh || isWfo) ? '#E0E7FF' : '#CFFAFE',
-                            color: (isWfh || isWfo) ? '#4338CA' : '#0E7490',
-                            border: `1px solid ${(isWfh || isWfo) ? '#A5B4FC' : '#67E8F9'}`,
-                            padding: '3px 8px',
-                            borderRadius: '6px',
-                            fontSize: '0.75rem',
-                            fontWeight: 700
-                          }}>
-                            {(isWfh || isWfo) ? 'Work From Home (WFH)' : 'Field Visit'}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  });
-                })()}
-              </tbody>
-            </table>
-          )}
+                    return earlyList.map((r, idx) => {
+                      const shift = getEmployeeShift(r.employeeId);
+                      const outM = parseTimeToMinutes(r.checkOut);
+                      const endM = parseTimeToMinutes(shift.endTime);
+                      const diff = Math.max(0, endM - outM);
+                      const h = Math.floor(diff / 60);
+                      const m = diff % 60;
+                      const dur = getRecordWorkingDuration(r);
+                      return (
+                        <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                          <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
+                          <td style={{ padding: '10px 14px' }}>
+                            <div style={{ fontWeight: 700, color: '#0f172a' }}>{r.employeeName}</div>
+                            <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(r.employeeId)} • {r.department}</div>
+                          </td>
+                          <td style={{ padding: '10px 14px', fontWeight: 600 }}>{formatDateDisplay(r.date)}</td>
+                          <td style={{ padding: '10px 14px', color: '#64748b' }}>{shift.startTime} - {shift.endTime}</td>
+                          <td style={{ padding: '10px 14px', color: '#0f172a', fontWeight: 600 }}>{formatTimeDisplay(r.checkIn, '--:--')}</td>
+                          <td style={{ padding: '10px 14px', color: '#0e7490', fontWeight: 700 }}>{formatTimeDisplay(r.checkOut, '--:--')}</td>
+                          <td style={{ padding: '10px 14px', color: '#0891b2', fontWeight: 700 }}>
+                            {h > 0 ? `${h}h ${m}m early` : `${m} mins early`}
+                          </td>
+                          <td style={{ padding: '10px 14px', fontWeight: 700 }}>{dur.text}</td>
+                        </tr>
+                      );
+                    });
+                  })()}
+                </tbody>
+              </table>
+            )}
 
-          {/* G. HALF-DAY VIEW */}
-          {selectedReportType === 'halfday' && (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-              <thead>
-                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
-                  <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Check In</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Check Out</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Worked Hours</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Shift Hours</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredAttendance.filter(r => isHalfDayRecord(r)).length === 0 ? (
-                  <tr>
-                    <td colSpan={8} style={{ padding: '30px', textAlign: 'center', color: '#94a3b8' }}>
-                      No half-day records for this date range.
-                    </td>
+            {/* F. FIELD VISIT, WFO & WFH REPORT VIEW */}
+            {selectedReportType === 'remote' && (
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Check In</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Check Out</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Working Hours</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Log Type / Deployment</th>
                   </tr>
-                ) : (
-                  filteredAttendance.filter(r => isHalfDayRecord(r)).map((r, idx) => {
-                    const shift = getEmployeeShift(r.employeeId);
-                    const dur = getRecordWorkingDuration(r);
-                    return (
-                      <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
-                        <td style={{ padding: '10px 14px' }}>
-                          <div style={{ fontWeight: 700, color: '#0f172a' }}>{r.employeeName}</div>
-                          <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(r.employeeId)} • {r.department}</div>
-                        </td>
-                        <td style={{ padding: '10px 14px', fontWeight: 600 }}>{formatDateDisplay(r.date)}</td>
-                        <td style={{ padding: '10px 14px', color: '#0f172a', fontWeight: 600 }}>{formatTimeDisplay(r.checkIn, '--:--')}</td>
-                        <td style={{ padding: '10px 14px', color: '#475569' }}>{formatTimeDisplay(r.checkOut, '--:--')}</td>
-                        <td style={{ padding: '10px 14px', fontWeight: 700, color: '#c2410c' }}>{dur.text}</td>
-                        <td style={{ padding: '10px 14px', color: '#64748b' }}>{shift.totalHours || 9} hrs</td>
-                        <td style={{ padding: '10px 14px' }}>
-                          <span style={{ backgroundColor: '#ffedd5', color: '#c2410c', border: '1px solid #fdba74', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
-                            HD — Half Day (0.5 Salary)
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          )}
+                </thead>
+                <tbody>
+                  {(() => {
+                    const attendanceRemoteList = filteredAttendance.filter(r => {
+                      const st = (r.status || '').toLowerCase();
+                      const method = (r.method || '').toLowerCase();
+                      const isField = st.includes('field') || st.includes('visit') || st.includes('duty') || method.includes('field');
+                      const isWfo = st.includes('wfo') || st.includes('office');
+                      const isWfh = st.includes('wfh') || st.includes('home');
+                      const rDate = normalizeToYYYYMMDD(r.date || r.shiftDate);
+                      const isLeaveMatch = filteredLeaveRequests.some(l => {
+                        if (l.employeeId !== r.employeeId || !isRemoteDutyRequest(l.leaveType) || l.status !== 'Approved') return false;
+                        const s = normalizeToYYYYMMDD(l.startDate);
+                        const e = normalizeToYYYYMMDD(l.endDate) || s;
+                        return rDate >= s && rDate <= e;
+                      });
+                      return isField || isWfo || isWfh || isLeaveMatch;
+                    });
 
-          {/* H. OVERTIME VIEW */}
-          {selectedReportType === 'overtime' && (
-            <table data-testid="overtime-report-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-              <thead>
-                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
-                  <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Punch In</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Punch Out</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Standard Hours</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Total Hours</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>OT Logged</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Multiplier</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700, textAlign: 'right' }}>OT Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(() => {
-                  const otRows = filteredAttendance
-                    .map(r => evaluateOvertimeReportRow(r))
-                    .filter((row): row is NonNullable<ReturnType<typeof evaluateOvertimeReportRow>> => row !== null)
-                    .sort((a, b) =>
-                      compareDateAndEmp(
-                        a.record.date || a.record.shiftDate,
-                        a.record.employeeId,
-                        b.record.date || b.record.shiftDate,
-                        b.record.employeeId,
-                        reportSortMode
-                      )
-                    );
+                    const remoteLeaveList = filteredLeaveRequests.filter(l => {
+                      if (l.status !== 'Approved' || !isRemoteDutyRequest(l.leaveType)) return false;
+                      return !attendanceRemoteList.some(r => {
+                        if (r.employeeId !== l.employeeId) return false;
+                        const rDate = normalizeToYYYYMMDD(r.date || r.shiftDate);
+                        const start = normalizeToYYYYMMDD(l.startDate);
+                        const end = normalizeToYYYYMMDD(l.endDate) || start;
+                        return !!rDate && rDate >= start && rDate <= end;
+                      });
+                    });
 
-                  if (otRows.length === 0) {
-                    return (
-                      <tr>
-                        <td colSpan={10} style={{ padding: '36px', textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
-                          No overtime logged for this timeframe.
-                        </td>
-                      </tr>
-                    );
-                  }
+                    if (attendanceRemoteList.length === 0 && remoteLeaveList.length === 0) {
+                      return (
+                        <tr>
+                          <td colSpan={7} style={{ padding: '36px', textAlign: 'center', color: '#0e7490', fontWeight: 600 }}>
+                            No Field Visit or WFH records logged for this date range.
+                          </td>
+                        </tr>
+                      );
+                    }
 
-                  let totalOtMinutesSum = 0;
-                  let totalOtAmountSum = 0;
+                    const combinedRemoteItems = [
+                      ...attendanceRemoteList.map(r => ({ kind: 'attendance' as const, r, sortDate: r.date || r.shiftDate, sortEmp: r.employeeId })),
+                      ...remoteLeaveList.map(l => ({ kind: 'leave' as const, l, sortDate: l.startDate, sortEmp: l.employeeId }))
+                    ].sort((a, b) => compareDateAndEmp(a.sortDate, a.sortEmp, b.sortDate, b.sortEmp, reportSortMode));
 
-                  const renderedRows = otRows.map((row, idx) => {
-                    const r = row.record;
-                    const punchInDisplay = formatTimeDisplay(r.checkIn, '--:--');
-                    const punchOutDisplay =
-                      r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress')
-                        ? formatTimeDisplay(r.checkOut, '--:--')
-                        : r.checkOut && r.checkOut.toLowerCase().includes('progress')
-                        ? 'In Progress'
-                        : '--:--';
+                    return combinedRemoteItems.map((item, idx) => {
+                      if (item.kind === 'attendance') {
+                        const r = item.r;
+                        const st = (r.status || '').toLowerCase();
+                        const method = (r.method || '').toLowerCase();
+                        const isField = st.includes('field') || st.includes('visit') || st.includes('duty') || method.includes('field');
+                        const isWfo = st.includes('wfo') || st.includes('office') || st.includes('wfh') || st.includes('home');
+                        const dur = getRecordWorkingDuration(r);
 
-                    totalOtMinutesSum += row.otMinutes;
-                    totalOtAmountSum += row.otAmount;
-
-                    return (
-                      <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
-                        <td style={{ padding: '10px 14px' }}>
-                          <div style={{ fontWeight: 700, color: '#0f172a' }}>{r.employeeName}</div>
-                          <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(r.employeeId)} • {r.department}</div>
-                        </td>
-                        <td style={{ padding: '10px 14px', fontWeight: 600, whiteSpace: 'nowrap' }}>{formatDateDisplay(r.date)}</td>
-                        <td style={{ padding: '10px 14px', color: '#0f172a', fontWeight: 600, whiteSpace: 'nowrap' }}>{punchInDisplay}</td>
-                        <td style={{ padding: '10px 14px', color: '#475569', fontWeight: 600, whiteSpace: 'nowrap' }}>{punchOutDisplay}</td>
-                        <td style={{ padding: '10px 14px', color: '#64748b', whiteSpace: 'nowrap' }}>{formatHoursAndMinutes(row.paidWorkingMinutes / 60)}</td>
-                        <td style={{ padding: '10px 14px', fontWeight: 700, whiteSpace: 'nowrap' }}>{formatHoursAndMinutes(row.workedMinutes / 60)}</td>
-                        <td style={{ padding: '10px 14px', color: '#0E7490', fontWeight: 800, whiteSpace: 'nowrap' }}>+{formatHoursAndMinutes(row.otMinutes / 60)}</td>
-                        <td style={{ padding: '10px 14px' }}>
-                          <span style={{ backgroundColor: '#DCFCE7', color: '#15803D', border: '1px solid #BBF7D0', padding: '3px 8px', borderRadius: '6px', fontSize: '0.74rem', fontWeight: 700, whiteSpace: 'nowrap' }}>
-                            {row.multLabel}
-                          </span>
-                        </td>
-                        <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800, color: '#15803D', whiteSpace: 'nowrap' }}>
-                          {formatCurrency(row.otAmount)}
-                        </td>
-                      </tr>
-                    );
-                  });
-
-                  return (
-                    <>
-                      {renderedRows}
-                      <tr style={{ backgroundColor: '#ECFEFF', borderTop: '2px solid #A5F3FC' }}>
-                        <td colSpan={7} style={{ padding: '10px 14px', fontWeight: 800, color: '#0E7490', fontSize: '0.78rem' }}>
-                          TOTAL OVERTIME SUMMARY
-                        </td>
-                        <td style={{ padding: '10px 14px', fontWeight: 800, color: '#0E7490', fontSize: '0.82rem', whiteSpace: 'nowrap' }}>
-                          +{formatHoursAndMinutes(totalOtMinutesSum / 60)}
-                        </td>
-                        <td style={{ padding: '10px 14px' }} />
-                        <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800, color: '#15803D', fontSize: '0.84rem', whiteSpace: 'nowrap' }}>
-                          {formatCurrency(Math.round((totalOtAmountSum + Number.EPSILON) * 100) / 100)}
-                        </td>
-                      </tr>
-                    </>
-                  );
-                })()}
-              </tbody>
-            </table>
-          )}
-
-          {/* I. LEAVE REPORT VIEW */}
-          {selectedReportType === 'leave' && (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-              <thead>
-                <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
-                  <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Leave Type</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>From Date</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>To Date</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Days</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Reason</th>
-                  <th style={{ padding: '10px 14px', fontWeight: 700 }}>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {actualLeaveRequests.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} style={{ padding: '36px', textAlign: 'center', color: '#94a3b8' }}>
-                      {searchQuery.trim() ? (
-                        <span>No leave requests match "<strong>{searchQuery}</strong>".</span>
-                      ) : (
-                        <span>No leave requests found for the selected date range.</span>
-                      )}
-                    </td>
-                  </tr>
-                ) : (
-                  actualLeaveRequests.map((l, idx) => {
-                    const days = l.daysCount || (() => {
-                      if (l.startDate && l.endDate) {
-                        const s = new Date(l.startDate).getTime();
-                        const e = new Date(l.endDate).getTime();
-                        return Math.max(1, Math.round((e - s) / (1000 * 60 * 60 * 24)) + 1);
+                        return (
+                          <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
+                            <td style={{ padding: '10px 14px' }}>
+                              <div style={{ fontWeight: 700, color: '#0f172a' }}>{r.employeeName}</div>
+                              <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(r.employeeId)} • {r.department}</div>
+                            </td>
+                            <td style={{ padding: '10px 14px', fontWeight: 600 }}>{formatDateDisplay(r.date)}</td>
+                            <td style={{ padding: '10px 14px', color: isField ? '#0E7490' : isWfo ? '#4338CA' : '#6D28D9', fontWeight: 700 }}>
+                              {formatTimeDisplay(r.checkIn, '--:--')}
+                            </td>
+                            <td style={{ padding: '10px 14px', color: '#475569' }}>
+                              {r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress') ? formatTimeDisplay(r.checkOut, '--:--') : 'In Progress'}
+                            </td>
+                            <td style={{ padding: '10px 14px', fontWeight: 700, color: dur.isPending ? '#0284c7' : '#0f172a' }}>
+                              {dur.isPending ? 'In Progress' : dur.text}
+                            </td>
+                            <td style={{ padding: '10px 14px' }}>
+                              {isField ? (
+                                <span style={{ backgroundColor: '#CFFAFE', color: '#0E7490', border: '1px solid #67E8F9', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
+                                  🚗 Field Visit
+                                </span>
+                              ) : (
+                                <span style={{ backgroundColor: '#E0E7FF', color: '#4338CA', border: '1px solid #A5B4FC', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
+                                  🏠 Work From Home (WFH)
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
                       }
-                      return 1;
-                    })();
+
+                      const l = item.l;
+                      const isWfh = isWorkFromHomeRequest(l.leaveType);
+                      const isWfo = (l.leaveType || '').toLowerCase().includes('office') || (l.leaveType || '').toLowerCase().includes('wfo');
+                      return (
+                        <tr key={`remote-leave-${l.id}`} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                          <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
+                          <td style={{ padding: '10px 14px' }}>
+                            <div style={{ fontWeight: 700, color: '#0f172a' }}>{l.employeeName}</div>
+                            <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(l.employeeId)} - {l.department}</div>
+                          </td>
+                          <td style={{ padding: '10px 14px', fontWeight: 600 }}>
+                            {l.startDate === l.endDate ? formatDateDisplay(l.startDate) : `${formatDateDisplay(l.startDate)} - ${formatDateDisplay(l.endDate)}`}
+                          </td>
+                          <td style={{ padding: '10px 14px', color: '#94a3b8', fontWeight: 700 }}>--:--</td>
+                          <td style={{ padding: '10px 14px', color: '#94a3b8' }}>--:--</td>
+                          <td style={{ padding: '10px 14px', fontWeight: 700, color: '#0f172a' }}>Approved Request</td>
+                          <td style={{ padding: '10px 14px' }}>
+                            <span style={{
+                              backgroundColor: (isWfh || isWfo) ? '#E0E7FF' : '#CFFAFE',
+                              color: (isWfh || isWfo) ? '#4338CA' : '#0E7490',
+                              border: `1px solid ${(isWfh || isWfo) ? '#A5B4FC' : '#67E8F9'}`,
+                              padding: '3px 8px',
+                              borderRadius: '6px',
+                              fontSize: '0.75rem',
+                              fontWeight: 700
+                            }}>
+                              {(isWfh || isWfo) ? 'Work From Home (WFH)' : 'Field Visit'}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    });
+                  })()}
+                </tbody>
+              </table>
+            )}
+
+            {/* G. HALF-DAY VIEW */}
+            {selectedReportType === 'halfday' && (
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Check In</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Check Out</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Worked Hours</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Shift Hours</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredAttendance.filter(r => isHalfDayRecord(r)).length === 0 ? (
+                    <tr>
+                      <td colSpan={8} style={{ padding: '30px', textAlign: 'center', color: '#94a3b8' }}>
+                        No half-day records for this date range.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredAttendance.filter(r => isHalfDayRecord(r)).map((r, idx) => {
+                      const shift = getEmployeeShift(r.employeeId);
+                      const dur = getRecordWorkingDuration(r);
+                      return (
+                        <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                          <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
+                          <td style={{ padding: '10px 14px' }}>
+                            <div style={{ fontWeight: 700, color: '#0f172a' }}>{r.employeeName}</div>
+                            <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(r.employeeId)} • {r.department}</div>
+                          </td>
+                          <td style={{ padding: '10px 14px', fontWeight: 600 }}>{formatDateDisplay(r.date)}</td>
+                          <td style={{ padding: '10px 14px', color: '#0f172a', fontWeight: 600 }}>{formatTimeDisplay(r.checkIn, '--:--')}</td>
+                          <td style={{ padding: '10px 14px', color: '#475569' }}>{formatTimeDisplay(r.checkOut, '--:--')}</td>
+                          <td style={{ padding: '10px 14px', fontWeight: 700, color: '#c2410c' }}>{dur.text}</td>
+                          <td style={{ padding: '10px 14px', color: '#64748b' }}>{shift.totalHours || 9} hrs</td>
+                          <td style={{ padding: '10px 14px' }}>
+                            <span style={{ backgroundColor: '#ffedd5', color: '#c2410c', border: '1px solid #fdba74', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700 }}>
+                              HD — Half Day (0.5 Salary)
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            )}
+
+            {/* H. OVERTIME VIEW */}
+            {selectedReportType === 'overtime' && (
+              <table data-testid="overtime-report-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Date</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Punch In</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Punch Out</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Standard Hours</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Total Hours</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>OT Logged</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Multiplier</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, textAlign: 'right' }}>OT Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(() => {
+                    const otRows = filteredAttendance
+                      .map(r => evaluateOvertimeReportRow(r))
+                      .filter((row): row is NonNullable<ReturnType<typeof evaluateOvertimeReportRow>> => row !== null)
+                      .sort((a, b) =>
+                        compareDateAndEmp(
+                          a.record.date || a.record.shiftDate,
+                          a.record.employeeId,
+                          b.record.date || b.record.shiftDate,
+                          b.record.employeeId,
+                          reportSortMode
+                        )
+                      );
+
+                    if (otRows.length === 0) {
+                      return (
+                        <tr>
+                          <td colSpan={10} style={{ padding: '36px', textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
+                            No overtime logged for this timeframe.
+                          </td>
+                        </tr>
+                      );
+                    }
+
+                    let totalOtMinutesSum = 0;
+                    let totalOtAmountSum = 0;
+
+                    const renderedRows = otRows.map((row, idx) => {
+                      const r = row.record;
+                      const punchInDisplay = formatTimeDisplay(r.checkIn, '--:--');
+                      const punchOutDisplay =
+                        r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress')
+                          ? formatTimeDisplay(r.checkOut, '--:--')
+                          : r.checkOut && r.checkOut.toLowerCase().includes('progress')
+                            ? 'In Progress'
+                            : '--:--';
+
+                      totalOtMinutesSum += row.otMinutes;
+                      totalOtAmountSum += row.otAmount;
+
+                      return (
+                        <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                          <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
+                          <td style={{ padding: '10px 14px' }}>
+                            <div style={{ fontWeight: 700, color: '#0f172a' }}>{r.employeeName}</div>
+                            <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(r.employeeId)} • {r.department}</div>
+                          </td>
+                          <td style={{ padding: '10px 14px', fontWeight: 600, whiteSpace: 'nowrap' }}>{formatDateDisplay(r.date)}</td>
+                          <td style={{ padding: '10px 14px', color: '#0f172a', fontWeight: 600, whiteSpace: 'nowrap' }}>{punchInDisplay}</td>
+                          <td style={{ padding: '10px 14px', color: '#475569', fontWeight: 600, whiteSpace: 'nowrap' }}>{punchOutDisplay}</td>
+                          <td style={{ padding: '10px 14px', color: '#64748b', whiteSpace: 'nowrap' }}>{formatHoursAndMinutes(row.paidWorkingMinutes / 60)}</td>
+                          <td style={{ padding: '10px 14px', fontWeight: 700, whiteSpace: 'nowrap' }}>{formatHoursAndMinutes(row.workedMinutes / 60)}</td>
+                          <td style={{ padding: '10px 14px', color: '#0E7490', fontWeight: 800, whiteSpace: 'nowrap' }}>+{formatHoursAndMinutes(row.otMinutes / 60)}</td>
+                          <td style={{ padding: '10px 14px' }}>
+                            <span style={{ backgroundColor: '#DCFCE7', color: '#15803D', border: '1px solid #BBF7D0', padding: '3px 8px', borderRadius: '6px', fontSize: '0.74rem', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                              {row.multLabel}
+                            </span>
+                          </td>
+                          <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800, color: '#15803D', whiteSpace: 'nowrap' }}>
+                            {formatCurrency(row.otAmount)}
+                          </td>
+                        </tr>
+                      );
+                    });
 
                     return (
-                      <tr key={l.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
-                        <td style={{ padding: '10px 14px' }}>
-                          <div style={{ fontWeight: 700, color: '#0f172a' }}>{l.employeeName}</div>
-                          <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(l.employeeId)} • {l.department}</div>
-                        </td>
-                        <td style={{ padding: '10px 14px', fontWeight: 700, color: '#0f172a' }}>{l.leaveType}</td>
-                        <td style={{ padding: '10px 14px', color: '#475569' }}>{formatDateDisplay(l.startDate)}</td>
-                        <td style={{ padding: '10px 14px', color: '#475569' }}>{formatDateDisplay(l.endDate)}</td>
-                        <td style={{ padding: '10px 14px', fontWeight: 700 }}>{days} {days === 1 ? 'day' : 'days'}</td>
-                        <td style={{ padding: '10px 14px', color: '#64748b' }}>{l.reason || 'Personal Leave'}</td>
-                        <td style={{ padding: '10px 14px' }}>
-                          <span style={{ 
-                            backgroundColor: l.status === 'Approved' ? '#dcfce7' : l.status === 'Pending' ? '#fef3c7' : '#fee2e2', 
-                            color: l.status === 'Approved' ? '#15803d' : l.status === 'Pending' ? '#b45309' : '#b91c1c', 
-                            padding: '3px 8px', 
-                            borderRadius: '6px', 
-                            fontSize: '0.75rem', 
-                            fontWeight: 700 
-                          }}>
-                            {l.status}
-                          </span>
-                        </td>
-                      </tr>
+                      <>
+                        {renderedRows}
+                        <tr style={{ backgroundColor: '#ECFEFF', borderTop: '2px solid #A5F3FC' }}>
+                          <td colSpan={7} style={{ padding: '10px 14px', fontWeight: 800, color: '#0E7490', fontSize: '0.78rem' }}>
+                            TOTAL OVERTIME SUMMARY
+                          </td>
+                          <td style={{ padding: '10px 14px', fontWeight: 800, color: '#0E7490', fontSize: '0.82rem', whiteSpace: 'nowrap' }}>
+                            +{formatHoursAndMinutes(totalOtMinutesSum / 60)}
+                          </td>
+                          <td style={{ padding: '10px 14px' }} />
+                          <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 800, color: '#15803D', fontSize: '0.84rem', whiteSpace: 'nowrap' }}>
+                            {formatCurrency(Math.round((totalOtAmountSum + Number.EPSILON) * 100) / 100)}
+                          </td>
+                        </tr>
+                      </>
                     );
-                  })
-                )}
-              </tbody>
-            </table>
-          )}
+                  })()}
+                </tbody>
+              </table>
+            )}
+
+            {/* I. LEAVE REPORT VIEW */}
+            {selectedReportType === 'leave' && (
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Leave Type</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>From Date</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>To Date</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Days</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Reason</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {actualLeaveRequests.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} style={{ padding: '36px', textAlign: 'center', color: '#94a3b8' }}>
+                        {searchQuery.trim() ? (
+                          <span>No leave requests match "<strong>{searchQuery}</strong>".</span>
+                        ) : (
+                          <span>No leave requests found for the selected date range.</span>
+                        )}
+                      </td>
+                    </tr>
+                  ) : (
+                    actualLeaveRequests.map((l, idx) => {
+                      const days = l.daysCount || (() => {
+                        if (l.startDate && l.endDate) {
+                          const s = new Date(l.startDate).getTime();
+                          const e = new Date(l.endDate).getTime();
+                          return Math.max(1, Math.round((e - s) / (1000 * 60 * 60 * 24)) + 1);
+                        }
+                        return 1;
+                      })();
+
+                      return (
+                        <tr key={l.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                          <td style={{ padding: '10px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
+                          <td style={{ padding: '10px 14px' }}>
+                            <div style={{ fontWeight: 700, color: '#0f172a' }}>{l.employeeName}</div>
+                            <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{resolveEmployeeCode(l.employeeId)} • {l.department}</div>
+                          </td>
+                          <td style={{ padding: '10px 14px', fontWeight: 700, color: '#0f172a' }}>{l.leaveType}</td>
+                          <td style={{ padding: '10px 14px', color: '#475569' }}>{formatDateDisplay(l.startDate)}</td>
+                          <td style={{ padding: '10px 14px', color: '#475569' }}>{formatDateDisplay(l.endDate)}</td>
+                          <td style={{ padding: '10px 14px', fontWeight: 700 }}>{days} {days === 1 ? 'day' : 'days'}</td>
+                          <td style={{ padding: '10px 14px', color: '#64748b' }}>{l.reason || 'Personal Leave'}</td>
+                          <td style={{ padding: '10px 14px' }}>
+                            <span style={{
+                              backgroundColor: l.status === 'Approved' ? '#dcfce7' : l.status === 'Pending' ? '#fef3c7' : '#fee2e2',
+                              color: l.status === 'Approved' ? '#15803d' : l.status === 'Pending' ? '#b45309' : '#b91c1c',
+                              padding: '3px 8px',
+                              borderRadius: '6px',
+                              fontSize: '0.75rem',
+                              fontWeight: 700
+                            }}>
+                              {l.status}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            )}
           </div>
         )}
 

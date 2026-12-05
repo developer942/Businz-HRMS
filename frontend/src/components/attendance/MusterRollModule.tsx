@@ -38,6 +38,10 @@ import { downloadPagarBookMusterRollExcel, resolveEmployeeStandardShiftHours } f
 import { normalizeToYYYYMMDD, formatDateDDMMYYYY, formatTimeDisplay, formatHoursAndMinutes } from '../../utils/dateUtils';
 import { toNum } from '../../utils/numbers';
 import { isShiftEnded, resolveEmployeeAssignedShift } from '../../services/shiftAttendanceEngine';
+import {
+  DEFAULT_ATTENDANCE_DAY_START_TIME,
+  isOpenSessionExpiredAtInstant,
+} from '../../services/attendanceDayEngine';
 import { resolveOvernightAttendanceSession, resolveEmployeeOtEligibility } from '../../services/attendanceCalculationEngine';
 import { resolveEffectiveLatePolicy } from '../../services/policyEngine';
 import {
@@ -761,8 +765,16 @@ export const MusterRollModule: React.FC<MusterRollModuleProps> = ({
         !String(attRec.checkOut).toLowerCase().includes('none')
       );
 
-      // Evaluate whether the shift has completed
-      const shiftEnded = isShiftEnded(dayItem.dateStr, assignedShift);
+      // Evaluate whether the attendance session has actually expired past the 05:00 AM Attendance Day Cycle
+      // (or authorized overnight shift end + grace) — NEVER falsely mark an active evening OT shift as MU at 06:01 PM!
+      const dayStartTime = attendanceConfig?.attendanceDayStartTime || DEFAULT_ATTENDANCE_DAY_START_TIME;
+      const dayTimezone = attendanceConfig?.attendanceTimezone || 'Asia/Kolkata';
+      const shiftEnded = isOpenSessionExpiredAtInstant({
+        recordDateStr: dayItem.dateStr,
+        assignedShift,
+        dayStartTime,
+        timeZone: dayTimezone,
+      });
 
       let code: AttendanceStatusCode = 'P';
       let isMu = false;

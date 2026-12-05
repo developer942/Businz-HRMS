@@ -920,6 +920,8 @@ export interface PolicyDocumentItem {
 }
 
 export interface GlobalAttendanceConfig {
+  attendanceDayStartTime?: string; // Default '05:00' (05:00 AM Asia/Kolkata)
+  attendanceTimezone?: string;     // Default 'Asia/Kolkata'
   trackInOutTime: boolean;
   noAttendanceWithoutPunchOut: boolean;
   allowMultiplePunches: boolean;

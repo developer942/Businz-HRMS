@@ -1281,15 +1281,27 @@ class _ParsedShiftHero {
         : '';
 
     final stateStr = (raw['state'] ?? '').toString().trim().toUpperCase();
+    final recStatus = (record['status'] ?? '').toString().trim().toLowerCase();
+    final isExpiredMissPunch = recStatus.contains('missing punch') ||
+        recStatus.contains('missed punch') ||
+        recStatus == 'mu';
     final canIn = raw['canCheckIn'] == true;
     final canOut = raw['canCheckOut'] == true;
     final hasIn = checkInDisplay.isNotEmpty;
     final hasOut = checkOutDisplay.isNotEmpty;
 
-    final isCompleted = (hasIn && hasOut) ||
-        (stateStr == 'WAITING_FOR_NEXT_SHIFT' && hasIn && hasOut);
-    final isCheckedIn =
-        !isCompleted && (canOut || stateStr == 'CHECKED_IN' || hasIn);
+    final isCompleted = !isExpiredMissPunch &&
+        ((hasIn && hasOut) ||
+            (stateStr == 'WAITING_FOR_NEXT_SHIFT' && hasIn && hasOut));
+    final isCheckedIn = !isCompleted &&
+        !isExpiredMissPunch &&
+        !canIn &&
+        (canOut ||
+            stateStr == 'CHECKED_IN' ||
+            (hasIn &&
+                !hasOut &&
+                stateStr != 'UPCOMING' &&
+                stateStr != 'CHECK_IN_AVAILABLE'));
 
     return _ParsedShiftHero(
       shiftName: shiftName.isEmpty ? 'Assigned Shift' : shiftName,
