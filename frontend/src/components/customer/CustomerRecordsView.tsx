@@ -118,7 +118,8 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
   // Modals
   const [viewCustomer, setViewCustomer] = useState<CustomerContact | null>(null);
   const [editCustomer, setEditCustomer] = useState<CustomerContact | null>(null);
-  const [cardModalImages, setCardModalImages] = useState<{ front?: string; back?: string; activeSide: 'front' | 'back'; customerName?: string } | null>(null);
+  const [cardModalImages, setCardModalImages] = useState<{ front?: string; back?: string; activeSide: 'front' | 'back'; customerName?: string; loading?: boolean } | null>(null);
+  const cardDetailCacheRef = useRef<Map<string, { front?: string; back?: string }>>(new Map());
   const [sendWhatsAppCustomer, setSendWhatsAppCustomer] = useState<CustomerContact | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<CustomerContact[] | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -421,6 +422,73 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
     setEditAddress(c.address || '');
   };
 
+  const resolveCustomerCards = async (c: CustomerContact): Promise<{ front?: string; back?: string }> => {
+    const cached = cardDetailCacheRef.current.get(c.id);
+    if (cached) return cached;
+    const hasInlineFront = Boolean(c.visitingCardUrl);
+    const hasInlineBack = Boolean(c.visitingCardBackUrl);
+    const needsFetch = (Boolean(c.hasVisitingCard) && !hasInlineFront) || (Boolean(c.hasVisitingCardBack) && !hasInlineBack);
+    if (!needsFetch) {
+      return { front: c.visitingCardUrl || undefined, back: c.visitingCardBackUrl || undefined };
+    }
+    const full = await customerService.getCustomerById(c.id, c.companyId || currentUser?.company_id || 'company-a');
+    const resolved = {
+      front: full?.visitingCardUrl || c.visitingCardUrl || undefined,
+      back: full?.visitingCardBackUrl || c.visitingCardBackUrl || undefined,
+    };
+    cardDetailCacheRef.current.set(c.id, resolved);
+    return resolved;
+  };
+
+  const openViewCustomerModal = (c: CustomerContact) => {
+    const cached = cardDetailCacheRef.current.get(c.id);
+    const initialCustomer = cached
+      ? { ...c, visitingCardUrl: cached.front || c.visitingCardUrl, visitingCardBackUrl: cached.back || c.visitingCardBackUrl }
+      : c;
+    setViewCustomer(initialCustomer);
+    const needsFetch =
+      (Boolean(c.hasVisitingCard) && !initialCustomer.visitingCardUrl) ||
+      (Boolean(c.hasVisitingCardBack) && !initialCustomer.visitingCardBackUrl);
+    if (needsFetch) {
+      void resolveCustomerCards(c).then((cards) => {
+        setViewCustomer((prev) =>
+          prev && prev.id === c.id
+            ? { ...prev, visitingCardUrl: cards.front || prev.visitingCardUrl, visitingCardBackUrl: cards.back || prev.visitingCardBackUrl }
+            : prev
+        );
+      });
+    }
+  };
+
+  const openCardPreviewModal = (c: CustomerContact) => {
+    const cached = cardDetailCacheRef.current.get(c.id);
+    const front = cached?.front || c.visitingCardUrl || undefined;
+    const back = cached?.back || c.visitingCardBackUrl || undefined;
+    const needsFetch = (Boolean(c.hasVisitingCard) && !front) || (Boolean(c.hasVisitingCardBack) && !back);
+    setCardModalImages({
+      front,
+      back,
+      activeSide: front || c.hasVisitingCard ? 'front' : 'back',
+      customerName: c.customerName,
+      loading: needsFetch && !front && !back,
+    });
+    if (needsFetch) {
+      void resolveCustomerCards(c).then((cards) => {
+        setCardModalImages((prev) =>
+          prev && prev.customerName === c.customerName
+            ? {
+                front: cards.front,
+                back: cards.back,
+                activeSide: cards.front ? 'front' : 'back',
+                customerName: c.customerName,
+                loading: false,
+              }
+            : prev
+        );
+      });
+    }
+  };
+
   const handleSaveEdit = async () => {
     if (!editCustomer) return;
     try {
@@ -437,8 +505,8 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
         address: editAddress.trim() || undefined,
         alternateContactNumber: editCustomer.alternateContactNumber,
         website: editCustomer.website,
-        visitingCardUrl: editCustomer.visitingCardUrl,
-        visitingCardBackUrl: editCustomer.visitingCardBackUrl,
+        ...(editCustomer.visitingCardUrl !== undefined ? { visitingCardUrl: editCustomer.visitingCardUrl } : {}),
+        ...(editCustomer.visitingCardBackUrl !== undefined ? { visitingCardBackUrl: editCustomer.visitingCardBackUrl } : {}),
         additionalContactDetails: editCustomer.additionalContactDetails,
         collectedById: editCustomer.collectedById,
         collectedByName: editCustomer.collectedByName,
@@ -1246,7 +1314,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                         <div className="customer-row-actions">
                           <button
                             type="button"
-                            onClick={() => setViewCustomer(c)}
+                            onClick={() => openViewCustomerModal(c)}
                             title="View Contact Details"
                             className="customer-row-btn"
                           >
@@ -1264,18 +1332,11 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                             <span>Edit</span>
                           </button>
 
-                          {(c.visitingCardUrl || c.visitingCardBackUrl) && (
+                          {(c.visitingCardUrl || c.visitingCardBackUrl || c.hasVisitingCard || c.hasVisitingCardBack) && (
                             <button
                               type="button"
-                              onClick={() =>
-                                setCardModalImages({
-                                  front: c.visitingCardUrl || undefined,
-                                  back: c.visitingCardBackUrl || undefined,
-                                  activeSide: c.visitingCardUrl ? 'front' : 'back',
-                                  customerName: c.customerName
-                                })
-                              }
-                              title={c.visitingCardBackUrl ? 'View Visiting Card (Front & Back)' : 'View Visiting Card'}
+                              onClick={() => openCardPreviewModal(c)}
+                              title={(c.visitingCardBackUrl || c.hasVisitingCardBack) ? 'View Visiting Card (Front & Back)' : 'View Visiting Card'}
                               className="customer-row-btn is-card"
                             >
                               <CreditCard size={13} />
@@ -1401,7 +1462,7 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                   <div className="customer-mobile-card-actions">
                     <button
                       type="button"
-                      onClick={() => setViewCustomer(c)}
+                      onClick={() => openViewCustomerModal(c)}
                       className="customer-mobile-action-btn"
                       title="View Details"
                     >
@@ -1417,19 +1478,12 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                       <Edit3 size={14} />
                       <span>Edit</span>
                     </button>
-                    {(c.visitingCardUrl || c.visitingCardBackUrl) && (
+                    {(c.visitingCardUrl || c.visitingCardBackUrl || c.hasVisitingCard || c.hasVisitingCardBack) && (
                       <button
                         type="button"
-                        onClick={() =>
-                          setCardModalImages({
-                            front: c.visitingCardUrl || undefined,
-                            back: c.visitingCardBackUrl || undefined,
-                            activeSide: c.visitingCardUrl ? 'front' : 'back',
-                            customerName: c.customerName
-                          })
-                        }
+                        onClick={() => openCardPreviewModal(c)}
                         className="customer-mobile-action-btn is-card"
-                        title={c.visitingCardBackUrl ? 'View Visiting Card (Front & Back)' : 'View Visiting Card'}
+                        title={(c.visitingCardBackUrl || c.hasVisitingCardBack) ? 'View Visiting Card (Front & Back)' : 'View Visiting Card'}
                       >
                         <CreditCard size={14} />
                         <span>Card</span>
@@ -2190,11 +2244,17 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
                 </button>
               </div>
             </div>
-            <img
-              src={cardModalImages.activeSide === 'back' ? (cardModalImages.back || cardModalImages.front) : (cardModalImages.front || cardModalImages.back)}
-              alt={cardModalImages.activeSide === 'back' ? 'Visiting Card Back' : 'Visiting Card Front'}
-              style={{ width: '100%', borderRadius: '12px', display: 'block', objectFit: 'contain', maxHeight: '72vh', backgroundColor: '#F8FAFC' }}
-            />
+            {cardModalImages.loading ? (
+              <div style={{ padding: '48px 20px', textAlign: 'center', color: '#64748B', fontSize: '0.88rem' }}>
+                Loading visiting card…
+              </div>
+            ) : (
+              <img
+                src={cardModalImages.activeSide === 'back' ? (cardModalImages.back || cardModalImages.front) : (cardModalImages.front || cardModalImages.back)}
+                alt={cardModalImages.activeSide === 'back' ? 'Visiting Card Back' : 'Visiting Card Front'}
+                style={{ width: '100%', borderRadius: '12px', display: 'block', objectFit: 'contain', maxHeight: '72vh', backgroundColor: '#F8FAFC' }}
+              />
+            )}
           </div>
         </div>
       )}

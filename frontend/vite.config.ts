@@ -35,6 +35,8 @@ export default defineConfig({
         // Prevent heavy on-demand libraries from being preloaded into initial page startup
         return deps.filter(dep => 
           !dep.includes('vendor-pdf') && 
+          !dep.includes('jspdf') &&
+          !dep.includes('html2canvas') &&
           !dep.includes('vendor-xlsx') && 
           !dep.includes('vendor-map') && 
           !dep.includes('vendor-ocr')
@@ -47,7 +49,9 @@ export default defineConfig({
           if (!id.includes('node_modules')) return undefined;
           if (id.includes('react-dom') || id.includes('/react/') || id.includes('\\react\\')) return 'vendor-react';
           if (id.includes('lucide-react')) return 'vendor-icons';
-          if (id.includes('jspdf') || id.includes('html2canvas') || id.includes('canvg')) return 'vendor-pdf';
+          // Let jspdf / html2canvas / canvg split naturally via dynamic import() so Vite 8 / Rolldown
+          // NEVER hoists __vitePreload into a 639 KB manual PDF chunk imported by index.js!
+          if (id.includes('jspdf') || id.includes('html2canvas') || id.includes('canvg')) return undefined;
           if (id.includes('xlsx')) return 'vendor-xlsx';
           if (id.includes('leaflet')) return 'vendor-map';
           if (id.includes('tesseract')) return 'vendor-ocr';

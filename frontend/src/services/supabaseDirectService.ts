@@ -1407,6 +1407,28 @@ export const supabaseDirect = {
     }
   },
 
+  async getAttendancePhotosByIds(ids: string[]): Promise<Array<{ id: string; check_in_photo?: string | null; check_out_photo?: string | null }>> {
+    try {
+      const cleanIds = Array.from(new Set((ids || []).map((v) => String(v || '').trim()).filter(Boolean)));
+      if (cleanIds.length === 0) return [];
+      const inList = cleanIds.map((id) => `"${id.replace(/"/g, '')}"`).join(',');
+      const res = await fetch(
+        `${DATABASE_REST_URL}/rest/v1/attendance_records?select=id,check_in_photo,check_out_photo&id=in.(${encodeURIComponent(inList)})`,
+        { headers: getHeaders() }
+      );
+      if (!res.ok) return [];
+      const rows = await res.json();
+      if (!Array.isArray(rows)) return [];
+      return rows.map((row: any) => ({
+        ...row,
+        check_in_photo: normalizeImageDataUri(row?.check_in_photo) || null,
+        check_out_photo: normalizeImageDataUri(row?.check_out_photo) || null,
+      }));
+    } catch {
+      return [];
+    }
+  },
+
   async getAttendancePhotosByMonth(monthPrefix: string): Promise<Array<{ id: string; check_in_photo?: string | null; check_out_photo?: string | null }>> {
     try {
       const [yStr, mStr] = String(monthPrefix || '').split('-');

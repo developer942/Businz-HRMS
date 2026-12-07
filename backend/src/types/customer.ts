@@ -29,6 +29,8 @@ export interface CustomerContactModel {
   website?: string;
   visitingCardUrl?: string;
   visitingCardBackUrl?: string;
+  hasVisitingCard?: boolean;
+  hasVisitingCardBack?: boolean;
   additionalContactDetails?: AdditionalContactDetails;
   scanIdempotencyKey?: string;
   collectedById?: string;

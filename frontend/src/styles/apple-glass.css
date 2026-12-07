@@ -48,11 +48,8 @@ body,
 .hrms-layout {
   background-color: #EDF4F8 !important;
   background-image:
-    radial-gradient(62% 52% at 6% -6%, rgba(14, 116, 144, 0.11) 0%, rgba(14, 116, 144, 0) 70%),
-    radial-gradient(54% 48% at 96% 4%, rgba(56, 189, 248, 0.10) 0%, rgba(56, 189, 248, 0) 68%),
-    radial-gradient(48% 44% at 74% 96%, rgba(16, 185, 129, 0.06) 0%, rgba(16, 185, 129, 0) 72%),
-    linear-gradient(180deg, #F4F9FC 0%, #EAF3F8 52%, #F1F6FA 100%) !important;
-  background-attachment: fixed;
+    radial-gradient(62% 52% at 6% -6%, rgba(14, 116, 144, 0.08) 0%, rgba(14, 116, 144, 0) 70%),
+    linear-gradient(180deg, #F4F9FC 0%, #EEF5FA 52%, #F3F7FB 100%) !important;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -63,18 +60,16 @@ body,
 .hrms-header {
   background: linear-gradient(
     135deg,
-    rgba(11, 108, 136, 0.90) 0%,
-    rgba(8, 134, 166, 0.86) 52%,
-    rgba(7, 94, 120, 0.92) 100%
+    #0B6C88 0%,
+    #0886A6 52%,
+    #075E78 100%
   ) !important;
-  backdrop-filter: blur(22px) saturate(185%);
-  -webkit-backdrop-filter: blur(22px) saturate(185%);
-  border: 1px solid rgba(255, 255, 255, 0.28) !important;
+  border: 1px solid rgba(255, 255, 255, 0.24) !important;
   box-shadow:
-    0 10px 28px -8px rgba(11, 94, 118, 0.36),
+    0 8px 22px -8px rgba(11, 94, 118, 0.34),
     0 2px 6px rgba(11, 94, 118, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.42),
-    inset 0 -1px 0 rgba(4, 44, 58, 0.26) !important;
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    inset 0 -1px 0 rgba(4, 44, 58, 0.24) !important;
   position: sticky;
   overflow: visible;
 }
@@ -125,26 +120,21 @@ body,
 .hrms-sidebar {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.80) 0%,
-    rgba(241, 248, 252, 0.74) 100%
+    #FFFFFF 0%,
+    #F6FAFD 100%
   ) !important;
-  backdrop-filter: blur(24px) saturate(190%);
-  -webkit-backdrop-filter: blur(24px) saturate(190%);
   border-right: 1px solid rgba(14, 116, 144, 0.11) !important;
   box-shadow:
-    4px 0 24px -8px rgba(15, 23, 42, 0.07),
+    4px 0 20px -8px rgba(15, 23, 42, 0.06),
     inset -1px 0 0 rgba(255, 255, 255, 0.85) !important;
 }
 
 .sidebar-top-card {
-  background: var(--apple-glass-bg-strong) !important;
-  backdrop-filter: blur(18px) saturate(180%);
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  background: #FFFFFF !important;
+  border: 1px solid rgba(226, 232, 240, 0.92) !important;
   box-shadow:
-    0 4px 14px -4px rgba(14, 116, 144, 0.10),
-    0 0 0 1px rgba(14, 116, 144, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.98) !important;
+    0 4px 12px -4px rgba(14, 116, 144, 0.08),
+    0 0 0 1px rgba(14, 116, 144, 0.05) !important;
 }
 
 .sidebar-search-box,
@@ -213,12 +203,10 @@ body,
 .table-card,
 .filter-bar,
 .toolbar-card {
-  background: var(--apple-glass-bg) !important;
-  backdrop-filter: blur(18px) saturate(175%);
-  -webkit-backdrop-filter: blur(18px) saturate(175%);
-  border: 1px solid var(--apple-glass-border) !important;
+  background: linear-gradient(160deg, #FFFFFF 0%, #FAFDFE 100%) !important;
+  border: 1px solid rgba(226, 232, 240, 0.9) !important;
   box-shadow: var(--apple-glass-shadow), var(--apple-glass-rim) !important;
-  transition: transform 0.22s var(--apple-spring), box-shadow 0.22s var(--apple-spring), border-color 0.2s ease;
+  transition: transform 0.18s var(--apple-spring), box-shadow 0.18s ease, border-color 0.18s ease;
 }
 
 .kpi-card:hover,
@@ -228,24 +216,22 @@ body,
 .rp-kanban-card:hover,
 .petty-cash-kpi-card:hover,
 .stat-card:hover {
-  background: var(--apple-glass-bg-strong) !important;
+  background: #FFFFFF !important;
   transform: translateY(-2px);
   border-color: rgba(186, 230, 253, 0.95) !important;
   box-shadow: var(--apple-glass-shadow-hover), var(--apple-glass-rim) !important;
 }
 
-/* Kanban column frosted trays */
+/* Kanban column clean trays */
 .rp-kanban-col,
 .kanban-col {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.64) 0%,
-    rgba(241, 247, 252, 0.56) 100%
+    #F8FBFE 0%,
+    #F1F7FC 100%
   ) !important;
-  backdrop-filter: blur(14px) saturate(165%);
-  -webkit-backdrop-filter: blur(14px) saturate(165%);
   box-shadow:
-    0 4px 16px -8px rgba(15, 23, 42, 0.06),
+    0 4px 14px -8px rgba(15, 23, 42, 0.06),
     inset 0 1px 0 rgba(255, 255, 255, 0.86);
 }
 
@@ -292,16 +278,14 @@ body,
 .rp-btn-secondary {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.94) 0%,
-    rgba(241, 248, 252, 0.84) 100%
+    #FFFFFF 0%,
+    #F4F9FC 100%
   ) !important;
-  backdrop-filter: blur(12px) saturate(160%);
-  -webkit-backdrop-filter: blur(12px) saturate(160%);
-  border: 1px solid rgba(203, 213, 225, 0.78) !important;
+  border: 1px solid rgba(203, 213, 225, 0.85) !important;
   box-shadow:
     0 2px 6px rgba(15, 23, 42, 0.04),
     inset 0 1px 0 rgba(255, 255, 255, 0.96) !important;
-  transition: transform 0.18s var(--apple-spring), box-shadow 0.2s ease, border-color 0.2s ease !important;
+  transition: transform 0.16s var(--apple-spring), box-shadow 0.18s ease, border-color 0.18s ease !important;
 }
 
 .btn-secondary:hover:not(:disabled),
@@ -338,12 +322,10 @@ body,
    ============================================================================ */
 .rp-segmented-tabs,
 .rp-filter-pills {
-  background: rgba(224, 236, 245, 0.62) !important;
-  backdrop-filter: blur(14px) saturate(165%);
-  -webkit-backdrop-filter: blur(14px) saturate(165%);
-  border: 1px solid rgba(255, 255, 255, 0.72) !important;
+  background: #EAF2F8 !important;
+  border: 1px solid rgba(226, 232, 240, 0.9) !important;
   box-shadow:
-    inset 0 1px 3px rgba(15, 23, 42, 0.06),
+    inset 0 1px 3px rgba(15, 23, 42, 0.05),
     0 1px 0 rgba(255, 255, 255, 0.85) !important;
 }
 
@@ -425,24 +407,20 @@ body,
 .floating-action-bar {
   background: linear-gradient(
     160deg,
-    rgba(15, 23, 42, 0.88) 0%,
-    rgba(10, 44, 58, 0.90) 100%
+    rgba(15, 23, 42, 0.94) 0%,
+    rgba(10, 44, 58, 0.96) 100%
   ) !important;
-  backdrop-filter: blur(24px) saturate(190%) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(190%) !important;
   border: 1px solid rgba(255, 255, 255, 0.18) !important;
   box-shadow:
-    0 18px 40px -10px rgba(15, 23, 42, 0.45),
+    0 16px 36px -10px rgba(15, 23, 42, 0.42),
     0 4px 12px rgba(14, 116, 144, 0.22),
     inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
   border-radius: 16px !important;
 }
 
 .standard-pagination-footer {
-  background: rgba(248, 252, 254, 0.72);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border-top: 1px solid rgba(226, 232, 240, 0.75);
+  background: #F8FCFE;
+  border-top: 1px solid rgba(226, 232, 240, 0.85);
 }
 
 .standard-pagination-btn.active {
@@ -467,41 +445,32 @@ body,
 }
 
 .modal-overlay {
-  background-color: rgba(11, 26, 45, 0.42) !important;
-  backdrop-filter: blur(10px) saturate(140%) !important;
-  -webkit-backdrop-filter: blur(10px) saturate(140%) !important;
+  background-color: rgba(11, 26, 45, 0.44) !important;
+  backdrop-filter: blur(4px) !important;
+  -webkit-backdrop-filter: blur(4px) !important;
 }
 
 .modal-content {
   background: linear-gradient(
     165deg,
-    rgba(255, 255, 255, 0.96) 0%,
-    rgba(246, 251, 254, 0.92) 100%
+    #FFFFFF 0%,
+    #F8FCFE 100%
   ) !important;
-  backdrop-filter: blur(28px) saturate(195%) !important;
-  -webkit-backdrop-filter: blur(28px) saturate(195%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  border: 1px solid rgba(226, 232, 240, 0.95) !important;
   box-shadow:
-    0 28px 60px -14px rgba(11, 26, 45, 0.28),
-    0 8px 20px -6px rgba(14, 116, 144, 0.14),
+    0 24px 52px -14px rgba(11, 26, 45, 0.26),
+    0 8px 20px -6px rgba(14, 116, 144, 0.12),
     inset 0 1px 0 rgba(255, 255, 255, 1) !important;
-  animation: appleGlassSheetIn 0.22s var(--apple-spring);
+  animation: appleGlassSheetIn 0.18s var(--apple-spring);
 }
 
 .header-dropdown-menu {
-  background: linear-gradient(
-    165deg,
-    rgba(255, 255, 255, 0.94) 0%,
-    rgba(245, 251, 254, 0.88) 100%
-  ) !important;
-  backdrop-filter: blur(24px) saturate(195%) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(195%) !important;
-  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  background: #FFFFFF !important;
+  border: 1px solid rgba(226, 232, 240, 0.95) !important;
   box-shadow:
-    0 20px 44px -12px rgba(15, 23, 42, 0.22),
-    0 4px 12px rgba(14, 116, 144, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 1) !important;
-  animation: appleGlassSheetIn 0.16s var(--apple-spring);
+    0 18px 40px -12px rgba(15, 23, 42, 0.20),
+    0 4px 12px rgba(14, 116, 144, 0.08) !important;
+  animation: appleGlassSheetIn 0.14s var(--apple-spring);
 }
 
 .dropdown-menu-item {
@@ -530,14 +499,12 @@ body,
   .mobile-bottom-nav {
     background: linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.82) 0%,
-      rgba(244, 250, 253, 0.90) 100%
+      rgba(255, 255, 255, 0.97) 0%,
+      #F6FBFD 100%
     ) !important;
-    backdrop-filter: blur(26px) saturate(195%) !important;
-    -webkit-backdrop-filter: blur(26px) saturate(195%) !important;
-    border-top: 1px solid rgba(255, 255, 255, 0.90) !important;
+    border-top: 1px solid rgba(226, 232, 240, 0.92) !important;
     box-shadow:
-      0 -8px 28px -8px rgba(14, 116, 144, 0.14),
+      0 -6px 22px -8px rgba(14, 116, 144, 0.12),
       inset 0 1px 0 rgba(255, 255, 255, 0.98) !important;
   }
 
@@ -554,22 +521,18 @@ body,
    ============================================================================ */
 .login-form-panel {
   background:
-    radial-gradient(60% 50% at 88% 12%, rgba(14, 116, 144, 0.09) 0%, transparent 70%),
-    radial-gradient(50% 45% at 12% 88%, rgba(56, 189, 248, 0.08) 0%, transparent 70%),
+    radial-gradient(60% 50% at 88% 12%, rgba(14, 116, 144, 0.08) 0%, transparent 70%),
     linear-gradient(180deg, #F8FCFE 0%, #EEF6FA 100%) !important;
 }
 
 .login-form-panel > div {
-  background: var(--apple-glass-bg-strong);
-  backdrop-filter: blur(22px) saturate(185%);
-  -webkit-backdrop-filter: blur(22px) saturate(185%);
-  border: 1px solid rgba(255, 255, 255, 0.94);
+  background: #FFFFFF;
+  border: 1px solid rgba(226, 232, 240, 0.94);
   border-radius: 24px;
   padding: 28px 26px;
   box-shadow:
-    0 20px 48px -16px rgba(14, 116, 144, 0.16),
-    0 4px 14px rgba(15, 23, 42, 0.04),
-    inset 0 1px 0 rgba(255, 255, 255, 1);
+    0 18px 42px -16px rgba(14, 116, 144, 0.14),
+    0 4px 12px rgba(15, 23, 42, 0.04);
 }
 
 /* ============================================================================

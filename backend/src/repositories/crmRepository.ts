@@ -20,6 +20,10 @@ import {
   CrmTemplate
 } from '../types/crm.js';
 
+// Explicit lightweight projection for list/inbox views: omits 71MB+ base64 visiting_card_url blobs
+const CRM_CONTACT_LIST_COLUMNS =
+  'id,company_id,phone,phone_normalized,name,email,company_name,designation,category,source_type,source_id,consent_status,consent_source,consent_timestamp,avatar_url,notes,created_at,updated_at,consent_recorded_by_id,consent_recorded_by_name,consent_notes';
+
 export class CrmRepository {
   // ============================================================
   // 1. CONTACTS
@@ -38,7 +42,7 @@ export class CrmRepository {
     const supabase = getSupabaseAdmin();
 
     let query = supabase.from('crm_contacts')
-      .select('*', { count: 'exact' })
+      .select(CRM_CONTACT_LIST_COLUMNS, { count: 'exact' })
       .eq('company_id', companyId || 'company-a');
 
     if (search && search.trim()) {
@@ -471,7 +475,7 @@ export class CrmRepository {
   }): Promise<CrmConversation[]> {
     const supabase = getSupabaseAdmin();
     let query = supabase.from('crm_conversations')
-      .select('*, crm_contacts(*)')
+      .select(`*, crm_contacts(${CRM_CONTACT_LIST_COLUMNS})`)
       .eq('company_id', params.companyId || 'company-a');
 
     if (params.status && params.status !== 'ALL' && params.status !== 'all') {
@@ -506,7 +510,7 @@ export class CrmRepository {
   async getConversationById(id: string, companyId = 'company-a'): Promise<CrmConversation | null> {
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase.from('crm_conversations')
-      .select('*, crm_contacts(*)')
+      .select(`*, crm_contacts(${CRM_CONTACT_LIST_COLUMNS})`)
       .eq('id', id)
       .eq('company_id', companyId)
       .maybeSingle();
@@ -521,7 +525,7 @@ export class CrmRepository {
   async getOrCreateConversation(contactId: string, companyId = 'company-a'): Promise<CrmConversation> {
     const supabase = getSupabaseAdmin();
     const { data: existing } = await supabase.from('crm_conversations')
-      .select('*, crm_contacts(*)')
+      .select(`*, crm_contacts(${CRM_CONTACT_LIST_COLUMNS})`)
       .eq('company_id', companyId)
       .eq('contact_id', contactId)
       .maybeSingle();
@@ -541,7 +545,7 @@ export class CrmRepository {
         last_message_at: new Date().toISOString(),
         unread_count: 0
       })
-      .select('*, crm_contacts(*)')
+      .select(`*, crm_contacts(${CRM_CONTACT_LIST_COLUMNS})`)
       .single();
 
     if (error) throw new Error(error.message);

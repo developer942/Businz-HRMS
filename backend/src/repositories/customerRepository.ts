@@ -1,4 +1,5 @@
 import { getSupabaseAdmin, isRealSupabaseConfigured } from '../config/supabase.js';
+import { query as pgQuery } from '../config/database.js';
 import {
   CustomerContactModel,
   CustomerConsentRecordModel,
@@ -168,7 +169,7 @@ export class CustomerRepository {
           email: data.email,
           address: data.address,
           website: data.website,
-          visiting_card_url: data.visitingCardUrl,
+          ...(data.visitingCardUrl !== undefined ? { visiting_card_url: data.visitingCardUrl } : {}),
           consent_status: data.consentStatus,
           consent_timestamp: data.consentTimestamp,
           consent_source: data.consentSource,
@@ -365,6 +366,91 @@ export class CustomerRepository {
     const { companyId, search, employeeName, collectedFrom, collectedTo, consentStatus, page = 1, pageSize = 10 } = options;
 
     if (isRealSupabaseConfigured()) {
+      // Fast lightweight list query via direct PostgreSQL: omits multi-MB base64 visiting_card_url blobs
+      // and returns has_visiting_card / has_visiting_card_back flags so list pages stay ~8 KB instead of 60+ MB.
+      try {
+        const conditions: string[] = ['company_id = $1'];
+        const params: any[] = [companyId];
+        let idx = 2;
+
+        if (search && search.trim()) {
+          const likeVal = `%${search.trim()}%`;
+          conditions.push(`(customer_name ILIKE $${idx} OR company_name ILIKE $${idx} OR contact_number ILIKE $${idx} OR customer_id ILIKE $${idx})`);
+          params.push(likeVal);
+          idx++;
+        }
+        if (employeeName && employeeName !== 'All') {
+          conditions.push(`collected_by_name = $${idx}`);
+          params.push(employeeName);
+          idx++;
+        }
+        if (consentStatus && consentStatus !== 'All') {
+          conditions.push(`consent_status::text = $${idx}`);
+          params.push(consentStatus);
+          idx++;
+        }
+        if (collectedFrom) {
+          const fromIso = /^\d{4}-\d{2}-\d{2}$/.test(collectedFrom)
+            ? `${collectedFrom}T00:00:00.000Z`
+            : collectedFrom;
+          conditions.push(`collected_date >= $${idx}`);
+          params.push(fromIso);
+          idx++;
+        }
+        if (collectedTo) {
+          const toIso = /^\d{4}-\d{2}-\d{2}$/.test(collectedTo)
+            ? `${collectedTo}T23:59:59.999Z`
+            : collectedTo;
+          conditions.push(`collected_date <= $${idx}`);
+          params.push(toIso);
+          idx++;
+        }
+
+        const offsetVal = Math.max(0, (page - 1) * pageSize);
+        const limitIdx = idx++;
+        const offsetIdx = idx++;
+        params.push(pageSize, offsetVal);
+
+        const sql = `
+          SELECT
+            id, company_id, customer_id, customer_name, company_name, designation,
+            contact_number, alternate_contact_number, email, address, website,
+            CASE WHEN visiting_card_url LIKE 'data:%' THEN NULL ELSE visiting_card_url END AS visiting_card_url,
+            CASE WHEN visiting_card_back_url LIKE 'data:%' THEN NULL ELSE visiting_card_back_url END AS visiting_card_back_url,
+            (visiting_card_url IS NOT NULL AND visiting_card_url <> '') AS has_visiting_card,
+            (visiting_card_back_url IS NOT NULL AND visiting_card_back_url <> '') AS has_visiting_card_back,
+            additional_contact_details, scan_idempotency_key,
+            collected_by_id, collected_by_name, collected_date,
+            consent_status, consent_timestamp, consent_source, consent_purpose,
+            last_whatsapp_status, notes, created_at, updated_at,
+            COUNT(*) OVER()::int AS _total_count
+          FROM public.customer_contacts
+          WHERE ${conditions.join(' AND ')}
+          ORDER BY collected_date DESC NULLS LAST, created_at DESC
+          LIMIT $${limitIdx} OFFSET $${offsetIdx}
+        `;
+
+        const sqlRes = await pgQuery(sql, params);
+        const rows = sqlRes.rows || [];
+        let totalCount = rows.length > 0 ? Number(rows[0]._total_count || 0) : 0;
+        if (rows.length === 0 && offsetVal > 0) {
+          const countRes = await pgQuery(
+            `SELECT COUNT(*)::int AS cnt FROM public.customer_contacts WHERE ${conditions.join(' AND ')}`,
+            params.slice(0, params.length - 2)
+          );
+          totalCount = Number(countRes.rows?.[0]?.cnt || 0);
+        }
+        return {
+          customers: rows.map(this.mapContactRow),
+          total: totalCount,
+          page,
+          pageSize,
+          totalPages: Math.max(1, Math.ceil(totalCount / pageSize))
+        };
+      } catch (sqlErr) {
+        console.warn('Direct lightweight getCustomers fallback to PostgREST:', sqlErr);
+      }
+
       try {
         const supabase = getSupabaseAdmin();
         let query = supabase
@@ -990,8 +1076,10 @@ export class CustomerRepository {
       email: row.email,
       address: row.address,
       website: row.website,
-      visitingCardUrl: row.visiting_card_url,
+      visitingCardUrl: row.visiting_card_url || undefined,
       visitingCardBackUrl: row.visiting_card_back_url || undefined,
+      hasVisitingCard: row.has_visiting_card !== undefined ? Boolean(row.has_visiting_card) : Boolean(row.visiting_card_url),
+      hasVisitingCardBack: row.has_visiting_card_back !== undefined ? Boolean(row.has_visiting_card_back) : Boolean(row.visiting_card_back_url),
       additionalContactDetails: row.additional_contact_details && Object.keys(row.additional_contact_details).length > 0
         ? row.additional_contact_details
         : undefined,

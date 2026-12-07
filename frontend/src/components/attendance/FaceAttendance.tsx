@@ -2849,34 +2849,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
   }, [attendanceRecords, faceLogs, todayStr, employees]);
 
   const [monthPhotosMap, setMonthPhotosMap] = useState<Record<string, { checkInPhoto?: string; checkOutPhoto?: string }>>({});
-  const fetchedPhotoMonthsRef = useRef<Set<string>>(new Set());
-
-  useEffect(() => {
-    if (mode !== 'log' || !selectedMonth) return;
-    if (fetchedPhotoMonthsRef.current.has(selectedMonth)) return;
-    fetchedPhotoMonthsRef.current.add(selectedMonth);
-    let cancelled = false;
-    supabaseDirect.getAttendancePhotosByMonth(selectedMonth).then(rows => {
-      if (cancelled || !Array.isArray(rows)) return;
-      const nextMap: Record<string, { checkInPhoto?: string; checkOutPhoto?: string }> = {};
-      rows.forEach(r => {
-        if (r?.id && (r.check_in_photo || r.check_out_photo)) {
-          nextMap[r.id] = {
-            checkInPhoto: normalizeImageDataUri(r.check_in_photo),
-            checkOutPhoto: normalizeImageDataUri(r.check_out_photo),
-          };
-        }
-      });
-      if (Object.keys(nextMap).length > 0) {
-        setMonthPhotosMap(prev => ({ ...prev, ...nextMap }));
-      }
-    }).catch(() => {
-      fetchedPhotoMonthsRef.current.delete(selectedMonth);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [mode, selectedMonth]);
+  const fetchedPhotoIdsRef = useRef<Set<string>>(new Set());
 
   // Pre-index face log photos by (empKey, date, type) for O(1) lookup
   const faceLogPhotoIndex = useMemo(() => {
@@ -3515,6 +3488,50 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
 
   const activeLogRecords = showAllEmployeesView ? filteredAllStaffMonthlyRecords : myMonthlyRecords;
   const totalScopeEmployees = availableFilterEmployees.length;
+
+  // Lazy-load check-in/check-out photos ONLY for the currently visible page rows (5-10 rows ~200 KB)
+  // instead of eagerly fetching 21+ MB of the entire month's photos in one blocking payload.
+  useEffect(() => {
+    if (mode !== 'log' || activeLogRecords.length === 0) return;
+    const totalEntries = activeLogRecords.length;
+    const safePage = Math.min(logCurrentPage, Math.max(1, Math.ceil(totalEntries / logPageSize)));
+    const pageStart = (safePage - 1) * logPageSize;
+    const visibleSlice =
+      totalEntries > logPageSize
+        ? activeLogRecords.slice(pageStart, pageStart + logPageSize)
+        : activeLogRecords;
+
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const missingIds = visibleSlice
+      .map((r: any) => String(r?.id || '').trim())
+      .filter((id) => uuidRe.test(id) && !fetchedPhotoIdsRef.current.has(id));
+
+    if (missingIds.length === 0) return;
+    missingIds.forEach((id) => fetchedPhotoIdsRef.current.add(id));
+
+    let cancelled = false;
+    supabaseDirect.getAttendancePhotosByIds(missingIds).then((rows) => {
+      if (cancelled || !Array.isArray(rows)) return;
+      const nextMap: Record<string, { checkInPhoto?: string; checkOutPhoto?: string }> = {};
+      rows.forEach((r) => {
+        if (r?.id && (r.check_in_photo || r.check_out_photo)) {
+          nextMap[r.id] = {
+            checkInPhoto: normalizeImageDataUri(r.check_in_photo),
+            checkOutPhoto: normalizeImageDataUri(r.check_out_photo),
+          };
+        }
+      });
+      if (Object.keys(nextMap).length > 0) {
+        setMonthPhotosMap((prev) => ({ ...prev, ...nextMap }));
+      }
+    }).catch(() => {
+      missingIds.forEach((id) => fetchedPhotoIdsRef.current.delete(id));
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, activeLogRecords, logCurrentPage, logPageSize]);
 
   const activeSummaryStats = useMemo(() => {
     // When viewing an individual employee ("My Attendance" or single filtered employee), use the authoritative shared calendar summary directly

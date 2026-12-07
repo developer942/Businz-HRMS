@@ -10594,40 +10594,83 @@ div[style*="overflow-x: auto"] {
    Employee Profile Dossier — Clean Minimal Aligned Grids
    ============================================================ */
 .ep-container {
-  max-width: 1160px;
+  max-width: 1320px;
   width: 100%;
-  margin: 0 auto;
+  margin-left: auto !important;
+  margin-right: auto !important;
+  box-sizing: border-box;
 }
 
 .ep-grid-4 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 18px 24px;
+  gap: 20px 28px;
   align-items: start;
 }
 
 .ep-grid-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px 24px;
+  gap: 20px 28px;
   align-items: start;
 }
 
 .ep-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px;
+  gap: 20px 24px;
   align-items: stretch;
 }
 
-.ep-field-cell {
+.ep-grid-4 > div,
+.ep-grid-3 > div,
+.ep-grid-2 > div {
   min-width: 0;
+}
+
+.ep-section-nav-bar {
+  background-color: #FFFFFF;
+  border-bottom: 1px solid #E7ECF3;
+  padding: 0 32px;
+  flex-shrink: 0;
+}
+
+.ep-section-nav-track {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ep-section-nav-btn {
+  position: relative;
+  flex-shrink: 0;
+  padding: 10px 12px;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: #64748B;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.ep-section-nav-btn:hover {
+  color: #0F172A;
+}
+
+.ep-section-nav-btn.active {
+  color: #0E7490;
+  border-bottom-color: #0E7490;
 }
 
 .ep-header-btn-outline {
   background-color: #FFFFFF;
   border: 1px solid #E2E8F0;
-  color: #475569;
+  color: #334155;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
@@ -10672,6 +10715,10 @@ div[style*="overflow-x: auto"] {
   .ep-grid-2 {
     grid-template-columns: 1fr;
     gap: 16px;
+  }
+
+  .ep-section-nav-bar {
+    padding: 0 16px;
   }
 }
 

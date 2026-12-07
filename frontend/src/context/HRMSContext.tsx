@@ -1551,6 +1551,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const lastServerGeofenceKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (!authService.getToken()) return;
     let active = true;
     fetchCanonicalGeofenceSettings().then(canonical => {
       if (!active || !canonical) return;
@@ -1580,7 +1581,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     return () => {
       active = false;
     };
-  }, []);
+  }, [currentUser.email]);
 
   const updateGeofenceConfig = (config: Partial<GeofenceConfig>) => {
     setGeofenceConfig(prev => {
@@ -2094,8 +2095,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [attendanceAuditLogs, setAttendanceAuditLogs] = useState<AttendanceAuditLog[]>(INITIAL_ATTENDANCE_AUDIT_LOGS);
 
   useEffect(() => {
-    calibrateTrustedTime();
-  }, []);
+    if (authService.getToken()) {
+      calibrateTrustedTime();
+    }
+  }, [currentUser.email]);
 
   // Helper to keep faceLogs and 1-hour punch epoch in sync whenever HR/CEO manually updates checkIn/checkOut
   const syncFaceLogsAndEpochWithAttendance = (
@@ -13827,10 +13830,15 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // Keeps active trip tracking alive across midnight (12 AM - 5 AM) under the configured 05:00 AM Attendance Day Cycle
   // and stops automatically once the attendance day rolls at 05:00 AM or the session expires.
   const [trackingDayClockTick, setTrackingDayClockTick] = useState<number>(0);
+  const hasAnyActiveTripSession = useMemo(
+    () => tripSessions.some(t => t.status === 'Active'),
+    [tripSessions]
+  );
   useEffect(() => {
+    if (!hasAnyActiveTripSession) return;
     const t = window.setInterval(() => setTrackingDayClockTick(prev => prev + 1), 60_000);
     return () => window.clearInterval(t);
-  }, []);
+  }, [hasAnyActiveTripSession]);
 
   const activeEmployeeTrip = useMemo(() => {
     const dayStartTime = attendanceConfig?.attendanceDayStartTime || DEFAULT_ATTENDANCE_DAY_START_TIME;
@@ -14005,7 +14013,6 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const HEAVY_DEFERRED_SETTING_KEYS = [
     'company_info',
     'company_info_company-b',
-    EMPLOYEE_PROFILES_SETTING_KEY,
     'payroll_records_data',
     'candidates_data',
     'field_assignments_data',
@@ -14134,6 +14141,13 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       };
 
       setIsEmployeesLoading(true);
+      const shouldFetchLoansInTier1 = Date.now() - lastLoanRecordMutationAtRef.current >= 12000;
+      const loanFetchPromise: Promise<{ ok: true; data: any } | { ok: false; err: any } | null> = shouldFetchLoansInTier1
+        ? fetchAdvanceSalaryData({ companyId: activeCompanyId })
+            .then((data) => ({ ok: true as const, data }))
+            .catch((err) => ({ ok: false as const, err }))
+        : Promise.resolve(null);
+
       // TIER 1: Essential Dashboard & Core Modules fetched concurrently (fast, lightweight)
       const [
         employeeFetchResult,
@@ -14144,7 +14158,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         rawExpenses,
         coreSettings,
         cloudDepts,
-        settingsMeta
+        settingsMeta,
+        loanFetchOutcome
       ] = await Promise.all([
         fetchAuthoritativeEmployees(),
         supabaseDirect.getTasks().catch(() => []),
@@ -14154,7 +14169,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         fetchExpenseClaims().catch(() => supabaseDirect.getExpenses({ includeReceipts: false }).catch(() => [])),
         supabaseDirect.getCoreCompanySettings().catch(() => ({})),
         supabaseDirect.getDepartments().catch(() => []),
-        supabaseDirect.getCompanySettingsMetadata().catch(() => ({}))
+        supabaseDirect.getCompanySettingsMetadata().catch(() => ({})),
+        loanFetchPromise
       ]);
       setIsEmployeesLoading(false);
       const rawEmployees = employeeFetchResult.rows;
@@ -14698,15 +14714,16 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           }
         }
 
-        if (Date.now() - lastLoanRecordMutationAtRef.current >= 12000) {
-          try {
-            const authoritativeLoans = await fetchAdvanceSalaryData({ companyId: activeCompanyId });
+        if (loanFetchOutcome) {
+          if (loanFetchOutcome.ok) {
+            const authoritativeLoans = loanFetchOutcome.data;
             if (hasSliceChanged('loan_records', authoritativeLoans.records)) {
               setLoanRecords(authoritativeLoans.records);
             }
             setLoanSummary(authoritativeLoans.summary);
             setLoanRecordsError(null);
-          } catch (err: any) {
+          } else {
+            const err: any = loanFetchOutcome.err;
             const msg = err?.message || 'Unable to load Advance Salary records.';
             // Only fall back to legacy company_settings when the new endpoint returns 404 (not deployed yet)
             if ((err?.status === 404 || msg.includes('HTTP 404')) && hasSetting('loan_records_data') && Array.isArray(settings.loan_records_data)) {

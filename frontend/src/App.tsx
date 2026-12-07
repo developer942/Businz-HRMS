@@ -1,15 +1,42 @@
 import { ErrorBoundary } from './components/common/ErrorBoundary';
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { HRMSProvider, useHRMS } from './context/HRMSContext';
 import { AppLayout } from './components/layout/AppLayout';
 import { LoginPage } from './components/auth/LoginPage';
 import { authService, toAppUser } from './services/authService';
 import { initGlobalKeyboardGuard } from './utils/keyboardUtils';
-import { PublicPolicyPages, resolvePublicPolicyRoute, PublicPolicyRoute } from './components/public/PublicPolicyPages';
+import type { PublicPolicyRoute } from './components/public/PublicPolicyPages';
+
+const PublicPolicyPages = React.lazy(() =>
+  import('./components/public/PublicPolicyPages').then((m) => ({ default: m.PublicPolicyPages }))
+);
+
+function resolvePublicPolicyRoute(pathname: string): PublicPolicyRoute | null {
+  const clean = (pathname || '').trim().toLowerCase().replace(/\/+$/, '');
+  if (clean === '/privacy-policy') return '/privacy-policy';
+  if (clean === '/terms-of-service') return '/terms-of-service';
+  if (clean === '/data-deletion') return '/data-deletion';
+  return null;
+}
+
+const getRestoredModuleName = (): string => {
+  try {
+    const savedModule = window.sessionStorage?.getItem('vrm_active_module');
+    if (savedModule && savedModule.trim()) {
+      return savedModule.trim();
+    }
+  } catch {}
+  return 'dashboard';
+};
 
 const AuthenticatedApp: React.FC = () => {
   const { updateCurrentUser, setActiveModule, resetToDashboard, syncAllWithCloud } = useHRMS();
-  const [authState, setAuthState] = useState<'checking' | 'authenticated' | 'anonymous'>('checking');
+  const [authState, setAuthState] = useState<'checking' | 'authenticated' | 'anonymous'>(() => {
+    const cached = authService.getCachedSessionUser(false);
+    if (cached) return 'authenticated';
+    const hasAnyLocal = Boolean(authService.getToken() || authService.getRefreshToken());
+    return hasAnyLocal ? 'checking' : 'anonymous';
+  });
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -22,26 +49,31 @@ const AuthenticatedApp: React.FC = () => {
     let active = true;
 
     const restoreSession = async () => {
+      const cachedUser = authService.getCachedSessionUser(false);
       const hasAnyLocalCredential = Boolean(authService.getToken() || authService.getRefreshToken());
-      // Even if localStorage was cleared by mobile browser, attempt silent HttpOnly cookie refresh
+      const restoredModule = getRestoredModuleName();
+
+      // Instant zero-latency boot when a valid non-expired local session exists:
+      // paint the active workspace immediately and validate /auth/me + sync in parallel.
+      if (cachedUser) {
+        updateCurrentUser(toAppUser(cachedUser));
+        setActiveModule(restoredModule as any);
+        setAuthState('authenticated');
+        void syncAllWithCloud?.();
+      }
+
+      // Always verify against authoritative backend (and support silent HttpOnly cookie restore)
       try {
         const authUser = await authService.getCurrentUser();
         if (!active) return;
         const appUser = toAppUser(authUser);
         updateCurrentUser(appUser);
         setSessionNotice(null);
-        // Preserve the user's current module across valid page refreshes instead of
-        // forcibly bouncing them back to Dashboard (fresh login still opens Dashboard).
-        let restoredModule = 'dashboard';
-        try {
-          const savedModule = window.sessionStorage?.getItem('vrm_active_module');
-          if (savedModule && savedModule.trim()) {
-            restoredModule = savedModule.trim();
-          }
-        } catch {}
-        setActiveModule(restoredModule as any);
-        setAuthState('authenticated');
-        void syncAllWithCloud?.();
+        if (!cachedUser) {
+          setActiveModule(restoredModule as any);
+          setAuthState('authenticated');
+          void syncAllWithCloud?.();
+        }
       } catch (err: any) {
         if (!active) return;
         // Only display an expiry banner if the user actually had a prior session that expired/revoked
@@ -166,7 +198,9 @@ export const App: React.FC = () => {
   if (publicRoute) {
     return (
       <ErrorBoundary fallbackTitle="BUSINZ HRMS Policy Page">
-        <PublicPolicyPages route={publicRoute} onNavigate={handlePublicNavigate} />
+        <Suspense fallback={<div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', color: '#475569' }}>Loading…</div>}>
+          <PublicPolicyPages route={publicRoute} onNavigate={handlePublicNavigate} />
+        </Suspense>
       </ErrorBoundary>
     );
   }

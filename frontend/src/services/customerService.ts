@@ -292,6 +292,24 @@ export const customerService = {
     }
   },
 
+  // 1b. Fetch full customer detail (including high-res front/back visiting card images on demand)
+  async getCustomerById(id: string, companyId?: string): Promise<CustomerContact | null> {
+    try {
+      const q = new URLSearchParams();
+      if (companyId) q.append('companyId', companyId);
+      const qs = q.toString();
+      const res = await fetch(`${getApiBase()}/customers/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`, {
+        headers: getHeaders()
+      });
+      if (!res.ok) return null;
+      const body = await res.json();
+      if (!body.success || !body.data) return null;
+      return body.data as CustomerContact;
+    } catch {
+      return null;
+    }
+  },
+
   // 2. Check for Duplicate Contact Number
   async checkDuplicate(contactNumber: string, companyId?: string): Promise<{ isDuplicate: boolean; existingCustomer?: CustomerContact }> {
     try {
