@@ -106,6 +106,51 @@ const triggerBrowserDownload = (href: string, filename: string) => {
   document.body.removeChild(a);
 };
 
+export const isRenderableHeaderMediaUrl = (url?: string | null): boolean => {
+  const clean = String(url || '').trim();
+  if (!clean) return false;
+  const lower = clean.toLowerCase();
+  if (
+    lower.includes('scontent.whatsapp.net') ||
+    lower.includes('scontent.') ||
+    lower.includes('fbcdn.net') ||
+    lower.includes('lookaside.fbsbx.com')
+  ) {
+    return false;
+  }
+  return (
+    /^https?:\/\//i.test(clean) ||
+    clean.startsWith('/api/v1/crm/public-media/') ||
+    clean.startsWith('/api/crm/public-media/') ||
+    clean.startsWith('data:')
+  );
+};
+
+export const resolveTemplateHeaderImageUrl = (
+  tmpl?: { headerType?: string | null; headerContent?: string | null; headerExample?: string[] | null } | null,
+  fallback: string | null = 'https://hrms.businz.com/vrm-banner.png'
+): string | null => {
+  if (!tmpl) return null;
+  const type = String(tmpl.headerType || 'NONE').toUpperCase();
+  if (!['IMAGE', 'VIDEO', 'DOCUMENT'].includes(type)) return null;
+  if (isRenderableHeaderMediaUrl(tmpl.headerContent)) {
+    return String(tmpl.headerContent).trim();
+  }
+  const ex0 = Array.isArray(tmpl.headerExample) ? tmpl.headerExample[0] : null;
+  if (isRenderableHeaderMediaUrl(ex0)) {
+    return String(ex0).trim();
+  }
+  return type === 'IMAGE' ? fallback : null;
+};
+
+export const readFileAsDataUrl = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read selected file.'));
+    reader.readAsDataURL(file);
+  });
+
 export const crmService = {
   // 1. Health
   async getHealth(): Promise<{ success: boolean; data?: { connected: boolean; displayPhoneNumber?: string; qualityRating?: string; verifiedName?: string; error?: string }; error?: string }> {
@@ -428,6 +473,47 @@ export const crmService = {
     });
     const data = await res.json();
     if (!data.success) throw new Error(data.error || 'Failed to save template draft');
+    return data.data;
+  },
+
+  async uploadHeaderMedia(file: File): Promise<{
+    id: string;
+    url: string;
+    publicUrl: string;
+    filename: string;
+    mimeType: string;
+    byteSize: number;
+  }> {
+    const dataUrl = await readFileAsDataUrl(file);
+    const res = await fetch(`${getApiBase()}/media/upload`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({
+        dataUrl,
+        filename: file.name,
+        mimeType: file.type,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || `Failed to upload media (HTTP ${res.status})`);
+    }
+    return data.data;
+  },
+
+  async updateTemplateHeaderMedia(
+    templateId: string,
+    payload: { headerUrl?: string; dataUrl?: string; filename?: string; mimeType?: string }
+  ): Promise<CrmTemplate> {
+    const res = await fetch(`${getApiBase()}/templates/${encodeURIComponent(templateId)}/header-media`, {
+      method: 'PATCH',
+      headers: getHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || `Failed to update template header image (HTTP ${res.status})`);
+    }
     return data.data;
   },
 

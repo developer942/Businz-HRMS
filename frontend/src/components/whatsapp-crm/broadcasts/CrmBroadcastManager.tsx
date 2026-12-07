@@ -3,7 +3,7 @@
  * Desktop: Clean Campaign Table | Mobile: Compact Campaign List + 3-Step Wizard
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Send,
   Plus,
@@ -21,9 +21,10 @@ import {
   CheckSquare,
   Square,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Image as ImageIcon
 } from 'lucide-react';
-import { crmService } from '../../../services/crmService';
+import { crmService, resolveTemplateHeaderImageUrl } from '../../../services/crmService';
 import type { CrmBroadcast, CrmContact, CrmTemplate } from '../../../types/crm';
 
 interface VariableMapping {
@@ -54,6 +55,11 @@ export const CrmBroadcastManager: React.FC = () => {
 
   // Dynamic variable mappings: { [varNumber: number]: VariableMapping }
   const [variableMappings, setVariableMappings] = useState<{ [key: number]: VariableMapping }>({});
+  const [broadcastHeaderUrl, setBroadcastHeaderUrl] = useState<string>('');
+  const [uploadingBroadcastHeader, setUploadingBroadcastHeader] = useState<boolean>(false);
+  const [showBroadcastHeaderUrlInput, setShowBroadcastHeaderUrlInput] = useState<boolean>(false);
+  const [broadcastHeaderError, setBroadcastHeaderError] = useState<string | null>(null);
+  const broadcastHeaderFileInputRef = useRef<HTMLInputElement>(null);
 
   // Audience targeting & individual recipient selection
   const [targetCategory, setTargetCategory] = useState<string>('All');
@@ -115,8 +121,14 @@ export const CrmBroadcastManager: React.FC = () => {
   useEffect(() => {
     if (!selectedTemplate) {
       setVariableMappings({});
+      setBroadcastHeaderUrl('');
+      setBroadcastHeaderError(null);
+      setShowBroadcastHeaderUrlInput(false);
       return;
     }
+    setBroadcastHeaderUrl(resolveTemplateHeaderImageUrl(selectedTemplate) || '');
+    setBroadcastHeaderError(null);
+    setShowBroadcastHeaderUrlInput(false);
     const vars = extractVariables(selectedTemplate);
     const initial: { [key: number]: VariableMapping } = {};
     vars.forEach((v, idx) => {
@@ -129,6 +141,37 @@ export const CrmBroadcastManager: React.FC = () => {
     });
     setVariableMappings(initial);
   }, [selectedTemplate]);
+
+  const handleBroadcastHeaderUpload = async (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setBroadcastHeaderError('Please select a valid PNG, JPG, or WEBP image.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setBroadcastHeaderError('Header image must be 5 MB or smaller.');
+      return;
+    }
+    setBroadcastHeaderError(null);
+    setUploadingBroadcastHeader(true);
+    try {
+      const uploaded = await crmService.uploadHeaderMedia(file);
+      const nextUrl = uploaded.publicUrl || uploaded.url;
+      setBroadcastHeaderUrl(nextUrl);
+      if (selectedTemplate?.id) {
+        try {
+          const updated = await crmService.updateTemplateHeaderMedia(selectedTemplate.id, { headerUrl: nextUrl });
+          setSelectedTemplate(updated);
+          setTemplates(prev => prev.map(t => (t.id === updated.id ? updated : t)));
+        } catch {
+          // Still use nextUrl for this broadcast
+        }
+      }
+    } catch (err: any) {
+      setBroadcastHeaderError(err?.message || 'Failed to upload header image.');
+    } finally {
+      setUploadingBroadcastHeader(false);
+    }
+  };
 
   useEffect(() => {
     if (showWizard && step >= 3) {
@@ -307,6 +350,10 @@ export const CrmBroadcastManager: React.FC = () => {
         setDispatchProgress(`Dispatching message ${i + 1} of ${recipientsToSend.length} to ${contact.name}...`);
 
         const bodyParameters = vars.map(v => resolveVariableForContact(v, contact));
+        const effectiveHeaderUrl =
+          selectedTemplate.headerType === 'IMAGE'
+            ? (broadcastHeaderUrl.trim() || resolveTemplateHeaderImageUrl(selectedTemplate) || 'https://hrms.businz.com/vrm-banner.png')
+            : (resolveTemplateHeaderImageUrl(selectedTemplate, null) || undefined);
 
         try {
           await crmService.sendTemplateMessage({
@@ -317,6 +364,8 @@ export const CrmBroadcastManager: React.FC = () => {
             language: selectedTemplate.language || 'en',
             category: selectedTemplate.category,
             bodyParameters,
+            headerType: selectedTemplate.headerType || undefined,
+            headerUrl: effectiveHeaderUrl || undefined,
             broadcastId: created?.id
           });
           successCount++;
@@ -858,18 +907,89 @@ export const CrmBroadcastManager: React.FC = () => {
                         }}
                       >
                         {selectedTemplate.headerType && selectedTemplate.headerType !== 'NONE' && (
-                          <div
-                            style={{
-                              marginBottom: '6px',
-                              fontWeight: 700,
-                              color: '#17212C',
-                              fontSize: '0.86rem'
-                            }}
-                          >
-                            {selectedTemplate.headerType === 'TEXT'
-                              ? selectedTemplate.headerContent || 'Template Header'
-                              : `[${selectedTemplate.headerType} HEADER]`}
-                          </div>
+                          selectedTemplate.headerType === 'IMAGE' ? (
+                            <div style={{ marginBottom: '8px' }}>
+                              <input
+                                ref={broadcastHeaderFileInputRef}
+                                type="file"
+                                accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                                style={{ display: 'none' }}
+                                onChange={e => {
+                                  const picked = e.target.files?.[0];
+                                  if (picked) void handleBroadcastHeaderUpload(picked);
+                                  e.currentTarget.value = '';
+                                }}
+                              />
+                              <div style={{ borderRadius: '8px', overflow: 'hidden', border: '1px solid rgba(15, 23, 42, 0.1)', backgroundColor: '#FFFFFF' }}>
+                                <img
+                                  src={broadcastHeaderUrl || resolveTemplateHeaderImageUrl(selectedTemplate) || 'https://hrms.businz.com/vrm-banner.png'}
+                                  alt="Broadcast header"
+                                  style={{ width: '100%', height: '130px', objectFit: 'cover', display: 'block' }}
+                                />
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px', flexWrap: 'wrap' }}>
+                                <button
+                                  type="button"
+                                  disabled={uploadingBroadcastHeader}
+                                  onClick={() => {
+                                    if (broadcastHeaderFileInputRef.current) {
+                                      broadcastHeaderFileInputRef.current.value = '';
+                                      broadcastHeaderFileInputRef.current.click();
+                                    }
+                                  }}
+                                  className="crm-btn-sm-outline"
+                                  style={{ backgroundColor: '#FFFFFF', cursor: 'pointer' }}
+                                >
+                                  <ImageIcon size={12} />
+                                  <span>{uploadingBroadcastHeader ? 'Uploading...' : 'Change Image'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={uploadingBroadcastHeader}
+                                  onClick={() => setShowBroadcastHeaderUrlInput(prev => !prev)}
+                                  style={{
+                                    border: 'none',
+                                    background: 'transparent',
+                                    color: '#0E7490',
+                                    fontSize: '0.72rem',
+                                    fontWeight: 600,
+                                    cursor: 'pointer',
+                                    padding: '2px 4px'
+                                  }}
+                                >
+                                  {showBroadcastHeaderUrlInput ? 'Hide URL' : 'Use URL'}
+                                </button>
+                              </div>
+                              {showBroadcastHeaderUrlInput && (
+                                <input
+                                  type="url"
+                                  className="crm-form-input"
+                                  placeholder="https://example.com/banner.png"
+                                  value={broadcastHeaderUrl}
+                                  onChange={e => setBroadcastHeaderUrl(e.target.value)}
+                                  style={{ marginTop: '6px', fontSize: '0.78rem', backgroundColor: '#FFFFFF' }}
+                                />
+                              )}
+                              {broadcastHeaderError && (
+                                <div style={{ marginTop: '4px', fontSize: '0.73rem', color: '#DC2626', fontWeight: 600 }}>
+                                  {broadcastHeaderError}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div
+                              style={{
+                                marginBottom: '6px',
+                                fontWeight: 700,
+                                color: '#17212C',
+                                fontSize: '0.86rem'
+                              }}
+                            >
+                              {selectedTemplate.headerType === 'TEXT'
+                                ? selectedTemplate.headerContent || 'Template Header'
+                                : `[${selectedTemplate.headerType} HEADER]`}
+                            </div>
+                          )
                         )}
 
                         <div

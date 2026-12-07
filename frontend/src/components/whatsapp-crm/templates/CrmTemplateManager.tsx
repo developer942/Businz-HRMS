@@ -5,7 +5,7 @@
  * Copyright (c) 2026 Arnas Donauskas - MIT License
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   FileText,
   Search,
@@ -20,9 +20,11 @@ import {
   Phone,
   X,
   AlertCircle,
-  CheckCircle2
+  CheckCircle2,
+  Image as ImageIcon,
+  UploadCloud
 } from 'lucide-react';
-import { crmService } from '../../../services/crmService';
+import { crmService, resolveTemplateHeaderImageUrl, readFileAsDataUrl } from '../../../services/crmService';
 import type { CrmTemplate, CrmTemplateStatus } from '../../../types/crm';
 import { CrmTemplateEditorModal } from './CrmTemplateEditorModal';
 
@@ -45,6 +47,93 @@ export const CrmTemplateManager: React.FC = () => {
   // Modal State
   const [isEditorOpen, setIsEditorOpen] = useState<boolean>(false);
   const [editingTemplate, setEditingTemplate] = useState<CrmTemplate | null>(null);
+
+  // Change Header Image Modal State (works on Approved, Pending, Draft, Rejected IMAGE templates)
+  const [headerImageTarget, setHeaderImageTarget] = useState<CrmTemplate | null>(null);
+  const [headerImageMode, setHeaderImageMode] = useState<'upload' | 'url'>('upload');
+  const [headerImagePreview, setHeaderImagePreview] = useState<string>('');
+  const [headerImageUrlInput, setHeaderImageUrlInput] = useState<string>('');
+  const [headerImageFile, setHeaderImageFile] = useState<File | null>(null);
+  const [headerImageError, setHeaderImageError] = useState<string | null>(null);
+  const [savingHeaderImage, setSavingHeaderImage] = useState<boolean>(false);
+  const headerFileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleOpenHeaderImageModal = (tmpl: CrmTemplate) => {
+    const currentUrl = resolveTemplateHeaderImageUrl(tmpl) || '';
+    setHeaderImageTarget(tmpl);
+    setHeaderImageMode('upload');
+    setHeaderImagePreview(currentUrl);
+    setHeaderImageUrlInput(currentUrl);
+    setHeaderImageFile(null);
+    setHeaderImageError(null);
+  };
+
+  const handlePickHeaderImageFile = async (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setHeaderImageError('Please select a valid PNG, JPG, or WEBP image.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setHeaderImageError('Image exceeds maximum allowed size of 5 MB.');
+      return;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      setHeaderImageFile(file);
+      setHeaderImagePreview(dataUrl);
+      setHeaderImageError(null);
+    } catch {
+      setHeaderImageError('Failed to read the selected image file.');
+    }
+  };
+
+  const handleSaveHeaderImage = async () => {
+    if (!headerImageTarget || savingHeaderImage) return;
+    setHeaderImageError(null);
+
+    if (headerImageMode === 'upload') {
+      if (!headerImageFile) {
+        setHeaderImageError('Please select a new image file first.');
+        return;
+      }
+    } else {
+      const trimmed = headerImageUrlInput.trim();
+      if (!trimmed || !/^https?:\/\//i.test(trimmed)) {
+        setHeaderImageError('Please enter a valid public https:// image URL.');
+        return;
+      }
+    }
+
+    setSavingHeaderImage(true);
+    try {
+      let updated: CrmTemplate;
+      if (headerImageMode === 'upload' && headerImageFile) {
+        const dataUrl = headerImagePreview.startsWith('data:')
+          ? headerImagePreview
+          : await readFileAsDataUrl(headerImageFile);
+        updated = await crmService.updateTemplateHeaderMedia(headerImageTarget.id, {
+          dataUrl,
+          filename: headerImageFile.name,
+          mimeType: headerImageFile.type,
+        });
+      } else {
+        updated = await crmService.updateTemplateHeaderMedia(headerImageTarget.id, {
+          headerUrl: headerImageUrlInput.trim(),
+        });
+      }
+
+      setTemplates(prev => prev.map(t => (t.id === updated.id ? updated : t)));
+      setActionAlert({
+        type: 'success',
+        message: `Header image updated for "${updated.name}". New sends and broadcasts will use this image.`
+      });
+      setHeaderImageTarget(null);
+    } catch (err: any) {
+      setHeaderImageError(err?.message || 'Failed to update template header image.');
+    } finally {
+      setSavingHeaderImage(false);
+    }
+  };
 
   useEffect(() => {
     loadTemplates();
@@ -295,8 +384,18 @@ export const CrmTemplateManager: React.FC = () => {
           <button
             type="button"
             onClick={() => setActionAlert(null)}
-            className="crm-search-clear"
-            style={{ margin: '-4px -4px 0 0' }}
+            style={{
+              border: 'none',
+              background: 'transparent',
+              color: 'inherit',
+              cursor: 'pointer',
+              padding: '2px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              opacity: 0.75
+            }}
             aria-label="Dismiss alert"
           >
             <X size={14} />
@@ -355,9 +454,28 @@ export const CrmTemplateManager: React.FC = () => {
 
                 <div className="crm-template-preview-box">
                   {tmpl.headerType && tmpl.headerType !== 'NONE' && (
-                    <div className="crm-template-preview-header">
-                      {tmpl.headerType === 'TEXT' ? tmpl.headerContent : `[${tmpl.headerType} Header]`}
-                    </div>
+                    tmpl.headerType === 'IMAGE' ? (
+                      <div
+                        style={{
+                          marginBottom: '8px',
+                          borderRadius: '8px',
+                          overflow: 'hidden',
+                          border: '1px solid #E2E8F0',
+                          backgroundColor: '#F8FAFC',
+                          maxHeight: '132px',
+                        }}
+                      >
+                        <img
+                          src={resolveTemplateHeaderImageUrl(tmpl) || 'https://hrms.businz.com/vrm-banner.png'}
+                          alt={`${tmpl.name} header`}
+                          style={{ width: '100%', height: '132px', objectFit: 'cover', display: 'block' }}
+                        />
+                      </div>
+                    ) : (
+                      <div className="crm-template-preview-header">
+                        {tmpl.headerType === 'TEXT' ? tmpl.headerContent : `[${tmpl.headerType} Header]`}
+                      </div>
+                    )
                   )}
 
                   <div className="crm-template-preview-body">
@@ -436,6 +554,18 @@ export const CrmTemplateManager: React.FC = () => {
                         <span>Edit</span>
                       </button>
                     )}
+
+                    {tmpl.headerType === 'IMAGE' && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenHeaderImageModal(tmpl)}
+                        className="crm-btn-sm-outline"
+                        title="Change Header Image"
+                      >
+                        <ImageIcon size={12} />
+                        <span>Change Image</span>
+                      </button>
+                    )}
                   </div>
 
                   <div className="crm-template-icon-actions">
@@ -478,6 +608,231 @@ export const CrmTemplateManager: React.FC = () => {
           onSaveDraft={handleSaveDraft}
           onSubmitToMeta={handleSubmitToMeta}
         />
+      )}
+
+      {/* Change Header Image Modal */}
+      {headerImageTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="change-header-image-modal-title"
+          onClick={() => {
+            if (!savingHeaderImage) setHeaderImageTarget(null);
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1200,
+            background: 'rgba(15, 23, 42, 0.45)',
+            backdropFilter: 'blur(6px)',
+            WebkitBackdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px'
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '480px',
+              background: '#FFFFFF',
+              borderRadius: '20px',
+              border: '1px solid #E7ECF3',
+              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.04)',
+              padding: '22px 24px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                <div
+                  style={{
+                    width: '40px',
+                    height: '40px',
+                    borderRadius: '12px',
+                    background: '#ECFEFF',
+                    color: '#0E7490',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0
+                  }}
+                >
+                  <ImageIcon size={19} />
+                </div>
+                <div>
+                  <h4
+                    id="change-header-image-modal-title"
+                    style={{ margin: 0, fontSize: '1.02rem', fontWeight: 700, color: '#1E293B' }}
+                  >
+                    Change Header Image
+                  </h4>
+                  <p style={{ margin: '2px 0 0 0', fontSize: '0.8rem', color: '#64748B' }}>
+                    {headerImageTarget.name} • {headerImageTarget.language.toUpperCase()}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={savingHeaderImage}
+                onClick={() => setHeaderImageTarget(null)}
+                className="crm-row-action-btn"
+                aria-label="Close modal"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            {/* Live Image Preview */}
+            <div
+              style={{
+                borderRadius: '12px',
+                overflow: 'hidden',
+                border: '1px solid #E2E8F0',
+                backgroundColor: '#F8FAFC',
+                height: '180px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center'
+              }}
+            >
+              {headerImagePreview ? (
+                <img
+                  src={headerImagePreview}
+                  alt="Header preview"
+                  style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                />
+              ) : (
+                <span style={{ fontSize: '0.82rem', color: '#64748B' }}>No image selected</span>
+              )}
+            </div>
+
+            {/* Upload vs Direct URL Switcher */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+              <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#334155' }}>Image Source</span>
+              <div className="crm-segmented-mini">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHeaderImageMode('upload');
+                    setHeaderImageError(null);
+                  }}
+                  className={headerImageMode === 'upload' ? 'active' : ''}
+                >
+                  Upload File
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHeaderImageMode('url');
+                    setHeaderImageError(null);
+                  }}
+                  className={headerImageMode === 'url' ? 'active' : ''}
+                >
+                  Direct URL
+                </button>
+              </div>
+            </div>
+
+            {headerImageMode === 'upload' ? (
+              <div>
+                <input
+                  ref={headerFileInputRef}
+                  type="file"
+                  accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                  style={{ display: 'none' }}
+                  onChange={e => {
+                    const picked = e.target.files?.[0];
+                    if (picked) void handlePickHeaderImageFile(picked);
+                    e.currentTarget.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={savingHeaderImage}
+                  onClick={() => {
+                    if (headerFileInputRef.current) {
+                      headerFileInputRef.current.value = '';
+                      headerFileInputRef.current.click();
+                    }
+                  }}
+                  className="crm-btn-secondary"
+                  style={{ width: '100%', justifyContent: 'center', padding: '10px 14px' }}
+                >
+                  <UploadCloud size={15} />
+                  <span>{headerImageFile ? `Selected: ${headerImageFile.name}` : 'Choose New Image (PNG, JPG, WEBP • Max 5MB)'}</span>
+                </button>
+              </div>
+            ) : (
+              <div>
+                <input
+                  type="url"
+                  className="crm-form-input"
+                  placeholder="https://example.com/banner.png"
+                  value={headerImageUrlInput}
+                  onChange={e => {
+                    const nextVal = e.target.value;
+                    setHeaderImageUrlInput(nextVal);
+                    if (/^https?:\/\//i.test(nextVal.trim())) {
+                      setHeaderImagePreview(nextVal.trim());
+                    }
+                    setHeaderImageError(null);
+                  }}
+                />
+              </div>
+            )}
+
+            {headerImageError && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  background: '#FEF2F2',
+                  border: '1px solid #FECACA',
+                  color: '#991B1B',
+                  fontSize: '0.8rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px'
+                }}
+              >
+                <AlertCircle size={15} style={{ flexShrink: 0 }} />
+                <span>{headerImageError}</span>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '10px', paddingTop: '4px' }}>
+              <button
+                type="button"
+                disabled={savingHeaderImage}
+                onClick={() => setHeaderImageTarget(null)}
+                className="crm-btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingHeaderImage}
+                onClick={handleSaveHeaderImage}
+                className="crm-btn-primary"
+              >
+                {savingHeaderImage ? (
+                  <>
+                    <span className="crm-spinner-sm" />
+                    <span>Saving...</span>
+                  </>
+                ) : (
+                  <span>Save Header Image</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Delete Template Confirmation Modal */}

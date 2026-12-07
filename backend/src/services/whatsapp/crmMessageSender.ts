@@ -6,8 +6,8 @@
  */
 
 import { crmRepository } from '../../repositories/crmRepository.js';
-import { metaApiClient } from './metaApiClient.js';
-import { CrmMessage, CrmContact } from '../../types/crm.js';
+import { metaApiClient, extractPublicMediaAssetId } from './metaApiClient.js';
+import { CrmMessage } from '../../types/crm.js';
 
 const DEFAULT_PUBLIC_BANNER_URL = 'https://hrms.businz.com/vrm-banner.png';
 const DEFAULT_PUBLIC_DOCUMENT_URL = 'https://hrms.businz.com/VRM_Product_Catalogue.pdf';
@@ -15,11 +15,13 @@ const DEFAULT_PUBLIC_DOCUMENT_URL = 'https://hrms.businz.com/VRM_Product_Catalog
 /**
  * Meta WhatsApp CDN sample URLs (scontent.whatsapp.net / fbcdn.net / lookaside.fbsbx.com)
  * return HTTP 403 Forbidden when passed back to Meta Cloud API as a template media link
- * (Meta error 131053). Always reject them in favor of a stable public HTTPS URL.
+ * (Meta error 131053). Always reject them in favor of a stable public URL or uploaded media asset.
  */
 export function isForbiddenMetaCdnUrl(url?: string | null): boolean {
   const clean = String(url || '').trim();
   if (!clean) return true;
+  if (extractPublicMediaAssetId(clean)) return false;
+  if (/^data:(?:image|video|application\/pdf)/i.test(clean)) return false;
   if (!/^https?:\/\//i.test(clean)) return true;
   const lower = clean.toLowerCase();
   return (
@@ -171,7 +173,68 @@ export class CrmMessageSender {
           });
         }
 
+        // If header is a locally uploaded asset (/api/v1/crm/public-media/<id>) or base64 data URL,
+        // upload the binary directly to Meta Cloud API (POST /{phoneNumberId}/media) so Meta delivers
+        // the exact custom image reliably without external crawler failures (Error 131053).
+        let metaUploadedHeaderMediaId: string | null = null;
+        let uploadedHeaderFilename: string | null = null;
+        if (['IMAGE', 'DOCUMENT', 'VIDEO'].includes(templateHeaderType) && finalHeaderUrl) {
+          let assetBuffer: Buffer | null = null;
+          let assetMime = templateHeaderType === 'VIDEO' ? 'video/mp4' : templateHeaderType === 'DOCUMENT' ? 'application/pdf' : 'image/png';
+          let assetFilename = templateHeaderType === 'DOCUMENT' ? 'Document.pdf' : templateHeaderType === 'VIDEO' ? 'header-video.mp4' : 'header-image.png';
+
+          const localAssetId = extractPublicMediaAssetId(finalHeaderUrl);
+          if (localAssetId) {
+            const asset = await crmRepository.getMediaAssetById(localAssetId);
+            if (asset) {
+              assetBuffer = asset.buffer;
+              assetMime = asset.mimeType || assetMime;
+              assetFilename = asset.filename || assetFilename;
+            }
+          } else if (finalHeaderUrl.startsWith('data:')) {
+            const match = finalHeaderUrl.match(/^data:([^;]+);base64,(.+)$/s);
+            if (match) {
+              assetMime = match[1].split(';')[0].trim().toLowerCase();
+              assetBuffer = Buffer.from(match[2], 'base64');
+              const saved = await crmRepository.saveMediaAsset({
+                companyId,
+                filename: assetFilename,
+                mimeType: assetMime,
+                buffer: assetBuffer,
+              });
+              finalHeaderUrl = `/api/v1/crm/public-media/${saved.id}`;
+            }
+          }
+
+          if (assetBuffer && assetBuffer.length > 0) {
+            uploadedHeaderFilename = assetFilename;
+            const uploadRes = await metaApiClient.uploadMediaBuffer(assetBuffer, assetMime, assetFilename, companyId);
+            if (uploadRes.success && uploadRes.mediaId) {
+              metaUploadedHeaderMediaId = uploadRes.mediaId;
+            } else {
+              console.warn('[CrmMessageSender] Meta media upload fallback to link:', uploadRes.error);
+            }
+          }
+        }
+
+        const buildMediaParamObject = (mediaKey: 'image' | 'document' | 'video'): Record<string, any> | null => {
+          if (metaUploadedHeaderMediaId) {
+            return mediaKey === 'document'
+              ? { id: metaUploadedHeaderMediaId, filename: uploadedHeaderFilename || 'Document.pdf' }
+              : { id: metaUploadedHeaderMediaId };
+          }
+          if (!finalHeaderUrl) return null;
+          const absoluteLink = finalHeaderUrl.startsWith('/')
+            ? `https://hrms.businz.com${finalHeaderUrl}`
+            : finalHeaderUrl;
+          if (!/^https?:\/\//i.test(absoluteLink)) return null;
+          return mediaKey === 'document'
+            ? { link: absoluteLink, filename: uploadedHeaderFilename || 'Document.pdf' }
+            : { link: absoluteLink };
+        };
+
         // Sanitize any caller-supplied header component that carries a forbidden Meta CDN URL
+        // or replace it when an explicit headerUrl override / local uploaded asset is present
         finalComponents = finalComponents.map((comp: any) => {
           if (String(comp?.type || '').toLowerCase() !== 'header' || !Array.isArray(comp?.parameters)) {
             return comp;
@@ -179,16 +242,20 @@ export class CrmMessageSender {
           const sanitizedParams = comp.parameters.map((param: any) => {
             if (!param || typeof param !== 'object') return param;
             const mediaKey = param.image ? 'image' : param.video ? 'video' : param.document ? 'document' : null;
-            if (mediaKey && param[mediaKey]?.link !== undefined) {
-              const incomingLink = String(param[mediaKey].link || '').trim();
-              if (isForbiddenMetaCdnUrl(incomingLink) && finalHeaderUrl) {
-                return {
-                  ...param,
-                  [mediaKey]: {
-                    ...param[mediaKey],
-                    link: finalHeaderUrl,
-                  },
-                };
+            if (mediaKey) {
+              const incomingLink = String(param[mediaKey]?.link || '').trim();
+              const shouldReplace =
+                Boolean(metaUploadedHeaderMediaId) ||
+                Boolean(headerUrl) ||
+                isForbiddenMetaCdnUrl(incomingLink);
+              if (shouldReplace) {
+                const nextMediaObj = buildMediaParamObject(mediaKey);
+                if (nextMediaObj) {
+                  return {
+                    ...param,
+                    [mediaKey]: nextMediaObj,
+                  };
+                }
               }
             }
             return param;
@@ -202,43 +269,30 @@ export class CrmMessageSender {
         );
 
         if (!hasHeaderComp && templateHeaderType && templateHeaderType !== 'NONE') {
-          if (templateHeaderType === 'IMAGE' && finalHeaderUrl) {
-            finalComponents.unshift({
-              type: 'header',
-              parameters: [
-                {
-                  type: 'image',
-                  image: {
-                    link: finalHeaderUrl
-                  }
-                }
-              ]
-            });
-          } else if (templateHeaderType === 'DOCUMENT' && finalHeaderUrl) {
-            finalComponents.unshift({
-              type: 'header',
-              parameters: [
-                {
-                  type: 'document',
-                  document: {
-                    link: finalHeaderUrl,
-                    filename: matchedTmpl.headerContent || 'Document.pdf'
-                  }
-                }
-              ]
-            });
-          } else if (templateHeaderType === 'VIDEO' && finalHeaderUrl) {
-            finalComponents.unshift({
-              type: 'header',
-              parameters: [
-                {
-                  type: 'video',
-                  video: {
-                    link: finalHeaderUrl
-                  }
-                }
-              ]
-            });
+          if (templateHeaderType === 'IMAGE') {
+            const imgObj = buildMediaParamObject('image');
+            if (imgObj) {
+              finalComponents.unshift({
+                type: 'header',
+                parameters: [{ type: 'image', image: imgObj }]
+              });
+            }
+          } else if (templateHeaderType === 'DOCUMENT') {
+            const docObj = buildMediaParamObject('document');
+            if (docObj) {
+              finalComponents.unshift({
+                type: 'header',
+                parameters: [{ type: 'document', document: docObj }]
+              });
+            }
+          } else if (templateHeaderType === 'VIDEO') {
+            const vidObj = buildMediaParamObject('video');
+            if (vidObj) {
+              finalComponents.unshift({
+                type: 'header',
+                parameters: [{ type: 'video', video: vidObj }]
+              });
+            }
           } else if (templateHeaderType === 'TEXT' && matchedTmpl.headerContent) {
             finalComponents.unshift({
               type: 'header',

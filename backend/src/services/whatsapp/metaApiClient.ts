@@ -8,6 +8,16 @@
 
 import { query } from '../../config/database.js';
 import { decryptCredential } from '../../utils/crypto.js';
+import { crmRepository } from '../../repositories/crmRepository.js';
+
+const PUBLIC_MEDIA_ASSET_REGEX = /\/api(?:\/v1)?\/crm\/public-media\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+
+export function extractPublicMediaAssetId(url?: string | null): string | null {
+  const clean = String(url || '').trim();
+  if (!clean) return null;
+  const match = clean.match(PUBLIC_MEDIA_ASSET_REGEX);
+  return match?.[1] || null;
+}
 
 export interface MetaApiConfig {
   phoneNumberId: string;
@@ -263,8 +273,17 @@ export class MetaApiClient {
           return { success: true, handle: trimmed };
         }
 
-        // Data URL format: data:<mime>;base64,<data>
-        if (trimmed.startsWith('data:')) {
+        // If it points to a locally persisted CRM public-media asset, load bytes straight from PostgreSQL
+        const localAssetId = extractPublicMediaAssetId(trimmed);
+        if (localAssetId) {
+          const asset = await crmRepository.getMediaAssetById(localAssetId);
+          if (!asset || !asset.buffer || asset.buffer.length === 0) {
+            return { success: false, error: 'Uploaded header media file could not be found in storage.' };
+          }
+          detectedMime = asset.mimeType || mimeType;
+          fileBuffer = asset.buffer;
+        } else if (trimmed.startsWith('data:')) {
+          // Data URL format: data:<mime>;base64,<data>
           const match = trimmed.match(/^data:([^;]+);base64,(.+)$/s);
           if (!match) {
             return { success: false, error: 'Invalid data URL format for header media.' };
@@ -332,6 +351,64 @@ export class MetaApiClient {
       return {
         success: false,
         error: `Meta Media Upload Exception: ${err.message || 'Unknown network error'}`
+      };
+    }
+  }
+
+  /**
+   * Uploads a media binary directly to Meta Cloud API Media endpoint (`POST /{phoneNumberId}/media`)
+   * and returns a Meta Media ID suitable for template message header `image: { id }` delivery.
+   */
+  async uploadMediaBuffer(
+    buffer: Buffer,
+    mimeType = 'image/png',
+    filename = 'header-image.png',
+    companyId = 'company-a'
+  ): Promise<{ success: boolean; mediaId?: string; error?: string }> {
+    const config = await this.getConfig(companyId);
+    if (!config || !config.phoneNumberId || !config.accessToken) {
+      return { success: false, error: 'WhatsApp Meta credentials not configured.' };
+    }
+
+    if (!buffer || buffer.length === 0) {
+      return { success: false, error: 'Media binary is empty.' };
+    }
+
+    try {
+      const cleanMime = String(mimeType || 'image/png').split(';')[0].trim().toLowerCase();
+      const normalizedMime = cleanMime === 'image/jpg' ? 'image/jpeg' : cleanMime;
+      const form = new FormData();
+      form.append('messaging_product', 'whatsapp');
+      form.append('type', normalizedMime);
+      form.append(
+        'file',
+        new Blob([new Uint8Array(buffer)], { type: normalizedMime }),
+        filename || 'header-image.png'
+      );
+
+      const url = `${this.baseUrl}/${config.phoneNumberId}/media`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${config.accessToken}`,
+        },
+        body: form,
+      });
+
+      const data = await res.json().catch(() => ({})) as any;
+      if (!res.ok || !data?.id) {
+        const errMsg =
+          data?.error?.error_user_msg ||
+          data?.error?.message ||
+          `Meta Media Upload failed (HTTP ${res.status})`;
+        return { success: false, error: errMsg };
+      }
+
+      return { success: true, mediaId: String(data.id) };
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : 'Network error uploading media to Meta',
       };
     }
   }

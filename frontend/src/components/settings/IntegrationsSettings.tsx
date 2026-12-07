@@ -17,9 +17,6 @@ import {
   ExternalLink, 
   Eye, 
   EyeOff, 
-  Search, 
-  SlidersHorizontal, 
-  Activity, 
   Save, 
   X, 
   Check,
@@ -82,13 +79,6 @@ export const IntegrationsSettings: React.FC = () => {
 
   // Toast Feedback State
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null);
-
-  // Active Tab: Directory vs Activity Log
-  const [activeMainTab, setActiveMainTab] = useState<'directory' | 'logs'>('directory');
-
-  // Search & Category Filter
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [selectedCategory, setSelectedCategory] = useState<IntegrationCategory>('all');
 
   // Modal Configuration State
   const [activeModalIntegration, setActiveModalIntegration] = useState<IntegrationDefinition | null>(null);
@@ -292,8 +282,8 @@ export const IntegrationsSettings: React.FC = () => {
       .catch(() => {});
   }, []);
 
-  // Real Integration Activity Logs (empty by default, no mock log events)
-  const [activityLogs, setActivityLogs] = useState<Array<{
+  // Real Integration Activity Logs (persisted in localStorage)
+  const [, setActivityLogs] = useState<Array<{
     service: string;
     color: string;
     event: string;
@@ -1018,21 +1008,6 @@ export const IntegrationsSettings: React.FC = () => {
   ];
 
   const getIntegrationById = (id: string) => INTEGRATIONS.find(i => i.id === id);
-
-  // Filter Integrations by Category and Search Term
-  const filteredIntegrations = INTEGRATIONS.filter(item => {
-    const matchesCategory = selectedCategory === 'all' || item.category === selectedCategory;
-    const matchesQuery = 
-      item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.tagline.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesCategory && matchesQuery;
-  });
-
-  // Calculate Summary Counts
-  const totalCount = INTEGRATIONS.length;
-  const connectedCount = INTEGRATIONS.filter(i => i.status === 'connected').length;
-  const disconnectedCount = totalCount - connectedCount;
 
   // Handle Opening Configuration Modal
   const handleOpenConfig = (item: IntegrationDefinition) => {
@@ -2213,292 +2188,70 @@ export const IntegrationsSettings: React.FC = () => {
         </div>
       )}
 
-      {/* Unified Clean Toolbar: Tabs, Status Summary, Search & Category Filters */}
-      <div className="intg-toolbar-card">
-        <div className="intg-toolbar-top">
-          <div className="intg-segmented" role="tablist" aria-label="Integrations Views">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeMainTab === 'directory'}
-              onClick={() => setActiveMainTab('directory')}
-              className={`intg-seg-btn ${activeMainTab === 'directory' ? 'active' : ''}`}
-            >
-              <SlidersHorizontal size={14} />
-              <span>Integrations ({totalCount})</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeMainTab === 'logs'}
-              onClick={() => setActiveMainTab('logs')}
-              className={`intg-seg-btn ${activeMainTab === 'logs' ? 'active' : ''}`}
-            >
-              <Activity size={14} />
-              <span>Activity Logs</span>
-            </button>
-          </div>
-
-          <div className="intg-toolbar-right">
-            <div className="intg-summary-meta">
-              <span
-                className="intg-summary-dot"
-                style={{ backgroundColor: connectedCount > 0 ? '#22C55E' : '#94A3B8' }}
-              />
-              <span><strong style={{ color: '#1E293B', fontWeight: 700 }}>{connectedCount}</strong> connected</span>
-              <span style={{ color: '#CBD5E1' }}>·</span>
-              <span>{disconnectedCount} inactive</span>
-            </div>
-
-            {activeMainTab === 'directory' && (
-              <div className="intg-search-wrap">
-                <Search
-                  size={14}
-                  style={{ position: 'absolute', left: '11px', top: '50%', transform: 'translateY(-50%)', color: '#94A3B8', pointerEvents: 'none' }}
-                />
-                <input
-                  type="text"
-                  className="intg-search-input"
-                  placeholder="Search integrations..."
-                  value={searchQuery}
-                  onChange={e => setSearchQuery(e.target.value)}
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    aria-label="Clear search"
-                    style={{
-                      position: 'absolute',
-                      right: '8px',
-                      top: '50%',
-                      transform: 'translateY(-50%)',
-                      border: 'none',
-                      background: 'none',
-                      color: '#94A3B8',
-                      cursor: 'pointer',
-                      padding: '2px',
-                      display: 'inline-flex',
-                      alignItems: 'center'
-                    }}
-                  >
-                    <X size={13} />
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {activeMainTab === 'directory' && (
-          <div className="intg-filter-row">
-            {[
-              { id: 'all' as IntegrationCategory, label: 'All' },
-              { id: 'communication' as IntegrationCategory, label: 'Communication' },
-              { id: 'recruitment' as IntegrationCategory, label: 'Recruitment & Ads' },
-              { id: 'ai_productivity' as IntegrationCategory, label: 'AI & Productivity' },
-              { id: 'finance_erp' as IntegrationCategory, label: 'Finance & ERP' },
-              { id: 'hardware' as IntegrationCategory, label: 'Hardware' }
-            ].map(cat => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setSelectedCategory(cat.id)}
-                className={`intg-cat-pill ${selectedCategory === cat.id ? 'active' : ''}`}
-              >
-                {cat.label}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
       {/* ======================================================== */}
-      {/* TAB 1: INTEGRATIONS DIRECTORY (CLEAN MINIMAL CARDS)      */}
+      {/* INTEGRATIONS DIRECTORY (CLEAN MINIMAL CARDS)             */}
       {/* ======================================================== */}
-      {activeMainTab === 'directory' && (
-        filteredIntegrations.length === 0 ? (
-          <div style={{
-            backgroundColor: '#FFFFFF',
-            borderRadius: '14px',
-            border: '1px solid #E7ECF3',
-            padding: '44px 20px',
-            textAlign: 'center'
-          }}>
-            <p style={{ margin: '0 0 10px', fontSize: '0.88rem', fontWeight: 600, color: '#1E293B' }}>
-              No integrations match "{searchQuery}"
-            </p>
-            <button
-              type="button"
-              onClick={() => { setSearchQuery(''); setSelectedCategory('all'); }}
-              className="intg-btn-configure"
-            >
-              Reset filters
-            </button>
-          </div>
-        ) : (
-          <div className="intg-grid">
-            {filteredIntegrations.map(item => {
-              const IconComponent = item.icon;
-              const isConnected = item.status === 'connected';
-              const compactSync = item.lastSynced
-                .replace(/^Connected\s*&\s*Verified\s*\(PostgreSQL\)$/i, 'Verified')
-                .replace(/^Disabled until configured$/i, 'Not configured');
+      <div className="intg-grid">
+        {INTEGRATIONS.map(item => {
+          const IconComponent = item.icon;
+          const isConnected = item.status === 'connected';
+          const compactSync = item.lastSynced
+            .replace(/^Connected\s*&\s*Verified\s*\(PostgreSQL\)$/i, 'Verified')
+            .replace(/^Disabled until configured$/i, 'Not configured');
 
-              return (
-                <div key={item.id} className="intg-card">
-                  <div>
-                    <div className="intg-card-header">
-                      <div className="intg-card-identity">
-                        <div className={`intg-icon-box ${isConnected ? 'is-connected' : ''}`}>
-                          <IconComponent size={19} strokeWidth={1.9} />
-                        </div>
-                        <div style={{ minWidth: 0 }}>
-                          <h3 className="intg-card-title">{item.name}</h3>
-                          <span className="intg-card-cat">{item.categoryLabel}</span>
-                        </div>
-                      </div>
-
-                      <span className={`intg-status-pill ${isConnected ? 'is-connected' : ''}`}>
-                        <span className="intg-status-dot" />
-                        {isConnected ? 'Connected' : 'Not connected'}
-                      </span>
+          return (
+            <div key={item.id} className="intg-card">
+              <div>
+                <div className="intg-card-header">
+                  <div className="intg-card-identity">
+                    <div className={`intg-icon-box ${isConnected ? 'is-connected' : ''}`}>
+                      <IconComponent size={19} strokeWidth={1.9} />
                     </div>
-
-                    <p className="intg-card-desc" title={item.description}>
-                      {item.description}
-                    </p>
-                  </div>
-
-                  <div className="intg-card-footer">
-                    <span className="intg-sync-meta" title={item.lastSynced}>
-                      {compactSync}
-                    </span>
-
-                    <div className="intg-card-actions">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleConnection(item.id)}
-                        className={`intg-btn-toggle ${isConnected ? 'is-disconnect' : ''}`}
-                      >
-                        {isConnected ? 'Disconnect' : 'Connect'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleOpenConfig(item)}
-                        className="intg-btn-configure"
-                      >
-                        <Settings2 size={13} />
-                        <span>Configure</span>
-                      </button>
+                    <div style={{ minWidth: 0 }}>
+                      <h3 className="intg-card-title">{item.name}</h3>
+                      <span className="intg-card-cat">{item.categoryLabel}</span>
                     </div>
                   </div>
+
+                  <span className={`intg-status-pill ${isConnected ? 'is-connected' : ''}`}>
+                    <span className="intg-status-dot" />
+                    {isConnected ? 'Connected' : 'Not connected'}
+                  </span>
                 </div>
-              );
-            })}
-          </div>
-        )
-      )}
 
-      {/* ======================================================== */}
-      {/* TAB 2: RECENT WEBHOOK & SYNC ACTIVITY LOG               */}
-      {/* ======================================================== */}
-      {activeMainTab === 'logs' && (
-        <div style={{
-          backgroundColor: '#FFFFFF',
-          borderRadius: '14px',
-          border: '1px solid #E7ECF3',
-          padding: '20px 24px',
-          boxShadow: '0 1px 2px rgba(15, 23, 42, 0.03)'
-        }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px', paddingBottom: '14px', borderBottom: '1px solid #F1F5F9' }}>
-            <div>
-              <h3 style={{ fontSize: '0.98rem', fontWeight: 700, color: '#1E293B', margin: 0 }}>
-                Integration Activity Logs
-              </h3>
-              <p style={{ fontSize: '0.78rem', color: '#64748B', margin: '3px 0 0' }}>
-                Recent webhook callbacks, alert dispatches, and synchronization events
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => triggerToast('Sync logs refreshed with latest endpoints', 'info')}
-              className="intg-btn-configure"
-            >
-              <RefreshCw size={12} />
-              <span>Refresh</span>
-            </button>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            {activityLogs.length === 0 ? (
-              <div style={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: '44px 24px',
-                textAlign: 'center',
-                backgroundColor: '#F8FAFC',
-                borderRadius: '12px',
-                border: '1px dashed #CBD5E1'
-              }}>
-                <Activity size={28} style={{ color: '#94A3B8', marginBottom: '10px' }} />
-                <h4 style={{ fontSize: '0.9rem', fontWeight: 700, color: '#1E293B', margin: '0 0 4px' }}>
-                  No activity recorded yet
-                </h4>
-                <p style={{ fontSize: '0.8rem', color: '#64748B', maxWidth: '400px', margin: 0 }}>
-                  Payslip dispatches, webhook callbacks, and sync events will appear here once integrations are active.
+                <p className="intg-card-desc" title={item.description}>
+                  {item.description}
                 </p>
               </div>
-            ) : (
-              activityLogs.map((log, idx) => (
-                <div
-                  key={idx}
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    padding: '12px 14px',
-                    borderRadius: '10px',
-                    backgroundColor: '#F8FAFC',
-                    border: '1px solid #E7ECF3',
-                    gap: '16px'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-                    <div style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#0E7490', flexShrink: 0 }} />
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#1E293B' }}>
-                          {log.service}
-                        </span>
-                        <span style={{ fontSize: '0.72rem', backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', color: '#475569', padding: '1px 7px', borderRadius: '6px', fontWeight: 600 }}>
-                          {log.event}
-                        </span>
-                      </div>
-                      <div style={{ fontSize: '0.76rem', color: '#64748B', marginTop: '2px' }}>
-                        {log.detail}
-                      </div>
-                    </div>
-                  </div>
 
-                  <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                    <div style={{ fontSize: '0.73rem', color: '#15803D', fontWeight: 600 }}>
-                      {log.status}
-                    </div>
-                    <div style={{ fontSize: '0.71rem', color: '#94A3B8', marginTop: '2px' }}>
-                      {log.time}
-                    </div>
-                  </div>
+              <div className="intg-card-footer">
+                <span className="intg-sync-meta" title={item.lastSynced}>
+                  {compactSync}
+                </span>
+
+                <div className="intg-card-actions">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleConnection(item.id)}
+                    className={`intg-btn-toggle ${isConnected ? 'is-disconnect' : ''}`}
+                  >
+                    {isConnected ? 'Disconnect' : 'Connect'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenConfig(item)}
+                    className="intg-btn-configure"
+                  >
+                    <Settings2 size={13} />
+                    <span>Configure</span>
+                  </button>
                 </div>
-              ))
-            )}
-          </div>
-        </div>
-      )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
 
       {/* ======================================================== */}
       {/* UNIVERSAL CONFIGURATION MODAL DIALOG                     */}

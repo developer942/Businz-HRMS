@@ -5,6 +5,7 @@
  * Copyright (c) 2026 Arnas Donauskas - MIT License
  */
 
+import crypto from 'crypto';
 import { getSupabaseAdmin } from '../config/supabase.js';
 import { query } from '../config/database.js';
 import {
@@ -24,7 +25,118 @@ import {
 const CRM_CONTACT_LIST_COLUMNS =
   'id,company_id,phone,phone_normalized,name,email,company_name,designation,category,source_type,source_id,consent_status,consent_source,consent_timestamp,avatar_url,notes,created_at,updated_at,consent_recorded_by_id,consent_recorded_by_name,consent_notes';
 
+export interface CrmMediaAsset {
+  id: string;
+  companyId: string;
+  filename: string;
+  mimeType: string;
+  byteSize: number;
+  buffer: Buffer;
+  createdAt?: string;
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const isReusableHeaderMediaUrl = (val?: string | null): boolean => {
+  const clean = String(val || '').trim();
+  if (!clean) return false;
+  const lower = clean.toLowerCase();
+  if (
+    lower.includes('scontent.whatsapp.net') ||
+    lower.includes('scontent.') ||
+    lower.includes('fbcdn.net') ||
+    lower.includes('lookaside.fbsbx.com')
+  ) {
+    return false;
+  }
+  return (
+    /^https?:\/\//i.test(clean) ||
+    clean.startsWith('/api/v1/crm/public-media/') ||
+    clean.startsWith('/api/crm/public-media/')
+  );
+};
+
 export class CrmRepository {
+  private mediaAssetsTableReady = false;
+
+  private async ensureMediaAssetsTable(): Promise<void> {
+    if (this.mediaAssetsTableReady) return;
+    await query(`
+      CREATE TABLE IF NOT EXISTS public.crm_media_assets (
+        id UUID PRIMARY KEY,
+        company_id TEXT NOT NULL DEFAULT 'company-a',
+        filename TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        byte_size INTEGER NOT NULL,
+        data_base64 TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    this.mediaAssetsTableReady = true;
+  }
+
+  async saveMediaAsset(params: {
+    companyId?: string;
+    filename: string;
+    mimeType: string;
+    buffer: Buffer;
+  }): Promise<Omit<CrmMediaAsset, 'buffer'>> {
+    await this.ensureMediaAssetsTable();
+    const id = crypto.randomUUID();
+    const companyId = params.companyId || 'company-a';
+    const safeName = String(params.filename || 'header-media')
+      .replace(/[/\\?%*:|"<>]/g, '_')
+      .slice(0, 140);
+    const cleanMime = String(params.mimeType || 'image/png').split(';')[0].trim().toLowerCase();
+    const base64 = params.buffer.toString('base64');
+
+    const res = await query(
+      `INSERT INTO public.crm_media_assets (id, company_id, filename, mime_type, byte_size, data_base64)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, company_id, filename, mime_type, byte_size, created_at`,
+      [id, companyId, safeName, cleanMime, params.buffer.length, base64]
+    );
+
+    const row = res.rows[0];
+    return {
+      id: row.id,
+      companyId: row.company_id,
+      filename: row.filename,
+      mimeType: row.mime_type,
+      byteSize: Number(row.byte_size),
+      createdAt: row.created_at,
+    };
+  }
+
+  async getMediaAssetById(id: string): Promise<CrmMediaAsset | null> {
+    const cleanId = String(id || '').trim();
+    if (!UUID_REGEX.test(cleanId)) return null;
+    try {
+      await this.ensureMediaAssetsTable();
+      const res = await query(
+        `SELECT id, company_id, filename, mime_type, byte_size, data_base64, created_at
+         FROM public.crm_media_assets
+         WHERE id = $1
+         LIMIT 1`,
+        [cleanId]
+      );
+      if (res.rows.length === 0) return null;
+      const row = res.rows[0];
+      return {
+        id: row.id,
+        companyId: row.company_id,
+        filename: row.filename,
+        mimeType: row.mime_type,
+        byteSize: Number(row.byte_size),
+        buffer: Buffer.from(row.data_base64, 'base64'),
+        createdAt: row.created_at,
+      };
+    } catch (err) {
+      console.warn('[CrmRepository] getMediaAssetById error:', err);
+      return null;
+    }
+  }
+
   // ============================================================
   // 1. CONTACTS
   // ============================================================
@@ -1101,9 +1213,123 @@ export class CrmRepository {
     },
     companyId = 'company-a'
   ): Promise<CrmTemplate> {
-    const supabase = getSupabaseAdmin();
     const cleanName = data.name.toLowerCase().trim();
     const cleanLang = data.language || 'en';
+    const headerType = data.headerType || 'NONE';
+    const headerContent = data.headerContent || null;
+    const headerExample = data.headerExample || [];
+    const bodyExampleValues = data.bodyExampleValues || [];
+    const footerText = data.footerText || null;
+    const buttons = data.buttons || [];
+    const rawComponents = data.rawComponents || [];
+    const category = data.category.toUpperCase();
+    const nowIso = new Date().toISOString();
+
+    // 1. Prefer direct authoritative PostgreSQL query first (avoids PostgREST cache/schema drift)
+    try {
+      let existingId: string | null = data.id && UUID_REGEX.test(data.id) ? data.id : null;
+      let existingStatus: string | null = null;
+
+      if (existingId) {
+        const res = await query(
+          `SELECT id, status FROM public.crm_templates WHERE id = $1 AND company_id = $2 LIMIT 1`,
+          [existingId, companyId]
+        );
+        if (res.rows.length > 0) {
+          existingStatus = res.rows[0].status;
+        } else {
+          existingId = null;
+        }
+      }
+
+      if (!existingId) {
+        const res = await query(
+          `SELECT id, status FROM public.crm_templates
+           WHERE company_id = $1 AND name = $2 AND language = $3
+           LIMIT 1`,
+          [companyId, cleanName, cleanLang]
+        );
+        if (res.rows.length > 0) {
+          existingId = res.rows[0].id;
+          existingStatus = res.rows[0].status;
+        }
+      }
+
+      if (existingId) {
+        const nextStatus = existingStatus === 'APPROVED' ? existingStatus : (data.status || 'DRAFT');
+        const upd = await query(
+          `UPDATE public.crm_templates
+           SET name = $1,
+               category = $2,
+               language = $3,
+               header_type = $4,
+               header_content = $5,
+               header_example = $6::jsonb,
+               body_text = $7,
+               body_example_values = $8::jsonb,
+               footer_text = $9,
+               buttons = $10::jsonb,
+               raw_components = $11::jsonb,
+               status = $12,
+               updated_at = $13
+           WHERE id = $14 AND company_id = $15
+           RETURNING *`,
+          [
+            cleanName,
+            category,
+            cleanLang,
+            headerType,
+            headerContent,
+            JSON.stringify(headerExample),
+            data.bodyText,
+            JSON.stringify(bodyExampleValues),
+            footerText,
+            JSON.stringify(buttons),
+            JSON.stringify(rawComponents),
+            nextStatus,
+            nowIso,
+            existingId,
+            companyId,
+          ]
+        );
+        if (upd.rows.length > 0) {
+          return this.mapTemplateRow(upd.rows[0]);
+        }
+      } else {
+        const ins = await query(
+          `INSERT INTO public.crm_templates (
+             company_id, name, category, language, header_type, header_content,
+             header_example, body_text, body_example_values, footer_text,
+             buttons, raw_components, status, updated_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10, $11::jsonb, $12::jsonb, $13, $14)
+           RETURNING *`,
+          [
+            companyId,
+            cleanName,
+            category,
+            cleanLang,
+            headerType,
+            headerContent,
+            JSON.stringify(headerExample),
+            data.bodyText,
+            JSON.stringify(bodyExampleValues),
+            footerText,
+            JSON.stringify(buttons),
+            JSON.stringify(rawComponents),
+            data.status || 'DRAFT',
+            nowIso,
+          ]
+        );
+        if (ins.rows.length > 0) {
+          return this.mapTemplateRow(ins.rows[0]);
+        }
+      }
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL saveTemplateDraft failed, falling back to PostgREST:', sqlErr);
+    }
+
+    const supabase = getSupabaseAdmin();
 
     // Find existing by ID or (company_id, name, language)
     let existingId: string | null = data.id || null;
@@ -1131,17 +1357,17 @@ export class CrmRepository {
     const payload: any = {
       company_id: companyId,
       name: cleanName,
-      category: data.category.toUpperCase(),
+      category,
       language: cleanLang,
-      header_type: data.headerType || 'NONE',
-      header_content: data.headerContent || null,
-      header_example: data.headerExample || [],
+      header_type: headerType,
+      header_content: headerContent,
+      header_example: headerExample,
       body_text: data.bodyText,
-      body_example_values: data.bodyExampleValues || [],
-      footer_text: data.footerText || null,
-      buttons: data.buttons || [],
-      raw_components: data.rawComponents || [],
-      updated_at: new Date().toISOString()
+      body_example_values: bodyExampleValues,
+      footer_text: footerText,
+      buttons,
+      raw_components: rawComponents,
+      updated_at: nowIso
     };
 
     if (existingId) {
@@ -1164,6 +1390,55 @@ export class CrmRepository {
       if (error) throw new Error(error.message);
       return this.mapTemplateRow(created);
     }
+  }
+
+  async updateTemplateHeaderMedia(
+    id: string,
+    companyId = 'company-a',
+    headerUrl: string
+  ): Promise<CrmTemplate | null> {
+    const cleanUrl = String(headerUrl || '').trim();
+    const nowIso = new Date().toISOString();
+
+    try {
+      const existing = await query(
+        `SELECT * FROM public.crm_templates WHERE id = $1 AND company_id = $2 LIMIT 1`,
+        [id, companyId]
+      );
+      if (existing.rows.length === 0) return null;
+      const row = existing.rows[0];
+      const nextHeaderExample = JSON.stringify([cleanUrl]);
+      const upd = await query(
+        `UPDATE public.crm_templates
+         SET header_content = $1,
+             header_example = $2::jsonb,
+             updated_at = $3
+         WHERE id = $4 AND company_id = $5
+         RETURNING *`,
+        [cleanUrl, nextHeaderExample, nowIso, row.id, companyId]
+      );
+      if (upd.rows.length > 0) {
+        return this.mapTemplateRow(upd.rows[0]);
+      }
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL updateTemplateHeaderMedia failed, falling back to PostgREST:', sqlErr);
+    }
+
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from('crm_templates')
+      .update({
+        header_content: cleanUrl,
+        header_example: [cleanUrl],
+        updated_at: nowIso,
+      })
+      .eq('id', id)
+      .eq('company_id', companyId)
+      .select()
+      .maybeSingle();
+
+    if (error) throw new Error(error.message);
+    return data ? this.mapTemplateRow(data) : null;
   }
 
   async updateTemplateStatus(
@@ -1244,11 +1519,30 @@ export class CrmRepository {
     const cleanLang = metaTmpl.language || 'en';
 
     const { data: match } = await supabase.from('crm_templates')
-      .select('id')
+      .select('id, header_type, header_content, header_example')
       .eq('company_id', companyId)
       .eq('name', cleanName)
       .eq('language', cleanLang)
       .maybeSingle();
+
+    // Preserve any user-configured header image/media URL on existing templates so Meta Sync
+    // never overwrites a custom header image back to the default vrm-banner.png
+    if (match && ['IMAGE', 'VIDEO', 'DOCUMENT'].includes(headerType)) {
+      const existingHeaderContent = match.header_content;
+      const existingHeaderExample = Array.isArray(match.header_example)
+        ? match.header_example[0]
+        : typeof match.header_example === 'string'
+        ? (() => { try { const p = JSON.parse(match.header_example); return Array.isArray(p) ? p[0] : null; } catch { return null; } })()
+        : null;
+      if (isReusableHeaderMediaUrl(existingHeaderContent)) {
+        headerContent = String(existingHeaderContent).trim();
+      } else if (isReusableHeaderMediaUrl(existingHeaderExample)) {
+        headerContent = String(existingHeaderExample).trim();
+      }
+      if (isReusableHeaderMediaUrl(headerContent)) {
+        headerExample = [headerContent!];
+      }
+    }
 
     const record: any = {
       company_id: companyId,

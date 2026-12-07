@@ -10,6 +10,65 @@ import { crmRepository } from '../repositories/crmRepository.js';
 import { crmMessageSender } from '../services/whatsapp/crmMessageSender.js';
 import { metaApiClient } from '../services/whatsapp/metaApiClient.js';
 
+const ALLOWED_HEADER_MEDIA_MIMES: Record<string, { maxBytes: number; defaultExt: string }> = {
+  'image/png': { maxBytes: 5 * 1024 * 1024, defaultExt: 'png' },
+  'image/jpeg': { maxBytes: 5 * 1024 * 1024, defaultExt: 'jpg' },
+  'image/jpg': { maxBytes: 5 * 1024 * 1024, defaultExt: 'jpg' },
+  'image/webp': { maxBytes: 5 * 1024 * 1024, defaultExt: 'webp' },
+  'video/mp4': { maxBytes: 16 * 1024 * 1024, defaultExt: 'mp4' },
+  'video/3gpp': { maxBytes: 16 * 1024 * 1024, defaultExt: '3gp' },
+  'application/pdf': { maxBytes: 25 * 1024 * 1024, defaultExt: 'pdf' },
+};
+
+function buildPublicMediaUrls(req: Request, assetId: string): { url: string; publicUrl: string } {
+  const relativeUrl = `/api/v1/crm/public-media/${assetId}`;
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+  const isLocalHost = !host || host.includes('localhost') || host.includes('127.0.0.1');
+  const proto = forwardedProto || (isLocalHost ? req.protocol || 'http' : 'https');
+  const publicUrl = host ? `${proto}://${host}${relativeUrl}` : `https://hrms.businz.com${relativeUrl}`;
+  return { url: relativeUrl, publicUrl };
+}
+
+function decodeMediaDataUrl(dataUrl: string, fallbackMime?: string): { mimeType: string; buffer: Buffer } {
+  const trimmed = String(dataUrl || '').trim();
+  const match = trimmed.match(/^data:([^;]+);base64,(.+)$/s);
+  if (!match) {
+    throw new Error('Invalid media data URL. Expected a base64-encoded image, video, or PDF.');
+  }
+  let mimeType = match[1].split(';')[0].trim().toLowerCase();
+  if (mimeType === 'image/jpg') mimeType = 'image/jpeg';
+  if (!ALLOWED_HEADER_MEDIA_MIMES[mimeType] && fallbackMime) {
+    const cleanFallback = fallbackMime.split(';')[0].trim().toLowerCase();
+    if (ALLOWED_HEADER_MEDIA_MIMES[cleanFallback]) {
+      mimeType = cleanFallback === 'image/jpg' ? 'image/jpeg' : cleanFallback;
+    }
+  }
+  const rule = ALLOWED_HEADER_MEDIA_MIMES[mimeType];
+  if (!rule) {
+    throw new Error(`Unsupported media type "${mimeType}". Allowed: PNG, JPG, WEBP, MP4, or PDF.`);
+  }
+  const buffer = Buffer.from(match[2], 'base64');
+  if (!buffer || buffer.length === 0) {
+    throw new Error('Uploaded file is empty (0 bytes).');
+  }
+  if (buffer.length > rule.maxBytes) {
+    const maxMb = Math.round(rule.maxBytes / (1024 * 1024));
+    throw new Error(`File exceeds maximum allowed size of ${maxMb} MB.`);
+  }
+  return { mimeType, buffer };
+}
+
+function isValidHeaderMediaUrl(val?: string | null): boolean {
+  const clean = String(val || '').trim();
+  if (!clean) return false;
+  return (
+    /^https?:\/\//i.test(clean) ||
+    clean.startsWith('/api/v1/crm/public-media/') ||
+    clean.startsWith('/api/crm/public-media/')
+  );
+}
+
 export class CrmController {
   // ============================================================
   // Contacts
@@ -544,6 +603,75 @@ export class CrmController {
     }
   }
 
+  async uploadHeaderMedia(req: Request, res: Response): Promise<void> {
+    try {
+      const companyId = req.user?.company_id || 'company-a';
+      const { dataUrl, filename, mimeType } = req.body || {};
+
+      if (!dataUrl || typeof dataUrl !== 'string') {
+        res.status(400).json({ success: false, error: 'dataUrl (base64 file payload) is required' });
+        return;
+      }
+
+      const decoded = decodeMediaDataUrl(dataUrl, typeof mimeType === 'string' ? mimeType : undefined);
+      const ext = ALLOWED_HEADER_MEDIA_MIMES[decoded.mimeType]?.defaultExt || 'png';
+      const safeFilename = (typeof filename === 'string' && filename.trim())
+        ? filename.trim()
+        : `template-header.${ext}`;
+
+      const saved = await crmRepository.saveMediaAsset({
+        companyId,
+        filename: safeFilename,
+        mimeType: decoded.mimeType,
+        buffer: decoded.buffer,
+      });
+
+      const { url, publicUrl } = buildPublicMediaUrls(req, saved.id);
+      res.status(201).json({
+        success: true,
+        data: {
+          id: saved.id,
+          url,
+          publicUrl,
+          filename: saved.filename,
+          mimeType: saved.mimeType,
+          byteSize: saved.byteSize,
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to upload header media';
+      const isClientErr = /invalid|unsupported|exceeds|empty|required/i.test(msg);
+      res.status(isClientErr ? 400 : 500).json({ success: false, error: msg });
+    }
+  }
+
+  async getPublicMediaAsset(req: Request, res: Response): Promise<void> {
+    try {
+      const id = String(req.params.id || '').trim();
+      const asset = await crmRepository.getMediaAssetById(id);
+      if (!asset) {
+        res.status(404).json({ success: false, error: 'Media asset not found' });
+        return;
+      }
+
+      const safeMime = ALLOWED_HEADER_MEDIA_MIMES[asset.mimeType] ? asset.mimeType : 'application/octet-stream';
+      const safeName = asset.filename.replace(/["\\\r\n]/g, '_');
+
+      res.setHeader('Content-Type', safeMime);
+      res.setHeader('Content-Length', String(asset.buffer.length));
+      res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.status(200).send(asset.buffer);
+    } catch (err) {
+      res.status(500).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Failed to serve media asset',
+      });
+    }
+  }
+
   async createBroadcast(req: Request, res: Response): Promise<void> {
     try {
       const companyId = req.user?.company_id || 'company-a';
@@ -673,6 +801,7 @@ export class CrmController {
     try {
       const companyId = req.user?.company_id || 'company-a';
       const {
+        id,
         name,
         category,
         language,
@@ -713,14 +842,49 @@ export class CrmController {
         return;
       }
 
+      const normHeaderType = String(headerType || 'NONE').toUpperCase();
+      let resolvedHeaderContent: string | null = headerContent ? String(headerContent).trim() : null;
+      let resolvedHeaderExample: string[] = Array.isArray(headerExample)
+        ? headerExample.filter(Boolean).map((v: any) => String(v).trim())
+        : [];
+
+      // If a media header was provided as a base64 data URL, persist it into crm_media_assets
+      // and store a clean permanent URL in both headerContent and headerExample
+      if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(normHeaderType)) {
+        const rawMediaSource = resolvedHeaderExample[0] || resolvedHeaderContent || '';
+        if (rawMediaSource.startsWith('data:')) {
+          const decoded = decodeMediaDataUrl(rawMediaSource);
+          const ext = ALLOWED_HEADER_MEDIA_MIMES[decoded.mimeType]?.defaultExt || 'png';
+          const preferredName =
+            resolvedHeaderContent && !resolvedHeaderContent.startsWith('data:') && !isValidHeaderMediaUrl(resolvedHeaderContent)
+              ? resolvedHeaderContent
+              : `${cleanName}-header.${ext}`;
+          const asset = await crmRepository.saveMediaAsset({
+            companyId,
+            filename: preferredName,
+            mimeType: decoded.mimeType,
+            buffer: decoded.buffer,
+          });
+          const { publicUrl } = buildPublicMediaUrls(req, asset.id);
+          resolvedHeaderContent = publicUrl;
+          resolvedHeaderExample = [publicUrl];
+        } else if (isValidHeaderMediaUrl(rawMediaSource)) {
+          resolvedHeaderContent = rawMediaSource;
+          resolvedHeaderExample = [rawMediaSource];
+        } else if (isValidHeaderMediaUrl(resolvedHeaderContent)) {
+          resolvedHeaderExample = [resolvedHeaderContent!];
+        }
+      }
+
       const saved = await crmRepository.saveTemplateDraft(
         {
+          id: typeof id === 'string' && id.trim() ? id.trim() : undefined,
           name: cleanName,
           category: cat,
           language: language || 'en',
-          headerType: headerType || 'NONE',
-          headerContent: headerContent || null,
-          headerExample: headerExample || [],
+          headerType: normHeaderType,
+          headerContent: resolvedHeaderContent,
+          headerExample: resolvedHeaderExample,
           bodyText: bodyText.trim(),
           bodyExampleValues: bodyExampleValues || [],
           footerText: footerText ? footerText.trim() : null,
@@ -734,6 +898,66 @@ export class CrmController {
       res.status(200).json({ success: true, data: saved });
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to save template draft' });
+    }
+  }
+
+  async updateTemplateHeaderMedia(req: Request, res: Response): Promise<void> {
+    try {
+      const companyId = req.user?.company_id || 'company-a';
+      const id = String(req.params.id || '').trim();
+      const { headerUrl, dataUrl, filename, mimeType } = req.body || {};
+
+      if (!id) {
+        res.status(400).json({ success: false, error: 'Template ID is required' });
+        return;
+      }
+
+      const existing = await crmRepository.getTemplateById(id, companyId);
+      if (!existing) {
+        res.status(404).json({ success: false, error: 'Template not found' });
+        return;
+      }
+
+      let finalUrl = typeof headerUrl === 'string' ? headerUrl.trim() : '';
+
+      if (typeof dataUrl === 'string' && dataUrl.trim().startsWith('data:')) {
+        const decoded = decodeMediaDataUrl(dataUrl, typeof mimeType === 'string' ? mimeType : undefined);
+        const ext = ALLOWED_HEADER_MEDIA_MIMES[decoded.mimeType]?.defaultExt || 'png';
+        const safeFilename = (typeof filename === 'string' && filename.trim())
+          ? filename.trim()
+          : `${existing.name}-header.${ext}`;
+        const asset = await crmRepository.saveMediaAsset({
+          companyId,
+          filename: safeFilename,
+          mimeType: decoded.mimeType,
+          buffer: decoded.buffer,
+        });
+        finalUrl = buildPublicMediaUrls(req, asset.id).publicUrl;
+      }
+
+      if (!finalUrl || !isValidHeaderMediaUrl(finalUrl)) {
+        res.status(400).json({
+          success: false,
+          error: 'A valid public image/media URL or uploaded image file is required.',
+        });
+        return;
+      }
+
+      const updated = await crmRepository.updateTemplateHeaderMedia(id, companyId, finalUrl);
+      if (!updated) {
+        res.status(404).json({ success: false, error: 'Template not found' });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        message: 'Template header image updated successfully.',
+        data: updated,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update template header image';
+      const isClientErr = /invalid|unsupported|exceeds|empty|required/i.test(msg);
+      res.status(isClientErr ? 400 : 500).json({ success: false, error: msg });
     }
   }
 

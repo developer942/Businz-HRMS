@@ -30,6 +30,11 @@ import type {
   CrmTemplateHeaderType,
   CrmTemplateButton
 } from '../../../types/crm';
+import {
+  crmService,
+  resolveTemplateHeaderImageUrl,
+  readFileAsDataUrl
+} from '../../../services/crmService';
 
 interface CrmTemplateEditorModalProps {
   isOpen: boolean;
@@ -54,48 +59,81 @@ export const CrmTemplateEditorModal: React.FC<CrmTemplateEditorModalProps> = ({
   const [language, setLanguage] = useState(initialTemplate?.language || 'en');
 
   // Header
+  const initialMediaUrl = resolveTemplateHeaderImageUrl(initialTemplate, null) || '';
   const [headerType, setHeaderType] = useState<CrmTemplateHeaderType>(initialTemplate?.headerType || 'NONE');
-  const [headerContent, setHeaderContent] = useState(initialTemplate?.headerContent || '');
-  const [headerSample, setHeaderSample] = useState(initialTemplate?.headerExample?.[0] || '');
+  const [headerContent, setHeaderContent] = useState(
+    initialTemplate?.headerType === 'TEXT' ? (initialTemplate?.headerContent || '') : initialMediaUrl
+  );
+  const [headerSample, setHeaderSample] = useState(initialMediaUrl);
 
   // Direct File Upload State for Media Headers
   const [headerFileName, setHeaderFileName] = useState(
     initialTemplate?.headerType && initialTemplate.headerType !== 'NONE' && initialTemplate.headerType !== 'TEXT'
-      ? initialTemplate.headerContent || ''
+      ? (initialMediaUrl ? (initialMediaUrl.split('/').pop() || `${initialTemplate.headerType} Header`) : '')
       : ''
   );
-  const [headerFileDataUrl, setHeaderFileDataUrl] = useState<string>(initialTemplate?.headerExample?.[0] || '');
+  const [headerFileDataUrl, setHeaderFileDataUrl] = useState<string>(initialMediaUrl);
   const [headerFileSize, setHeaderFileSize] = useState<string>('');
+  const [isUploadingHeader, setIsUploadingHeader] = useState<boolean>(false);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleFileChange = (file: File) => {
+  const triggerHeaderFilePicker = () => {
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+      fileInputRef.current.click();
+    }
+  };
+
+  const handleFileChange = async (file: File) => {
     const maxSizes: Record<string, number> = {
       IMAGE: 5 * 1024 * 1024,
       VIDEO: 16 * 1024 * 1024,
-      DOCUMENT: 100 * 1024 * 1024
+      DOCUMENT: 25 * 1024 * 1024
     };
     const maxLimit = maxSizes[headerType] || 10 * 1024 * 1024;
     if (file.size > maxLimit) {
       const mb = Math.round(maxLimit / (1024 * 1024));
-      alert(`File size exceeds maximum allowed limit of ${mb}MB for ${headerType}.`);
+      setFieldErrors(prev => ({
+        ...prev,
+        header: `File size exceeds maximum allowed limit of ${mb}MB for ${headerType}.`
+      }));
       return;
     }
 
     const formattedSize = file.size > 1024 * 1024
       ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
-      : `${Math.round(file.size / 1024)} KB`;
+      : `${Math.max(1, Math.round(file.size / 1024))} KB`;
 
     setHeaderFileName(file.name);
     setHeaderFileSize(formattedSize);
+    setFieldErrors(prev => ({ ...prev, header: '' }));
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result as string;
-      setHeaderFileDataUrl(result);
-      setHeaderSample(result);
-    };
-    reader.readAsDataURL(file);
+    try {
+      const localPreview = await readFileAsDataUrl(file);
+      setHeaderFileDataUrl(localPreview);
+      setHeaderSample(localPreview);
+
+      // Persist immediately to backend public-media store so the URL is permanent and ready for Meta
+      setIsUploadingHeader(true);
+      try {
+        const uploaded = await crmService.uploadHeaderMedia(file);
+        const permanentUrl = uploaded.publicUrl || uploaded.url;
+        setHeaderFileDataUrl(permanentUrl);
+        setHeaderSample(permanentUrl);
+        setHeaderContent(permanentUrl);
+      } catch (uploadErr: any) {
+        // Keep local data URL preview — saveTemplateDraft also persists data URLs on the backend
+        console.warn('[CrmTemplateEditorModal] Immediate header media upload fallback:', uploadErr?.message);
+      } finally {
+        setIsUploadingHeader(false);
+      }
+    } catch (readErr: any) {
+      setFieldErrors(prev => ({
+        ...prev,
+        header: readErr?.message || 'Failed to read selected image file.'
+      }));
+    }
   };
 
   const handleDragOver = (e: React.DragEvent) => {
@@ -111,7 +149,7 @@ export const CrmTemplateEditorModal: React.FC<CrmTemplateEditorModalProps> = ({
     e.preventDefault();
     setIsDragging(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      handleFileChange(e.dataTransfer.files[0]);
+      void handleFileChange(e.dataTransfer.files[0]);
     }
   };
 
@@ -120,6 +158,7 @@ export const CrmTemplateEditorModal: React.FC<CrmTemplateEditorModalProps> = ({
     setHeaderFileSize('');
     setHeaderFileDataUrl('');
     setHeaderSample('');
+    setHeaderContent('');
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -358,14 +397,21 @@ export const CrmTemplateEditorModal: React.FC<CrmTemplateEditorModalProps> = ({
       .replace(/Thank you for connecting with VRM Structures at \./g, 'Thank you for connecting with VRM Structures.')
       .replace(/Thank you for connecting with VRM Structures  \./g, 'Thank you for connecting with VRM Structures.');
 
+    const resolvedMediaUrl = (headerFileDataUrl || headerSample || '').trim();
+
     return {
       ...(initialTemplate?.id ? { id: initialTemplate.id } : {}),
       name: name.toLowerCase().trim(),
       category,
       language,
       headerType,
-      headerContent: headerType === 'TEXT' ? headerContent.trim() : headerFileName || (headerType !== 'NONE' ? headerType : null),
-      headerExample: headerFileDataUrl ? [headerFileDataUrl] : headerSample ? [headerSample] : null,
+      headerContent:
+        headerType === 'TEXT'
+          ? headerContent.trim()
+          : headerType !== 'NONE'
+          ? (resolvedMediaUrl || headerFileName || headerType)
+          : null,
+      headerExample: resolvedMediaUrl ? [resolvedMediaUrl] : null,
       bodyText: sanitizedBody,
       bodyExampleValues: sampleArr,
       footerText: footerText.trim() || null,
@@ -666,9 +712,11 @@ export const CrmTemplateEditorModal: React.FC<CrmTemplateEditorModalProps> = ({
                         placeholder={`https://example.com/sample-${headerType.toLowerCase()}.${headerType === 'IMAGE' ? 'jpg' : headerType === 'VIDEO' ? 'mp4' : 'pdf'}`}
                         value={headerSample}
                         onChange={e => {
-                          setHeaderSample(e.target.value);
-                          setHeaderFileDataUrl(e.target.value);
-                          setHeaderFileName(`URL ${headerType}`);
+                          const nextUrl = e.target.value;
+                          setHeaderSample(nextUrl);
+                          setHeaderFileDataUrl(nextUrl);
+                          setHeaderContent(nextUrl);
+                          setHeaderFileName(nextUrl ? (nextUrl.split('/').pop() || `${headerType} URL`) : '');
                           if (fieldErrors.header) setFieldErrors(prev => ({ ...prev, header: '' }));
                         }}
                         className="crm-form-input"
@@ -684,12 +732,17 @@ export const CrmTemplateEditorModal: React.FC<CrmTemplateEditorModalProps> = ({
                         type="file"
                         ref={fileInputRef}
                         accept={getFileAccept()}
-                        onClick={e => e.stopPropagation()}
+                        onClick={e => {
+                          e.stopPropagation();
+                          e.currentTarget.value = '';
+                        }}
                         onChange={e => {
-                          if (e.target.files && e.target.files[0]) {
-                            handleFileChange(e.target.files[0]);
+                          const picked = e.target.files?.[0];
+                          if (picked) {
+                            void handleFileChange(picked);
                             if (fieldErrors.header) setFieldErrors(prev => ({ ...prev, header: '' }));
                           }
+                          e.currentTarget.value = '';
                         }}
                         style={{ display: 'none' }}
                       />
@@ -705,14 +758,19 @@ export const CrmTemplateEditorModal: React.FC<CrmTemplateEditorModalProps> = ({
                           <div className="crm-upload-title">
                             Drag & drop {headerType.toLowerCase()} file here, or
                           </div>
-                          <label htmlFor="template-header-media-input" className="crm-btn-sm-primary" style={{ cursor: 'pointer', display: 'inline-flex', margin: '8px 0' }}>
+                          <button
+                            type="button"
+                            onClick={triggerHeaderFilePicker}
+                            className="crm-btn-sm-primary"
+                            style={{ cursor: 'pointer', display: 'inline-flex', margin: '8px 0' }}
+                          >
                             <FolderOpen size={14} />
                             <span>Browse File</span>
-                          </label>
+                          </button>
                           <div className="crm-form-hint">
                             {headerType === 'IMAGE' && 'PNG, JPG, JPEG or WEBP (Max 5MB)'}
                             {headerType === 'VIDEO' && 'MP4, 3GPP (Max 16MB)'}
-                            {headerType === 'DOCUMENT' && 'PDF, DOC, DOCX (Max 100MB)'}
+                            {headerType === 'DOCUMENT' && 'PDF, DOC, DOCX (Max 25MB)'}
                           </div>
                         </div>
                       ) : (
@@ -732,18 +790,31 @@ export const CrmTemplateEditorModal: React.FC<CrmTemplateEditorModalProps> = ({
                               </div>
                               <div className="crm-uploaded-sub">
                                 <CheckCircle2 size={12} />
-                                <span>{headerFileSize ? `${headerFileSize} • Ready` : 'Uploaded & Ready'}</span>
+                                <span>
+                                  {isUploadingHeader
+                                    ? 'Uploading...'
+                                    : headerFileSize
+                                    ? `${headerFileSize} • Ready`
+                                    : 'Uploaded & Ready'}
+                                </span>
                               </div>
                             </div>
                           </div>
 
                           <div className="crm-uploaded-actions">
-                            <label htmlFor="template-header-media-input" className="crm-btn-sm-outline" style={{ cursor: 'pointer' }}>
-                              Change
-                            </label>
+                            <button
+                              type="button"
+                              onClick={triggerHeaderFilePicker}
+                              disabled={isUploadingHeader}
+                              className="crm-btn-sm-outline"
+                              style={{ cursor: 'pointer' }}
+                            >
+                              {isUploadingHeader ? 'Uploading...' : 'Change'}
+                            </button>
                             <button
                               type="button"
                               onClick={handleRemoveHeaderFile}
+                              disabled={isUploadingHeader}
                               className="crm-row-action-btn danger"
                               title="Remove File"
                             >
@@ -1080,17 +1151,17 @@ export const CrmTemplateEditorModal: React.FC<CrmTemplateEditorModalProps> = ({
             <button
               type="button"
               onClick={handleSave}
-              disabled={isSaving || isSubmitting}
+              disabled={isSaving || isSubmitting || isUploadingHeader}
               className="crm-btn-outline-teal"
             >
               <Save size={15} />
-              <span>{isSaving ? 'Saving...' : 'Save Draft'}</span>
+              <span>{isUploadingHeader ? 'Uploading Image...' : isSaving ? 'Saving...' : 'Save Draft'}</span>
             </button>
 
             <button
               type="button"
               onClick={handleSubmit}
-              disabled={isSaving || isSubmitting}
+              disabled={isSaving || isSubmitting || isUploadingHeader}
               className="crm-btn-primary"
             >
               {isSubmitting ? (

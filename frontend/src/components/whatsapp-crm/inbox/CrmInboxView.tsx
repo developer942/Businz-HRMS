@@ -37,7 +37,7 @@ import {
   Camera,
   Copy
 } from 'lucide-react';
-import { crmService } from '../../../services/crmService';
+import { crmService, resolveTemplateHeaderImageUrl } from '../../../services/crmService';
 import type {
   CrmConversation,
   CrmMessage,
@@ -293,6 +293,11 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
   const [approvedTemplates, setApprovedTemplates] = useState<CrmTemplate[]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState<CrmTemplate | null>(null);
   const [templateVarValues, setTemplateVarValues] = useState<string[]>([]);
+  const [templateHeaderImageUrl, setTemplateHeaderImageUrl] = useState<string>('');
+  const [uploadingTemplateHeader, setUploadingTemplateHeader] = useState<boolean>(false);
+  const [showTemplateHeaderUrlInput, setShowTemplateHeaderUrlInput] = useState<boolean>(false);
+  const [saveHeaderAsDefault, setSaveHeaderAsDefault] = useState<boolean>(true);
+  const templateHeaderFileInputRef = useRef<HTMLInputElement>(null);
   const [sendingTemplate, setSendingTemplate] = useState(false);
   const [templateSendError, setTemplateSendError] = useState<{ message: string; isConsentError: boolean } | null>(null);
 
@@ -782,6 +787,8 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
   const handleSelectTemplateForSend = (tmpl: CrmTemplate | null) => {
     setSelectedTemplate(tmpl);
     setTemplateSendError(null);
+    setShowTemplateHeaderUrlInput(false);
+    setTemplateHeaderImageUrl(tmpl ? (resolveTemplateHeaderImageUrl(tmpl) || '') : '');
     if (!tmpl || !tmpl.bodyText) {
       setTemplateVarValues([]);
       return;
@@ -797,12 +804,69 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
     setTemplateVarValues(defaults);
   };
 
+  const handleInboxHeaderImageUpload = async (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setTemplateSendError({ message: 'Please select a valid PNG, JPG, or WEBP image.', isConsentError: false });
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setTemplateSendError({ message: 'Header image must be 5 MB or smaller.', isConsentError: false });
+      return;
+    }
+    setTemplateSendError(null);
+    setUploadingTemplateHeader(true);
+    try {
+      const uploaded = await crmService.uploadHeaderMedia(file);
+      const nextUrl = uploaded.publicUrl || uploaded.url;
+      setTemplateHeaderImageUrl(nextUrl);
+
+      if (saveHeaderAsDefault && selectedTemplate?.id) {
+        try {
+          const updated = await crmService.updateTemplateHeaderMedia(selectedTemplate.id, { headerUrl: nextUrl });
+          setSelectedTemplate(updated);
+          setApprovedTemplates(prev => prev.map(t => (t.id === updated.id ? updated : t)));
+        } catch {
+          // Non-fatal: current send will still use nextUrl
+        }
+      }
+    } catch (err: any) {
+      setTemplateSendError({
+        message: err?.message || 'Failed to upload new header image.',
+        isConsentError: false
+      });
+    } finally {
+      setUploadingTemplateHeader(false);
+    }
+  };
+
   const handleSendSelectedTemplate = async () => {
-    if (!selectedTemplate || !activeConv || sendingTemplate) return;
+    if (!selectedTemplate || !activeConv || sendingTemplate || uploadingTemplateHeader) return;
     setSendingTemplate(true);
     setTemplateSendError(null);
     try {
-      const headerUrl = selectedTemplate.headerContent || (selectedTemplate.headerExample && selectedTemplate.headerExample[0] && !selectedTemplate.headerExample[0].startsWith('https://scontent.') ? selectedTemplate.headerExample[0] : null) || (selectedTemplate.headerType === 'IMAGE' ? 'https://hrms.businz.com/vrm-banner.png' : undefined);
+      const effectiveHeaderUrl =
+        selectedTemplate.headerType === 'IMAGE'
+          ? (templateHeaderImageUrl.trim() || resolveTemplateHeaderImageUrl(selectedTemplate) || 'https://hrms.businz.com/vrm-banner.png')
+          : (resolveTemplateHeaderImageUrl(selectedTemplate, null) || undefined);
+
+      // Persist changed URL if user pasted a new URL and opted to save as template default
+      if (
+        selectedTemplate.headerType === 'IMAGE' &&
+        saveHeaderAsDefault &&
+        selectedTemplate.id &&
+        effectiveHeaderUrl &&
+        effectiveHeaderUrl !== resolveTemplateHeaderImageUrl(selectedTemplate)
+      ) {
+        try {
+          const updated = await crmService.updateTemplateHeaderMedia(selectedTemplate.id, {
+            headerUrl: effectiveHeaderUrl
+          });
+          setSelectedTemplate(updated);
+          setApprovedTemplates(prev => prev.map(t => (t.id === updated.id ? updated : t)));
+        } catch {
+          // Proceed with sending even if default persistence fails
+        }
+      }
 
       const msg = await crmService.sendTemplateMessage({
         contactId: activeConv.contactId,
@@ -813,7 +877,7 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
         category: (selectedTemplate.category as any) || 'UTILITY',
         bodyParameters: templateVarValues.filter(v => v !== undefined),
         headerType: selectedTemplate.headerType || undefined,
-        headerUrl: headerUrl || undefined
+        headerUrl: effectiveHeaderUrl || undefined
       });
       setMessages(prev => [...prev, msg]);
       setConversations(prev =>
@@ -2349,14 +2413,83 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
                   whiteSpace: 'pre-wrap'
                 }}
               >
-                {/* Header Preview */}
+                {/* Header Preview + Change Header Image Controls */}
                 {selectedTemplate.headerType === 'IMAGE' && (
-                  <div style={{ marginBottom: '8px', borderRadius: '6px', overflow: 'hidden', border: '1px solid #E2E8F0', maxHeight: '120px' }}>
-                    <img
-                      src={selectedTemplate.headerContent || (selectedTemplate.headerExample && selectedTemplate.headerExample[0] && !selectedTemplate.headerExample[0].startsWith('https://scontent.') ? selectedTemplate.headerExample[0] : null) || 'https://hrms.businz.com/vrm-banner.png'}
-                      alt="Header"
-                      style={{ width: '100%', height: '120px', objectFit: 'cover', display: 'block' }}
+                  <div style={{ marginBottom: '10px' }}>
+                    <input
+                      ref={templateHeaderFileInputRef}
+                      type="file"
+                      accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                      style={{ display: 'none' }}
+                      onChange={e => {
+                        const picked = e.target.files?.[0];
+                        if (picked) void handleInboxHeaderImageUpload(picked);
+                        e.currentTarget.value = '';
+                      }}
                     />
+                    <div style={{ borderRadius: '8px', overflow: 'hidden', border: '1px solid #E2E8F0', maxHeight: '140px', backgroundColor: '#FFFFFF' }}>
+                      <img
+                        src={templateHeaderImageUrl || resolveTemplateHeaderImageUrl(selectedTemplate) || 'https://hrms.businz.com/vrm-banner.png'}
+                        alt="Header"
+                        style={{ width: '100%', height: '140px', objectFit: 'cover', display: 'block' }}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: '6px', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <button
+                          type="button"
+                          disabled={uploadingTemplateHeader || sendingTemplate}
+                          onClick={() => {
+                            if (templateHeaderFileInputRef.current) {
+                              templateHeaderFileInputRef.current.value = '';
+                              templateHeaderFileInputRef.current.click();
+                            }
+                          }}
+                          className="crm-btn-sm-outline"
+                          style={{ cursor: 'pointer' }}
+                        >
+                          <ImageIcon size={12} />
+                          <span>{uploadingTemplateHeader ? 'Uploading...' : 'Change Image'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={uploadingTemplateHeader || sendingTemplate}
+                          onClick={() => setShowTemplateHeaderUrlInput(prev => !prev)}
+                          style={{
+                            border: 'none',
+                            background: 'transparent',
+                            color: '#0E7490',
+                            fontSize: '0.73rem',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            padding: '4px 6px'
+                          }}
+                        >
+                          {showTemplateHeaderUrlInput ? 'Hide URL' : 'Use URL'}
+                        </button>
+                      </div>
+
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.72rem', color: '#475569', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={saveHeaderAsDefault}
+                          onChange={e => setSaveHeaderAsDefault(e.target.checked)}
+                          style={{ accentColor: '#0E7490' }}
+                        />
+                        <span>Save as default</span>
+                      </label>
+                    </div>
+
+                    {showTemplateHeaderUrlInput && (
+                      <input
+                        type="url"
+                        className="crm-form-input"
+                        placeholder="https://example.com/banner.png"
+                        value={templateHeaderImageUrl}
+                        onChange={e => setTemplateHeaderImageUrl(e.target.value)}
+                        style={{ marginTop: '6px', fontSize: '0.78rem' }}
+                      />
+                    )}
                   </div>
                 )}
                 {selectedTemplate.headerType === 'TEXT' && selectedTemplate.headerContent && (
