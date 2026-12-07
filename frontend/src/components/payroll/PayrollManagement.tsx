@@ -1156,25 +1156,14 @@ export const PayrollManagement: React.FC = () => {
       {/* Page Header */}
       <div className="payroll-mgmt-header">
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <h1 className="payroll-mgmt-title">
-              {!canViewAllPayroll ? 'My Payroll & Payslips' : 'Payroll Management'}
-            </h1>
-            {canProcessPayroll && visibleRecords.length > 0 && (
-              <span
-                className={`payroll-sync-pill ${isAutoSyncingBatch ? 'payroll-sync-pill--syncing' : ''}`}
-                title="Payroll automatically recalculates whenever Manual Attendance or Muster Roll is updated"
-              >
-                <span className="payroll-sync-dot" />
-                {isAutoSyncingBatch ? 'Syncing attendance changes...' : 'Auto-synced with attendance'}
-              </span>
-            )}
-          </div>
-          <p className="payroll-mgmt-subtitle">
-            {!canViewAllPayroll
-              ? 'Review your monthly salary breakdown, attendance deductions, and downloadable payslips.'
-              : `Manage ${activeMonthName} ${activeYear} salaries, overtime payouts, statutory deductions, and disbursement.`}
-          </p>
+          <h1 className="payroll-mgmt-title">
+            {!canViewAllPayroll ? 'My Payroll & Payslips' : 'Payroll Management'}
+          </h1>
+          {!canViewAllPayroll && (
+            <p className="payroll-mgmt-subtitle">
+              Review your monthly salary breakdown, attendance deductions, and downloadable payslips.
+            </p>
+          )}
         </div>
 
         <div className="payroll-header-actions">
