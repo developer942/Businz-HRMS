@@ -70,6 +70,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 }) => {
   const [isHovered, setIsHovered] = useState(false);
   const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const navRef = useRef<HTMLElement>(null);
 
   const handleMouseEnter = () => {
     if (hoverTimeoutRef.current) {
@@ -109,6 +110,26 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   } = useHRMS();
 
   const effectiveActiveModule = pendingModule || activeModule;
+
+  // Keep the active sidebar item (especially Dashboard at the top) cleanly in view whenever
+  // expanding/collapsing removes or inserts section titles, preventing top-edge icon clipping.
+  useEffect(() => {
+    const navEl = navRef.current;
+    if (!navEl) return;
+    if (effectiveActiveModule === 'dashboard') {
+      navEl.scrollTop = 0;
+      return;
+    }
+    const activeEl = navEl.querySelector('.nav-item.active') as HTMLElement | null;
+    if (!activeEl) return;
+    const navRect = navEl.getBoundingClientRect();
+    const itemRect = activeEl.getBoundingClientRect();
+    if (itemRect.top < navRect.top + 6) {
+      navEl.scrollTop = Math.max(0, navEl.scrollTop - (navRect.top + 6 - itemRect.top));
+    } else if (itemRect.bottom > navRect.bottom - 6) {
+      navEl.scrollTop += itemRect.bottom - (navRect.bottom - 6);
+    }
+  }, [effectiveActiveModule, effectiveCollapsed]);
 
   const navigateToModule = useCallback((mod: ModuleName) => {
     if (onSelectModule) {
@@ -682,7 +703,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       )}
 
       {/* Navigation List */}
-      <nav className="sidebar-nav">
+      <nav ref={navRef} className="sidebar-nav">
         {filteredItems.map((item) => {
           const isNewSection = effectiveExpanded && !renderedSections.has(item.section);
           const isFirstSection = renderedSections.size === 0;
