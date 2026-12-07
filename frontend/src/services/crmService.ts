@@ -38,6 +38,74 @@ const getHeaders = (extra: Record<string, string> = {}) => {
   return headers;
 };
 
+const META_MEDIA_ID_REGEX = /^[A-Za-z0-9._-]{4,128}$/;
+const MIME_EXT_MAP: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/avif': 'avif',
+  'application/pdf': 'pdf',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'audio/ogg': 'ogg',
+  'audio/mpeg': 'mp3',
+  'audio/mp4': 'm4a',
+  'audio/aac': 'aac',
+};
+
+export interface ResolvedCrmMedia {
+  objectUrl: string;
+  mimeType: string;
+  filename: string;
+  isObjectUrl: boolean;
+}
+
+const MAX_MEDIA_OBJ_CACHE = 80;
+const mediaObjectUrlCache = new Map<string, ResolvedCrmMedia>();
+const mediaInFlightPromises = new Map<string, Promise<ResolvedCrmMedia>>();
+
+const parseFilenameFromDisposition = (headerValue: string | null): string | null => {
+  if (!headerValue) return null;
+  const utf8Match = headerValue.match(/filename\*=UTF-8''([^;\n]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ''));
+    } catch {
+      return utf8Match[1].trim();
+    }
+  }
+  const quotedMatch = headerValue.match(/filename="([^"]+)"/i);
+  if (quotedMatch?.[1]) return quotedMatch[1].trim();
+  const bareMatch = headerValue.match(/filename=([^;\n]+)/i);
+  return bareMatch?.[1]?.trim().replace(/^["']|["']$/g, '') || null;
+};
+
+const deriveFallbackFilename = (mediaRef: string, mimeType: string, fallback?: string): string => {
+  const cleanMime = (mimeType || '').split(';')[0].trim().toLowerCase();
+  const ext = MIME_EXT_MAP[cleanMime] || '';
+  const cleanedFallback = (fallback || '').trim();
+  if (cleanedFallback) {
+    if (ext && !/\.[A-Za-z0-9]{2,5}$/.test(cleanedFallback)) {
+      return `${cleanedFallback}.${ext}`;
+    }
+    return cleanedFallback;
+  }
+  const shortId = mediaRef.replace(/[^A-Za-z0-9]/g, '').slice(-8) || 'file';
+  return `whatsapp-media-${shortId}${ext ? `.${ext}` : ''}`;
+};
+
+const triggerBrowserDownload = (href: string, filename: string) => {
+  const a = document.createElement('a');
+  a.href = href;
+  a.download = filename;
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+};
+
 export const crmService = {
   // 1. Health
   async getHealth(): Promise<{ success: boolean; data?: { connected: boolean; displayPhoneNumber?: string; qualityRating?: string; verifiedName?: string; error?: string }; error?: string }> {
@@ -437,5 +505,162 @@ export const crmService = {
     const res = await fetch(`${getApiBase()}/analytics`, { headers: getHeaders() });
     const data = await res.json();
     return data.data;
+  },
+
+  // 9. WhatsApp Media Proxy, Preview & Download
+  isMetaMediaId(mediaRef?: string | null): boolean {
+    const clean = (mediaRef || '').trim();
+    if (!clean) return false;
+    if (
+      clean.startsWith('http://') ||
+      clean.startsWith('https://') ||
+      clean.startsWith('data:') ||
+      clean.startsWith('blob:') ||
+      clean.startsWith('/')
+    ) {
+      return false;
+    }
+    return META_MEDIA_ID_REGEX.test(clean);
+  },
+
+  getMediaProxyUrl(
+    mediaRef: string,
+    options?: { download?: boolean; filename?: string; includeToken?: boolean }
+  ): string {
+    const clean = (mediaRef || '').trim();
+    if (!this.isMetaMediaId(clean)) return clean;
+    const params = new URLSearchParams();
+    if (options?.download) params.set('download', '1');
+    if (options?.filename) params.set('filename', options.filename);
+    if (options?.includeToken) {
+      const token = getAuthToken();
+      if (token) params.set('token', token);
+    }
+    const qs = params.toString();
+    return `${getApiBase()}/media/${encodeURIComponent(clean)}${qs ? `?${qs}` : ''}`;
+  },
+
+  async fetchMediaObjectUrl(
+    mediaRef: string,
+    options?: { filename?: string; forceRefresh?: boolean }
+  ): Promise<ResolvedCrmMedia> {
+    const clean = (mediaRef || '').trim();
+    if (!clean) {
+      throw new Error('Missing media reference.');
+    }
+    if (!this.isMetaMediaId(clean)) {
+      return {
+        objectUrl: clean,
+        mimeType: '',
+        filename: options?.filename || 'whatsapp-media',
+        isObjectUrl: false,
+      };
+    }
+
+    if (!options?.forceRefresh) {
+      const cached = mediaObjectUrlCache.get(clean);
+      if (cached) {
+        // Refresh LRU position
+        mediaObjectUrlCache.delete(clean);
+        mediaObjectUrlCache.set(clean, cached);
+        return cached;
+      }
+      const inFlight = mediaInFlightPromises.get(clean);
+      if (inFlight) return inFlight;
+    }
+
+    const requestPromise = (async (): Promise<ResolvedCrmMedia> => {
+      const token = getAuthToken();
+      const headers: Record<string, string> = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const url = this.getMediaProxyUrl(clean, { filename: options?.filename });
+      const res = await fetch(url, { headers });
+      if (!res.ok) {
+        let errMsg = `Unable to load WhatsApp media (HTTP ${res.status})`;
+        try {
+          const errJson = await res.json();
+          if (errJson?.error) {
+            errMsg = typeof errJson.error === 'string' ? errJson.error : (errJson.error.message || errMsg);
+          }
+        } catch {
+          // ignore non-JSON error bodies
+        }
+        throw new Error(errMsg);
+      }
+
+      const blob = await res.blob();
+      const mimeType = (res.headers.get('content-type') || blob.type || 'application/octet-stream')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      const filename =
+        parseFilenameFromDisposition(res.headers.get('content-disposition')) ||
+        deriveFallbackFilename(clean, mimeType, options?.filename);
+
+      const objectUrl = URL.createObjectURL(blob);
+      const resolved: ResolvedCrmMedia = {
+        objectUrl,
+        mimeType,
+        filename,
+        isObjectUrl: true,
+      };
+
+      const old = mediaObjectUrlCache.get(clean);
+      if (old?.isObjectUrl && old.objectUrl !== objectUrl) {
+        URL.revokeObjectURL(old.objectUrl);
+      }
+      mediaObjectUrlCache.delete(clean);
+      while (mediaObjectUrlCache.size >= MAX_MEDIA_OBJ_CACHE) {
+        const oldestKey = mediaObjectUrlCache.keys().next().value;
+        if (!oldestKey) break;
+        const oldestVal = mediaObjectUrlCache.get(oldestKey);
+        mediaObjectUrlCache.delete(oldestKey);
+        if (oldestVal?.isObjectUrl) URL.revokeObjectURL(oldestVal.objectUrl);
+      }
+      mediaObjectUrlCache.set(clean, resolved);
+      return resolved;
+    })().finally(() => {
+      mediaInFlightPromises.delete(clean);
+    });
+
+    mediaInFlightPromises.set(clean, requestPromise);
+    return requestPromise;
+  },
+
+  async downloadMedia(mediaRef: string, fallbackFilename?: string): Promise<void> {
+    const clean = (mediaRef || '').trim();
+    if (!clean) {
+      throw new Error('No media file attached.');
+    }
+
+    if (this.isMetaMediaId(clean)) {
+      const resolved = await this.fetchMediaObjectUrl(clean, { filename: fallbackFilename });
+      triggerBrowserDownload(resolved.objectUrl, resolved.filename);
+      return;
+    }
+
+    // Direct URL or data URL
+    if (clean.startsWith('data:') || clean.startsWith('blob:')) {
+      const filename = deriveFallbackFilename(clean, '', fallbackFilename || 'whatsapp-media');
+      triggerBrowserDownload(clean, filename);
+      return;
+    }
+
+    try {
+      const res = await fetch(clean);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const mimeType = (res.headers.get('content-type') || blob.type || '').split(';')[0].trim();
+      const filename =
+        parseFilenameFromDisposition(res.headers.get('content-disposition')) ||
+        deriveFallbackFilename(clean, mimeType, fallbackFilename || 'whatsapp-media');
+      const tempUrl = URL.createObjectURL(blob);
+      triggerBrowserDownload(tempUrl, filename);
+      setTimeout(() => URL.revokeObjectURL(tempUrl), 10_000);
+    } catch {
+      // Cross-origin fallback when remote CDN blocks JS fetch CORS
+      window.open(clean, '_blank', 'noopener,noreferrer');
+    }
   }
 };

@@ -442,6 +442,108 @@ export class CrmController {
     }
   }
 
+  async getMedia(req: Request, res: Response): Promise<void> {
+    try {
+      const companyId = req.user?.company_id || 'company-a';
+      const mediaId = String(req.params.mediaId || '').trim();
+      const forceDownload = req.query.download === '1' || req.query.download === 'true';
+      const requestedFilename = typeof req.query.filename === 'string' ? req.query.filename.trim() : '';
+
+      const result = await metaApiClient.downloadMediaById(mediaId, companyId);
+      if (!result.success || !result.buffer) {
+        res.status(result.statusCode || 502).json({
+          success: false,
+          error: result.error || 'Failed to load WhatsApp media'
+        });
+        return;
+      }
+
+      const rawMime = (result.mimeType || 'application/octet-stream').toLowerCase();
+      const safeInlineMimes = new Set([
+        'image/jpeg',
+        'image/jpg',
+        'image/png',
+        'image/webp',
+        'image/gif',
+        'image/avif',
+        'application/pdf',
+        'video/mp4',
+        'video/3gpp',
+        'video/webm',
+        'audio/ogg',
+        'audio/mpeg',
+        'audio/mp4',
+        'audio/aac',
+        'audio/amr',
+        'audio/opus',
+        'audio/webm',
+        'text/plain',
+      ]);
+      const mimeExtMap: Record<string, string> = {
+        'image/jpeg': 'jpg',
+        'image/jpg': 'jpg',
+        'image/png': 'png',
+        'image/webp': 'webp',
+        'image/gif': 'gif',
+        'image/avif': 'avif',
+        'application/pdf': 'pdf',
+        'video/mp4': 'mp4',
+        'video/3gpp': '3gp',
+        'video/webm': 'webm',
+        'audio/ogg': 'ogg',
+        'audio/mpeg': 'mp3',
+        'audio/mp4': 'm4a',
+        'audio/aac': 'aac',
+        'audio/amr': 'amr',
+        'audio/opus': 'opus',
+        'audio/webm': 'weba',
+        'text/plain': 'txt',
+        'application/msword': 'doc',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+        'application/vnd.ms-excel': 'xls',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+      };
+
+      const isSafeInline = safeInlineMimes.has(rawMime);
+      const responseMime = isSafeInline ? rawMime : 'application/octet-stream';
+      const ext = mimeExtMap[rawMime] || 'bin';
+      const shortId = mediaId.replace(/[^A-Za-z0-9]/g, '').slice(-8) || 'media';
+      const prefix = rawMime.startsWith('image/')
+        ? 'whatsapp-image'
+        : rawMime.startsWith('video/')
+          ? 'whatsapp-video'
+          : rawMime.startsWith('audio/')
+            ? 'whatsapp-audio'
+            : 'whatsapp-file';
+
+      let safeName = requestedFilename
+        .replace(/[/\\?%*:|"<>]/g, '_')
+        .replace(/[^\x20-\x7E]/g, '')
+        .trim()
+        .slice(0, 120);
+      if (!safeName) {
+        safeName = `${prefix}-${shortId}.${ext}`;
+      } else if (!/\.[A-Za-z0-9]{2,5}$/.test(safeName)) {
+        safeName = `${safeName}.${ext}`;
+      }
+
+      const disposition = forceDownload || !isSafeInline ? 'attachment' : 'inline';
+      res.setHeader('Content-Type', responseMime);
+      res.setHeader('Content-Length', String(result.buffer.length));
+      res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Type');
+      res.status(200).send(result.buffer);
+    } catch (err) {
+      res.status(500).json({
+        success: false,
+        error: err instanceof Error ? err.message : 'Failed to stream WhatsApp media'
+      });
+    }
+  }
+
   async createBroadcast(req: Request, res: Response): Promise<void> {
     try {
       const companyId = req.user?.company_id || 'company-a';

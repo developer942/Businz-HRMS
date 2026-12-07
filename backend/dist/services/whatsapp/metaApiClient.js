@@ -7,8 +7,22 @@
  */
 import { query } from '../../config/database.js';
 import { decryptCredential } from '../../utils/crypto.js';
+const META_MEDIA_ID_REGEX = /^[A-Za-z0-9._-]{4,128}$/;
+const ALLOWED_META_MEDIA_HOST_SUFFIXES = [
+    '.fbsbx.com',
+    '.fbcdn.net',
+    '.facebook.com',
+    '.whatsapp.net',
+    '.whatsapp.com',
+];
+const MAX_MEDIA_DOWNLOAD_BYTES = 25 * 1024 * 1024; // 25 MB safety cap
+const MEDIA_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const MEDIA_CACHE_MAX_ITEMS = 60;
+const MEDIA_CACHE_MAX_BYTES = 40 * 1024 * 1024; // 40 MB bounded in-memory LRU
 export class MetaApiClient {
     baseUrl = 'https://graph.facebook.com/v21.0';
+    mediaCache = new Map();
+    mediaCacheBytes = 0;
     /**
      * Fetches credentials from company_settings or environment variables
      */
@@ -517,6 +531,214 @@ export class MetaApiClient {
         }
         catch (err) {
             return { success: false, error: err instanceof Error ? err.message : 'Failed to fetch templates' };
+        }
+    }
+    /**
+     * Validates that a Meta-supplied media download URL is strictly HTTPS on an official Meta/WhatsApp host.
+     */
+    isAllowedMetaMediaUrl(rawUrl) {
+        try {
+            const parsed = new URL(rawUrl);
+            if (parsed.protocol !== 'https:')
+                return false;
+            const host = parsed.hostname.toLowerCase();
+            return ALLOWED_META_MEDIA_HOST_SUFFIXES.some((suffix) => host === suffix.slice(1) || host.endsWith(suffix));
+        }
+        catch {
+            return false;
+        }
+    }
+    getCachedMedia(cacheKey) {
+        const entry = this.mediaCache.get(cacheKey);
+        if (!entry)
+            return null;
+        if (entry.expiresAt <= Date.now()) {
+            this.mediaCache.delete(cacheKey);
+            this.mediaCacheBytes = Math.max(0, this.mediaCacheBytes - entry.fileSize);
+            return null;
+        }
+        // Refresh LRU order
+        this.mediaCache.delete(cacheKey);
+        this.mediaCache.set(cacheKey, entry);
+        return entry;
+    }
+    setCachedMedia(cacheKey, entry) {
+        if (entry.fileSize > MEDIA_CACHE_MAX_BYTES / 2)
+            return;
+        const existing = this.mediaCache.get(cacheKey);
+        if (existing) {
+            this.mediaCache.delete(cacheKey);
+            this.mediaCacheBytes = Math.max(0, this.mediaCacheBytes - existing.fileSize);
+        }
+        while (this.mediaCache.size >= MEDIA_CACHE_MAX_ITEMS ||
+            this.mediaCacheBytes + entry.fileSize > MEDIA_CACHE_MAX_BYTES) {
+            const oldestKey = this.mediaCache.keys().next().value;
+            if (!oldestKey)
+                break;
+            const oldest = this.mediaCache.get(oldestKey);
+            this.mediaCache.delete(oldestKey);
+            if (oldest) {
+                this.mediaCacheBytes = Math.max(0, this.mediaCacheBytes - oldest.fileSize);
+            }
+        }
+        this.mediaCache.set(cacheKey, entry);
+        this.mediaCacheBytes += entry.fileSize;
+    }
+    clearMediaCache() {
+        this.mediaCache.clear();
+        this.mediaCacheBytes = 0;
+    }
+    /**
+     * Resolves a WhatsApp Cloud API Media ID into its binary content via Meta Graph API.
+     * Protocol:
+     * 1. GET /{mediaId} with Bearer token -> { url, mime_type, sha256, file_size }
+     * 2. GET {url} with Bearer token + User-Agent -> raw binary buffer
+     */
+    async downloadMediaById(mediaId, companyId = 'company-a') {
+        const cleanId = String(mediaId || '').trim();
+        if (!META_MEDIA_ID_REGEX.test(cleanId)) {
+            return { success: false, statusCode: 400, error: 'Invalid WhatsApp media ID format.' };
+        }
+        const cacheKey = `${companyId}:${cleanId}`;
+        const cached = this.getCachedMedia(cacheKey);
+        if (cached) {
+            return {
+                success: true,
+                buffer: cached.buffer,
+                mimeType: cached.mimeType,
+                fileSize: cached.fileSize,
+                sha256: cached.sha256,
+                statusCode: 200,
+            };
+        }
+        const config = await this.getConfig(companyId);
+        if (!config || !config.accessToken) {
+            return {
+                success: false,
+                statusCode: 503,
+                error: 'WhatsApp Meta credentials are not configured.',
+            };
+        }
+        // Step 1: Resolve temporary download URL & metadata from Meta Graph API
+        const metaController = new AbortController();
+        const metaTimer = setTimeout(() => metaController.abort(), 15_000);
+        let mediaInfo;
+        try {
+            const metaRes = await fetch(`${this.baseUrl}/${encodeURIComponent(cleanId)}`, {
+                method: 'GET',
+                headers: {
+                    Authorization: `Bearer ${config.accessToken}`,
+                },
+                signal: metaController.signal,
+            });
+            mediaInfo = await metaRes.json().catch(() => ({}));
+            if (!metaRes.ok || !mediaInfo?.url) {
+                const errMsg = mediaInfo?.error?.error_user_msg ||
+                    mediaInfo?.error?.message ||
+                    `Meta media lookup failed (HTTP ${metaRes.status})`;
+                const isNotFound = metaRes.status === 404 ||
+                    metaRes.status === 400 ||
+                    /expired|not found|does not exist|unsupported get request/i.test(errMsg);
+                return {
+                    success: false,
+                    statusCode: isNotFound ? 404 : 502,
+                    error: isNotFound
+                        ? 'This WhatsApp media file is no longer available or has expired on Meta servers.'
+                        : errMsg,
+                };
+            }
+        }
+        catch (err) {
+            return {
+                success: false,
+                statusCode: 504,
+                error: err instanceof Error ? err.message : 'Timed out resolving WhatsApp media URL.',
+            };
+        }
+        finally {
+            clearTimeout(metaTimer);
+        }
+        const downloadUrl = String(mediaInfo.url).trim();
+        if (!this.isAllowedMetaMediaUrl(downloadUrl)) {
+            return {
+                success: false,
+                statusCode: 502,
+                error: 'Blocked unexpected non-Meta media download host.',
+            };
+        }
+        // Step 2: Download binary payload from Meta CDN using Bearer token + User-Agent
+        const binController = new AbortController();
+        const binTimer = setTimeout(() => binController.abort(), 30_000);
+        try {
+            const binRes = await fetch(downloadUrl, {
+                method: 'GET',
+                headers: {
+                    Authorization: `Bearer ${config.accessToken}`,
+                    'User-Agent': 'Businz-HRMS-WhatsApp-CRM/1.0',
+                },
+                signal: binController.signal,
+            });
+            if (!binRes.ok) {
+                return {
+                    success: false,
+                    statusCode: binRes.status === 404 ? 404 : 502,
+                    error: `Failed to download WhatsApp media binary (HTTP ${binRes.status}).`,
+                };
+            }
+            const contentLength = Number(binRes.headers.get('content-length') || '0');
+            if (Number.isFinite(contentLength) && contentLength > MAX_MEDIA_DOWNLOAD_BYTES) {
+                return {
+                    success: false,
+                    statusCode: 413,
+                    error: 'WhatsApp media file exceeds the maximum supported size (25 MB).',
+                };
+            }
+            const arrayBuf = await binRes.arrayBuffer();
+            const buffer = Buffer.from(arrayBuf);
+            if (buffer.length === 0) {
+                return {
+                    success: false,
+                    statusCode: 502,
+                    error: 'Meta returned an empty media payload.',
+                };
+            }
+            if (buffer.length > MAX_MEDIA_DOWNLOAD_BYTES) {
+                return {
+                    success: false,
+                    statusCode: 413,
+                    error: 'WhatsApp media file exceeds the maximum supported size (25 MB).',
+                };
+            }
+            const rawMime = String(mediaInfo.mime_type || binRes.headers.get('content-type') || 'application/octet-stream')
+                .split(';')[0]
+                .trim()
+                .toLowerCase();
+            const entry = {
+                buffer,
+                mimeType: rawMime || 'application/octet-stream',
+                fileSize: buffer.length,
+                sha256: mediaInfo.sha256 ? String(mediaInfo.sha256) : undefined,
+                expiresAt: Date.now() + MEDIA_CACHE_TTL_MS,
+            };
+            this.setCachedMedia(cacheKey, entry);
+            return {
+                success: true,
+                buffer: entry.buffer,
+                mimeType: entry.mimeType,
+                fileSize: entry.fileSize,
+                sha256: entry.sha256,
+                statusCode: 200,
+            };
+        }
+        catch (err) {
+            return {
+                success: false,
+                statusCode: 504,
+                error: err instanceof Error ? err.message : 'Network error downloading WhatsApp media.',
+            };
+        }
+        finally {
+            clearTimeout(binTimer);
         }
     }
     /**

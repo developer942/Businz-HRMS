@@ -122,6 +122,7 @@ export class CrmWebhookController {
               let contentType: 'text' | 'template' | 'image' | 'document' | 'audio' | 'video' | 'location' | 'interactive' = 'text';
               let contentText = '';
               let mediaUrl: string | undefined;
+              let interactivePayload: Record<string, any> | undefined;
 
               if (msg.type === 'text') {
                 contentType = 'text';
@@ -130,13 +131,47 @@ export class CrmWebhookController {
                 contentType = 'image';
                 contentText = msg.image?.caption || '';
                 mediaUrl = msg.image?.id; // Meta Media ID
+                interactivePayload = {
+                  mediaId: msg.image?.id,
+                  mimeType: msg.image?.mime_type || 'image/jpeg',
+                  sha256: msg.image?.sha256,
+                };
+              } else if (msg.type === 'sticker') {
+                contentType = 'image';
+                contentText = '';
+                mediaUrl = msg.sticker?.id;
+                interactivePayload = {
+                  mediaId: msg.sticker?.id,
+                  mimeType: msg.sticker?.mime_type || 'image/webp',
+                  isSticker: true,
+                };
               } else if (msg.type === 'document') {
                 contentType = 'document';
                 contentText = msg.document?.caption || msg.document?.filename || 'Document';
                 mediaUrl = msg.document?.id;
+                interactivePayload = {
+                  mediaId: msg.document?.id,
+                  filename: msg.document?.filename,
+                  mimeType: msg.document?.mime_type || 'application/pdf',
+                  sha256: msg.document?.sha256,
+                };
+              } else if (msg.type === 'video') {
+                contentType = 'video';
+                contentText = msg.video?.caption || '';
+                mediaUrl = msg.video?.id;
+                interactivePayload = {
+                  mediaId: msg.video?.id,
+                  mimeType: msg.video?.mime_type || 'video/mp4',
+                  sha256: msg.video?.sha256,
+                };
               } else if (msg.type === 'audio') {
                 contentType = 'audio';
                 mediaUrl = msg.audio?.id;
+                interactivePayload = {
+                  mediaId: msg.audio?.id,
+                  mimeType: msg.audio?.mime_type || 'audio/ogg',
+                  voice: Boolean(msg.audio?.voice),
+                };
               } else if (msg.type === 'button') {
                 contentType = 'interactive';
                 contentText = msg.button?.text || '';
@@ -153,6 +188,7 @@ export class CrmWebhookController {
                 contentType,
                 contentText,
                 mediaUrl,
+                interactivePayload,
                 wamid,
                 status: 'delivered'
               });

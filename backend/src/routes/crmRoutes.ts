@@ -53,6 +53,7 @@ crmRouter.post('/conversations/:id/read', requirePermission('whatsapp_crm', 'edi
 crmRouter.get('/conversations/:id/messages', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.getMessages(req, res));
 crmRouter.post('/conversations/:id/messages', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.sendMessage(req, res));
 crmRouter.post('/messages/template', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.sendTemplateMessage(req, res));
+crmRouter.get('/media/:mediaId', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.getMedia(req, res));
 
 // 6. Broadcasts (Accessible to all authorized HRMS users: Employee, HR, Accounts, CEO)
 crmRouter.get('/broadcasts', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.getBroadcasts(req, res));

@@ -31,7 +31,6 @@ import {
   ChevronDown,
   RotateCcw,
   Clock,
-  Download,
   Image as ImageIcon,
   ExternalLink,
   Smile,
@@ -49,6 +48,13 @@ import type {
 import { useHRMS } from '../../../context/HRMSContext';
 import { RecordConsentModal } from '../contacts/RecordConsentModal';
 import { WhatsAppEmojiPicker } from './WhatsAppEmojiPicker';
+import {
+  WhatsAppImageAttachment,
+  WhatsAppDocumentAttachment,
+  WhatsAppAudioVideoAttachment,
+  WhatsAppMediaLightbox,
+  type LightboxImagePayload
+} from './WhatsAppMediaAttachment';
 
 interface CrmInboxViewProps {
   initialContactId?: string;
@@ -317,6 +323,7 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<LightboxImagePayload | null>(null);
 
   // Sync ref with state
   useEffect(() => {
@@ -1401,10 +1408,10 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
                   const isTemplate =
                     msg.contentType === 'template' ||
                     Boolean((msg as any).templateName) ||
-                    Boolean(msg.contentText && msg.contentText.includes('VRM Structures'));
+                    (isOutbound && Boolean(msg.contentText && msg.contentText.includes('VRM Structures')));
                   const templateName =
                     (msg as any).templateName ||
-                    (msg.contentText?.includes('VRM Structures') ? 'vrm_expo_followup_v1' : '');
+                    (isOutbound && msg.contentText?.includes('VRM Structures') ? 'vrm_expo_followup_v1' : '');
 
                   // Resolve header image if template
                   let templateHeaderImage: string | null = null;
@@ -1475,50 +1482,56 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
                             </div>
                           )}
 
-                          {/* Template Header Image */}
+                          {/* Template Header Image (clickable to view & download) */}
                           {isTemplate && templateHeaderImage && (
-                            <div className="crm-msg-template-header-wrap">
-                              <img src={templateHeaderImage} alt="Template Header" className="crm-msg-template-header-img" />
-                            </div>
+                            <WhatsAppImageAttachment
+                              mediaUrl={templateHeaderImage}
+                              caption={templateName ? `Template: ${templateName}` : 'Template Header'}
+                              filename={templateName ? `${templateName}-header.png` : 'template-header.png'}
+                              senderLabel={isOutbound ? 'Template Header' : (activeConv?.contactName || 'Customer')}
+                              timestampLabel={`${currDateLabel} • ${formatTime(msg.createdAt)}`}
+                              isTemplateHeader
+                              onOpenLightbox={setLightboxImage}
+                            />
                           )}
 
-                          {/* Document Attachment Card */}
+                          {/* Document Attachment Card (supports Meta Media ID proxy + View & Download) */}
                           {isDocument && (
-                            <div className="crm-msg-doc-card">
-                              <div className="crm-msg-doc-icon-box">
-                                <FileText size={18} color="#DC2626" />
-                              </div>
-                              <div className="crm-msg-doc-meta">
-                                <div className="crm-msg-doc-name">
-                                  {(msg as any).fileName || 'VRM Product Catalogue.pdf'}
-                                </div>
-                                <div className="crm-msg-doc-size">
-                                  {(msg as any).fileSize || '2.4 MB • PDF'}
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                className="crm-msg-doc-download-btn"
-                                title="Download attachment"
-                                aria-label="Download attachment"
-                                onClick={() => {
-                                  if (msg.mediaUrl) {
-                                    window.open(msg.mediaUrl, '_blank');
-                                  } else {
-                                    alert('Downloading attachment...');
-                                  }
-                                }}
-                              >
-                                <Download size={15} />
-                              </button>
-                            </div>
+                            <WhatsAppDocumentAttachment
+                              mediaUrl={msg.mediaUrl}
+                              filename={
+                                (msg as any).interactivePayload?.filename ||
+                                (msg as any).fileName ||
+                                (msg.contentText && msg.contentText.length <= 120 ? msg.contentText : 'WhatsApp Document')
+                              }
+                              fileSizeLabel={
+                                (msg as any).fileSize ||
+                                ((msg as any).interactivePayload?.mimeType
+                                  ? String((msg as any).interactivePayload.mimeType).split('/')[1]?.toUpperCase()
+                                  : 'Document')
+                              }
+                            />
                           )}
 
-                          {/* Image Attachment Thumbnail (for direct non-template image messages) */}
+                          {/* Image Attachment Thumbnail with Authenticated Meta Media Preview, Lightbox & Download */}
                           {!isTemplate && msg.contentType === 'image' && msg.mediaUrl && (
-                            <div className="crm-msg-image-wrap">
-                              <img src={msg.mediaUrl} alt="WhatsApp Image" className="crm-msg-image-thumb" />
-                            </div>
+                            <WhatsAppImageAttachment
+                              mediaUrl={msg.mediaUrl}
+                              caption={msg.contentText || undefined}
+                              filename={(msg as any).interactivePayload?.filename || undefined}
+                              senderLabel={isOutbound ? 'You' : (activeConv?.contactName || activeConv?.contactPhone || 'Customer')}
+                              timestampLabel={`${currDateLabel} • ${formatTime(msg.createdAt)}`}
+                              onOpenLightbox={setLightboxImage}
+                            />
+                          )}
+
+                          {/* Video / Audio Attachment with Authenticated Player & Download */}
+                          {!isTemplate && (msg.contentType === 'video' || msg.contentType === 'audio') && msg.mediaUrl && (
+                            <WhatsAppAudioVideoAttachment
+                              type={msg.contentType}
+                              mediaUrl={msg.mediaUrl}
+                              filename={(msg as any).interactivePayload?.filename || undefined}
+                            />
                           )}
 
                           {/* Text Message Content */}
@@ -2508,6 +2521,12 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
           }}
         />
       )}
+
+      {/* Full-Screen WhatsApp Image Lightbox Viewer */}
+      <WhatsAppMediaLightbox
+        image={lightboxImage}
+        onClose={() => setLightboxImage(null)}
+      />
     </div>
   );
 };

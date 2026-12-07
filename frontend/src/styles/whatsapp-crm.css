@@ -1236,18 +1236,318 @@
 /* Image Attachment Wrapper */
 .crm-msg-image-wrap {
   margin-bottom: 6px;
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
-  max-width: 100%;
+  max-width: 280px;
+  background-color: #F8FAFC;
+  border: 1px solid #E7ECF3;
+}
+
+.crm-msg-image-trigger {
+  display: block;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+  overflow: hidden;
 }
 
 .crm-msg-image-thumb {
-  max-height: 240px;
-  width: auto;
-  max-width: 100%;
+  max-height: 250px;
+  width: 100%;
+  max-width: 280px;
+  min-width: 180px;
   object-fit: cover;
   display: block;
+  border-radius: 8px 8px 0 0;
+  transition: transform 0.2s ease;
+}
+
+.crm-msg-image-trigger:hover .crm-msg-image-thumb {
+  transform: scale(1.02);
+}
+
+.crm-msg-image-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 6px 8px;
+  background-color: #FFFFFF;
+  border-top: 1px solid #E7ECF3;
+}
+
+.crm-msg-media-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 9999px;
+  border: 1px solid #CBD5E1;
+  background-color: #FFFFFF;
+  color: #1E293B;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.crm-msg-media-pill-btn:hover:not(:disabled) {
+  background-color: #ECFEFF;
+  border-color: #0E7490;
+  color: #0E7490;
+}
+
+.crm-msg-media-pill-btn.primary {
+  background-color: #0E7490;
+  border-color: #0E7490;
+  color: #FFFFFF;
+}
+
+.crm-msg-media-pill-btn.primary:hover:not(:disabled) {
+  background-color: #0891B2;
+  border-color: #0891B2;
+  color: #FFFFFF;
+}
+
+.crm-msg-media-pill-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.crm-msg-media-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 200px;
+  height: 120px;
+  padding: 12px 16px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  background: linear-gradient(110deg, #F1F5F9 8%, #E2E8F0 18%, #F1F5F9 33%);
+  background-size: 200% 100%;
+  color: #475569;
+  font-size: 0.8rem;
+  font-weight: 500;
+  border: 1px solid #E7ECF3;
+}
+
+.crm-msg-media-error {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 220px;
+  max-width: 280px;
+  padding: 10px 12px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  background-color: #FEF2F2;
+  border: 1px solid #FECACA;
+  color: #991B1B;
+  font-size: 0.78rem;
+}
+
+.crm-msg-media-error-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  line-height: 1.35;
+}
+
+.crm-msg-media-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.crm-msg-doc-wrap {
+  margin-bottom: 6px;
+}
+
+.crm-msg-doc-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.crm-msg-media-inline-err {
+  margin-top: 4px;
+  font-size: 0.72rem;
+  color: #DC2626;
+}
+
+.crm-msg-av-wrap {
+  margin-bottom: 6px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid #E7ECF3;
+  background-color: #FFFFFF;
+  max-width: 290px;
+}
+
+.crm-msg-video-player {
+  display: block;
+  width: 100%;
+  max-height: 240px;
+  background-color: #0F172A;
+}
+
+.crm-msg-audio-player {
+  display: block;
+  width: 250px;
+  max-width: 100%;
+  padding: 8px;
+}
+
+.crm-spin {
+  animation: crmSpin 0.9s linear infinite;
+}
+
+@keyframes crmSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Full-Screen Image Lightbox Modal */
+.crm-lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background-color: rgba(15, 23, 42, 0.9);
+  backdrop-filter: blur(6px);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+
+.crm-lightbox-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  background: rgba(15, 23, 42, 0.75);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  color: #F8FAFC;
+  flex-wrap: wrap;
+}
+
+.crm-lightbox-meta {
+  min-width: 0;
+}
+
+.crm-lightbox-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #FFFFFF;
+}
+
+.crm-lightbox-subtitle {
+  font-size: 0.75rem;
+  color: #94A3B8;
+  margin-top: 2px;
+}
+
+.crm-lightbox-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.crm-lightbox-icon-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #F8FAFC;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.crm-lightbox-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.crm-lightbox-icon-btn.close:hover {
+  background: #EF4444;
+  border-color: #EF4444;
+}
+
+.crm-lightbox-zoom-badge {
+  padding: 0 10px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #F8FAFC;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.crm-lightbox-download-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: none;
+  background-color: #0E7490;
+  color: #FFFFFF;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.crm-lightbox-download-btn:hover:not(:disabled) {
+  background-color: #0891B2;
+}
+
+.crm-lightbox-download-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.crm-lightbox-stage {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 24px;
+}
+
+.crm-lightbox-img {
+  max-width: 92vw;
+  max-height: 78vh;
+  object-fit: contain;
   border-radius: 8px;
+  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
+  transition: transform 0.18s ease;
+}
+
+.crm-lightbox-caption {
+  padding: 12px 24px 18px;
+  text-align: center;
+  color: #E2E8F0;
+  font-size: 0.88rem;
+  background: rgba(15, 23, 42, 0.75);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 /* Template Message Header Image & Interactive Action Buttons */
