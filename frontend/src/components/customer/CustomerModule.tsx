@@ -1,13 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { CustomerContact } from '../../types/customer';
 import { AddCustomerView } from './AddCustomerView';
 import { CustomerRecordsView } from './CustomerRecordsView';
 import { SendWhatsAppModal } from './SendWhatsAppModal';
-import { customerService } from '../../services/customerService';
-import { useHRMS } from '../../context/HRMSContext';
 import {
   Table,
-  CheckCircle2,
   Camera,
   Contact2
 } from 'lucide-react';
@@ -21,32 +18,11 @@ interface CustomerModuleProps {
 export const CustomerModule: React.FC<CustomerModuleProps> = ({
   initialTab = 'records'
 }) => {
-  const { currentUser } = useHRMS();
   const [activeTab, setActiveTab] = useState<CustomerModuleTab>(initialTab);
   const [refreshTrigger, setRefreshTrigger] = useState<number>(0);
 
   // Send WhatsApp modal trigger from anywhere
   const [activeSendCustomer, setActiveSendCustomer] = useState<CustomerContact | null>(null);
-
-  // WhatsApp API status indicator
-  const [isWhatsAppConfigured, setIsWhatsAppConfigured] = useState<boolean>(false);
-  const [configuredSender, setConfiguredSender] = useState<string | null>(null);
-
-  useEffect(() => {
-    checkConnectionStatus();
-  }, [currentUser]);
-
-  const checkConnectionStatus = async () => {
-    try {
-      const cfg = await customerService.getWhatsAppConfig(currentUser?.company_id || 'company-a');
-      setIsWhatsAppConfigured(cfg.isConfigured);
-      if (cfg.configuredSender) {
-        setConfiguredSender(cfg.configuredSender);
-      }
-    } catch {
-      setIsWhatsAppConfigured(false);
-    }
-  };
 
   const tabs: { id: CustomerModuleTab; label: string; icon: React.ElementType }[] = [
     { id: 'records', label: 'Contact Directory', icon: Table },
@@ -71,16 +47,7 @@ export const CustomerModule: React.FC<CustomerModuleProps> = ({
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <h1 className="customer-header-title">Contact Card Scanner</h1>
-              {isWhatsAppConfigured && (
-                <span className="customer-whatsapp-badge">
-                  <CheckCircle2 size={12} />
-                  <span>WhatsApp Connected {configuredSender ? `(${configuredSender})` : ''}</span>
-                </span>
-              )}
             </div>
-            <p className="customer-header-subtitle">
-              Digitize visiting cards with AI OCR
-            </p>
           </div>
         </div>
 
@@ -142,7 +109,6 @@ export const CustomerModule: React.FC<CustomerModuleProps> = ({
           onClose={() => setActiveSendCustomer(null)}
           onSuccess={() => {
             setActiveSendCustomer(null);
-            checkConnectionStatus();
             setRefreshTrigger(prev => prev + 1);
           }}
         />
