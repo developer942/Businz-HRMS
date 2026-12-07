@@ -41,16 +41,17 @@ export const credentialDispatchRateLimiter = rateLimit({
         (env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test' || process.env.VITEST === 'true'),
 });
 /**
- * Dedicated rate limiter for AI OCR visiting card scanning to prevent Gemini API quota exhaustion.
- * Allows max 10 OCR scan requests per 15 minutes per authenticated user / IP.
+ * Dedicated rate limiter for AI OCR visiting card scanning.
+ * Sized for high-volume repeated scanning and simultaneous multi-user bursts
+ * (default: 120 requests per 1-minute window per authenticated user, configurable via env).
  */
 export const ocrRateLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    max: 10,
+    windowMs: env.OCR_RATE_LIMIT_WINDOW_MS,
+    max: env.OCR_RATE_LIMIT_MAX,
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: (req) => {
-        const userId = req.user?.id || req.user?.employeeId;
+        const userId = req.user?.id || req.user?.employeeId || req.user?.email;
         return userId ? `ocr-user:${userId}` : `ocr-ip:${req.ip || 'unknown'}`;
     },
     validate: false,
@@ -58,7 +59,7 @@ export const ocrRateLimiter = rateLimit({
         success: false,
         error: {
             code: 'TOO_MANY_REQUESTS',
-            message: 'Too many OCR card scan requests. Please wait a few minutes before scanning again.',
+            message: 'Too many OCR card scan requests. Please wait a moment before scanning again.',
             details: [],
         },
     },

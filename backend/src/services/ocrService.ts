@@ -1,9 +1,10 @@
 import { ExtractedCardDetails } from '../types/customer.js';
+import { env } from '../config/env.js';
 import { getEffectiveKey, getEffectiveOcrModel } from '../controllers/aiController.js';
 import { validateExtractedCardData } from '../utils/cardValidator.js';
 import { mergeTwoSidedCardResults } from '../utils/cardMergeEngine.js';
 
-type GeminiAttemptError = Error & { status?: number; type?: string };
+type GeminiAttemptError = Error & { status?: number; type?: string; retryAfterMs?: number };
 
 // Lean, schema-constrained extraction request: ~3x fewer output tokens than the old free-form JSON,
 // which is what makes the scan fast, while "read character by character" keeps small print accurate.
@@ -36,8 +37,60 @@ const EXTRACTION_SCHEMA = {
 
 const PER_ATTEMPT_TIMEOUT_MS = 20000;
 const HEDGE_AFTER_MS = 5000;
+const MAX_TRANSIENT_RETRIES = 2;
+const DEFAULT_RETRY_BASE_DELAY_MS = 800;
+const MAX_RETRY_ELAPSED_MS = 18000;
 
 export class OcrService {
+  private activeRequests = 0;
+  private readonly waitQueue: Array<() => void> = [];
+  private readonly maxConcurrentOverride?: number;
+  private readonly retryBaseDelayMsOverride?: number;
+
+  constructor(options?: { maxConcurrent?: number; retryBaseDelayMs?: number }) {
+    this.maxConcurrentOverride = options?.maxConcurrent;
+    this.retryBaseDelayMsOverride = options?.retryBaseDelayMs;
+  }
+
+  private getMaxConcurrent(): number {
+    return Math.max(1, this.maxConcurrentOverride ?? env.OCR_MAX_CONCURRENT_REQUESTS ?? 16);
+  }
+
+  private async withConcurrencySlot<T>(task: () => Promise<T>): Promise<T> {
+    const limit = this.getMaxConcurrent();
+    if (this.activeRequests >= limit) {
+      await new Promise<void>(resolve => this.waitQueue.push(resolve));
+    } else {
+      this.activeRequests++;
+    }
+    try {
+      return await task();
+    } finally {
+      const next = this.waitQueue.shift();
+      if (next) {
+        next();
+      } else {
+        this.activeRequests--;
+      }
+    }
+  }
+
+  private isTransientGeminiFailure(errors: { status?: number; type?: string }[]): boolean {
+    if (!Array.isArray(errors) || errors.length === 0) return false;
+    const hasTransient = errors.some(
+      e =>
+        e.type === 'quota_exceeded' ||
+        e.status === 429 ||
+        e.status === 500 ||
+        e.status === 502 ||
+        e.status === 503 ||
+        e.status === 504
+    );
+    const hasFatalAuthOrInput = errors.some(
+      e => e.type === 'auth_failure' || e.type === 'invalid_image'
+    );
+    return hasTransient && !hasFatalAuthOrInput;
+  }
   private extractPhoneNumbers(text: string): { primary: string; alternate?: string } {
     const phoneRegex = /(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}|[6-9]\d{9}|0[6-9]\d{9}/g;
     const matches = text.match(phoneRegex) || [];
@@ -109,9 +162,18 @@ export class OcrService {
       else if (res.status === 429 || errMsg.includes('quota') || errMsg.includes('RESOURCE_EXHAUSTED')) type = 'quota_exceeded';
       else if (res.status === 404 || errMsg.includes('not found')) type = 'unsupported_model';
       else if (res.status === 400) type = 'invalid_image';
+      const retryAfterHeader = res.headers?.get?.('retry-after');
+      let retryAfterMs: number | undefined;
+      if (retryAfterHeader) {
+        const seconds = Number(retryAfterHeader);
+        if (Number.isFinite(seconds) && seconds > 0) {
+          retryAfterMs = Math.min(Math.max(Math.round(seconds * 1000), 300), 4000);
+        }
+      }
       const error: GeminiAttemptError = new Error(errMsg);
       error.status = res.status;
       error.type = type;
+      error.retryAfterMs = retryAfterMs;
       throw error;
     }
 
@@ -150,7 +212,7 @@ export class OcrService {
   ): Promise<{ parsed: any; model: string }> {
     return new Promise((resolve, reject) => {
       const controllers: AbortController[] = [];
-      const errors: { model: string; status?: number; message: string; type: string }[] = [];
+      const errors: { model: string; status?: number; message: string; type: string; retryAfterMs?: number }[] = [];
       let started = 0;
       let finished = 0;
       let done = false;
@@ -180,7 +242,8 @@ export class OcrService {
               model,
               status: err.status,
               message: err.name === 'AbortError' ? 'Timed out' : (err.message || 'Unknown error'),
-              type: err.type || (err.name === 'AbortError' ? 'timeout' : 'exception')
+              type: err.type || (err.name === 'AbortError' ? 'timeout' : 'exception'),
+              retryAfterMs: err.retryAfterMs
             });
             console.warn(`[OCR Gemini] Model ${model} failed (${errors[errors.length - 1].type}): ${errors[errors.length - 1].message}`);
             if (started < models.length) {
@@ -228,10 +291,45 @@ export class OcrService {
       ])).filter(Boolean);
 
       try {
-        const { parsed, model } = await this.runHedged(
-          candidateModels,
-          (m, signal) => this.callGemini(m, cleanKey, cleanMime, cleanBase64, signal)
-        );
+        const startedAt = Date.now();
+        let attempt = 0;
+        let hedgedResult!: { parsed: any; model: string };
+        while (true) {
+          try {
+            hedgedResult = await this.withConcurrencySlot(() =>
+              this.runHedged(
+                candidateModels,
+                (m, signal) => this.callGemini(m, cleanKey, cleanMime, cleanBase64, signal)
+              )
+            );
+            break;
+          } catch (errs: any) {
+            const errList: { model: string; status?: number; type?: string; message: string; retryAfterMs?: number }[] =
+              Array.isArray(errs)
+                ? errs
+                : [{ model: 'unknown', type: 'exception', message: errs?.message || 'Unknown error' }];
+            const elapsed = Date.now() - startedAt;
+            if (
+              attempt < MAX_TRANSIENT_RETRIES &&
+              elapsed < MAX_RETRY_ELAPSED_MS &&
+              this.isTransientGeminiFailure(errList)
+            ) {
+              attempt++;
+              const baseDelay = this.retryBaseDelayMsOverride ?? DEFAULT_RETRY_BASE_DELAY_MS;
+              const hintedDelay = errList.find(e => typeof e.retryAfterMs === 'number')?.retryAfterMs;
+              const backoffMs =
+                hintedDelay ??
+                Math.round(baseDelay * Math.pow(2, attempt - 1) * (0.85 + Math.random() * 0.35));
+              const boundedDelayMs = Math.min(backoffMs, Math.max(0, MAX_RETRY_ELAPSED_MS - elapsed));
+              if (boundedDelayMs > 0) {
+                await new Promise(resolve => setTimeout(resolve, boundedDelayMs));
+              }
+              continue;
+            }
+            throw errs;
+          }
+        }
+        const { parsed, model } = hedgedResult;
 
         const rawText: string = String(parsed.raw_text || '');
         const textLines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);

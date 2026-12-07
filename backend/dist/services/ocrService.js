@@ -1,3 +1,4 @@
+import { env } from '../config/env.js';
 import { getEffectiveKey, getEffectiveOcrModel } from '../controllers/aiController.js';
 import { validateExtractedCardData } from '../utils/cardValidator.js';
 import { mergeTwoSidedCardResults } from '../utils/cardMergeEngine.js';
@@ -30,7 +31,54 @@ const EXTRACTION_SCHEMA = {
 };
 const PER_ATTEMPT_TIMEOUT_MS = 20000;
 const HEDGE_AFTER_MS = 5000;
+const MAX_TRANSIENT_RETRIES = 2;
+const DEFAULT_RETRY_BASE_DELAY_MS = 800;
+const MAX_RETRY_ELAPSED_MS = 18000;
 export class OcrService {
+    activeRequests = 0;
+    waitQueue = [];
+    maxConcurrentOverride;
+    retryBaseDelayMsOverride;
+    constructor(options) {
+        this.maxConcurrentOverride = options?.maxConcurrent;
+        this.retryBaseDelayMsOverride = options?.retryBaseDelayMs;
+    }
+    getMaxConcurrent() {
+        return Math.max(1, this.maxConcurrentOverride ?? env.OCR_MAX_CONCURRENT_REQUESTS ?? 16);
+    }
+    async withConcurrencySlot(task) {
+        const limit = this.getMaxConcurrent();
+        if (this.activeRequests >= limit) {
+            await new Promise(resolve => this.waitQueue.push(resolve));
+        }
+        else {
+            this.activeRequests++;
+        }
+        try {
+            return await task();
+        }
+        finally {
+            const next = this.waitQueue.shift();
+            if (next) {
+                next();
+            }
+            else {
+                this.activeRequests--;
+            }
+        }
+    }
+    isTransientGeminiFailure(errors) {
+        if (!Array.isArray(errors) || errors.length === 0)
+            return false;
+        const hasTransient = errors.some(e => e.type === 'quota_exceeded' ||
+            e.status === 429 ||
+            e.status === 500 ||
+            e.status === 502 ||
+            e.status === 503 ||
+            e.status === 504);
+        const hasFatalAuthOrInput = errors.some(e => e.type === 'auth_failure' || e.type === 'invalid_image');
+        return hasTransient && !hasFatalAuthOrInput;
+    }
     extractPhoneNumbers(text) {
         const phoneRegex = /(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}|[6-9]\d{9}|0[6-9]\d{9}/g;
         const matches = text.match(phoneRegex) || [];
@@ -94,9 +142,18 @@ export class OcrService {
                 type = 'unsupported_model';
             else if (res.status === 400)
                 type = 'invalid_image';
+            const retryAfterHeader = res.headers?.get?.('retry-after');
+            let retryAfterMs;
+            if (retryAfterHeader) {
+                const seconds = Number(retryAfterHeader);
+                if (Number.isFinite(seconds) && seconds > 0) {
+                    retryAfterMs = Math.min(Math.max(Math.round(seconds * 1000), 300), 4000);
+                }
+            }
             const error = new Error(errMsg);
             error.status = res.status;
             error.type = type;
+            error.retryAfterMs = retryAfterMs;
             throw error;
         }
         const geminiData = await res.json();
@@ -162,7 +219,8 @@ export class OcrService {
                         model,
                         status: err.status,
                         message: err.name === 'AbortError' ? 'Timed out' : (err.message || 'Unknown error'),
-                        type: err.type || (err.name === 'AbortError' ? 'timeout' : 'exception')
+                        type: err.type || (err.name === 'AbortError' ? 'timeout' : 'exception'),
+                        retryAfterMs: err.retryAfterMs
                     });
                     console.warn(`[OCR Gemini] Model ${model} failed (${errors[errors.length - 1].type}): ${errors[errors.length - 1].message}`);
                     if (started < models.length) {
@@ -203,7 +261,37 @@ export class OcrService {
                 'gemini-flash-lite-latest'
             ])).filter(Boolean);
             try {
-                const { parsed, model } = await this.runHedged(candidateModels, (m, signal) => this.callGemini(m, cleanKey, cleanMime, cleanBase64, signal));
+                const startedAt = Date.now();
+                let attempt = 0;
+                let hedgedResult;
+                while (true) {
+                    try {
+                        hedgedResult = await this.withConcurrencySlot(() => this.runHedged(candidateModels, (m, signal) => this.callGemini(m, cleanKey, cleanMime, cleanBase64, signal)));
+                        break;
+                    }
+                    catch (errs) {
+                        const errList = Array.isArray(errs)
+                            ? errs
+                            : [{ model: 'unknown', type: 'exception', message: errs?.message || 'Unknown error' }];
+                        const elapsed = Date.now() - startedAt;
+                        if (attempt < MAX_TRANSIENT_RETRIES &&
+                            elapsed < MAX_RETRY_ELAPSED_MS &&
+                            this.isTransientGeminiFailure(errList)) {
+                            attempt++;
+                            const baseDelay = this.retryBaseDelayMsOverride ?? DEFAULT_RETRY_BASE_DELAY_MS;
+                            const hintedDelay = errList.find(e => typeof e.retryAfterMs === 'number')?.retryAfterMs;
+                            const backoffMs = hintedDelay ??
+                                Math.round(baseDelay * Math.pow(2, attempt - 1) * (0.85 + Math.random() * 0.35));
+                            const boundedDelayMs = Math.min(backoffMs, Math.max(0, MAX_RETRY_ELAPSED_MS - elapsed));
+                            if (boundedDelayMs > 0) {
+                                await new Promise(resolve => setTimeout(resolve, boundedDelayMs));
+                            }
+                            continue;
+                        }
+                        throw errs;
+                    }
+                }
+                const { parsed, model } = hedgedResult;
                 const rawText = String(parsed.raw_text || '');
                 const textLines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
                 // Deterministic back-fill: if the model left a contact field empty but the text clearly contains it

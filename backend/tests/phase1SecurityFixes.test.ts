@@ -456,7 +456,7 @@ describe('BUSINZ HRMS – Phase 1 Critical Security Remediation Verification Sui
       expect(oversized.success).toBe(false);
     });
 
-    it('enforces ocrRateLimiter (max 10 requests per 15-minute window)', async () => {
+    it('enforces ocrRateLimiter (configured max requests per rolling window)', async () => {
       const rateLimitUserToken = generateAccessToken({
         id: 'EMP-RATELIMIT-OCR',
         employeeId: 'EMP-RATELIMIT-OCR',
@@ -466,7 +466,7 @@ describe('BUSINZ HRMS – Phase 1 Critical Security Remediation Verification Sui
       });
 
       let lastStatus = 200;
-      for (let i = 1; i <= 11; i++) {
+      for (let i = 1; i <= env.OCR_RATE_LIMIT_MAX + 1; i++) {
         const res = await request(app)
           .post('/api/v1/customers/ocr-scan')
           .set('Authorization', `Bearer ${rateLimitUserToken}`)

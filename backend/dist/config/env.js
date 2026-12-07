@@ -25,6 +25,9 @@ const envSchema = z.object({
     DATABASE_SSL: z.enum(['true', 'false']).default('false'),
     RATE_LIMIT_WINDOW_MS: z.coerce.number().default(900000), // 15 mins default
     RATE_LIMIT_MAX: z.coerce.number().default(25000), // high capacity for 100+ req/s
+    OCR_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000), // 1 min rolling window for quick recovery
+    OCR_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120), // 120 OCR scans/min per authenticated user
+    OCR_MAX_CONCURRENT_REQUESTS: z.coerce.number().int().positive().default(16), // max parallel Gemini OCR calls before FIFO queuing
 });
 const parsedEnv = envSchema.safeParse(rawEnv);
 if (!parsedEnv.success) {
