@@ -10591,6 +10591,100 @@ div[style*="overflow-x: auto"] {
 }
 
 /* ============================================================
+   Employee Profile Dossier — Clean Minimal Aligned Grids
+   ============================================================ */
+.ep-container {
+  max-width: 1160px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.ep-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px 24px;
+  align-items: start;
+}
+
+.ep-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px 24px;
+  align-items: start;
+}
+
+.ep-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: stretch;
+}
+
+.ep-field-cell {
+  min-width: 0;
+}
+
+.ep-header-btn-outline {
+  background-color: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  color: #475569;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ep-header-btn-outline:hover {
+  background-color: #F8FAFC;
+  border-color: #CBD5E1;
+  color: #0F172A;
+}
+
+.ep-header-btn-close:hover {
+  background-color: #FEF2F2;
+  border-color: #FECACA;
+  color: #DC2626;
+}
+
+.ep-header-btn-primary {
+  background-color: #0E7490;
+  border: 1px solid #0E7490;
+  color: #FFFFFF;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.ep-header-btn-primary:hover:not(:disabled) {
+  background-color: #0891B2;
+  border-color: #0891B2;
+}
+
+.employee-profile-overlay input:focus,
+.employee-profile-overlay select:focus {
+  border-color: #0E7490 !important;
+  box-shadow: 0 0 0 3px rgba(14, 116, 144, 0.12) !important;
+  background-color: #FFFFFF !important;
+}
+
+@media (max-width: 1023px) {
+  .ep-grid-4,
+  .ep-grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px 20px;
+  }
+
+  .ep-grid-2 {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+}
+
+@media (max-width: 639px) {
+  .ep-grid-4,
+  .ep-grid-3,
+  .ep-grid-2 {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+}
+
+/* ============================================================
    Employee Directory Mobile UI (Matches Reference Image 5)
    ============================================================ */
 .employee-mobile-card-list,

@@ -1799,30 +1799,28 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             alt={`${formData.firstName} ${formData.lastName}`}
             onError={() => setImgError(true)}
             style={{
-              width: '52px',
-              height: '52px',
-              borderRadius: '14px',
-              border: '2px solid rgba(14, 116, 144, 0.8)',
+              width: '48px',
+              height: '48px',
+              borderRadius: '12px',
+              border: '1px solid #E2E8F0',
               objectFit: 'cover',
-              boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25), 0 0 0 2px rgba(14, 116, 144, 0.2)',
               display: 'block'
             }}
           />
         ) : (
           <div style={{
-            width: '52px',
-            height: '52px',
-            borderRadius: '14px',
-            background: 'linear-gradient(135deg, #0891B2 0%, #0E7490 60%, #164E63 100%)',
-            color: '#ffffff',
+            width: '48px',
+            height: '48px',
+            borderRadius: '12px',
+            backgroundColor: '#F1F5F9',
+            color: '#0E7490',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            fontSize: '1.15rem',
-            fontWeight: 800,
+            fontSize: '1.05rem',
+            fontWeight: 700,
             letterSpacing: '0.02em',
-            border: '2px solid rgba(255, 255, 255, 0.2)',
-            boxShadow: '0 4px 14px rgba(0, 0, 0, 0.25), 0 0 0 2px rgba(14, 116, 144, 0.2)',
+            border: '1px solid #E2E8F0',
             fontFamily: "'Plus Jakarta Sans', sans-serif"
           }}>
             {initials}
@@ -1840,23 +1838,23 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             aria-label="Upload Profile Photo"
             style={{
               position: 'absolute',
-              bottom: '-3px',
-              right: '-3px',
-              width: '22px',
-              height: '22px',
+              bottom: '-4px',
+              right: '-4px',
+              width: '20px',
+              height: '20px',
               borderRadius: '50%',
-              backgroundColor: '#0E7490',
-              border: '2px solid #FFFFFF',
-              color: '#FFFFFF',
+              backgroundColor: '#FFFFFF',
+              border: '1px solid #CBD5E1',
+              color: '#475569',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               cursor: 'pointer',
-              boxShadow: '0 2px 6px rgba(0,0,0,0.35)',
-              transition: 'transform 0.15s ease'
+              boxShadow: '0 1px 3px rgba(15, 23, 42, 0.12)',
+              transition: 'border-color 0.15s ease, color 0.15s ease'
             }}
           >
-            <Camera size={11} />
+            <Camera size={10} />
           </button>
         )}
         <input
@@ -1872,70 +1870,87 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
 
 
 
-  // Helper styles
+  // Helper styles — Minimal Linear/Notion enterprise surfaces
   const cardStyle: React.CSSProperties = {
     backgroundColor: '#FFFFFF',
-    borderRadius: '16px',
-    border: '1px solid #E2E8F0',
-    padding: '24px 28px',
-    boxShadow: '0 2px 10px -2px rgba(15, 23, 42, 0.04)',
-    marginBottom: '24px'
+    borderRadius: '14px',
+    border: '1px solid #E7ECF3',
+    padding: '20px 24px',
+    boxShadow: '0 1px 2px rgba(15, 23, 42, 0.03)',
+    marginBottom: '16px'
   };
 
   const cardHeaderStyle: React.CSSProperties = {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingBottom: '16px',
-    marginBottom: '20px',
+    paddingBottom: '14px',
+    marginBottom: '18px',
     borderBottom: '1px solid #F1F5F9',
     flexWrap: 'wrap',
     gap: '12px'
   };
 
   const sectionBadgeStyle: React.CSSProperties = {
-    fontSize: '1.05rem',
-    fontWeight: 800,
-    color: '#000000',
+    fontSize: '0.78rem',
+    fontWeight: 700,
+    color: '#94A3B8',
+    fontFamily: 'monospace',
     lineHeight: 1,
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center'
   };
 
+  const sectionTitleStyle: React.CSSProperties = {
+    margin: 0,
+    fontSize: '0.98rem',
+    fontWeight: 700,
+    color: '#1E293B',
+    letterSpacing: '-0.01em'
+  };
+
+  const sectionSubStyle: React.CSSProperties = {
+    margin: '2px 0 0 0',
+    fontSize: '0.78rem',
+    color: '#64748B'
+  };
+
   const labelStyle: React.CSSProperties = {
-    fontSize: '0.72rem',
-    fontWeight: 800,
+    fontSize: '0.7rem',
+    fontWeight: 600,
     color: '#64748B',
     textTransform: 'uppercase',
     letterSpacing: '0.05em',
-    marginBottom: '6px',
+    marginBottom: '5px',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '5px'
+  };
+
+  const viewValueStyle: React.CSSProperties = {
+    fontSize: '0.9rem',
+    fontWeight: 600,
+    color: '#1E293B',
+    lineHeight: 1.45,
+    minHeight: '22px',
+    wordBreak: 'break-word',
     display: 'flex',
     alignItems: 'center',
     gap: '6px'
   };
 
-  const viewValueStyle: React.CSSProperties = {
-    fontSize: '0.94rem',
-    fontWeight: 700,
-    color: '#0F172A',
-    wordBreak: 'break-word',
-    display: 'flex',
-    alignItems: 'center',
-    gap: '8px'
-  };
-
   const inputStyle: React.CSSProperties = {
     width: '100%',
-    padding: '9px 13px',
-    borderRadius: '10px',
+    padding: '8px 11px',
+    borderRadius: '8px',
     border: '1px solid #CBD5E1',
-    backgroundColor: '#F8FAFC',
-    color: '#0F172A',
-    fontSize: '0.88rem',
-    fontWeight: 600,
+    backgroundColor: '#FFFFFF',
+    color: '#1E293B',
+    fontSize: '0.875rem',
+    fontWeight: 500,
     outline: 'none',
-    transition: 'all 0.15s ease'
+    transition: 'border-color 0.15s ease, box-shadow 0.15s ease'
   };
 
   const selectStyle: React.CSSProperties = {
@@ -1954,17 +1969,15 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={sectionBadgeStyle}>01</span>
-            <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
-              Personal Information
-            </h3>
+            <h3 style={sectionTitleStyle}>Personal Information</h3>
           </div>
-          <p style={{ margin: '3px 0 0 0', fontSize: '0.78rem', color: '#64748B' }}>
+          <p style={sectionSubStyle}>
             Basic demographic identity, contact channels, and civil status
           </p>
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '18px' }}>
+      <div className="ep-grid-4">
         {/* First Name */}
         <div>
           <label style={labelStyle}>First Name</label>
@@ -2012,15 +2025,15 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         {/* Employee ID */}
         <div>
           <label style={labelStyle}>Employee ID</label>
-          <div style={{ ...viewValueStyle, color: '#0E7490', fontFamily: 'monospace', fontWeight: 800 }}>
+          <div style={{ ...viewValueStyle, color: '#1E293B', fontFamily: 'monospace', fontWeight: 700 }}>
             {formData.employeeId}
             <button
               type="button"
               onClick={() => handleCopy(formData.employeeId, 'empId')}
               title="Copy ID"
-              style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748B', padding: '2px' }}
+              style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94A3B8', padding: '2px', display: 'inline-flex', alignItems: 'center' }}
             >
-              {copiedField === 'empId' ? <Check size={14} color="#059669" /> : <Copy size={14} />}
+              {copiedField === 'empId' ? <Check size={13} color="#15803D" /> : <Copy size={13} />}
             </button>
           </div>
         </div>
@@ -2173,17 +2186,15 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={sectionBadgeStyle}>02</span>
-            <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
-              Employment & Organization
-            </h3>
+            <h3 style={sectionTitleStyle}>Employment & Organization</h3>
           </div>
-          <p style={{ margin: '3px 0 0 0', fontSize: '0.78rem', color: '#64748B' }}>
+          <p style={sectionSubStyle}>
             Corporate hierarchy, designation, branch unit, and official status
           </p>
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '18px' }}>
+      <div className="ep-grid-4">
         {/* Department */}
         <div>
           <label style={labelStyle}>Department</label>
@@ -2242,12 +2253,13 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
           ) : (
             <div style={viewValueStyle}>
               <span style={{
-                backgroundColor: '#F1F5F9',
+                backgroundColor: '#F8FAFC',
                 border: '1px solid #E2E8F0',
-                padding: '3px 10px',
+                color: '#334155',
+                padding: '2px 9px',
                 borderRadius: '9999px',
-                fontSize: '0.82rem',
-                fontWeight: 700
+                fontSize: '0.8rem',
+                fontWeight: 600
               }}>
                 {currentEmp.employmentType || formData.employmentType || 'Full-Time'}
               </span>
@@ -2358,13 +2370,13 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '6px',
-                backgroundColor: (currentEmp.status || formData.status) === 'Active' ? '#DCFCE7' : '#FEE2E2',
-                color: (currentEmp.status || formData.status) === 'Active' ? '#15803D' : '#DC2626',
-                border: `1px solid ${(currentEmp.status || formData.status) === 'Active' ? '#BBF7D0' : '#FECACA'}`,
-                padding: '3px 10px',
+                backgroundColor: (currentEmp.status || formData.status) === 'Active' ? '#F0FDF4' : '#FEF2F2',
+                color: (currentEmp.status || formData.status) === 'Active' ? '#15803D' : '#B91C1C',
+                border: `1px solid ${(currentEmp.status || formData.status) === 'Active' ? '#DCFCE7' : '#FECACA'}`,
+                padding: '2px 9px',
                 borderRadius: '9999px',
-                fontSize: '0.8rem',
-                fontWeight: 700
+                fontSize: '0.78rem',
+                fontWeight: 600
               }}>
                 <span style={{
                   width: '6px',
@@ -2388,21 +2400,19 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={sectionBadgeStyle}>03</span>
-            <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
-              Address & Emergency Contacts
-            </h3>
+            <h3 style={sectionTitleStyle}>Address & Emergency Contacts</h3>
           </div>
-          <p style={{ margin: '3px 0 0 0', fontSize: '0.78rem', color: '#64748B' }}>
+          <p style={sectionSubStyle}>
             Current residence, permanent domicile, and immediate emergency responders
           </p>
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '24px' }}>
+      <div className="ep-grid-2">
         {/* Current Address Card */}
-        <div style={{ backgroundColor: '#F8FAFC', borderRadius: '14px', border: '1px solid #E2E8F0', padding: '18px' }}>
-          <h4 style={{ margin: '0 0 14px 0', fontSize: '0.88rem', fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <MapPin size={16} color="#0E7490" /> Current Residential Address
+        <div style={{ backgroundColor: '#F8FAFC', borderRadius: '12px', border: '1px solid #E7ECF3', padding: '16px 18px' }}>
+          <h4 style={{ margin: '0 0 14px 0', fontSize: '0.86rem', fontWeight: 700, color: '#1E293B', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <MapPin size={15} color="#64748B" /> Current Residential Address
           </h4>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -2509,10 +2519,10 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         </div>
 
         {/* Permanent Address Card */}
-        <div style={{ backgroundColor: '#F8FAFC', borderRadius: '14px', border: '1px solid #E2E8F0', padding: '18px' }}>
+        <div style={{ backgroundColor: '#F8FAFC', borderRadius: '12px', border: '1px solid #E7ECF3', padding: '16px 18px' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
-            <h4 style={{ margin: 0, fontSize: '0.88rem', fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Building size={16} color="#0E7490" /> Permanent Address
+            <h4 style={{ margin: 0, fontSize: '0.86rem', fontWeight: 700, color: '#1E293B', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Building size={15} color="#64748B" /> Permanent Address
             </h4>
             {isEditing && (
               <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.75rem', color: '#64748B', cursor: 'pointer', fontWeight: 600 }}>
@@ -2645,17 +2655,17 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
 
       {/* Emergency Contact Information Bar */}
       <div style={{
-        marginTop: '20px',
-        backgroundColor: '#ECFEFF',
-        borderRadius: '14px',
-        border: '1px solid #CFFAFE',
-        padding: '18px 20px'
+        marginTop: '16px',
+        backgroundColor: '#F8FAFC',
+        borderRadius: '12px',
+        border: '1px solid #E7ECF3',
+        padding: '16px 18px'
       }}>
-        <h4 style={{ margin: '0 0 14px 0', fontSize: '0.88rem', fontWeight: 800, color: '#0E7490' }}>
+        <h4 style={{ margin: '0 0 14px 0', fontSize: '0.86rem', fontWeight: 700, color: '#1E293B' }}>
           Immediate Emergency Contact Person
         </h4>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
+        <div className="ep-grid-4">
           <div>
             <label style={labelStyle}>Contact Person Name</label>
             {isEditing ? (
@@ -2763,17 +2773,15 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={sectionBadgeStyle}>04</span>
-            <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
-              Educational Qualifications
-            </h3>
+            <h3 style={sectionTitleStyle}>Educational Qualifications</h3>
           </div>
-          <p style={{ margin: '3px 0 0 0', fontSize: '0.78rem', color: '#64748B' }}>
+          <p style={sectionSubStyle}>
             Highest academic attainment, university credentials, and pass-out records
           </p>
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '18px' }}>
+      <div className="ep-grid-3">
         <div>
           <label style={labelStyle}>Highest Qualification</label>
           {isEditing ? (
@@ -2929,17 +2937,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             />
           ) : (
             <div style={viewValueStyle}>
-              <span style={{
-                backgroundColor: '#DCFCE7',
-                color: '#15803D',
-                border: '1px solid #BBF7D0',
-                padding: '2px 8px',
-                borderRadius: '6px',
-                fontSize: '0.82rem',
-                fontWeight: 700
-              }}>
-                {formData.gradePercentage || '—'}
-              </span>
+              {formData.gradePercentage || '—'}
             </div>
           )}
         </div>
@@ -2954,17 +2952,15 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={sectionBadgeStyle}>05</span>
-            <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
-              Prior Experience & Professional Skills
-            </h3>
+            <h3 style={sectionTitleStyle}>Prior Experience & Professional Skills</h3>
           </div>
-          <p style={{ margin: '3px 0 0 0', fontSize: '0.78rem', color: '#64748B' }}>
+          <p style={sectionSubStyle}>
             Track record, former employers, compensation history, and core technical skills
           </p>
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '18px' }}>
+      <div className="ep-grid-4">
         <div>
           <label style={labelStyle}>Profile Classification</label>
           {isEditing ? (
@@ -2979,13 +2975,13 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
           ) : (
             <div style={viewValueStyle}>
               <span style={{
-                backgroundColor: formData.experienceType === 'Experienced' ? '#ECFEFF' : '#DCFCE7',
-                color: formData.experienceType === 'Experienced' ? '#0E7490' : '#15803D',
-                border: `1px solid ${formData.experienceType === 'Experienced' ? '#CFFAFE' : '#BBF7D0'}`,
-                padding: '3px 10px',
+                backgroundColor: '#F8FAFC',
+                color: '#334155',
+                border: '1px solid #E2E8F0',
+                padding: '2px 9px',
                 borderRadius: '9999px',
-                fontSize: '0.8rem',
-                fontWeight: 700
+                fontSize: '0.78rem',
+                fontWeight: 600
               }}>
                 {formData.experienceType}
               </span>
@@ -3002,18 +2998,18 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             {isEditing && (
               <div style={{
                 gridColumn: '1 / -1',
-                padding: '16px 20px',
-                background: '#ECFEFF',
-                border: '1px solid #CFFAFE',
-                borderRadius: '12px',
+                padding: '14px 16px',
+                background: '#F8FAFC',
+                border: '1px solid #E7ECF3',
+                borderRadius: '10px',
                 display: 'flex',
                 alignItems: 'center',
                 gap: '12px',
-                color: '#0E7490'
+                color: '#334155'
               }}>
-                <CheckCircle2 size={24} style={{ color: '#0E7490', flexShrink: 0 }} />
+                <CheckCircle2 size={20} style={{ color: '#0E7490', flexShrink: 0 }} />
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>Candidate Registered as Fresher</div>
+                  <div style={{ fontWeight: 600, fontSize: '0.86rem', color: '#1E293B' }}>Candidate Registered as Fresher</div>
                   <div style={{ fontSize: '0.78rem', color: '#64748B' }}>
                     No prior employment history or previous company records required. Core technical skills can be updated below.
                   </div>
@@ -3186,11 +3182,9 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={sectionBadgeStyle}>06</span>
-            <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
-              Salary Structure & Bank Details
-            </h3>
+            <h3 style={sectionTitleStyle}>Salary Structure & Bank Details</h3>
           </div>
-          <p style={{ margin: '3px 0 0 0', fontSize: '0.78rem', color: '#64748B' }}>
+          <p style={sectionSubStyle}>
             Statutory payroll compliance, gross CTC, allowances breakdown, and banking coordinates
           </p>
         </div>
@@ -3201,13 +3195,13 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             display: 'inline-flex',
             alignItems: 'center',
             gap: '6px',
-            backgroundColor: isSalaryExemptRole ? '#ECFEFF' : (formData.salaryScheme === 'WITH_PF' ? '#DCFCE7' : '#FEF3C7'),
-            color: isSalaryExemptRole ? '#0E7490' : (formData.salaryScheme === 'WITH_PF' ? '#15803D' : '#B45309'),
-            border: `1px solid ${isSalaryExemptRole ? '#0E7490' : (formData.salaryScheme === 'WITH_PF' ? '#BBF7D0' : '#FDE68A')}`,
-            padding: '4px 12px',
+            backgroundColor: '#F8FAFC',
+            color: '#334155',
+            border: '1px solid #E2E8F0',
+            padding: '4px 11px',
             borderRadius: '9999px',
-            fontSize: '0.78rem',
-            fontWeight: 800
+            fontSize: '0.76rem',
+            fontWeight: 600
           }}>
             {schemePillLabel}
           </span>
@@ -3216,20 +3210,21 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
 
       {isSalaryExemptRole && (
         <div style={{
-          backgroundColor: '#ECFEFF',
-          border: '1.5px solid #0E7490',
-          borderRadius: '12px',
-          padding: '14px 18px',
-          marginBottom: '20px',
+          backgroundColor: '#F8FAFC',
+          border: '1px solid #E7ECF3',
+          borderLeft: '3px solid #0E7490',
+          borderRadius: '10px',
+          padding: '12px 16px',
+          marginBottom: '18px',
           display: 'flex',
           alignItems: 'center',
           gap: '12px'
         }}>
           <div>
-            <div style={{ fontWeight: 800, color: '#0E7490', fontSize: '0.95rem' }}>
+            <div style={{ fontWeight: 700, color: '#1E293B', fontSize: '0.9rem' }}>
               Chief Executive Officer — Salary Exempt
             </div>
-            <div style={{ fontSize: '0.8rem', color: '#155E75', marginTop: '2px' }}>
+            <div style={{ fontSize: '0.78rem', color: '#64748B', marginTop: '2px' }}>
               As Chief Executive Officer, standard employee monthly salary, payroll deductions, and statutory CTC allocations are not applicable.
             </div>
           </div>
@@ -3237,17 +3232,16 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       )}
 
       {/* TOP SALARY SUMMARY HERO */}
-      <div style={{
-        backgroundColor: '#F8FAFC',
-        borderRadius: '14px',
-        border: '1px solid #E2E8F0',
-        padding: '20px 24px',
-        marginBottom: '22px',
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-        gap: '20px',
-        alignItems: 'center'
-      }}>
+      <div
+        className="ep-grid-4"
+        style={{
+          backgroundColor: '#F8FAFC',
+          borderRadius: '12px',
+          border: '1px solid #E7ECF3',
+          padding: '16px 20px',
+          marginBottom: '20px'
+        }}
+      >
         <div>
           <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
             TOTAL MONTHLY CTC
@@ -3344,10 +3338,10 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       </div>
 
       {/* ALLOWANCES BREAKDOWN GRID */}
-      <h4 style={{ margin: '0 0 14px 0', fontSize: '0.88rem', fontWeight: 800, color: '#0F172A' }}>
+      <h4 style={{ margin: '0 0 12px 0', fontSize: '0.86rem', fontWeight: 700, color: '#1E293B' }}>
         Monthly Earnings & Allowance Breakdown
       </h4>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px', marginBottom: '24px' }}>
+      <div className="ep-grid-4" style={{ marginBottom: '20px' }}>
         {activeEarnings.length > 0 ? (
           activeEarnings.map(comp => {
             const compVal = salaryComponentValues.customComponents?.[comp.code] ?? 0;
@@ -3403,27 +3397,22 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       <div style={{
         backgroundColor: '#F8FAFC',
         borderRadius: '12px',
-        border: '1px solid #E2E8F0',
+        border: '1px solid #E7ECF3',
         padding: '16px',
-        marginBottom: '24px'
+        marginBottom: '20px'
       }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-          <h4 style={{ margin: 0, fontSize: '0.85rem', fontWeight: 800, color: '#0F172A', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+          <h4 style={{ margin: 0, fontSize: '0.82rem', fontWeight: 700, color: '#1E293B', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
             Statutory & Configured Deductions (Dynamic from Settings)
           </h4>
-          <span style={{ fontSize: '0.75rem', fontWeight: 700, color: formData.salaryScheme === 'WITH_PF' ? '#0E7490' : '#D97706' }}>
+          <span style={{ fontSize: '0.74rem', fontWeight: 600, color: '#64748B' }}>
             {deductionsSchemeLabel}
           </span>
         </div>
 
         {formData.salaryScheme === 'WITH_PF' ? (
           <>
-            <div style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-              gap: '12px',
-              marginBottom: '12px'
-            }}>
+            <div className="ep-grid-4" style={{ marginBottom: '12px' }}>
               {/* EPF Contribution */}
               {statutoryCalc.pfActive !== false && (
                 <div style={{ backgroundColor: '#FFFFFF', padding: '10px 14px', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
@@ -3510,17 +3499,19 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '10px',
               padding: '10px 14px',
-              backgroundColor: '#ECFEFF',
+              backgroundColor: '#FFFFFF',
               borderRadius: '8px',
-              border: '1px solid #CFFAFE',
+              border: '1px solid #E7ECF3',
               fontSize: '0.84rem'
             }}>
-              <div style={{ color: '#0E7490', fontWeight: 700 }}>
-                Total Monthly Deductions: <span style={{ color: '#DC2626', fontWeight: 800 }}>{formatCurrency(statutoryCalc.totalDeductions)}</span>
+              <div style={{ color: '#475569', fontWeight: 600 }}>
+                Total Monthly Deductions: <span style={{ color: '#991B1B', fontWeight: 700 }}>{formatCurrency(statutoryCalc.totalDeductions)}</span>
               </div>
-              <div style={{ color: '#0E7490', fontWeight: 700 }}>
-                Estimated Net In-Hand: <span style={{ color: '#059669', fontWeight: 900, fontSize: '0.96rem' }}>{formatCurrency(statutoryCalc.netTakeHome)}</span>
+              <div style={{ color: '#475569', fontWeight: 600 }}>
+                Estimated Net In-Hand: <span style={{ color: '#0E7490', fontWeight: 700, fontSize: '0.94rem' }}>{formatCurrency(statutoryCalc.netTakeHome)}</span>
               </div>
             </div>
           </>
@@ -3536,10 +3527,10 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       </div>
 
       {/* BANK DETAILS & STATUTORY NUMBERS */}
-      <h4 style={{ margin: '0 0 14px 0', fontSize: '0.88rem', fontWeight: 800, color: '#0F172A' }}>
+      <h4 style={{ margin: '0 0 12px 0', fontSize: '0.86rem', fontWeight: 700, color: '#1E293B' }}>
         Bank Disbursal Coordinates & Statutory Identification
       </h4>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
+      <div className="ep-grid-3">
         <div>
           <label style={labelStyle}>Bank Name</label>
           {isEditing ? (
@@ -3570,15 +3561,15 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
               placeholder="9 to 18 digit Account Number"
             />
           ) : (
-            <div style={{ ...viewValueStyle, fontFamily: 'monospace', color: '#0E7490' }}>
+            <div style={{ ...viewValueStyle, fontFamily: 'monospace', color: '#1E293B' }}>
               {formData.accountNumber || '—'}
               <button
                 type="button"
                 onClick={() => handleCopy(formData.accountNumber, 'accNo')}
                 title="Copy Account Number"
-                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748B', padding: '2px' }}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94A3B8', padding: '2px', display: 'inline-flex', alignItems: 'center' }}
               >
-                {copiedField === 'accNo' ? <Check size={14} color="#059669" /> : <Copy size={14} />}
+                {copiedField === 'accNo' ? <Check size={13} color="#15803D" /> : <Copy size={13} />}
               </button>
             </div>
           )}
@@ -3667,17 +3658,15 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={sectionBadgeStyle}>07</span>
-            <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
-              Shift & Attendance Policies
-            </h3>
+            <h3 style={sectionTitleStyle}>Shift & Attendance Policies</h3>
           </div>
-          <p style={{ margin: '3px 0 0 0', fontSize: '0.78rem', color: '#64748B' }}>
+          <p style={sectionSubStyle}>
             Attendance verification protocol, shift rosters, weekly off, and leave allocations
           </p>
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '18px' }}>
+      <div className="ep-grid-3">
         <div>
           <label style={labelStyle}>Attendance Verification Method</label>
           {isEditing ? (
@@ -3703,15 +3692,15 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
               <option value="Tracking Field">Tracking Field (NEW)</option>
             </select>
           ) : (
-            <div style={viewValueStyle}>
+            <div style={{ ...viewValueStyle, flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
               <span style={{
-                backgroundColor: (formData.attendanceMethod === 'Flexible' || formData.attendanceMethod === 'Tracking Field') ? '#ECFEFF' : '#F1F5F9',
-                color: (formData.attendanceMethod === 'Flexible' || formData.attendanceMethod === 'Tracking Field') ? '#0E7490' : '#1E293B',
-                border: `1px solid ${(formData.attendanceMethod === 'Flexible' || formData.attendanceMethod === 'Tracking Field') ? '#A5F3FC' : '#E2E8F0'}`,
-                padding: '3px 10px',
-                borderRadius: '8px',
-                fontSize: '0.82rem',
-                fontWeight: 700
+                backgroundColor: '#F8FAFC',
+                color: '#334155',
+                border: '1px solid #E2E8F0',
+                padding: '2px 9px',
+                borderRadius: '6px',
+                fontSize: '0.8rem',
+                fontWeight: 600
               }}>
                 {formData.attendanceMethod === 'Face Scan' ? 'Face Attendance' :
                   formData.attendanceMethod === 'Biometric' || (formData.attendanceMethod as any) === 'Biometric Device' ? 'Biometric Fingerprint' :
@@ -3720,13 +3709,13 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                         (formData.attendanceMethod || 'Face Attendance')}
               </span>
               {formData.attendanceMethod === 'Tracking Field' && (
-                <div style={{ marginTop: '6px', fontSize: '0.78rem', color: '#0E7490', fontWeight: 600 }}>
-                  🚗 Permanent Field Employee — Automatic GPS Tracking on Face Punch In / Out
+                <div style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 500 }}>
+                  Permanent Field Employee — Automatic GPS Tracking on Face Punch In / Out
                 </div>
               )}
               {formData.attendanceMethod === 'Flexible' && (
-                <div style={{ marginTop: '6px', fontSize: '0.78rem', color: '#0E7490', fontWeight: 600 }}>
-                  📍 Daily Field Work — Flexible Attendance Enabled
+                <div style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 500 }}>
+                  Daily Field Work — Flexible Attendance Enabled
                 </div>
               )}
             </div>
@@ -3777,13 +3766,23 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
           ) : (
             <div style={viewValueStyle}>
               <span style={{
-                backgroundColor: formData.gpsAllowed ? '#DCFCE7' : '#FEE2E2',
-                color: formData.gpsAllowed ? '#15803D' : '#DC2626',
-                padding: '2px 8px',
-                borderRadius: '6px',
-                fontSize: '0.8rem',
-                fontWeight: 700
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                backgroundColor: formData.gpsAllowed ? '#F0FDF4' : '#FEF2F2',
+                color: formData.gpsAllowed ? '#15803D' : '#B91C1C',
+                border: `1px solid ${formData.gpsAllowed ? '#DCFCE7' : '#FECACA'}`,
+                padding: '2px 9px',
+                borderRadius: '9999px',
+                fontSize: '0.78rem',
+                fontWeight: 600
               }}>
+                <span style={{
+                  width: '6px',
+                  height: '6px',
+                  borderRadius: '50%',
+                  backgroundColor: formData.gpsAllowed ? '#22C55E' : '#EF4444'
+                }} />
                 {formData.gpsAllowed ? 'Allowed' : 'Restricted'}
               </span>
             </div>
@@ -3800,11 +3799,9 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <span style={sectionBadgeStyle}>08</span>
-            <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
-              Corporate Verification Documents
-            </h3>
+            <h3 style={sectionTitleStyle}>Corporate Verification Documents</h3>
           </div>
-          <p style={{ margin: '3px 0 0 0', fontSize: '0.78rem', color: '#64748B' }}>
+          <p style={sectionSubStyle}>
             Employee verification certificates, KYC identity files, and relieving letters (Max size: 1 MB per document)
           </p>
         </div>
@@ -3840,20 +3837,20 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         )}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
+      <div className="ep-grid-2">
         {formData.documents.map((doc, idx) => (
           <div
             key={idx}
             style={{
               backgroundColor: '#F8FAFC',
-              borderRadius: '12px',
-              border: '1px solid #E2E8F0',
-              padding: '16px',
+              borderRadius: '10px',
+              border: '1px solid #E7ECF3',
+              padding: '14px 16px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: '12px',
-              transition: 'all 0.15s ease'
+              transition: 'border-color 0.15s ease'
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
@@ -3861,14 +3858,15 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                 width: '36px',
                 height: '36px',
                 borderRadius: '8px',
-                backgroundColor: '#ECFEFF',
-                color: '#0E7490',
+                backgroundColor: '#FFFFFF',
+                border: '1px solid #E2E8F0',
+                color: '#475569',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 flexShrink: 0
               }}>
-                <FileText size={18} />
+                <FileText size={16} />
               </div>
               <div style={{ minWidth: 0 }}>
                 <div style={{
@@ -3955,32 +3953,28 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span style={sectionBadgeStyle}>09</span>
-              <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
-                System Access & Portal Credentials
-              </h3>
+              <h3 style={sectionTitleStyle}>System Access & Portal Credentials</h3>
             </div>
-            <p style={{ margin: '3px 0 0 0', fontSize: '0.78rem', color: '#64748B' }}>
+            <p style={sectionSubStyle}>
               Employee portal credentials, authentication status, and dispatch tracking
             </p>
           </div>
 
           {isCEOorHR && canActivateOrDeactivate && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <button
                 type="button"
                 id="btn-reset-portal-password"
                 onClick={() => setShowResetConfirmModal(true)}
+                className="ep-header-btn-outline"
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '6px',
-                  padding: '8px 14px',
-                  borderRadius: '9px',
+                  padding: '7px 13px',
+                  borderRadius: '8px',
                   fontSize: '0.8rem',
-                  fontWeight: 700,
-                  backgroundColor: '#ECFEFF',
-                  color: '#0E7490',
-                  border: '1px solid #A5F3FC',
+                  fontWeight: 600,
                   cursor: 'pointer'
                 }}
               >
@@ -3998,13 +3992,13 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '6px',
-                  padding: '8px 14px',
-                  borderRadius: '9px',
+                  padding: '7px 13px',
+                  borderRadius: '8px',
                   fontSize: '0.8rem',
-                  fontWeight: 700,
-                  backgroundColor: (formData.accountStatus || currentEmp.accountStatus || 'ACTIVE') === 'ACTIVE' ? '#FEF2F2' : '#ECFDF5',
-                  color: (formData.accountStatus || currentEmp.accountStatus || 'ACTIVE') === 'ACTIVE' ? '#DC2626' : '#059669',
-                  border: `1px solid ${(formData.accountStatus || currentEmp.accountStatus || 'ACTIVE') === 'ACTIVE' ? '#FECACA' : '#A7F3D0'}`,
+                  fontWeight: 600,
+                  backgroundColor: '#FFFFFF',
+                  color: (formData.accountStatus || currentEmp.accountStatus || 'ACTIVE') === 'ACTIVE' ? '#B91C1C' : '#15803D',
+                  border: `1px solid ${(formData.accountStatus || currentEmp.accountStatus || 'ACTIVE') === 'ACTIVE' ? '#FECACA' : '#BBF7D0'}`,
                   cursor: 'pointer'
                 }}
               >
@@ -4014,11 +4008,11 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
           )}
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '18px' }}>
+        <div className="ep-grid-3">
           {/* User ID */}
           <div>
             <label style={labelStyle}>Portal Login User ID</label>
-            <div style={{ ...viewValueStyle, fontFamily: 'monospace', color: '#0E7490', fontWeight: 800 }}>
+            <div style={{ ...viewValueStyle, fontFamily: 'monospace', color: '#1E293B', fontWeight: 700 }}>
               {formData.employeeId}
             </div>
           </div>
@@ -4043,14 +4037,23 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             <label style={labelStyle}>Portal Account Status</label>
             <div style={viewValueStyle}>
               <span style={{
-                backgroundColor: (formData.accountStatus || currentEmp.accountStatus || 'ACTIVE') === 'ACTIVE' ? '#DCFCE7' : '#FEE2E2',
-                color: (formData.accountStatus || currentEmp.accountStatus || 'ACTIVE') === 'ACTIVE' ? '#15803D' : '#DC2626',
-                border: `1px solid ${(formData.accountStatus || currentEmp.accountStatus || 'ACTIVE') === 'ACTIVE' ? '#BBF7D0' : '#FECACA'}`,
-                padding: '3px 10px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                backgroundColor: (formData.accountStatus || currentEmp.accountStatus || 'ACTIVE') === 'ACTIVE' ? '#F0FDF4' : '#FEF2F2',
+                color: (formData.accountStatus || currentEmp.accountStatus || 'ACTIVE') === 'ACTIVE' ? '#15803D' : '#B91C1C',
+                border: `1px solid ${(formData.accountStatus || currentEmp.accountStatus || 'ACTIVE') === 'ACTIVE' ? '#DCFCE7' : '#FECACA'}`,
+                padding: '2px 9px',
                 borderRadius: '9999px',
-                fontSize: '0.8rem',
-                fontWeight: 700
+                fontSize: '0.78rem',
+                fontWeight: 600
               }}>
+                <span style={{
+                  width: '6px',
+                  height: '6px',
+                  borderRadius: '50%',
+                  backgroundColor: (formData.accountStatus || currentEmp.accountStatus || 'ACTIVE') === 'ACTIVE' ? '#22C55E' : '#EF4444'
+                }} />
                 {(formData.accountStatus || currentEmp.accountStatus || 'ACTIVE') === 'ACTIVE' ? 'ACTIVE' : 'DEACTIVATED'}
               </span>
             </div>
@@ -4065,22 +4068,19 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
               alignItems: 'center',
               justifyContent: 'space-between',
               backgroundColor: '#F8FAFC',
-              border: '1px solid #E2E8F0',
-              padding: '8px 12px',
-              borderRadius: '10px',
+              border: '1px solid #E7ECF3',
+              padding: '7px 11px',
+              borderRadius: '8px',
               gap: '8px',
               flexWrap: 'wrap'
             }}>
-              <span style={{ color: '#0F172A', fontWeight: 600, fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: '7px' }}>
-                <Lock size={15} color="#0E7490" />
+              <span style={{ color: '#334155', fontWeight: 600, fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Lock size={14} color="#64748B" />
                 <span>Encrypted (bcrypt) — Protected</span>
-              </span>
-              <span style={{ fontSize: '0.7rem', backgroundColor: '#ECFEFF', color: '#0E7490', border: '1px solid #CFFAFE', padding: '2px 8px', borderRadius: '9999px', fontWeight: 700 }}>
-                Decoupled
               </span>
             </div>
             <div style={{ fontSize: '0.72rem', color: '#64748B', marginTop: '5px', lineHeight: 1.4 }}>
-              Profile edits never modify login passwords. Use the explicit <strong>Reset Password</strong> action above to issue a temporary reset.
+              Profile edits never modify login passwords. Use <strong>Reset Password</strong> above to issue a temporary reset.
             </div>
           </div>
 
@@ -4104,23 +4104,44 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             )}
           </div>
 
+          {/* Credential Dispatch Status */}
+          <div>
+            <label style={labelStyle}>Credential Email Status</label>
+            <div style={{ ...viewValueStyle, flexWrap: 'wrap' }}>
+              <span style={{
+                backgroundColor: formData.credentialEmailStatus === 'SENT' ? '#F0FDF4' : '#FEF2F2',
+                color: formData.credentialEmailStatus === 'SENT' ? '#15803D' : '#B91C1C',
+                border: `1px solid ${formData.credentialEmailStatus === 'SENT' ? '#DCFCE7' : '#FECACA'}`,
+                padding: '2px 8px',
+                borderRadius: '9999px',
+                fontSize: '0.76rem',
+                fontWeight: 600
+              }}>
+                {formData.credentialEmailStatus}
+              </span>
+              <span style={{ fontSize: '0.74rem', color: '#64748B', fontWeight: 500 }}>
+                ({formatDateTimeDDMMYYYY(formData.credentialEmailSentAt)})
+              </span>
+            </div>
+          </div>
+
           {/* User Role Assignment & Access Governance (Section 5 Requirement) */}
           <div style={{
             gridColumn: '1 / -1',
             backgroundColor: '#F8FAFC',
             borderRadius: '12px',
-            border: '1px solid #E2E8F0',
-            padding: '16px',
-            marginTop: '8px'
+            border: '1px solid #E7ECF3',
+            padding: '16px 18px',
+            marginTop: '4px'
           }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px' }}>
-              <ShieldCheck size={18} color="#0E7490" />
-              <span style={{ fontWeight: 800, fontSize: '0.92rem', color: '#0F172A' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '14px' }}>
+              <ShieldCheck size={16} color="#64748B" />
+              <span style={{ fontWeight: 700, fontSize: '0.86rem', color: '#1E293B' }}>
                 User Role Assignment & Permission Governance
               </span>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+            <div className="ep-grid-3">
               {/* Role: [Select Role] */}
               <div>
                 <label style={labelStyle}>Role <span style={{ color: '#EF4444' }}>*</span></label>
@@ -4147,15 +4168,15 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '5px',
-                      backgroundColor: '#ECFEFF',
-                      color: '#0E7490',
-                      border: '1px solid #A5F3FC',
-                      padding: '3px 10px',
-                      borderRadius: '8px',
-                      fontWeight: 700,
-                      fontSize: '0.82rem'
+                      backgroundColor: '#FFFFFF',
+                      color: '#1E293B',
+                      border: '1px solid #E2E8F0',
+                      padding: '2px 9px',
+                      borderRadius: '6px',
+                      fontWeight: 600,
+                      fontSize: '0.8rem'
                     }}>
-                      <ShieldCheck size={14} /> {formData.role || 'Employee'}
+                      <ShieldCheck size={13} color="#64748B" /> {formData.role || 'Employee'}
                     </span>
                   </div>
                 )}
@@ -4222,26 +4243,6 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             </div>
 
           </div>
-
-          {/* Credential Dispatch Status */}
-          <div>
-            <label style={labelStyle}>Credential Email Status</label>
-            <div style={viewValueStyle}>
-              <span style={{
-                backgroundColor: formData.credentialEmailStatus === 'SENT' ? '#DCFCE7' : '#FEE2E2',
-                color: formData.credentialEmailStatus === 'SENT' ? '#15803D' : '#DC2626',
-                padding: '2px 8px',
-                borderRadius: '6px',
-                fontSize: '0.78rem',
-                fontWeight: 700
-              }}>
-                {formData.credentialEmailStatus}
-              </span>
-              <span style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 500 }}>
-                ({formatDateTimeDDMMYYYY(formData.credentialEmailSentAt)})
-              </span>
-            </div>
-          </div>
         </div>
       </div>
     );
@@ -4256,11 +4257,9 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span style={sectionBadgeStyle}>10</span>
-              <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
-                Change History & Audit Log
-              </h3>
+              <h3 style={sectionTitleStyle}>Change History & Audit Log</h3>
             </div>
-            <p style={{ margin: '3px 0 0 0', fontSize: '0.78rem', color: '#64748B' }}>
+            <p style={sectionSubStyle}>
               Immutable admin-only audit log of creates, profile updates, deactivations, and security actions (sensitive secrets excluded)
             </p>
           </div>
@@ -4275,17 +4274,15 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                   loadAuditHistory();
                 }
               }}
+              className={showAuditHistory ? 'ep-header-btn-primary' : 'ep-header-btn-outline'}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '6px',
-                padding: '8px 14px',
-                borderRadius: '10px',
+                padding: '7px 13px',
+                borderRadius: '8px',
                 fontSize: '0.8rem',
-                fontWeight: 700,
-                backgroundColor: showAuditHistory ? '#0E7490' : '#ECFEFF',
-                color: showAuditHistory ? '#FFFFFF' : '#0E7490',
-                border: '1px solid #0E7490',
+                fontWeight: 600,
                 cursor: 'pointer'
               }}
             >
@@ -4435,126 +4432,68 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       }}
     >
       {/* =========================================================================
-          1. ENTERPRISE HEADER BANNER
+          1. CLEAN MINIMAL ENTERPRISE HEADER (ALIGNED WITH CONTENT CARDS)
           ========================================================================= */}
       <div
         className="employee-profile-banner"
         style={{
-          background: 'linear-gradient(135deg, #0F172A 0%, #082F49 50%, #0E7490 100%)',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.1)',
-          padding: '18px 36px',
-          flexShrink: 0,
-          boxShadow: '0 4px 20px rgba(0, 0, 0, 0.25)'
+          backgroundColor: '#FFFFFF',
+          borderBottom: '1px solid #E7ECF3',
+          padding: '16px 24px',
+          flexShrink: 0
         }}
       >
-        <div style={{
-          maxWidth: '1440px',
-          width: '100%',
-          margin: '0 auto',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '16px'
-        }}>
-          {/* Left: Avatar + Identification details */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+        <div
+          className="ep-container"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '16px'
+          }}
+        >
+          {/* Left: Avatar + Crisp 2-Line Identification */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0 }}>
             {renderAvatar()}
 
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <div style={{ minWidth: 0 }}>
+              {/* Line 1: Name + ID + Status + Type */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <h2 style={{
-                  fontSize: '1.45rem',
-                  fontWeight: 800,
-                  color: '#FFFFFF',
+                  fontSize: '1.2rem',
+                  fontWeight: 700,
+                  color: '#1E293B',
                   margin: 0,
                   letterSpacing: '-0.02em',
+                  lineHeight: 1.25,
                   fontFamily: "'Plus Jakarta Sans', sans-serif"
                 }}>
                   {formData.firstName} {formData.lastName}
                 </h2>
                 <span style={{
-                  backgroundColor: 'rgba(14, 116, 144, 0.4)',
-                  border: '1px solid rgba(56, 189, 248, 0.35)',
-                  color: '#BAE6FD',
-                  fontSize: '0.76rem',
-                  padding: '2px 10px',
+                  backgroundColor: '#F8FAFC',
+                  border: '1px solid #E2E8F0',
+                  color: '#475569',
+                  fontSize: '0.74rem',
+                  padding: '2px 8px',
                   borderRadius: '6px',
-                  fontWeight: 700,
+                  fontWeight: 600,
                   fontFamily: 'monospace'
                 }}>
                   {formData.employeeId}
                 </span>
-              </div>
-
-              {/* Subtitle / Metadata row */}
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '12px',
-                marginTop: '6px',
-                marginBottom: '8px',
-                flexWrap: 'wrap',
-                fontSize: '0.82rem',
-                color: '#CBD5E1',
-                fontWeight: 500
-              }}>
-                <span style={{
-                  color: '#F8FAFC',
-                  fontWeight: 700,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '5px'
-                }}>
-                  <Briefcase size={14} color="#38BDF8" /> {formData.designation}
-                </span>
-                <span style={{ color: 'rgba(255, 255, 255, 0.2)' }}>•</span>
-                <span style={{
-                  color: '#CBD5E1',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '5px'
-                }}>
-                  <Building size={14} color="#A78BFA" /> {formData.department}
-                </span>
-                <span style={{ color: 'rgba(255, 255, 255, 0.2)' }}>•</span>
-                <span style={{
-                  color: '#94A3B8',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '5px'
-                }}>
-                  <Clock size={14} color="#FBBF24" /> {currentEmp.workShift || formData.shift}
-                  {(currentEmp.upcomingShift || currentEmp.shiftDetails?.upcomingShift) && (
-                    <span style={{
-                      marginLeft: '6px',
-                      backgroundColor: 'rgba(245, 158, 11, 0.18)',
-                      color: '#FCD34D',
-                      border: '1px solid rgba(245, 158, 11, 0.4)',
-                      padding: '2px 8px',
-                      borderRadius: '9999px',
-                      fontSize: '0.72rem',
-                      fontWeight: 700
-                    }}>
-                      Upcoming: {currentEmp.upcomingShift || currentEmp.shiftDetails?.upcomingShift} ({formatDateDDMMYYYY(currentEmp.upcomingShiftEffectiveFrom || currentEmp.shiftDetails?.upcomingShiftEffectiveFrom || formData.shiftEffectiveFrom)})
-                    </span>
-                  )}
-                </span>
-              </div>
-
-              {/* Status Badges Row */}
-              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                 <span style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '6px',
-                  backgroundColor: formData.status === 'Active' ? 'rgba(34, 197, 94, 0.18)' : 'rgba(239, 68, 68, 0.18)',
-                  color: formData.status === 'Active' ? '#4ADE80' : '#F87171',
-                  border: `1px solid ${formData.status === 'Active' ? 'rgba(34, 197, 94, 0.4)' : 'rgba(239, 68, 68, 0.4)'}`,
-                  padding: '3px 10px',
+                  gap: '5px',
+                  backgroundColor: formData.status === 'Active' ? '#F0FDF4' : '#FEF2F2',
+                  color: formData.status === 'Active' ? '#15803D' : '#B91C1C',
+                  border: `1px solid ${formData.status === 'Active' ? '#DCFCE7' : '#FECACA'}`,
+                  padding: '2px 8px',
                   borderRadius: '9999px',
-                  fontSize: '0.74rem',
-                  fontWeight: 700
+                  fontSize: '0.72rem',
+                  fontWeight: 600
                 }}>
                   <span style={{
                     width: '6px',
@@ -4564,24 +4503,75 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                   }} />
                   {formData.status}
                 </span>
-
                 <span style={{
-                  fontSize: '0.74rem',
-                  background: 'rgba(255, 255, 255, 0.09)',
-                  border: '1px solid rgba(255, 255, 255, 0.18)',
-                  padding: '3px 10px',
+                  fontSize: '0.72rem',
+                  backgroundColor: '#F8FAFC',
+                  border: '1px solid #E2E8F0',
+                  padding: '2px 8px',
                   borderRadius: '9999px',
-                  color: '#F1F5F9',
-                  fontWeight: 650
+                  color: '#475569',
+                  fontWeight: 600
                 }}>
                   {formData.employmentType}
+                </span>
+              </div>
+
+              {/* Line 2: Uniform Neutral Metadata Row */}
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '10px',
+                marginTop: '5px',
+                flexWrap: 'wrap',
+                fontSize: '0.82rem',
+                color: '#64748B',
+                fontWeight: 500
+              }}>
+                <span style={{
+                  color: '#334155',
+                  fontWeight: 600,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px'
+                }}>
+                  <Briefcase size={13} color="#94A3B8" /> {formData.designation}
+                </span>
+                <span style={{ color: '#CBD5E1' }}>•</span>
+                <span style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px'
+                }}>
+                  <Building size={13} color="#94A3B8" /> {formData.department}
+                </span>
+                <span style={{ color: '#CBD5E1' }}>•</span>
+                <span style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px'
+                }}>
+                  <Clock size={13} color="#94A3B8" /> {currentEmp.workShift || formData.shift}
+                  {(currentEmp.upcomingShift || currentEmp.shiftDetails?.upcomingShift) && (
+                    <span style={{
+                      marginLeft: '6px',
+                      backgroundColor: '#F8FAFC',
+                      color: '#475569',
+                      border: '1px solid #E2E8F0',
+                      padding: '1px 8px',
+                      borderRadius: '9999px',
+                      fontSize: '0.72rem',
+                      fontWeight: 600
+                    }}>
+                      Upcoming: {currentEmp.upcomingShift || currentEmp.shiftDetails?.upcomingShift} ({formatDateDDMMYYYY(currentEmp.upcomingShiftEffectiveFrom || currentEmp.shiftDetails?.upcomingShiftEffectiveFrom || formData.shiftEffectiveFrom)})
+                    </span>
+                  )}
                 </span>
               </div>
             </div>
           </div>
 
-          {/* Right: Actions (CEO/HR Edit Toggle, Offer Letter, Close) */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+          {/* Right: Minimal Aligned Actions (CEO/HR Edit Toggle, Offer Letter, Close) */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
             {/* CEO / HR Edit Mode Controls */}
             {isCEOorHR && (
               <>
@@ -4590,16 +4580,14 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                     <button
                       type="button"
                       onClick={handleCancelEditing}
+                      className="ep-header-btn-outline"
                       style={{
-                        padding: '8px 14px',
-                        borderRadius: '10px',
-                        backgroundColor: 'rgba(255, 255, 255, 0.12)',
-                        border: '1px solid rgba(255, 255, 255, 0.25)',
-                        color: '#FFFFFF',
-                        fontSize: '0.84rem',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        transition: 'all 0.18s ease'
+                        height: '36px',
+                        padding: '0 14px',
+                        borderRadius: '9px',
+                        fontSize: '0.82rem',
+                        fontWeight: 600,
+                        cursor: 'pointer'
                       }}
                     >
                       Cancel
@@ -4609,23 +4597,20 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                       onClick={() => handleSaveChanges()}
                       disabled={isSaving}
                       title="Save Profile Changes"
+                      className="ep-header-btn-primary"
                       style={{
-                        padding: '8px 18px',
-                        borderRadius: '10px',
-                        backgroundColor: '#0E7490',
-                        color: '#FFFFFF',
-                        border: '1px solid #38BDF8',
+                        height: '36px',
+                        padding: '0 16px',
+                        borderRadius: '9px',
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: '6px',
-                        fontSize: '0.84rem',
-                        fontWeight: 700,
-                        cursor: isSaving ? 'wait' : 'pointer',
-                        boxShadow: '0 2px 10px rgba(14, 116, 144, 0.4)',
-                        transition: 'all 0.18s ease'
+                        fontSize: '0.82rem',
+                        fontWeight: 600,
+                        cursor: isSaving ? 'wait' : 'pointer'
                       }}
                     >
-                      <Save size={16} />
+                      <Save size={15} />
                       {isSaving ? 'Saving...' : 'Save Changes'}
                     </button>
                   </div>
@@ -4638,24 +4623,20 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                       setIsEditing(true);
                     }}
                     title="Edit Employee Profile"
+                    className="ep-header-btn-primary"
                     style={{
-                      padding: '8px 16px',
-                      borderRadius: '10px',
-                      backgroundColor: 'rgba(14, 116, 144, 0.35)',
-                      border: '1px solid rgba(56, 189, 248, 0.5)',
-                      color: '#38BDF8',
+                      height: '36px',
+                      padding: '0 15px',
+                      borderRadius: '9px',
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '6px',
-                      fontSize: '0.84rem',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      backdropFilter: 'blur(10px)',
-                      boxShadow: '0 2px 10px rgba(0, 0, 0, 0.15)',
-                      transition: 'all 0.18s ease'
+                      fontSize: '0.82rem',
+                      fontWeight: 600,
+                      cursor: 'pointer'
                     }}
                   >
-                    <Edit3 size={16} color="#38BDF8" />
+                    <Edit3 size={14} />
                     Edit Profile
                   </button>
                 )}
@@ -4668,33 +4649,19 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
               onClick={() => setShowOfferLetterModal(true)}
               title="Generate Offer Letter"
               aria-label="Generate Offer Letter"
+              className="ep-header-btn-outline"
               style={{
-                width: '40px',
-                height: '40px',
-                borderRadius: '12px',
-                backgroundColor: 'rgba(255, 255, 255, 0.09)',
-                border: '1px solid rgba(255, 255, 255, 0.2)',
-                color: '#FFFFFF',
+                width: '36px',
+                height: '36px',
+                borderRadius: '9px',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 cursor: 'pointer',
-                boxShadow: '0 2px 10px rgba(0, 0, 0, 0.15)',
-                transition: 'all 0.18s ease',
                 flexShrink: 0
               }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.18)';
-                e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.35)';
-                e.currentTarget.style.transform = 'translateY(-1px)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.09)';
-                e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.2)';
-                e.currentTarget.style.transform = 'translateY(0)';
-              }}
             >
-              <FileText size={18} color="#38BDF8" />
+              <FileText size={16} />
             </button>
 
             {/* Close / Back Button (Icon Only) */}
@@ -4703,53 +4670,37 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
               onClick={onClose}
               title="Close Full Page (Esc)"
               aria-label="Close"
+              className="ep-header-btn-outline ep-header-btn-close"
               style={{
-                width: '40px',
-                height: '40px',
-                borderRadius: '12px',
-                backgroundColor: 'rgba(255, 255, 255, 0.12)',
-                border: '1px solid rgba(255, 255, 255, 0.22)',
-                color: '#FFFFFF',
+                width: '36px',
+                height: '36px',
+                borderRadius: '9px',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 cursor: 'pointer',
-                transition: 'all 0.18s ease',
-                flexShrink: 0,
-                boxShadow: '0 2px 10px rgba(0, 0, 0, 0.15)'
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.backgroundColor = 'rgba(239, 68, 68, 0.28)';
-                e.currentTarget.style.borderColor = 'rgba(239, 68, 68, 0.5)';
-                e.currentTarget.style.transform = 'translateY(-1px)';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.12)';
-                e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.22)';
-                e.currentTarget.style.transform = 'translateY(0)';
+                flexShrink: 0
               }}
             >
-              <X size={19} />
+              <X size={17} />
             </button>
           </div>
         </div>
       </div>
 
-
-
       {/* =========================================================================
-          3. MAIN SCROLLABLE DOSSIER (ONE BY ONE SEQUENTIAL CARDS)
+          3. MAIN SCROLLABLE DOSSIER (ALIGNED SEQUENTIAL CARDS)
           ========================================================================= */}
       <div
         className="modal-body"
         style={{
-          padding: '28px 36px 64px 36px',
+          padding: '20px 24px 64px 24px',
           overflowY: 'auto',
           flex: 1,
           backgroundColor: '#F7F9FC'
         }}
       >
-        <div style={{ maxWidth: '1440px', width: '100%', margin: '0 auto' }}>
+        <div className="ep-container">
           {/* Validation Error Banner */}
           {validationError && (
             <div style={{
@@ -5032,68 +4983,73 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             left: 0,
             right: 0,
             backgroundColor: '#FFFFFF',
-            borderTop: '2px solid #0E7490',
-            padding: '14px 36px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            boxShadow: '0 -6px 20px rgba(15, 23, 42, 0.12)',
+            borderTop: '1px solid #E7ECF3',
+            padding: '12px 24px',
+            boxShadow: '0 -4px 16px rgba(15, 23, 42, 0.06)',
             zIndex: 50,
             flexShrink: 0
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <span style={{
-              width: '10px',
-              height: '10px',
-              borderRadius: '50%',
-              backgroundColor: '#0E7490',
-              display: 'inline-block'
-            }} />
-            <span style={{ fontSize: '0.9rem', fontWeight: 700, color: '#1E293B' }}>
-              Editing Profile for {formData.firstName} {formData.lastName} ({formData.employeeId})
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <button
-              type="button"
-              onClick={handleCancelEditing}
-              style={{
-                padding: '9px 18px',
-                borderRadius: '10px',
-                backgroundColor: '#F1F5F9',
-                border: '1px solid #CBD5E1',
-                color: '#475569',
-                fontSize: '0.86rem',
-                fontWeight: 700,
-                cursor: 'pointer'
-              }}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSaveChanges()}
-              disabled={isSaving}
-              style={{
-                padding: '9px 24px',
-                borderRadius: '10px',
+          <div
+            className="ep-container"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '12px'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span style={{
+                width: '8px',
+                height: '8px',
+                borderRadius: '50%',
                 backgroundColor: '#0E7490',
-                border: 'none',
-                color: '#FFFFFF',
-                fontSize: '0.86rem',
-                fontWeight: 700,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '8px',
-                cursor: isSaving ? 'wait' : 'pointer',
-                boxShadow: '0 4px 12px rgba(14, 116, 144, 0.35)'
-              }}
-            >
-              <Save size={16} />
-              {isSaving ? 'Saving Changes...' : 'Save Changes'}
-            </button>
+                display: 'inline-block'
+              }} />
+              <span style={{ fontSize: '0.86rem', fontWeight: 600, color: '#334155' }}>
+                Editing Profile — <strong style={{ color: '#1E293B' }}>{formData.firstName} {formData.lastName}</strong> ({formData.employeeId})
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <button
+                type="button"
+                onClick={handleCancelEditing}
+                className="ep-header-btn-outline"
+                style={{
+                  height: '36px',
+                  padding: '0 16px',
+                  borderRadius: '9px',
+                  fontSize: '0.82rem',
+                  fontWeight: 600,
+                  cursor: 'pointer'
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveChanges()}
+                disabled={isSaving}
+                className="ep-header-btn-primary"
+                style={{
+                  height: '36px',
+                  padding: '0 20px',
+                  borderRadius: '9px',
+                  fontSize: '0.82rem',
+                  fontWeight: 600,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  cursor: isSaving ? 'wait' : 'pointer'
+                }}
+              >
+                <Save size={15} />
+                {isSaving ? 'Saving Changes...' : 'Save Changes'}
+              </button>
+            </div>
           </div>
         </div>
       )}
