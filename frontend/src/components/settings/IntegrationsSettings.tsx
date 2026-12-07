@@ -2188,7 +2188,7 @@ export const IntegrationsSettings: React.FC = () => {
   };
 
   return (
-    <div style={{ padding: '0 4px', maxWidth: '1180px', margin: '0 auto' }}>
+    <div className="intg-root">
       {/* Toast Notification Alert */}
       {toastMessage && (
         <div style={{
@@ -2196,295 +2196,210 @@ export const IntegrationsSettings: React.FC = () => {
           top: '24px',
           right: '24px',
           zIndex: 99999,
-          backgroundColor: toastMessage.type === 'error' ? '#EF4444' : '#0E7490',
-          color: '#ffffff',
-          padding: '12px 20px',
-          borderRadius: '12px',
-          boxShadow: '0 10px 25px -5px rgba(14, 116, 144, 0.3)',
+          backgroundColor: toastMessage.type === 'error' ? '#DC2626' : '#0E7490',
+          color: '#FFFFFF',
+          padding: '11px 18px',
+          borderRadius: '10px',
+          boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.22)',
           display: 'flex',
           alignItems: 'center',
-          gap: '10px',
+          gap: '9px',
           fontWeight: 600,
-          fontSize: '0.88rem',
+          fontSize: '0.84rem',
           animation: 'fadeIn 0.2s ease-in-out'
         }}>
-          {toastMessage.type === 'error' ? <XCircle size={18} /> : <CheckCircle2 size={18} />}
+          {toastMessage.type === 'error' ? <XCircle size={16} /> : <CheckCircle2 size={16} />}
           <span>{toastMessage.text}</span>
         </div>
       )}
 
+      {/* Unified Clean Toolbar: Tabs, Status Summary, Search & Category Filters */}
+      <div className="intg-toolbar-card">
+        <div className="intg-toolbar-top">
+          <div className="intg-segmented" role="tablist" aria-label="Integrations Views">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMainTab === 'directory'}
+              onClick={() => setActiveMainTab('directory')}
+              className={`intg-seg-btn ${activeMainTab === 'directory' ? 'active' : ''}`}
+            >
+              <SlidersHorizontal size={14} />
+              <span>Integrations ({totalCount})</span>
+            </button>
 
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMainTab === 'logs'}
+              onClick={() => setActiveMainTab('logs')}
+              className={`intg-seg-btn ${activeMainTab === 'logs' ? 'active' : ''}`}
+            >
+              <Activity size={14} />
+              <span>Activity Logs</span>
+            </button>
+          </div>
 
-      {/* Main Tabs (Directory vs Recent Sync Activity) */}
-      <div style={{ display: 'flex', gap: '8px', marginBottom: '18px', borderBottom: '1px solid #E2E8F0', paddingBottom: '10px' }}>
-        <button
-          type="button"
-          onClick={() => setActiveMainTab('directory')}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '8px 18px',
-            borderRadius: '10px',
-            border: 'none',
-            backgroundColor: activeMainTab === 'directory' ? '#0E7490' : '#F1F5F9',
-            color: activeMainTab === 'directory' ? '#FFFFFF' : '#475569',
-            fontWeight: 700,
-            fontSize: '0.85rem',
-            cursor: 'pointer',
-            transition: 'all 0.15s ease'
-          }}
-        >
-          <SlidersHorizontal size={15} />
-          <span>All Integrations ({totalCount})</span>
-        </button>
+          <div className="intg-toolbar-right">
+            <div className="intg-summary-meta">
+              <span
+                className="intg-summary-dot"
+                style={{ backgroundColor: connectedCount > 0 ? '#22C55E' : '#94A3B8' }}
+              />
+              <span><strong style={{ color: '#1E293B', fontWeight: 700 }}>{connectedCount}</strong> connected</span>
+              <span style={{ color: '#CBD5E1' }}>·</span>
+              <span>{disconnectedCount} inactive</span>
+            </div>
 
-        <button
-          type="button"
-          onClick={() => setActiveMainTab('logs')}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '8px 18px',
-            borderRadius: '10px',
-            border: 'none',
-            backgroundColor: activeMainTab === 'logs' ? '#0E7490' : '#F1F5F9',
-            color: activeMainTab === 'logs' ? '#FFFFFF' : '#475569',
-            fontWeight: 700,
-            fontSize: '0.85rem',
-            cursor: 'pointer',
-            transition: 'all 0.15s ease'
-          }}
-        >
-          <Activity size={15} />
-          <span>Recent Webhook & Sync Activity</span>
-        </button>
+            {activeMainTab === 'directory' && (
+              <div className="intg-search-wrap">
+                <Search
+                  size={14}
+                  style={{ position: 'absolute', left: '11px', top: '50%', transform: 'translateY(-50%)', color: '#94A3B8', pointerEvents: 'none' }}
+                />
+                <input
+                  type="text"
+                  className="intg-search-input"
+                  placeholder="Search integrations..."
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                    style={{
+                      position: 'absolute',
+                      right: '8px',
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      border: 'none',
+                      background: 'none',
+                      color: '#94A3B8',
+                      cursor: 'pointer',
+                      padding: '2px',
+                      display: 'inline-flex',
+                      alignItems: 'center'
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {activeMainTab === 'directory' && (
+          <div className="intg-filter-row">
+            {[
+              { id: 'all' as IntegrationCategory, label: 'All' },
+              { id: 'communication' as IntegrationCategory, label: 'Communication' },
+              { id: 'recruitment' as IntegrationCategory, label: 'Recruitment & Ads' },
+              { id: 'ai_productivity' as IntegrationCategory, label: 'AI & Productivity' },
+              { id: 'finance_erp' as IntegrationCategory, label: 'Finance & ERP' },
+              { id: 'hardware' as IntegrationCategory, label: 'Hardware' }
+            ].map(cat => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setSelectedCategory(cat.id)}
+                className={`intg-cat-pill ${selectedCategory === cat.id ? 'active' : ''}`}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* ======================================================== */}
-      {/* TAB 1: INTEGRATIONS DIRECTORY (8 CARDS)                  */}
+      {/* TAB 1: INTEGRATIONS DIRECTORY (CLEAN MINIMAL CARDS)      */}
       {/* ======================================================== */}
       {activeMainTab === 'directory' && (
-        <div>
-          {/* Filter & Search Bar */}
+        filteredIntegrations.length === 0 ? (
           <div style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '12px',
-            marginBottom: '18px'
+            backgroundColor: '#FFFFFF',
+            borderRadius: '14px',
+            border: '1px solid #E7ECF3',
+            padding: '44px 20px',
+            textAlign: 'center'
           }}>
-            {/* Category Filter Pills */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-              {[
-                { id: 'all' as IntegrationCategory, label: `All Services (${totalCount})` },
-                { id: 'communication' as IntegrationCategory, label: 'Communication' },
-                { id: 'recruitment' as IntegrationCategory, label: 'Recruitment & Ads' },
-                { id: 'ai_productivity' as IntegrationCategory, label: 'AI & Productivity' },
-                { id: 'finance_erp' as IntegrationCategory, label: 'Finance & ERP' },
-                { id: 'hardware' as IntegrationCategory, label: 'Hardware' }
-              ].map(cat => (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setSelectedCategory(cat.id)}
-                  style={{
-                    padding: '6px 14px',
-                    borderRadius: '9999px',
-                    border: '1px solid',
-                    borderColor: selectedCategory === cat.id ? '#0E7490' : '#E2E8F0',
-                    backgroundColor: selectedCategory === cat.id ? '#ECFEFF' : '#FFFFFF',
-                    color: selectedCategory === cat.id ? '#0E7490' : '#64748B',
-                    fontSize: '0.78rem',
-                    fontWeight: selectedCategory === cat.id ? 750 : 600,
-                    cursor: 'pointer',
-                    transition: 'all 0.15s ease'
-                  }}
-                >
-                  {cat.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Quick Search Input */}
-            <div style={{ position: 'relative', width: '260px' }}>
-              <Search size={15} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94A3B8' }} />
-              <input
-                type="text"
-                placeholder="Search integrations..."
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '7px 12px 7px 34px',
-                  borderRadius: '10px',
-                  border: '1px solid #E2E8F0',
-                  fontSize: '0.82rem',
-                  outline: 'none',
-                  backgroundColor: '#FFFFFF'
-                }}
-              />
-            </div>
+            <p style={{ margin: '0 0 10px', fontSize: '0.88rem', fontWeight: 600, color: '#1E293B' }}>
+              No integrations match "{searchQuery}"
+            </p>
+            <button
+              type="button"
+              onClick={() => { setSearchQuery(''); setSelectedCategory('all'); }}
+              className="intg-btn-configure"
+            >
+              Reset filters
+            </button>
           </div>
-
-          {/* 8 Integrations Grid */}
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))',
-            gap: '16px'
-          }}>
+        ) : (
+          <div className="intg-grid">
             {filteredIntegrations.map(item => {
               const IconComponent = item.icon;
               const isConnected = item.status === 'connected';
+              const compactSync = item.lastSynced
+                .replace(/^Connected\s*&\s*Verified\s*\(PostgreSQL\)$/i, 'Verified')
+                .replace(/^Disabled until configured$/i, 'Not configured');
 
               return (
-                <div
-                  key={item.id}
-                  style={{
-                    backgroundColor: '#FFFFFF',
-                    borderRadius: '16px',
-                    border: isConnected ? '1px solid #CBD5E1' : '1px solid #E7ECF3',
-                    padding: '20px',
-                    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.04)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                    position: 'relative',
-                    transition: 'all 0.2s ease'
-                  }}
-                >
+                <div key={item.id} className="intg-card">
                   <div>
-                    {/* Top Row: Icon, Category & Status Badge */}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                        <div style={{
-                          width: '44px',
-                          height: '44px',
-                          borderRadius: '12px',
-                          backgroundColor: item.brandBg,
-                          color: item.brandColor,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          boxShadow: '0 2px 6px rgba(0, 0, 0, 0.05)'
-                        }}>
-                          <IconComponent size={22} />
+                    <div className="intg-card-header">
+                      <div className="intg-card-identity">
+                        <div className={`intg-icon-box ${isConnected ? 'is-connected' : ''}`}>
+                          <IconComponent size={19} strokeWidth={1.9} />
                         </div>
-                        <div>
-                          <span style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                            {item.categoryLabel}
-                          </span>
-                          <h3 style={{ fontSize: '0.98rem', fontWeight: 800, color: '#0F172A', margin: '2px 0 0', lineHeight: 1.25 }}>
-                            {item.name}
-                          </h3>
+                        <div style={{ minWidth: 0 }}>
+                          <h3 className="intg-card-title">{item.name}</h3>
+                          <span className="intg-card-cat">{item.categoryLabel}</span>
                         </div>
                       </div>
 
-                      {/* Pill Status Badge */}
-                      <span style={{
-                        padding: '4px 10px',
-                        borderRadius: '9999px',
-                        fontSize: '0.72rem',
-                        fontWeight: 750,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '5px',
-                        backgroundColor: isConnected ? '#DCFCE7' : '#F1F5F9',
-                        color: isConnected ? '#15803D' : '#64748B'
-                      }}>
-                        <span style={{
-                          width: '6px',
-                          height: '6px',
-                          borderRadius: '50%',
-                          backgroundColor: isConnected ? '#22C55E' : '#94A3B8'
-                        }} />
-                        {isConnected ? 'CONNECTED' : 'DISCONNECTED'}
+                      <span className={`intg-status-pill ${isConnected ? 'is-connected' : ''}`}>
+                        <span className="intg-status-dot" />
+                        {isConnected ? 'Connected' : 'Not connected'}
                       </span>
                     </div>
 
-                    {/* Tagline & Description */}
-                    <div style={{ fontSize: '0.8rem', fontWeight: 650, color: '#334155', marginBottom: '6px' }}>
-                      {item.tagline}
-                    </div>
-                    <p style={{ fontSize: '0.78rem', color: '#64748B', lineHeight: '1.45', margin: '0 0 14px' }}>
+                    <p className="intg-card-desc" title={item.description}>
                       {item.description}
                     </p>
-
-                    {/* Key Feature Bullets */}
-                    <div style={{ backgroundColor: '#F8FAFC', borderRadius: '10px', padding: '10px 12px', marginBottom: '16px' }}>
-                      <div style={{ fontSize: '0.72rem', fontWeight: 750, color: '#475569', marginBottom: '6px', textTransform: 'uppercase' }}>
-                        Key Capabilities
-                      </div>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                        {item.features.slice(0, 3).map((feat, fIdx) => (
-                          <div key={fIdx} style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.74rem', color: '#475569' }}>
-                            <Check size={12} style={{ color: '#0E7490', flexShrink: 0 }} />
-                            <span>{feat}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
                   </div>
 
-                  {/* Bottom Footer Actions */}
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #F1F5F9', paddingTop: '12px' }}>
-                      <span style={{ fontSize: '0.72rem', color: '#94A3B8', fontWeight: 500 }}>
-                        Synced: {item.lastSynced}
-                      </span>
+                  <div className="intg-card-footer">
+                    <span className="intg-sync-meta" title={item.lastSynced}>
+                      {compactSync}
+                    </span>
 
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        {/* Disconnect / Connect Quick Toggle */}
-                        <button
-                          type="button"
-                          onClick={() => handleToggleConnection(item.id)}
-                          style={{
-                            background: 'none',
-                            border: 'none',
-                            fontSize: '0.75rem',
-                            fontWeight: 700,
-                            color: isConnected ? '#EF4444' : '#0E7490',
-                            cursor: 'pointer',
-                            padding: '4px 8px'
-                          }}
-                        >
-                          {isConnected ? 'Disconnect' : 'Connect'}
-                        </button>
+                    <div className="intg-card-actions">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleConnection(item.id)}
+                        className={`intg-btn-toggle ${isConnected ? 'is-disconnect' : ''}`}
+                      >
+                        {isConnected ? 'Disconnect' : 'Connect'}
+                      </button>
 
-                        {/* Configure Button */}
-                        <button
-                          type="button"
-                          onClick={() => handleOpenConfig(item)}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            backgroundColor: '#0E7490',
-                            color: '#FFFFFF',
-                            border: 'none',
-                            borderRadius: '10px',
-                            padding: '6px 14px',
-                            fontSize: '0.78rem',
-                            fontWeight: 750,
-                            cursor: 'pointer',
-                            transition: 'background 0.15s ease'
-                          }}
-                          onMouseEnter={e => e.currentTarget.style.backgroundColor = '#0891B2'}
-                          onMouseLeave={e => e.currentTarget.style.backgroundColor = '#0E7490'}
-                        >
-                          <Settings2 size={13} />
-                          <span>Configure</span>
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenConfig(item)}
+                        className="intg-btn-configure"
+                      >
+                        <Settings2 size={13} />
+                        <span>Configure</span>
+                      </button>
                     </div>
                   </div>
                 </div>
               );
             })}
           </div>
-        </div>
+        )
       )}
 
       {/* ======================================================== */}
@@ -2493,61 +2408,49 @@ export const IntegrationsSettings: React.FC = () => {
       {activeMainTab === 'logs' && (
         <div style={{
           backgroundColor: '#FFFFFF',
-          borderRadius: '16px',
+          borderRadius: '14px',
           border: '1px solid #E7ECF3',
-          padding: '24px',
-          boxShadow: '0 1px 3px rgba(0, 0, 0, 0.03)'
+          padding: '20px 24px',
+          boxShadow: '0 1px 2px rgba(15, 23, 42, 0.03)'
         }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px', paddingBottom: '14px', borderBottom: '1px solid #F1F5F9' }}>
             <div>
-              <h3 style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0F172A', margin: 0 }}>
-                Live Integration Dispatch & Webhook Logs
+              <h3 style={{ fontSize: '0.98rem', fontWeight: 700, color: '#1E293B', margin: 0 }}>
+                Integration Activity Logs
               </h3>
-              <p style={{ fontSize: '0.8rem', color: '#64748B', margin: '3px 0 0' }}>
-                Real-time audit trail of external API communications, automated alerts, and ledger synchronizations
+              <p style={{ fontSize: '0.78rem', color: '#64748B', margin: '3px 0 0' }}>
+                Recent webhook callbacks, alert dispatches, and synchronization events
               </p>
             </div>
             <button
               type="button"
               onClick={() => triggerToast('Sync logs refreshed with latest endpoints', 'info')}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '6px 14px',
-                borderRadius: '8px',
-                border: '1px solid #CBD5E1',
-                backgroundColor: '#FFFFFF',
-                color: '#475569',
-                fontSize: '0.78rem',
-                fontWeight: 650,
-                cursor: 'pointer'
-              }}
+              className="intg-btn-configure"
             >
               <RefreshCw size={12} />
-              <span>Refresh Logs</span>
+              <span>Refresh</span>
             </button>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
             {activityLogs.length === 0 ? (
               <div style={{
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
-                padding: '48px 24px',
+                padding: '44px 24px',
                 textAlign: 'center',
                 backgroundColor: '#F8FAFC',
                 borderRadius: '12px',
                 border: '1px dashed #CBD5E1'
               }}>
-                <Activity size={36} style={{ color: '#94A3B8', marginBottom: '10px' }} />
-                <h4 style={{ fontSize: '0.95rem', fontWeight: 700, color: '#1E293B', margin: '0 0 4px' }}>
-                  No Live Integration Logs Yet
+                <Activity size={28} style={{ color: '#94A3B8', marginBottom: '10px' }} />
+                <h4 style={{ fontSize: '0.9rem', fontWeight: 700, color: '#1E293B', margin: '0 0 4px' }}>
+                  No activity recorded yet
                 </h4>
-                <p style={{ fontSize: '0.8rem', color: '#64748B', maxWidth: '420px', margin: 0 }}>
-                  Automated payslip dispatches, webhook callbacks, and ledger sync events will appear here in real time once your integrations are configured and active.
+                <p style={{ fontSize: '0.8rem', color: '#64748B', maxWidth: '400px', margin: 0 }}>
+                  Payslip dispatches, webhook callbacks, and sync events will appear here once integrations are active.
                 </p>
               </div>
             ) : (
@@ -2558,21 +2461,21 @@ export const IntegrationsSettings: React.FC = () => {
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
-                    padding: '12px 16px',
-                    borderRadius: '12px',
+                    padding: '12px 14px',
+                    borderRadius: '10px',
                     backgroundColor: '#F8FAFC',
-                    border: '1px solid #E2E8F0',
+                    border: '1px solid #E7ECF3',
                     gap: '16px'
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                    <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: log.color }} />
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ fontSize: '0.82rem', fontWeight: 800, color: '#0F172A' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                    <div style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#0E7490', flexShrink: 0 }} />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#1E293B' }}>
                           {log.service}
                         </span>
-                        <span style={{ fontSize: '0.72rem', backgroundColor: '#E2E8F0', color: '#475569', padding: '1px 6px', borderRadius: '4px', fontWeight: 600 }}>
+                        <span style={{ fontSize: '0.72rem', backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', color: '#475569', padding: '1px 7px', borderRadius: '6px', fontWeight: 600 }}>
                           {log.event}
                         </span>
                       </div>
@@ -2583,10 +2486,10 @@ export const IntegrationsSettings: React.FC = () => {
                   </div>
 
                   <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                    <div style={{ fontSize: '0.72rem', color: '#16A34A', fontWeight: 700 }}>
+                    <div style={{ fontSize: '0.73rem', color: '#15803D', fontWeight: 600 }}>
                       {log.status}
                     </div>
-                    <div style={{ fontSize: '0.7rem', color: '#94A3B8', marginTop: '2px' }}>
+                    <div style={{ fontSize: '0.71rem', color: '#94A3B8', marginTop: '2px' }}>
                       {log.time}
                     </div>
                   </div>
@@ -2632,27 +2535,18 @@ export const IntegrationsSettings: React.FC = () => {
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
-              padding: '20px 24px',
-              borderBottom: '1px solid #E2E8F0'
+              padding: '18px 24px',
+              borderBottom: '1px solid #E7ECF3'
             }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                <div style={{
-                  width: '40px',
-                  height: '40px',
-                  borderRadius: '10px',
-                  backgroundColor: activeModalIntegration.brandBg,
-                  color: activeModalIntegration.brandColor,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center'
-                }}>
-                  {React.createElement(activeModalIntegration.icon, { size: 20 })}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+                <div className={`intg-icon-box ${activeModalIntegration.status === 'connected' ? 'is-connected' : ''}`}>
+                  {React.createElement(activeModalIntegration.icon, { size: 19, strokeWidth: 1.9 })}
                 </div>
-                <div>
-                  <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0F172A', margin: 0 }}>
+                <div style={{ minWidth: 0 }}>
+                  <h3 style={{ fontSize: '1.02rem', fontWeight: 700, color: '#1E293B', margin: 0 }}>
                     Configure {activeModalIntegration.name}
                   </h3>
-                  <span style={{ fontSize: '0.74rem', color: '#64748B', fontWeight: 500 }}>
+                  <span style={{ fontSize: '0.76rem', color: '#64748B', fontWeight: 500 }}>
                     {activeModalIntegration.tagline}
                   </span>
                 </div>
@@ -2661,16 +2555,22 @@ export const IntegrationsSettings: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveModalIntegration(null)}
+                aria-label="Close"
                 style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#94A3B8',
+                  background: '#FFFFFF',
+                  border: '1px solid #E2E8F0',
+                  color: '#64748B',
                   cursor: 'pointer',
-                  padding: '4px',
-                  borderRadius: '6px'
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '8px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0
                 }}
               >
-                <X size={20} />
+                <X size={16} />
               </button>
             </div>
 
@@ -2678,41 +2578,55 @@ export const IntegrationsSettings: React.FC = () => {
             <form 
               onSubmit={handleSaveModalConfig} 
               autoComplete="off"
-              style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '18px' }}
+              style={{ padding: '20px 24px 24px', display: 'flex', flexDirection: 'column', gap: '16px' }}
             >
               {/* Hidden decoy fields to intercept browser credential autofill */}
               <input type="text" name="decoy_username_prevent_autofill" style={{ display: 'none' }} tabIndex={-1} aria-hidden="true" autoComplete="off" />
               <input type="password" name="decoy_password_prevent_autofill" style={{ display: 'none' }} tabIndex={-1} aria-hidden="true" autoComplete="new-password" />
 
-              {/* Official Documentation Link */}
+              {/* Compact Capabilities & Docs Strip inside Modal */}
               <div style={{
-                backgroundColor: '#F0FDFA',
-                border: '1px solid #CCFBF1',
+                backgroundColor: '#F8FAFC',
+                border: '1px solid #E7ECF3',
                 borderRadius: '10px',
-                padding: '10px 14px',
+                padding: '12px 14px',
                 display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                fontSize: '0.78rem',
-                color: '#0F766E'
+                flexDirection: 'column',
+                gap: '8px'
               }}>
-                <span>Need setup instructions or developer credentials?</span>
-                <a
-                  href={activeModalIntegration.docsUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    fontWeight: 750,
-                    color: '#0E7490',
-                    textDecoration: 'none'
-                  }}
-                >
-                  <span>Official Docs</span>
-                  <ExternalLink size={12} />
-                </a>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#475569' }}>
+                    {activeModalIntegration.description}
+                  </span>
+                  <a
+                    href={activeModalIntegration.docsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      fontSize: '0.76rem',
+                      fontWeight: 600,
+                      color: '#0E7490',
+                      textDecoration: 'none',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    <span>Official Docs</span>
+                    <ExternalLink size={12} />
+                  </a>
+                </div>
+                {activeModalIntegration.features.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 14px', paddingTop: '6px', borderTop: '1px solid #E7ECF3' }}>
+                    {activeModalIntegration.features.slice(0, 3).map((feat, fIdx) => (
+                      <span key={fIdx} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.73rem', color: '#64748B' }}>
+                        <Check size={12} style={{ color: '#0E7490', flexShrink: 0 }} />
+                        <span>{feat}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Dynamic Form Fields for this specific integration */}
