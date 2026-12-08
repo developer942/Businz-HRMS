@@ -26,10 +26,12 @@ import {
   MessageSquare,
   Check,
   Clock,
-  Phone
+  Phone,
+  Download
 } from 'lucide-react';
 import { crmService, resolveTemplateHeaderImageUrl } from '../../../services/crmService';
 import { renderWhatsAppFormattedText } from '../../../utils/whatsappFormatting';
+import { downloadExcel } from '../../../utils/exportUtils';
 import type { CrmBroadcast, CrmBroadcastRecipient, CrmContact, CrmTemplate } from '../../../types/crm';
 
 export type BroadcastRecipientFilterTab = 'all' | 'sent' | 'delivered' | 'read' | 'failed';
@@ -108,6 +110,7 @@ export const CrmBroadcastManager: React.FC<CrmBroadcastManagerProps> = ({ onOpen
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<BroadcastRecipientFilterTab>('all');
   const [detailSearch, setDetailSearch] = useState<string>('');
+  const [exportingReport, setExportingReport] = useState<boolean>(false);
   const detailReqSeqRef = useRef<number>(0);
 
   // Wizard state
@@ -188,6 +191,77 @@ export const CrmBroadcastManager: React.FC<CrmBroadcastManagerProps> = ({ onOpen
     setDetailRecipients([]);
     setDetailError(null);
     setDetailSearch('');
+  };
+
+  const handleDownloadBroadcastExcel = async () => {
+    if (!detailBroadcast || filteredDetailRecipients.length === 0 || exportingReport) return;
+    setExportingReport(true);
+    try {
+      const tabLabelMap: Record<BroadcastRecipientFilterTab, string> = {
+        all: 'All_Recipients',
+        sent: 'Sent',
+        delivered: 'Delivered',
+        read: 'Read',
+        failed: 'Failed',
+      };
+      const statusLabelMap: Record<string, string> = {
+        read: 'Read',
+        replied: 'Replied',
+        delivered: 'Delivered',
+        sent: 'Sent',
+        failed: 'Failed',
+        skipped_no_consent: 'Skipped (No Consent)',
+        pending: 'Pending',
+        sending: 'Sending',
+      };
+
+      const rows = filteredDetailRecipients.map((r, index) => ({
+        sno: index + 1,
+        contactName: r.contactName || r.phone || 'Unknown Contact',
+        phone: r.phone || '',
+        companyName: r.companyName || '—',
+        category: r.category || '—',
+        status: statusLabelMap[String(r.status || '').toLowerCase()] || r.status || 'Pending',
+        sentAt: formatRecipientTimestamp(r.sentAt),
+        deliveredAt: formatRecipientTimestamp(r.deliveredAt),
+        readAt: formatRecipientTimestamp(r.readAt),
+        failureReason: formatRecipientErrorSummary(r.errorMessage) || '—',
+      }));
+
+      const rawCampaign = (detailBroadcast.name || detailBroadcast.campaignName || 'Broadcast').trim();
+      const safeCampaign = rawCampaign.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'Broadcast';
+      const filename = `${safeCampaign}_${tabLabelMap[detailTab]}`;
+
+      await downloadExcel(
+        rows,
+        filename,
+        [
+          { key: 'sno', label: 'S.No' },
+          { key: 'contactName', label: 'Contact Name' },
+          { key: 'phone', label: 'Phone Number' },
+          { key: 'companyName', label: 'Company' },
+          { key: 'category', label: 'Category' },
+          { key: 'status', label: 'Status' },
+          { key: 'sentAt', label: 'Sent At' },
+          { key: 'deliveredAt', label: 'Delivered At' },
+          { key: 'readAt', label: 'Read At' },
+          { key: 'failureReason', label: 'Failure Reason' },
+        ],
+        {
+          sheetName: tabLabelMap[detailTab].slice(0, 31),
+          styledTable: true,
+          freezeHeader: true,
+          columnAlignments: ['center', 'left', 'left', 'left', 'left', 'center', 'left', 'left', 'left', 'left'],
+          columnFormats: ['integer', 'text', 'text', 'text', 'text', 'text', 'text', 'text', 'text', 'text'],
+          minColumnWidths: [7, 26, 18, 22, 16, 14, 18, 18, 18, 42],
+        }
+      );
+    } catch (err) {
+      console.error('Failed to export broadcast recipients to Excel:', err);
+      alert('Failed to download Excel file. Please try again.');
+    } finally {
+      setExportingReport(false);
+    }
   };
 
   const detailTabCounts = useMemo(() => {
@@ -1620,6 +1694,16 @@ export const CrmBroadcastManager: React.FC<CrmBroadcastManagerProps> = ({ onOpen
               </div>
 
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                <button
+                  type="button"
+                  onClick={handleDownloadBroadcastExcel}
+                  disabled={detailLoading || exportingReport || filteredDetailRecipients.length === 0}
+                  className="crm-icon-btn bordered crm-download-excel-icon-btn"
+                  title={`Download ${detailTab === 'all' ? 'all' : detailTab} recipients as Excel (.xlsx)`}
+                  aria-label="Download Excel"
+                >
+                  <Download size={15} />
+                </button>
                 <button
                   type="button"
                   onClick={() => openBroadcastDetails(detailBroadcast, detailTab)}
