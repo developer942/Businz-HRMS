@@ -372,7 +372,10 @@ export class CrmRepository {
       category: data.category || 'Customers',
       source_type: data.sourceType || 'MANUAL',
       source_id: data.sourceId || null,
-      consent_status: data.consentStatus || 'Pending',
+      consent_status:
+        !data.consentStatus || ['Unknown', 'Pending', ''].includes(String(data.consentStatus).trim())
+          ? 'Opted In'
+          : data.consentStatus,
       consent_source: data.consentSource || null,
       consent_timestamp: data.consentTimestamp || new Date().toISOString(),
       avatar_url: data.avatarUrl || null,

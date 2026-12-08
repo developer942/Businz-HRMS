@@ -52,7 +52,10 @@ export const saveCustomerSchema = z.object({
   collectedById: z.string().optional().nullable(),
   collectedByName: z.string().default('Employee'),
   collectedDate: z.string().optional(),
-  consentStatus: z.enum(['Opted In', 'Not Opted In', 'Unknown']).default('Unknown'),
+  consentStatus: z
+    .enum(['Opted In', 'Not Opted In', 'Unknown'])
+    .default('Opted In')
+    .transform(v => (v === 'Unknown' ? 'Opted In' : v)),
   consentTimestamp: z.string().optional().nullable(),
   consentSource: z.string().optional().nullable(),
   consentPurpose: z.string().optional().nullable(),

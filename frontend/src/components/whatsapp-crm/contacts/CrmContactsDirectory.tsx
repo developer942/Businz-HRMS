@@ -155,7 +155,7 @@ export const CrmContactsDirectory: React.FC<CrmContactsDirectoryProps> = ({ onSt
       companyName: c.companyName || '',
       designation: c.designation || '',
       category: c.category,
-      consentStatus: c.consentStatus,
+      consentStatus: c.consentStatus === 'Opted Out' ? 'Opted Out' : 'Opted In',
       notes: c.notes || ''
     });
     setShowAddModal(true);
@@ -735,9 +735,7 @@ export const CrmContactsDirectory: React.FC<CrmContactsDirectoryProps> = ({ onSt
                     className="crm-form-input"
                   >
                     <option value="Opted In">Opted In</option>
-                    <option value="Pending">Pending</option>
                     <option value="Opted Out">Opted Out</option>
-                    <option value="Unknown">Unknown</option>
                   </select>
                 </div>
               </div>

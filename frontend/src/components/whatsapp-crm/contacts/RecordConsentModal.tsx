@@ -30,7 +30,9 @@ export const RecordConsentModal: React.FC<RecordConsentModalProps> = ({
   const { currentUser } = useHRMS();
   const recordedByName = currentUser?.name || currentUser?.employeeId || 'Authorized User';
 
-  const [status, setStatus] = useState<CrmConsentStatus>(contact.consentStatus || 'Unknown');
+  const [status, setStatus] = useState<CrmConsentStatus>(
+    contact.consentStatus === 'Opted Out' ? 'Opted Out' : 'Opted In'
+  );
   const [source, setSource] = useState<string>(
     contact.consentSource || 'Visiting Card / Trade Fair / Expo'
   );
@@ -47,7 +49,7 @@ export const RecordConsentModal: React.FC<RecordConsentModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
-      setStatus(contact.consentStatus || 'Unknown');
+      setStatus(contact.consentStatus === 'Opted Out' ? 'Opted Out' : 'Opted In');
       setSource(contact.consentSource || 'Visiting Card / Trade Fair / Expo');
       setNotes(contact.consentNotes || '');
       setError(null);

@@ -194,8 +194,13 @@ export class CustomerController {
       const collectedByName = req.user?.name || req.user?.employeeId || 'Employee';
       const collectedById = req.user?.id;
 
+      const rawConsent = String(parsed.data.consentStatus || '').trim();
+      const effectiveConsentStatus: 'Opted In' | 'Not Opted In' =
+        rawConsent === 'Not Opted In' ? 'Not Opted In' : 'Opted In';
+
       const saved = await customerRepository.saveCustomer({
         ...parsed.data,
+        consentStatus: effectiveConsentStatus,
         customerId: parsed.data.id ? parsed.data.customerId : undefined,
         companyId,
         collectedByName,
@@ -212,9 +217,9 @@ export class CustomerController {
         additionalContactDetails: parsed.data.additionalContactDetails || undefined,
         scanIdempotencyKey,
         notes: parsed.data.notes || undefined,
-        consentTimestamp: parsed.data.consentStatus === 'Opted In' ? (parsed.data.consentTimestamp || new Date().toISOString()) : undefined,
-        consentSource: parsed.data.consentStatus === 'Opted In' ? (parsed.data.consentSource || 'Visiting Card Submission') : undefined,
-        consentPurpose: parsed.data.consentStatus === 'Opted In' ? (parsed.data.consentPurpose || 'Business Communications') : undefined
+        consentTimestamp: effectiveConsentStatus === 'Opted In' ? (parsed.data.consentTimestamp || new Date().toISOString()) : undefined,
+        consentSource: effectiveConsentStatus === 'Opted In' ? (parsed.data.consentSource || 'Visiting Card Submission') : undefined,
+        consentPurpose: effectiveConsentStatus === 'Opted In' ? (parsed.data.consentPurpose || 'Business Communications') : undefined
       });
 
       res.status(201).json({

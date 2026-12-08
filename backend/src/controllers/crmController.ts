@@ -132,7 +132,7 @@ export class CrmController {
         companyName,
         designation,
         category: category || 'Customers',
-        consentStatus: consentStatus || 'Unknown',
+        consentStatus: (!consentStatus || consentStatus === 'Unknown') ? 'Opted In' : consentStatus,
         notes,
         avatarUrl
       });

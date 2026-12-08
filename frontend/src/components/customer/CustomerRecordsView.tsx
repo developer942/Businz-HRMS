@@ -511,7 +511,10 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
         collectedById: editCustomer.collectedById,
         collectedByName: editCustomer.collectedByName,
         collectedDate: editCustomer.collectedDate,
-        consentStatus: editCustomer.consentStatus
+        consentStatus:
+          !editCustomer.consentStatus || editCustomer.consentStatus === 'Unknown'
+            ? 'Opted In'
+            : editCustomer.consentStatus
       });
       setEditCustomer(null);
       fetchRecords();
@@ -818,7 +821,6 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
               <option value="">All Consent Status</option>
               <option value="Opted In">Opted In</option>
               <option value="Not Opted In">Not Opted In</option>
-              <option value="Unknown">Unknown</option>
             </select>
 
             {/* Date Filter Popover (Single Date, Date Range & Quick Presets) */}

@@ -1493,7 +1493,7 @@ CREATE TABLE IF NOT EXISTS public.customer_contacts (
     collected_by_id          UUID REFERENCES public.employees(id) ON DELETE SET NULL,
     collected_by_name        TEXT NOT NULL,
     collected_date           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    consent_status           public.hr_whatsapp_consent_status NOT NULL DEFAULT 'Unknown',
+    consent_status           public.hr_whatsapp_consent_status NOT NULL DEFAULT 'Opted In',
     consent_timestamp        TIMESTAMPTZ,
     consent_source           TEXT,
     consent_purpose          TEXT,

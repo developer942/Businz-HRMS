@@ -193,8 +193,8 @@ export const AddCustomerView: React.FC<AddCustomerViewProps> = ({
   const [website, setWebsite] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
 
-  // WhatsApp Consent (Strictly defaults to 'Unknown')
-  const [consentStatus, setConsentStatus] = useState<WhatsAppConsentStatus>('Unknown');
+  // WhatsApp Consent (Defaults to 'Opted In' so scanned contacts can receive WhatsApp messages)
+  const [consentStatus, setConsentStatus] = useState<WhatsAppConsentStatus>('Opted In');
   const [consentSource] = useState<string>('Visiting Card Submission');
   const [consentPurpose] = useState<string>('Business Communications & Product Updates');
 
@@ -785,7 +785,7 @@ export const AddCustomerView: React.FC<AddCustomerViewProps> = ({
     setAddress('');
     setWebsite('');
     setNotes('');
-    setConsentStatus('Unknown');
+    setConsentStatus('Opted In');
     setCardImageBase64(null);
     setOriginalImageBase64(null);
     setCardMimeType('image/jpeg');

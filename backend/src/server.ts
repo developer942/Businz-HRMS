@@ -1,6 +1,7 @@
 import { app } from './app.js';
 import { env } from './config/env.js';
 import { expireOverdueAttendanceSessions } from './services/attendanceSessionExpiryService.js';
+import { migrateUnknownContactsToOptedIn } from './services/consentDefaultMigrationService.js';
 
 const server = app.listen(env.PORT, () => {
   console.log(`=======================================================`);
@@ -10,6 +11,9 @@ const server = app.listen(env.PORT, () => {
   console.log(`📊 API Base URL: http://localhost:${env.PORT}/api/v1`);
   console.log(`🌍 Environment:  ${env.NODE_ENV}`);
   console.log(`=======================================================`);
+
+  // One-time idempotent backfill: upgrade Unknown/Pending contacts to Opted In and set DB defaults
+  migrateUnknownContactsToOptedIn().catch(() => {});
 });
 
 // Background Attendance Day Cycle Expiry Sweep (every 5 minutes):

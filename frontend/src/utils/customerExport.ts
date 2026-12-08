@@ -34,7 +34,7 @@ export function buildCustomerExportRows(customers: CustomerContact[]): Record<st
     website: c.website || '-',
     collected_by: c.collectedByName || '-',
     collected_date: formatDateDDMMYYYY(c.collectedDate) || c.collectedDate || '',
-    whatsapp_consent_status: c.consentStatus || 'Unknown',
+    whatsapp_consent_status: c.consentStatus && c.consentStatus !== 'Unknown' ? c.consentStatus : 'Opted In',
     last_whatsapp_status: c.lastMessageStatus || 'No Message'
   }));
 }
