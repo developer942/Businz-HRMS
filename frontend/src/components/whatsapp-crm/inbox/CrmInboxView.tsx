@@ -38,6 +38,7 @@ import {
   Copy
 } from 'lucide-react';
 import { crmService, resolveTemplateHeaderImageUrl } from '../../../services/crmService';
+import { renderWhatsAppFormattedText } from '../../../utils/whatsappFormatting';
 import type {
   CrmConversation,
   CrmMessage,
@@ -1601,7 +1602,9 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
                           {/* Text Message Content */}
                           {(!isDocument || msg.contentText) && (
                             <div className="crm-msg-text">
-                              {msg.contentText || (templateName ? `Template: ${templateName}` : '')}
+                              {renderWhatsAppFormattedText(
+                                msg.contentText || (templateName ? `Template: ${templateName}` : '')
+                              )}
                             </div>
                           )}
 
@@ -2499,7 +2502,7 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
                 )}
 
                 {/* Body Text */}
-                <div>{selectedTemplate.bodyText}</div>
+                <div>{renderWhatsAppFormattedText(selectedTemplate.bodyText)}</div>
 
                 {/* Buttons Preview */}
                 {selectedTemplate.buttons && Array.isArray(selectedTemplate.buttons) && selectedTemplate.buttons.length > 0 && (

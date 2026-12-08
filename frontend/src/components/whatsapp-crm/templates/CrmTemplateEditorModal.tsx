@@ -22,7 +22,11 @@ import {
   Image as ImageIcon,
   Video as VideoIcon,
   FolderOpen,
-  Eye
+  Eye,
+  Bold,
+  Italic,
+  Strikethrough,
+  Code
 } from 'lucide-react';
 import type {
   CrmTemplate,
@@ -35,6 +39,11 @@ import {
   resolveTemplateHeaderImageUrl,
   readFileAsDataUrl
 } from '../../../services/crmService';
+import {
+  applyWhatsAppFormat,
+  renderWhatsAppFormattedText,
+  type WhatsAppFormatType
+} from '../../../utils/whatsappFormatting';
 
 interface CrmTemplateEditorModalProps {
   isOpen: boolean;
@@ -256,6 +265,40 @@ export const CrmTemplateEditorModal: React.FC<CrmTemplateEditorModalProps> = ({
       setBodySampleValues(prev => ({ ...initialMap, ...prev }));
     }
   }, [bodyText]);
+
+  // Apply WhatsApp rich text formatting (*bold*, _italic_, ~strike~, ```mono```)
+  const handleApplyFormat = (format: WhatsAppFormatType) => {
+    const el = textareaRef.current;
+    const start = el ? el.selectionStart : bodyText.length;
+    const end = el ? el.selectionEnd : bodyText.length;
+    const { nextValue, nextSelectionStart, nextSelectionEnd } = applyWhatsAppFormat(
+      bodyText,
+      start,
+      end,
+      format
+    );
+    if (nextValue.length > 1024) return;
+    setBodyText(nextValue);
+    if (fieldErrors.bodyText) setFieldErrors(prev => ({ ...prev, bodyText: '' }));
+    setTimeout(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(nextSelectionStart, nextSelectionEnd);
+      }
+    }, 0);
+  };
+
+  const handleBodyKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const key = e.key.toLowerCase();
+    if (key === 'b') {
+      e.preventDefault();
+      handleApplyFormat('bold');
+    } else if (key === 'i') {
+      e.preventDefault();
+      handleApplyFormat('italic');
+    }
+  };
 
   // Insert {{1}}, {{2}} at cursor
   const handleInsertVariable = () => {
@@ -834,24 +877,126 @@ export const CrmTemplateEditorModal: React.FC<CrmTemplateEditorModalProps> = ({
 
             {/* Message Body Section */}
             <div className="crm-form-field">
-              <div className="crm-editor-section-head">
+              <div className="crm-editor-section-head" style={{ flexWrap: 'wrap', gap: '8px' }}>
                 <label className="crm-form-label" style={{ marginBottom: 0 }}>Message Body *</label>
-                <button
-                  type="button"
-                  onClick={handleInsertVariable}
-                  className="crm-btn-sm-outline"
-                >
-                  <Plus size={13} />
-                  <span>Add Variable</span>
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <div
+                    role="toolbar"
+                    aria-label="Text formatting"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '2px',
+                      padding: '2px',
+                      borderRadius: '8px',
+                      border: '1px solid #E2E8F0',
+                      backgroundColor: '#F8FAFC'
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => handleApplyFormat('bold')}
+                      title="Bold (*text*) — Ctrl+B"
+                      aria-label="Bold"
+                      style={{
+                        width: '28px',
+                        height: '26px',
+                        border: 'none',
+                        borderRadius: '6px',
+                        backgroundColor: 'transparent',
+                        color: '#1E293B',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center'
+                      }}
+                    >
+                      <Bold size={14} strokeWidth={2.5} />
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => handleApplyFormat('italic')}
+                      title="Italic (_text_) — Ctrl+I"
+                      aria-label="Italic"
+                      style={{
+                        width: '28px',
+                        height: '26px',
+                        border: 'none',
+                        borderRadius: '6px',
+                        backgroundColor: 'transparent',
+                        color: '#1E293B',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center'
+                      }}
+                    >
+                      <Italic size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => handleApplyFormat('strikethrough')}
+                      title="Strikethrough (~text~)"
+                      aria-label="Strikethrough"
+                      style={{
+                        width: '28px',
+                        height: '26px',
+                        border: 'none',
+                        borderRadius: '6px',
+                        backgroundColor: 'transparent',
+                        color: '#1E293B',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center'
+                      }}
+                    >
+                      <Strikethrough size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={e => e.preventDefault()}
+                      onClick={() => handleApplyFormat('monospace')}
+                      title="Monospace (```text```)"
+                      aria-label="Monospace"
+                      style={{
+                        width: '28px',
+                        height: '26px',
+                        border: 'none',
+                        borderRadius: '6px',
+                        backgroundColor: 'transparent',
+                        color: '#1E293B',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center'
+                      }}
+                    >
+                      <Code size={14} />
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleInsertVariable}
+                    className="crm-btn-sm-outline"
+                  >
+                    <Plus size={13} />
+                    <span>Add Variable</span>
+                  </button>
+                </div>
               </div>
 
               <textarea
                 ref={textareaRef}
                 rows={5}
                 maxLength={1024}
-                placeholder="Hello {{1}}, welcome to BUSINZ! Your appointment is scheduled for {{2}}."
+                placeholder="Hello {{1}}, welcome to *BUSINZ*! Your appointment is scheduled for {{2}}."
                 value={bodyText}
+                onKeyDown={handleBodyKeyDown}
                 onChange={e => {
                   setBodyText(e.target.value);
                   if (fieldErrors.bodyText) setFieldErrors(prev => ({ ...prev, bodyText: '' }));
@@ -859,7 +1004,9 @@ export const CrmTemplateEditorModal: React.FC<CrmTemplateEditorModalProps> = ({
                 className="crm-form-textarea"
               />
               <div className="crm-editor-body-hint-row">
-                <span>Use <code>{"{{1}}"}</code>, <code>{"{{2}}"}</code> for dynamic personalization.</span>
+                <span>
+                  Use <code>{"{{1}}"}</code> for variables • <code>*bold*</code>, <code>_italic_</code>, <code>~strike~</code> (Ctrl+B / Ctrl+I)
+                </span>
                 <span>{bodyText.length} / 1024</span>
               </div>
               {fieldErrors.bodyText && (
@@ -1107,7 +1254,9 @@ export const CrmTemplateEditorModal: React.FC<CrmTemplateEditorModalProps> = ({
                   )}
 
                   <div className="crm-preview-msg-body">
-                    {renderPreviewBody()}
+                    {previewMode === 'raw'
+                      ? renderPreviewBody()
+                      : renderWhatsAppFormattedText(renderPreviewBody())}
                   </div>
 
                   <div className="crm-preview-msg-meta">

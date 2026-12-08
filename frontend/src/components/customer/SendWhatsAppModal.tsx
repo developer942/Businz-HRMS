@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { CustomerContact, WhatsAppTemplate } from '../../types/customer';
 import { customerService } from '../../services/customerService';
 import { useHRMS } from '../../context/HRMSContext';
+import { renderWhatsAppFormattedText } from '../../utils/whatsappFormatting';
 import { 
   X, 
   Send, 
@@ -575,7 +576,9 @@ export const SendWhatsAppModal: React.FC<SendWhatsAppModalProps> = ({
                   lineHeight: '1.5',
                   color: '#111827'
                 }}>
-                  {renderMessageBody() || 'Select a template to view the message preview.'}
+                  {renderMessageBody()
+                    ? renderWhatsAppFormattedText(renderMessageBody())
+                    : 'Select a template to view the message preview.'}
                 </div>
 
                 <div style={{

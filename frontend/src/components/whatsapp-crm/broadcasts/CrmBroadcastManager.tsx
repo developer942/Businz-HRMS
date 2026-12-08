@@ -25,6 +25,7 @@ import {
   Image as ImageIcon
 } from 'lucide-react';
 import { crmService, resolveTemplateHeaderImageUrl } from '../../../services/crmService';
+import { renderWhatsAppFormattedText } from '../../../utils/whatsappFormatting';
 import type { CrmBroadcast, CrmContact, CrmTemplate } from '../../../types/crm';
 
 interface VariableMapping {
@@ -1000,7 +1001,7 @@ export const CrmBroadcastManager: React.FC = () => {
                             lineHeight: 1.45
                           }}
                         >
-                          {getPreviewBodyText()}
+                          {renderWhatsAppFormattedText(getPreviewBodyText())}
                         </div>
 
                         {selectedTemplate.footerText && (

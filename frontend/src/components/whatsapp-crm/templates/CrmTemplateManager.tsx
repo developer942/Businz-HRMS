@@ -25,6 +25,7 @@ import {
   UploadCloud
 } from 'lucide-react';
 import { crmService, resolveTemplateHeaderImageUrl, readFileAsDataUrl } from '../../../services/crmService';
+import { renderWhatsAppFormattedText } from '../../../utils/whatsappFormatting';
 import type { CrmTemplate, CrmTemplateStatus } from '../../../types/crm';
 import { CrmTemplateEditorModal } from './CrmTemplateEditorModal';
 
@@ -479,7 +480,7 @@ export const CrmTemplateManager: React.FC = () => {
                   )}
 
                   <div className="crm-template-preview-body">
-                    {tmpl.bodyText}
+                    {renderWhatsAppFormattedText(tmpl.bodyText)}
                   </div>
 
                   {tmpl.footerText && (

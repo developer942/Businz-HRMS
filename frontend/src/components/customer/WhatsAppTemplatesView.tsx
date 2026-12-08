@@ -1,7 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { WhatsAppTemplate, WhatsAppTemplateCategory } from '../../types/customer';
 import { customerService } from '../../services/customerService';
 import { useHRMS } from '../../context/HRMSContext';
+import {
+  applyWhatsAppFormat,
+  renderWhatsAppFormattedText,
+  type WhatsAppFormatType
+} from '../../utils/whatsappFormatting';
 import { 
   MessageSquare, 
   Plus, 
@@ -17,7 +22,11 @@ import {
   Check,
   Power,
   Eye,
-  Info
+  Info,
+  Bold,
+  Italic,
+  Strikethrough,
+  Code
 } from 'lucide-react';
 
 export const WhatsAppTemplatesView: React.FC = () => {
@@ -38,6 +47,26 @@ export const WhatsAppTemplatesView: React.FC = () => {
   const [category, setCategory] = useState<WhatsAppTemplateCategory>('MARKETING');
   const [language, setLanguage] = useState('en_US');
   const [bodyText, setBodyText] = useState('');
+  const bodyTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const handleApplyBodyFormat = (format: WhatsAppFormatType) => {
+    const el = bodyTextareaRef.current;
+    const start = el ? el.selectionStart : bodyText.length;
+    const end = el ? el.selectionEnd : bodyText.length;
+    const { nextValue, nextSelectionStart, nextSelectionEnd } = applyWhatsAppFormat(
+      bodyText,
+      start,
+      end,
+      format
+    );
+    setBodyText(nextValue);
+    setTimeout(() => {
+      if (bodyTextareaRef.current) {
+        bodyTextareaRef.current.focus();
+        bodyTextareaRef.current.setSelectionRange(nextSelectionStart, nextSelectionEnd);
+      }
+    }, 0);
+  };
   const [sampleValues, setSampleValues] = useState<Record<string, string>>({
     customer_name: 'Rajesh Kumar',
     customer_company: 'Apex Logistics',
@@ -646,14 +675,77 @@ export const WhatsAppTemplatesView: React.FC = () => {
 
                 {/* Body Text Area */}
                 <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#1E293B', marginBottom: '6px' }}>
-                    Message Body Content *
-                  </label>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', gap: '8px', flexWrap: 'wrap' }}>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: '#1E293B', margin: 0 }}>
+                      Message Body Content *
+                    </label>
+                    <div
+                      role="toolbar"
+                      aria-label="Text formatting"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '2px',
+                        padding: '2px',
+                        borderRadius: '8px',
+                        border: '1px solid #E2E8F0',
+                        backgroundColor: '#F8FAFC'
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onMouseDown={e => e.preventDefault()}
+                        onClick={() => handleApplyBodyFormat('bold')}
+                        title="Bold (*text*) — Ctrl+B"
+                        aria-label="Bold"
+                        style={{ width: '28px', height: '26px', border: 'none', borderRadius: '6px', backgroundColor: 'transparent', color: '#1E293B', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+                      >
+                        <Bold size={14} strokeWidth={2.5} />
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={e => e.preventDefault()}
+                        onClick={() => handleApplyBodyFormat('italic')}
+                        title="Italic (_text_) — Ctrl+I"
+                        aria-label="Italic"
+                        style={{ width: '28px', height: '26px', border: 'none', borderRadius: '6px', backgroundColor: 'transparent', color: '#1E293B', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+                      >
+                        <Italic size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={e => e.preventDefault()}
+                        onClick={() => handleApplyBodyFormat('strikethrough')}
+                        title="Strikethrough (~text~)"
+                        aria-label="Strikethrough"
+                        style={{ width: '28px', height: '26px', border: 'none', borderRadius: '6px', backgroundColor: 'transparent', color: '#1E293B', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+                      >
+                        <Strikethrough size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={e => e.preventDefault()}
+                        onClick={() => handleApplyBodyFormat('monospace')}
+                        title="Monospace (```text```)"
+                        aria-label="Monospace"
+                        style={{ width: '28px', height: '26px', border: 'none', borderRadius: '6px', backgroundColor: 'transparent', color: '#1E293B', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+                      >
+                        <Code size={14} />
+                      </button>
+                    </div>
+                  </div>
                   <textarea
+                    ref={bodyTextareaRef}
                     rows={8}
                     value={bodyText}
+                    onKeyDown={e => {
+                      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+                      const k = e.key.toLowerCase();
+                      if (k === 'b') { e.preventDefault(); handleApplyBodyFormat('bold'); }
+                      else if (k === 'i') { e.preventDefault(); handleApplyBodyFormat('italic'); }
+                    }}
                     onChange={e => setBodyText(e.target.value)}
-                    placeholder="Type message content here..."
+                    placeholder="Type message content here... Use *bold*, _italic_, ~strike~"
                     style={{
                       width: '100%',
                       padding: '12px 14px',
@@ -667,7 +759,7 @@ export const WhatsAppTemplatesView: React.FC = () => {
                     }}
                   />
                   <div style={{ fontSize: '0.75rem', color: '#64748B', marginTop: '4px' }}>
-                    Variables inside double brackets like <code>{'{{customer_name}}'}</code> are automatically mapped to Meta numeric placeholders during API submission.
+                    Use <code>*bold*</code>, <code>_italic_</code>, <code>~strike~</code> (Ctrl+B / Ctrl+I). Variables like <code>{'{{customer_name}}'}</code> are mapped automatically for Meta API submission.
                   </div>
                 </div>
               </div>
@@ -715,7 +807,9 @@ export const WhatsAppTemplatesView: React.FC = () => {
                       lineHeight: '1.5',
                       color: '#111827'
                     }}>
-                      {getRenderedPreview() || 'Your message preview will appear here.'}
+                      {getRenderedPreview()
+                        ? renderWhatsAppFormattedText(getRenderedPreview())
+                        : 'Your message preview will appear here.'}
                     </div>
 
                     <div style={{
