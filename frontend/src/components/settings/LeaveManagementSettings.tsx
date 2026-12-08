@@ -2,35 +2,31 @@ import React, { useState, useMemo } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { MasterLeavePolicy, LeaveTypeConfig } from '../../types/settings';
 import { SandwichCondition } from '../../types/sandwichLeave';
-import { 
-  CalendarDays, 
-  Plus, 
-  Edit3, 
-  Archive, 
-  GitFork, 
-  ShieldCheck, 
-  EyeOff, 
-  Eye, 
-  CheckCircle2, 
-  Layers, 
+import {
+  CalendarDays,
+  Plus,
+  Edit3,
+  Archive,
+  CheckCircle2,
+  RotateCcw,
   Trash2,
-  HelpCircle,
   Sliders,
   Check,
-  Info,
   X,
   Users,
   RefreshCw,
   Coins,
   Building2,
-  UserCheck
+  UserCheck,
+  Briefcase,
+  Lock
 } from 'lucide-react';
 
 export const LeaveManagementSettings: React.FC = () => {
-  const { 
-    masterLeavePolicies, 
-    addMasterLeavePolicy, 
-    updateMasterLeavePolicy, 
+  const {
+    masterLeavePolicies,
+    addMasterLeavePolicy,
+    updateMasterLeavePolicy,
     archiveMasterLeavePolicy,
     toggleMasterLeavePolicyStatus,
     deleteMasterLeavePolicy,
@@ -46,26 +42,26 @@ export const LeaveManagementSettings: React.FC = () => {
   } = useHRMS();
 
   const userRole = (currentUser?.role as string) || '';
-  const isCEO = userRole === 'CEO' || 
-                userRole === 'Super Admin' || 
-                currentUser?.designation === 'CEO' || 
-                currentUser?.employeeId === 'EMP-000' ||
-                userRole.toLowerCase().includes('ceo');
+  const isCEO =
+    userRole === 'CEO' ||
+    userRole === 'Super Admin' ||
+    currentUser?.designation === 'CEO' ||
+    currentUser?.employeeId === 'EMP-000' ||
+    userRole.toLowerCase().includes('ceo');
 
-  const isHR = userRole === 'HR Admin' || 
-               userRole === 'HR Manager' || 
-               userRole === 'HR' || 
-               userRole.toLowerCase().includes('hr') ||
-               currentUser?.department?.toLowerCase().includes('hr');
+  const isHR =
+    userRole === 'HR Admin' ||
+    userRole === 'HR Manager' ||
+    userRole === 'HR' ||
+    userRole.toLowerCase().includes('hr') ||
+    currentUser?.department?.toLowerCase().includes('hr');
 
   const isPrivileged = isCEO || isHR || userRole === 'Management' || userRole === 'Super Admin' || userRole !== 'Employee';
 
-  // Sub tab: 'policies' | 'sandwich'
   const [activeSubTab, setActiveSubTab] = useState<'policies' | 'sandwich'>('policies');
-
-  // Modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingPolicy, setEditingPolicy] = useState<MasterLeavePolicy | null>(null);
+  const [staffSearch, setStaffSearch] = useState('');
 
   // Organization Departments derived from departments and employees
   const allDepartmentNames = useMemo(() => {
@@ -83,7 +79,7 @@ export const LeaveManagementSettings: React.FC = () => {
     return Array.from(set).sort();
   }, [departments, employees]);
 
-  // Dynamic Employment Types derived from Organization Structure (Company Details) and DB
+  // Dynamic Employment Types derived from Organization Structure and DB
   const availableEmploymentTypes = useMemo(() => {
     const orgTypes = Array.isArray(orgStructure?.employmentTypes) ? orgStructure.employmentTypes : [];
     const dbTypes = Array.isArray(employmentTypes) ? employmentTypes.filter(t => t.status !== 'Inactive').map(t => t.name) : [];
@@ -108,7 +104,6 @@ export const LeaveManagementSettings: React.FC = () => {
     return result;
   }, [orgStructure?.employmentTypes, employmentTypes, employees]);
 
-  // Form State: core fields + Applicable Employees + Carry Forward + Leave Encashment
   const [form, setForm] = useState<{
     policyName: string;
     frequency: 'MONTH' | 'YEAR';
@@ -116,17 +111,14 @@ export const LeaveManagementSettings: React.FC = () => {
     leaveType: string;
     customLeaveType: string;
     isPaid: boolean;
-    // 1. Applicable Employees / Eligibility
     applicableScope: 'ALL' | 'DEPARTMENT' | 'EMPLOYMENT_TYPE' | 'GENDER' | 'CUSTOM_EMPLOYEES';
     selectedDepartments: string[];
     employmentType: string;
     gender: 'ALL' | 'Male' | 'Female';
     selectedEmployeeIds: string[];
-    // 2. Carry Forward
     allowCarryForward: boolean;
     maxCarryForwardDays: number;
     carryForwardExpiryMonths: number;
-    // 3. Leave Encashment
     allowEncashment: boolean;
     maxEncashableDays: number;
     minBalanceForEncashment: number;
@@ -154,6 +146,7 @@ export const LeaveManagementSettings: React.FC = () => {
 
   const openAddModal = () => {
     setEditingPolicy(null);
+    setStaffSearch('');
     setForm({
       policyName: 'Casual Leave Policy',
       frequency: 'MONTH',
@@ -179,6 +172,7 @@ export const LeaveManagementSettings: React.FC = () => {
 
   const openEditModal = (p: MasterLeavePolicy) => {
     setEditingPolicy(p);
+    setStaffSearch('');
     const firstType = p.leaveTypes?.[0];
     const leaveTypeName = firstType?.name || 'Casual Leave (CL)';
     const isPaid = firstType !== undefined ? firstType.isPaid : true;
@@ -195,26 +189,27 @@ export const LeaveManagementSettings: React.FC = () => {
       'Loss of Pay (LOP)'
     ];
 
-    const matchedStandard = standardTypes.find(t => 
-      t.toLowerCase() === leaveTypeName.toLowerCase() || 
-      t.toLowerCase().startsWith(leaveTypeName.toLowerCase()) ||
-      leaveTypeName.toLowerCase().startsWith(t.split(' ')[0].toLowerCase())
+    const matchedStandard = standardTypes.find(
+      t =>
+        t.toLowerCase() === leaveTypeName.toLowerCase() ||
+        t.toLowerCase().startsWith(leaveTypeName.toLowerCase()) ||
+        leaveTypeName.toLowerCase().startsWith(t.split(' ')[0].toLowerCase())
     );
 
-    let frequency: 'MONTH' | 'YEAR' = 'MONTH';
-    let quotaDays = 1;
+    let frequency: 'MONTH' | 'YEAR' = 'YEAR';
+    let quotaDays = firstType?.quotaPerYear ?? 1;
 
-    if (p.monthlyFreeUnpaidLeaves && p.monthlyFreeUnpaidLeaves > 0) {
+    const rawMonthly = Number(p.monthlyFreeUnpaidLeaves || 0);
+    const rawYearly = Number(firstType?.quotaPerYear || 0);
+    if (rawMonthly > 0 && rawYearly >= rawMonthly * 12) {
       frequency = 'MONTH';
-      quotaDays = p.monthlyFreeUnpaidLeaves;
-    } else if (firstType) {
-      if (firstType.quotaPerYear % 12 === 0 && firstType.quotaPerYear <= 24) {
-        frequency = 'MONTH';
-        quotaDays = firstType.quotaPerYear / 12;
-      } else {
-        frequency = 'YEAR';
-        quotaDays = firstType.quotaPerYear;
-      }
+      quotaDays = rawMonthly;
+    } else if (rawYearly > 0 && rawYearly % 12 === 0 && rawYearly <= 24) {
+      frequency = 'MONTH';
+      quotaDays = rawYearly / 12;
+    } else {
+      frequency = 'YEAR';
+      quotaDays = rawYearly || rawMonthly || 1;
     }
 
     const isEmpScope = Array.isArray(p.applicableEmployees) && p.applicableEmployees.length > 0;
@@ -222,14 +217,14 @@ export const LeaveManagementSettings: React.FC = () => {
     const isGenderScope = Boolean(p.applicableGender && p.applicableGender !== 'ALL');
     const isEmploymentScope = Boolean(p.applicableEmploymentType && p.applicableEmploymentType !== 'ALL');
 
-    const applicableScope = isEmpScope 
-      ? 'CUSTOM_EMPLOYEES' 
-      : isDeptScope 
-      ? 'DEPARTMENT' 
-      : isGenderScope 
-      ? 'GENDER' 
-      : isEmploymentScope 
-      ? 'EMPLOYMENT_TYPE' 
+    const applicableScope = isEmpScope
+      ? 'CUSTOM_EMPLOYEES'
+      : isDeptScope
+      ? 'DEPARTMENT'
+      : isGenderScope
+      ? 'GENDER'
+      : isEmploymentScope
+      ? 'EMPLOYMENT_TYPE'
       : 'ALL';
 
     setForm({
@@ -260,28 +255,29 @@ export const LeaveManagementSettings: React.FC = () => {
     if (!form.policyName.trim()) return;
 
     const finalLeaveTypeName = (form.leaveType === 'CUSTOM' ? form.customLeaveType : form.leaveType).trim() || 'Casual Leave';
-    const quotaPerYear = form.frequency === 'MONTH' ? Number(form.quotaDays) * 12 : Number(form.quotaDays);
-    const monthlyDays = form.frequency === 'MONTH' ? Number(form.quotaDays) : Math.max(1, Math.round(Number(form.quotaDays) / 12));
+    const numericQuota = Math.max(0, Number(form.quotaDays) || 0);
+    const quotaPerYear = form.frequency === 'MONTH' ? numericQuota * 12 : numericQuota;
+    // Only record monthlyFreeUnpaidLeaves when the policy is explicitly configured Per Month
+    const monthlyDays = form.frequency === 'MONTH' ? numericQuota : 0;
 
     const leaveTypes: LeaveTypeConfig[] = [
       {
         id: editingPolicy?.leaveTypes?.[0]?.id || `lt-${Date.now()}`,
         name: finalLeaveTypeName,
         isPaid: form.isPaid,
-        quotaPerYear: quotaPerYear,
-        description: `${finalLeaveTypeName} (${form.isPaid ? 'Paid' : 'Unpaid'}) - ${form.quotaDays} day(s) per ${form.frequency === 'MONTH' ? 'month' : 'year'}`,
+        quotaPerYear,
+        description: `${finalLeaveTypeName} (${form.isPaid ? 'Paid' : 'Unpaid'}) — ${numericQuota} day(s) per ${form.frequency === 'MONTH' ? 'month' : 'year'}`,
         color: form.isPaid ? '#0E7490' : '#EF4444'
       }
     ];
 
-    // If it's a paid policy, ensure there is also an Unpaid Leave fallback type
     if (form.isPaid) {
       leaveTypes.push({
         id: editingPolicy?.leaveTypes?.[1]?.id || `lt-ul-${Date.now()}`,
         name: 'Unpaid Leave (LWP)',
         isPaid: false,
         quotaPerYear: 12,
-        description: 'Loss of pay leave beyond monthly paid quota',
+        description: 'Loss of pay leave beyond paid quota',
         color: '#EF4444'
       });
     }
@@ -301,7 +297,7 @@ export const LeaveManagementSettings: React.FC = () => {
       applicableGender = form.gender;
     }
 
-    let description = `${finalLeaveTypeName}: ${form.quotaDays} day(s) per ${form.frequency === 'MONTH' ? 'month' : 'year'} (${form.isPaid ? 'Paid' : 'Unpaid'}).`;
+    let description = `${finalLeaveTypeName}: ${numericQuota} day${numericQuota === 1 ? '' : 's'} per ${form.frequency === 'MONTH' ? 'month' : 'year'} (${form.isPaid ? 'Paid' : 'Unpaid'}).`;
     if (form.allowCarryForward) {
       description += ` Carry forward up to ${form.maxCarryForwardDays}d.`;
     }
@@ -354,30 +350,29 @@ export const LeaveManagementSettings: React.FC = () => {
     setTimeout(() => setSandwichFeedback(null), 3000);
   };
 
-  const isSandwichEnabled = sandwichPolicies.length > 0
-    ? sandwichPolicies.some(p => p.sandwichRuleEnabled && p.status === 'Active')
-    : false;
+  const isSandwichEnabled =
+    sandwichPolicies.length > 0
+      ? sandwichPolicies.some(p => p.sandwichRuleEnabled && p.status === 'Active')
+      : false;
 
-  const countWeeklyOff = sandwichPolicies.length > 0
-    ? sandwichPolicies.some(p => p.countWeeklyOffAsLeave)
-    : true;
+  const countWeeklyOff =
+    sandwichPolicies.length > 0 ? sandwichPolicies.some(p => p.countWeeklyOffAsLeave) : true;
 
-  const countPublicHoliday = sandwichPolicies.length > 0
-    ? sandwichPolicies.some(p => p.countPublicHolidayAsLeave)
-    : true;
+  const countPublicHoliday =
+    sandwichPolicies.length > 0 ? sandwichPolicies.some(p => p.countPublicHolidayAsLeave) : true;
 
   const currentCondition = sandwichPolicies[0]?.sandwichCondition || 'BOTH_SIDES_MANDATORY';
 
   const ALL_STANDARD_SANDWICH_LEAVE_TYPES = [
-    'Casual Leave', 
-    'Casual Leave (CL)', 
-    'Sick Leave', 
-    'Sick Leave (SL)', 
-    'Earned Leave', 
-    'Earned Leave (EL)', 
-    'Privilege Leave', 
-    'Compensatory Off', 
-    'Loss of Pay (LOP)', 
+    'Casual Leave',
+    'Casual Leave (CL)',
+    'Sick Leave',
+    'Sick Leave (SL)',
+    'Earned Leave',
+    'Earned Leave (EL)',
+    'Privilege Leave',
+    'Compensatory Off',
+    'Loss of Pay (LOP)',
     'Unpaid Leave'
   ];
 
@@ -402,13 +397,17 @@ export const LeaveManagementSettings: React.FC = () => {
       });
     } else {
       sandwichPolicies.forEach(p => {
-        updateSandwichPolicy(p.id, {
-          sandwichRuleEnabled: newState,
-          status: newState ? 'Active' : 'Inactive'
-        }, newState ? 'Enabled sandwich leave rule via Settings' : 'Disabled sandwich leave rule via Settings');
+        updateSandwichPolicy(
+          p.id,
+          {
+            sandwichRuleEnabled: newState,
+            status: newState ? 'Active' : 'Inactive'
+          },
+          newState ? 'Enabled sandwich leave rule via Settings' : 'Disabled sandwich leave rule via Settings'
+        );
       });
     }
-    showSandwichFeedback(newState ? 'Sandwich Leave Rule turned ON.' : 'Sandwich Leave Rule turned OFF.');
+    showSandwichFeedback(newState ? 'Sandwich Leave Rule enabled.' : 'Sandwich Leave Rule turned off.');
   };
 
   const handleToggleWeeklyOff = (nextVal?: boolean) => {
@@ -435,7 +434,7 @@ export const LeaveManagementSettings: React.FC = () => {
         updateSandwichPolicy(p.id, { countWeeklyOffAsLeave: val });
       });
     }
-    showSandwichFeedback(val ? 'Counting Weekly Offs as leave enabled.' : 'Counting Weekly Offs as leave disabled.');
+    showSandwichFeedback(val ? 'Intervening weekly offs enabled.' : 'Intervening weekly offs excluded.');
   };
 
   const handleTogglePublicHoliday = (nextVal?: boolean) => {
@@ -462,7 +461,7 @@ export const LeaveManagementSettings: React.FC = () => {
         updateSandwichPolicy(p.id, { countPublicHolidayAsLeave: val });
       });
     }
-    showSandwichFeedback(val ? 'Counting Public Holidays as leave enabled.' : 'Counting Public Holidays as leave disabled.');
+    showSandwichFeedback(val ? 'Intervening public holidays enabled.' : 'Intervening public holidays excluded.');
   };
 
   const handleConditionChange = (condition: SandwichCondition) => {
@@ -488,986 +487,718 @@ export const LeaveManagementSettings: React.FC = () => {
         updateSandwichPolicy(p.id, { sandwichCondition: condition });
       });
     }
-    showSandwichFeedback('Sandwich trigger condition updated.');
+    showSandwichFeedback('Trigger condition updated.');
   };
 
-  const toggleRowStyle: React.CSSProperties = {
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: '14px 18px',
-    backgroundColor: '#F8FAFC',
-    borderRadius: '10px',
-    border: '1px solid #E2E8F0',
-    transition: 'all 0.15s ease'
-  };
+  const filteredModalEmployees = useMemo(() => {
+    const q = staffSearch.trim().toLowerCase();
+    if (!q) return employees;
+    return employees.filter(
+      e =>
+        `${e.firstName} ${e.lastName}`.toLowerCase().includes(q) ||
+        String(e.employeeId || '').toLowerCase().includes(q) ||
+        String(e.department || '').toLowerCase().includes(q)
+    );
+  }, [employees, staffSearch]);
+
+  const activeLeaveTypePreview = (form.leaveType === 'CUSTOM' ? form.customLeaveType : form.leaveType).trim() || 'Leave';
+  const liveEntitlementSummary =
+    form.frequency === 'MONTH'
+      ? `${form.quotaDays}d/month (${form.quotaDays * 12}d/yr)`
+      : `${form.quotaDays}d/year`;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      {/* Sub-tabs & Action Bar */}
-      <div style={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        flexWrap: 'wrap',
-        gap: '12px',
-        backgroundColor: '#FFFFFF',
-        padding: '10px 14px',
-        borderRadius: '12px',
-        border: '1px solid #E7ECF3'
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+    <div className="lm-root">
+      {/* Clean Single-Row Toolbar */}
+      <div className="lm-toolbar">
+        <div className="lm-segmented" role="tablist" aria-label="Leave Management Sections">
           <button
             type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'policies'}
             onClick={() => setActiveSubTab('policies')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              padding: '8px 16px',
-              borderRadius: '10px',
-              border: 'none',
-              cursor: 'pointer',
-              fontWeight: 700,
-              fontSize: '0.85rem',
-              backgroundColor: activeSubTab === 'policies' ? '#0E7490' : 'transparent',
-              color: activeSubTab === 'policies' ? '#FFFFFF' : '#64748B',
-              transition: 'all 0.15s ease'
-            }}
+            className={`lm-seg-btn ${activeSubTab === 'policies' ? 'is-active' : ''}`}
           >
-            <CalendarDays size={16} />
-            <span>Leave Policies & Quotas</span>
-            <span style={{
-              fontSize: '0.72rem',
-              padding: '1px 7px',
-              borderRadius: '999px',
-              backgroundColor: activeSubTab === 'policies' ? 'rgba(255,255,255,0.25)' : '#E2E8F0',
-              color: activeSubTab === 'policies' ? '#FFFFFF' : '#475569',
-              fontWeight: 800
-            }}>
-              {masterLeavePolicies.length}
-            </span>
+            <CalendarDays size={15} />
+            <span>Leave Policies</span>
+            <span className="lm-seg-count">{masterLeavePolicies.length}</span>
           </button>
 
           <button
             type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'sandwich'}
             onClick={() => setActiveSubTab('sandwich')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              padding: '8px 16px',
-              borderRadius: '10px',
-              border: 'none',
-              cursor: 'pointer',
-              fontWeight: 700,
-              fontSize: '0.85rem',
-              backgroundColor: activeSubTab === 'sandwich' ? '#0E7490' : 'transparent',
-              color: activeSubTab === 'sandwich' ? '#FFFFFF' : '#64748B',
-              transition: 'all 0.15s ease'
-            }}
+            className={`lm-seg-btn ${activeSubTab === 'sandwich' ? 'is-active' : ''}`}
           >
-            <Sliders size={16} />
-            <span>Sandwich Leave Rule</span>
-            <span style={{
-              fontSize: '0.72rem',
-              padding: '2px 8px',
-              borderRadius: '999px',
-              backgroundColor: isSandwichEnabled ? '#DCFCE7' : '#F1F5F9',
-              color: isSandwichEnabled ? '#15803D' : '#64748B',
-              fontWeight: 800
-            }}>
+            <Sliders size={15} />
+            <span>Sandwich Rule</span>
+            <span className={`lm-seg-pill ${isSandwichEnabled ? 'is-on' : ''}`}>
               {isSandwichEnabled ? 'ON' : 'OFF'}
             </span>
           </button>
         </div>
 
         {activeSubTab === 'policies' && isPrivileged && (
-          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+          <div className="lm-toolbar-actions">
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
               onClick={() => {
-                if (window.confirm('Reset leave policies to standard Company defaults (Confirmed 1 Day/Month Paid & Provisional 1 Paid/3 Months)?')) {
+                if (
+                  window.confirm(
+                    'Reset leave policies to standard Company defaults (Confirmed 1 Day/Month Paid & Provisional 1 Paid/3 Months)?'
+                  )
+                ) {
                   resetMasterLeavePoliciesToDefault();
                 }
               }}
-              style={{ 
-                display: 'inline-flex', 
-                alignItems: 'center', 
-                gap: '6px',
-                padding: '8px 14px',
-                borderRadius: '10px',
-                fontSize: '0.82rem',
-                fontWeight: 650
-              }}
-              title="Reset to Company Standards"
+              className="lm-btn-ghost"
+              title="Reset to Company Defaults"
             >
-              <Layers size={14} /> Reset Defaults
+              <RotateCcw size={14} />
+              <span>Reset Defaults</span>
             </button>
-            <button
-              type="button"
-              onClick={() => openAddModal()}
-              style={{ 
-                backgroundColor: '#0E7490',
-                color: '#FFFFFF',
-                border: 'none',
-                borderRadius: '8px',
-                padding: '6px 13px',
-                fontWeight: 650,
-                fontSize: '0.80rem',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                boxShadow: '0 2px 6px rgba(14, 116, 144, 0.2)',
-                transition: 'background-color 0.15s'
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#0891B2')}
-              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '#0E7490')}
-            >
-              <Plus size={14} strokeWidth={2.2} />
-              <span>Add Leave Policy</span>
+
+            <button type="button" onClick={openAddModal} className="lm-btn-primary">
+              <Plus size={15} strokeWidth={2.3} />
+              <span>Add Policy</span>
             </button>
           </div>
         )}
       </div>
 
+      {/* TAB 1: SANDWICH LEAVE RULE */}
       {activeSubTab === 'sandwich' ? (
-        <div style={{
-          backgroundColor: '#FFFFFF',
-          borderRadius: '16px',
-          border: '1px solid #E7ECF3',
-          padding: '24px',
-          boxShadow: '0 1px 3px rgba(0,0,0,0.02)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '18px'
-        }}>
-          {/* Header */}
-          <div style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            borderBottom: '1px solid #F1F5F9',
-            paddingBottom: '16px'
-          }}>
+        <div className="lm-sandwich-card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
             <div>
-              <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <Sliders size={20} color="#0E7490" />
-                Sandwich Leave Rule Configuration
+              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: '#1E293B' }}>
+                Sandwich Leave Rule
               </h3>
-              <p style={{ margin: '4px 0 0', fontSize: '0.82rem', color: '#64748B' }}>
-                Simple ON / OFF rule to determine if intervening weekends and public holidays are deducted as leave.
+              <p style={{ margin: '3px 0 0', fontSize: '0.8rem', color: '#64748B' }}>
+                Control whether weekends and holidays between two leave days count as leave.
               </p>
             </div>
 
-            {/* Notification Toast if updated */}
             {sandwichFeedback && (
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '6px 14px',
-                borderRadius: '8px',
-                backgroundColor: '#ECFEFF',
-                color: '#0E7490',
-                fontSize: '0.82rem',
-                fontWeight: 700,
-                border: '1px solid #A5F3FC'
-              }}>
-                <CheckCircle2 size={16} />
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '5px 12px',
+                  borderRadius: '9999px',
+                  backgroundColor: '#ECFEFF',
+                  border: '1px solid #A5F3FC',
+                  color: '#0E7490',
+                  fontSize: '0.76rem',
+                  fontWeight: 600
+                }}
+              >
+                <CheckCircle2 size={14} />
                 <span>{sandwichFeedback}</span>
-              </div>
+              </span>
             )}
           </div>
 
-          {/* Clean Preference Rows (Matching exact screenshot format) */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {/* Row 1: Master Sandwich Rule ON/OFF */}
-            <div style={toggleRowStyle}>
-              <div>
-                <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#1E293B' }}>
-                  Enforce Sandwich Leave Rule
-                </div>
-                <div style={{ fontSize: '0.78rem', color: '#64748B', marginTop: '2px' }}>
-                  Automatically treat intervening weekly offs and holidays as leaves when an employee takes leave on both surrounding working days
-                </div>
+          {/* Master ON/OFF Card */}
+          <div className={`lm-sandwich-master ${isSandwichEnabled ? 'is-on' : ''}`}>
+            <div>
+              <div style={{ fontSize: '0.9rem', fontWeight: 700, color: '#0F172A' }}>
+                Enforce Sandwich Leave Rule
               </div>
+              <div style={{ fontSize: '0.78rem', color: '#64748B', marginTop: '2px' }}>
+                Automatically count intervening weekly offs and holidays when bounded by leave days.
+              </div>
+            </div>
+            <label className="lm-switch-wrap" aria-label="Toggle Sandwich Leave Rule">
               <input
                 type="checkbox"
                 checked={isSandwichEnabled}
-                onChange={(e) => handleToggleGlobalSandwich(e.target.checked)}
-                style={{ width: '18px', height: '18px', accentColor: '#0E7490', cursor: 'pointer' }}
+                onChange={e => handleToggleGlobalSandwich(e.target.checked)}
+                style={{ position: 'absolute', opacity: 0, width: 0, height: 0 }}
               />
-            </div>
+              <span className={`lm-switch-track ${isSandwichEnabled ? 'is-on' : ''}`}>
+                <span className="lm-switch-thumb" />
+              </span>
+              <span className="lm-switch-label" style={{ minWidth: '28px', color: isSandwichEnabled ? '#0E7490' : '#64748B' }}>
+                {isSandwichEnabled ? 'ON' : 'OFF'}
+              </span>
+            </label>
+          </div>
 
-            {/* Row 2: Count Weekly Offs */}
-            <div style={{
-              ...toggleRowStyle,
-              opacity: isSandwichEnabled ? 1 : 0.5,
-              pointerEvents: isSandwichEnabled ? 'auto' : 'none'
-            }}>
+          {/* Preference Rows */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div className={`lm-pref-row ${!isSandwichEnabled ? 'is-disabled' : ''}`}>
               <div>
-                <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#1E293B' }}>
-                  Count Intervening Weekly Offs as Leave
+                <div style={{ fontSize: '0.86rem', fontWeight: 600, color: '#1E293B' }}>
+                  Count Intervening Weekly Offs
                 </div>
-                <div style={{ fontSize: '0.78rem', color: '#64748B', marginTop: '2px' }}>
-                  Include Saturday and Sunday (or weekly rest days) in leave deduction when bounded by leave days
+                <div style={{ fontSize: '0.76rem', color: '#64748B', marginTop: '2px' }}>
+                  Include Saturday / Sunday rest days falling between leave dates.
                 </div>
               </div>
-              <input
-                type="checkbox"
-                checked={countWeeklyOff}
-                disabled={!isSandwichEnabled}
-                onChange={(e) => handleToggleWeeklyOff(e.target.checked)}
-                style={{ width: '18px', height: '18px', accentColor: '#0E7490', cursor: isSandwichEnabled ? 'pointer' : 'not-allowed' }}
-              />
+              <label className={`lm-switch-wrap ${!isSandwichEnabled ? 'is-disabled' : ''}`} aria-label="Count Intervening Weekly Offs">
+                <input
+                  type="checkbox"
+                  checked={countWeeklyOff}
+                  disabled={!isSandwichEnabled}
+                  onChange={e => handleToggleWeeklyOff(e.target.checked)}
+                  style={{ position: 'absolute', opacity: 0, width: 0, height: 0 }}
+                />
+                <span className={`lm-switch-track ${countWeeklyOff ? 'is-on' : ''}`}>
+                  <span className="lm-switch-thumb" />
+                </span>
+              </label>
             </div>
 
-            {/* Row 3: Count Public Holidays */}
-            <div style={{
-              ...toggleRowStyle,
-              opacity: isSandwichEnabled ? 1 : 0.5,
-              pointerEvents: isSandwichEnabled ? 'auto' : 'none'
-            }}>
+            <div className={`lm-pref-row ${!isSandwichEnabled ? 'is-disabled' : ''}`}>
               <div>
-                <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#1E293B' }}>
-                  Count Intervening Public Holidays as Leave
+                <div style={{ fontSize: '0.86rem', fontWeight: 600, color: '#1E293B' }}>
+                  Count Intervening Public Holidays
                 </div>
-                <div style={{ fontSize: '0.78rem', color: '#64748B', marginTop: '2px' }}>
-                  Include official company or public holidays in leave deduction when bounded by leave days
+                <div style={{ fontSize: '0.76rem', color: '#64748B', marginTop: '2px' }}>
+                  Include company or public holidays falling between leave dates.
                 </div>
               </div>
-              <input
-                type="checkbox"
-                checked={countPublicHoliday}
-                disabled={!isSandwichEnabled}
-                onChange={(e) => handleTogglePublicHoliday(e.target.checked)}
-                style={{ width: '18px', height: '18px', accentColor: '#0E7490', cursor: isSandwichEnabled ? 'pointer' : 'not-allowed' }}
-              />
+              <label className={`lm-switch-wrap ${!isSandwichEnabled ? 'is-disabled' : ''}`} aria-label="Count Intervening Public Holidays">
+                <input
+                  type="checkbox"
+                  checked={countPublicHoliday}
+                  disabled={!isSandwichEnabled}
+                  onChange={e => handleTogglePublicHoliday(e.target.checked)}
+                  style={{ position: 'absolute', opacity: 0, width: 0, height: 0 }}
+                />
+                <span className={`lm-switch-track ${countPublicHoliday ? 'is-on' : ''}`}>
+                  <span className="lm-switch-thumb" />
+                </span>
+              </label>
             </div>
 
-            {/* Row 4: Trigger Condition */}
-            <div style={{
-              ...toggleRowStyle,
-              opacity: isSandwichEnabled ? 1 : 0.5,
-              pointerEvents: isSandwichEnabled ? 'auto' : 'none'
-            }}>
+            <div className={`lm-pref-row ${!isSandwichEnabled ? 'is-disabled' : ''}`} style={{ flexWrap: 'wrap' }}>
               <div>
-                <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#1E293B' }}>
-                  Sandwich Trigger Condition
+                <div style={{ fontSize: '0.86rem', fontWeight: 600, color: '#1E293B' }}>
+                  Trigger Condition
                 </div>
-                <div style={{ fontSize: '0.78rem', color: '#64748B', marginTop: '2px' }}>
-                  Standard rule requires leave on both preceding and succeeding work days (e.g. Friday AND Monday)
+                <div style={{ fontSize: '0.76rem', color: '#64748B', marginTop: '2px' }}>
+                  Standard mode requires leave on both sides (e.g. Friday and Monday).
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: '8px' }}>
+              <div className="lm-segmented">
                 <button
                   type="button"
                   disabled={!isSandwichEnabled}
                   onClick={() => handleConditionChange('BOTH_SIDES_MANDATORY')}
-                  style={{
-                    padding: '6px 12px',
-                    borderRadius: '8px',
-                    border: 'none',
-                    fontSize: '0.78rem',
-                    fontWeight: 700,
-                    cursor: isSandwichEnabled ? 'pointer' : 'not-allowed',
-                    backgroundColor: currentCondition === 'BOTH_SIDES_MANDATORY' ? '#0E7490' : '#E2E8F0',
-                    color: currentCondition === 'BOTH_SIDES_MANDATORY' ? '#FFFFFF' : '#475569',
-                    transition: 'all 0.15s ease'
-                  }}
+                  className={`lm-seg-btn ${currentCondition === 'BOTH_SIDES_MANDATORY' ? 'is-active' : ''}`}
+                  style={{ height: '30px', padding: '0 11px', fontSize: '0.76rem' }}
                 >
-                  Both Sides Mandatory
+                  Both Sides
                 </button>
                 <button
                   type="button"
                   disabled={!isSandwichEnabled}
                   onClick={() => handleConditionChange('LEAVE_ONLY_BEFORE')}
-                  style={{
-                    padding: '6px 12px',
-                    borderRadius: '8px',
-                    border: 'none',
-                    fontSize: '0.78rem',
-                    fontWeight: 700,
-                    cursor: isSandwichEnabled ? 'pointer' : 'not-allowed',
-                    backgroundColor: currentCondition !== 'BOTH_SIDES_MANDATORY' ? '#0E7490' : '#E2E8F0',
-                    color: currentCondition !== 'BOTH_SIDES_MANDATORY' ? '#FFFFFF' : '#475569',
-                    transition: 'all 0.15s ease'
-                  }}
+                  className={`lm-seg-btn ${currentCondition !== 'BOTH_SIDES_MANDATORY' ? 'is-active' : ''}`}
+                  style={{ height: '30px', padding: '0 11px', fontSize: '0.76rem' }}
                 >
-                  Either Side (Relaxed)
+                  Either Side
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Educational Note */}
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px',
-            padding: '12px 16px',
-            borderRadius: '10px',
-            backgroundColor: '#F0FDFA',
-            border: '1px solid #CCFBF1',
-            color: '#0F766E',
-            fontSize: '0.80rem'
-          }}>
-            <Info size={16} style={{ flexShrink: 0 }} />
-            <span>
-              <strong>How it works:</strong> If an employee applies for leave on Friday and Monday, the intervening weekend (Saturday & Sunday) will {isSandwichEnabled ? 'automatically be counted as 2 additional leave days.' : 'NOT be counted (Sandwich Rule is currently OFF).'}
+          {/* Visual Example Strip */}
+          <div className="lm-example-strip">
+            <div className="lm-example-days">
+              <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#64748B', marginRight: '4px' }}>Example:</span>
+              <span className="lm-day-chip is-leave">Fri • Leave</span>
+              <span className={`lm-day-chip ${isSandwichEnabled && countWeeklyOff ? 'is-sandwiched' : ''}`}>
+                Sat • {isSandwichEnabled && countWeeklyOff ? 'Counted' : 'Off'}
+              </span>
+              <span className={`lm-day-chip ${isSandwichEnabled && countWeeklyOff ? 'is-sandwiched' : ''}`}>
+                Sun • {isSandwichEnabled && countWeeklyOff ? 'Counted' : 'Off'}
+              </span>
+              <span className="lm-day-chip is-leave">Mon • Leave</span>
+            </div>
+            <span style={{ fontSize: '0.78rem', fontWeight: 700, color: isSandwichEnabled && countWeeklyOff ? '#B45309' : '#0E7490' }}>
+              Total: {isSandwichEnabled && countWeeklyOff ? '4 Leave Days' : '2 Leave Days'}
             </span>
           </div>
         </div>
       ) : (
-        <>
-          {/* Policies List */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '16px' }}>
-        {masterLeavePolicies.length === 0 ? (
-          <div style={{
-            gridColumn: '1 / -1',
-            backgroundColor: '#FFFFFF',
-            borderRadius: '16px',
-            border: '1.5px dashed #CBD5E1',
-            padding: '48px 24px',
-            textAlign: 'center',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '12px'
-          }}>
-            <div style={{ width: '48px', height: '48px', borderRadius: '50%', backgroundColor: '#ECFEFF', color: '#0E7490', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <CalendarDays size={24} />
-            </div>
-            <div style={{ fontWeight: 750, fontSize: '1.05rem', color: '#0F172A' }}>No Leave Policies Configured</div>
-            <div style={{ color: '#64748B', fontSize: '0.86rem', maxWidth: '420px', lineHeight: 1.5 }}>
-              All default leave policies have been removed. Click <strong>+ Add Leave Policy</strong> above to configure your organization's custom leave rules manually.
-            </div>
-          </div>
-        ) : (
-          masterLeavePolicies.map(policy => {
-            const isActive = policy.status === 'Active';
-            const isArchived = policy.status === 'Archived';
-            const isProvisional = policy.applicableEmploymentType === 'Provisional' || 
-              policy.policyName.toLowerCase().includes('provisional') || 
-              policy.policyName.toLowerCase().includes('probation');
-
-            return (
+        /* TAB 2: LEAVE POLICIES GRID */
+        <div className="lm-grid">
+          {masterLeavePolicies.length === 0 ? (
             <div
-              key={policy.id}
               style={{
+                gridColumn: '1 / -1',
                 backgroundColor: '#FFFFFF',
                 borderRadius: '16px',
-                border: isActive ? '1.5px solid #0E7490' : '1px solid #E7ECF3',
-                padding: '20px',
+                border: '1.5px dashed #CBD5E1',
+                padding: '44px 24px',
+                textAlign: 'center',
                 display: 'flex',
                 flexDirection: 'column',
-                justifyContent: 'space-between',
-                boxShadow: '0 2px 6px rgba(0,0,0,0.02)',
-                opacity: isArchived ? 0.6 : 1
+                alignItems: 'center',
+                gap: '10px'
               }}
             >
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '10px' }}>
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <h4 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
-                        {policy.policyName}
-                      </h4>
-                      <span style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 600 }}>
-                        v{policy.version}
-                      </span>
-                      <span style={{
-                        fontSize: '0.72rem',
-                        fontWeight: 700,
-                        padding: '2px 8px',
-                        borderRadius: '999px',
-                        backgroundColor: isProvisional ? '#FEF3C7' : '#ECFEFF',
-                        color: isProvisional ? '#B45309' : '#0E7490',
-                        border: `1px solid ${isProvisional ? '#FDE68A' : '#A5F3FC'}`
-                      }}>
-                        {isProvisional ? 'Provisional (First 3 Months)' : 'Confirmed Staff'}
-                      </span>
-                    </div>
-                    <p style={{ margin: '6px 0 0', fontSize: '0.8rem', color: '#64748B', lineHeight: '1.4' }}>
-                      {policy.description}
-                    </p>
-                  </div>
-
-                  <span className={`status-pill ${isActive ? 'approved' : isArchived ? 'overdue' : 'pending'}`}>
-                    {policy.status}
-                  </span>
-                </div>
-
-                {/* 4 Core Fields Info Card */}
-                {(() => {
-                  const mainType = (policy.leaveTypes || [])[0];
-                  const isPaid = mainType !== undefined ? mainType.isPaid : true;
-                  const isMonthly = Boolean(policy.monthlyFreeUnpaidLeaves && policy.monthlyFreeUnpaidLeaves > 0);
-                  const quotaDisplay = isMonthly
-                    ? `${policy.monthlyFreeUnpaidLeaves} Day / Month (${(policy.monthlyFreeUnpaidLeaves || 1) * 12}d/yr)`
-                    : `${mainType?.quotaPerYear || 1} Day(s) / Year`;
-
-                  return (
-                    <>
-                      <div style={{
-                        backgroundColor: '#F8FAFC',
-                        padding: '14px 16px',
-                        borderRadius: '12px',
-                        fontSize: '0.84rem',
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(3, 1fr)',
-                        gap: '12px',
-                        marginBottom: '14px',
-                        border: '1px solid #F1F5F9'
-                      }}>
-                        <div>
-                          <span style={{ color: '#64748B', fontSize: '0.74rem', fontWeight: 600, display: 'block', textTransform: 'uppercase' }}>
-                            Year / Month:
-                          </span>
-                          <div style={{ fontWeight: 700, color: '#0E7490', marginTop: '3px' }}>
-                            {quotaDisplay}
-                          </div>
-                        </div>
-
-                        <div>
-                          <span style={{ color: '#64748B', fontSize: '0.74rem', fontWeight: 600, display: 'block', textTransform: 'uppercase' }}>
-                            Leave Type:
-                          </span>
-                          <div style={{ fontWeight: 700, color: '#1E293B', marginTop: '3px' }}>
-                            {mainType?.name || 'Casual Leave (CL)'}
-                          </div>
-                        </div>
-
-                        <div>
-                          <span style={{ color: '#64748B', fontSize: '0.74rem', fontWeight: 600, display: 'block', textTransform: 'uppercase' }}>
-                            Paid or Unpaid:
-                          </span>
-                          <div style={{ marginTop: '3px' }}>
-                            <span style={{
-                              fontSize: '0.74rem',
-                              fontWeight: 700,
-                              padding: '3px 10px',
-                              borderRadius: '6px',
-                              backgroundColor: isPaid ? '#ECFEFF' : '#FEF2F2',
-                              color: isPaid ? '#0E7490' : '#DC2626',
-                              border: `1px solid ${isPaid ? '#CFFAFE' : '#FECACA'}`,
-                              display: 'inline-block'
-                            }}>
-                              {isPaid ? 'Paid' : 'Unpaid'}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Applicable Scope, Carry Forward & Encashment Badges */}
-                      <div style={{
-                        display: 'flex',
-                        flexWrap: 'wrap',
-                        gap: '8px',
-                        marginBottom: '14px',
-                        alignItems: 'center'
-                      }}>
-                        {/* Applicable Employees Badge */}
-                        <span style={{
-                          fontSize: '0.74rem',
-                          fontWeight: 700,
-                          padding: '4px 10px',
-                          borderRadius: '9999px',
-                          backgroundColor: '#EFF6FF',
-                          color: '#1E40AF',
-                          border: '1px solid #DBEAFE',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '5px'
-                        }}>
-                          <Users size={12} />
-                          {Array.isArray(policy.applicableEmployees) && policy.applicableEmployees.length > 0
-                            ? `Specific: ${policy.applicableEmployees.length} Staff`
-                            : Array.isArray(policy.applicableDepartments) && policy.applicableDepartments.length > 0
-                            ? `Dept: ${policy.applicableDepartments.join(', ')}`
-                            : policy.applicableGender && policy.applicableGender !== 'ALL'
-                            ? `${policy.applicableGender} Only`
-                            : policy.applicableEmploymentType && policy.applicableEmploymentType !== 'ALL'
-                            ? `${policy.applicableEmploymentType}`
-                            : 'All Employees'}
-                        </span>
-
-                        {/* Carry Forward Badge */}
-                        <span style={{
-                          fontSize: '0.74rem',
-                          fontWeight: 700,
-                          padding: '4px 10px',
-                          borderRadius: '9999px',
-                          backgroundColor: policy.allowCarryForward ? '#DCFCE7' : '#F1F5F9',
-                          color: policy.allowCarryForward ? '#15803D' : '#64748B',
-                          border: `1px solid ${policy.allowCarryForward ? '#BBF7D0' : '#E2E8F0'}`,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '5px'
-                        }}>
-                          <RefreshCw size={12} />
-                          {policy.allowCarryForward 
-                            ? `Carry Forward: Max ${policy.maxCarryForwardDays ?? 5}d` 
-                            : 'No Carry Forward'}
-                        </span>
-
-                        {/* Leave Encashment Badge */}
-                        <span style={{
-                          fontSize: '0.74rem',
-                          fontWeight: 700,
-                          padding: '4px 10px',
-                          borderRadius: '9999px',
-                          backgroundColor: policy.allowEncashment ? '#FEF3C7' : '#F1F5F9',
-                          color: policy.allowEncashment ? '#B45309' : '#64748B',
-                          border: `1px solid ${policy.allowEncashment ? '#FDE68A' : '#E2E8F0'}`,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '5px'
-                        }}>
-                          <Coins size={12} />
-                          {policy.allowEncashment 
-                            ? `Encashable: Max ${policy.maxEncashableDays ?? 10}d (${policy.encashmentCalculationBase || 'Basic'})` 
-                            : 'No Encashment'}
-                        </span>
-                      </div>
-                    </>
-                  );
-                })()}
+              <div className="lm-icon-box" style={{ width: '48px', height: '48px', borderRadius: '14px' }}>
+                <CalendarDays size={22} />
               </div>
-
-              {/* Actions */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #F1F5F9', paddingTop: '14px', marginTop: '12px' }}>
-                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                  {isPrivileged ? (
-                    <>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        style={{ 
-                          fontSize: '0.78rem', 
-                          padding: '6px 14px', 
-                          borderRadius: '8px', 
-                          backgroundColor: '#0E7490', 
-                          color: '#FFFFFF', 
-                          border: 'none',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          fontWeight: 700,
-                          cursor: 'pointer'
-                        }}
-                        onClick={() => openEditModal(policy)}
-                        title="Edit this Leave Policy"
-                      >
-                        <Edit3 size={13} /> Edit Policy
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        style={{ 
-                          fontSize: '0.78rem', 
-                          padding: '6px 12px', 
-                          borderRadius: '8px',
-                          backgroundColor: '#F8FAFC',
-                          border: '1px solid #CBD5E1',
-                          color: '#334155',
-                          cursor: 'pointer',
-                          fontWeight: 600
-                        }}
-                        onClick={() => toggleMasterLeavePolicyStatus(policy.id)}
-                        disabled={isArchived}
-                      >
-                        {isActive ? 'Deactivate' : 'Activate'}
-                      </button>
-                    </>
-                  ) : (
-                    <span style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 600 }}>
-                      🔒 Active Policy (CEO & HR Managed)
-                    </span>
-                  )}
-                </div>
-
-                {isPrivileged && (
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    {!isArchived && (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        style={{ 
-                          color: '#F59E0B', 
-                          padding: '6px 10px', 
-                          borderRadius: '8px',
-                          backgroundColor: '#FFFBEB',
-                          border: '1px solid #FDE68A',
-                          cursor: 'pointer'
-                        }}
-                        onClick={() => {
-                          if (window.confirm(`Archive "${policy.policyName}"? Historical payroll runs will continue using past versions.`)) {
-                            archiveMasterLeavePolicy(policy.id);
-                          }
-                        }}
-                        title="Archive Policy"
-                      >
-                        <Archive size={14} />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      style={{ 
-                        color: '#EF4444', 
-                        padding: '6px 10px', 
-                        borderRadius: '8px',
-                        backgroundColor: '#FEF2F2',
-                        border: '1px solid #FECACA',
-                        cursor: 'pointer'
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        e.preventDefault();
-                        if (window.confirm(`Permanently delete "${policy.policyName}"?`)) {
-                          deleteMasterLeavePolicy(policy.id);
-                        }
-                      }}
-                      title="Permanently Delete Policy"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                )}
+              <div style={{ fontWeight: 700, fontSize: '1rem', color: '#1E293B' }}>No Leave Policies Configured</div>
+              <div style={{ color: '#64748B', fontSize: '0.84rem', maxWidth: '400px', lineHeight: 1.5 }}>
+                Click <strong>+ Add Policy</strong> above to set up leave quotas, eligibility, and carry-forward rules.
               </div>
             </div>
-          );
-        }))}
-      </div>
+          ) : (
+            masterLeavePolicies.map(policy => {
+              const isActive = policy.status === 'Active';
+              const isArchived = policy.status === 'Archived';
+              const mainType = (policy.leaveTypes || [])[0];
+              const isPaid = mainType !== undefined ? mainType.isPaid : true;
 
-      {/* CREATE / EDIT MODAL - STREAMLINED TO 4 ESSENTIAL FIELDS */}
+              // Accurate quota display (prevents yearly policies from erroneously showing as monthly)
+              const rawMonthly = Number(policy.monthlyFreeUnpaidLeaves || 0);
+              const rawYearly = Number(mainType?.quotaPerYear || 0);
+              const isTrulyMonthly = rawMonthly > 0 && (rawYearly === 0 || rawYearly >= rawMonthly * 12);
+              const effectiveYearly = rawYearly || rawMonthly * 12 || 1;
+              const quotaPrimary = isTrulyMonthly
+                ? `${rawMonthly} Day${rawMonthly === 1 ? '' : 's'} / Month`
+                : `${effectiveYearly} Day${effectiveYearly === 1 ? '' : 's'} / Year`;
+              const quotaSecondary = isTrulyMonthly ? `(${rawMonthly * 12}d/yr)` : '';
+
+              const isProvisional =
+                policy.applicableEmploymentType === 'Provisional' ||
+                policy.policyName.toLowerCase().includes('provisional') ||
+                policy.policyName.toLowerCase().includes('probation');
+
+              const eligibilityLabel =
+                Array.isArray(policy.applicableEmployees) && policy.applicableEmployees.length > 0
+                  ? `${policy.applicableEmployees.length} Specific Staff`
+                  : Array.isArray(policy.applicableDepartments) && policy.applicableDepartments.length > 0
+                  ? `Dept: ${policy.applicableDepartments.join(', ')}`
+                  : policy.applicableGender && policy.applicableGender !== 'ALL'
+                  ? `${policy.applicableGender} Only`
+                  : policy.applicableEmploymentType && policy.applicableEmploymentType !== 'ALL'
+                  ? isProvisional
+                    ? 'Provisional Staff'
+                    : `${policy.applicableEmploymentType} Staff`
+                  : 'All Employees';
+
+              return (
+                <div key={policy.id} className={`lm-card ${isArchived ? 'is-archived' : ''}`}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                    {/* Card Header */}
+                    <div className="lm-card-header">
+                      <div className="lm-card-identity">
+                        <div className={`lm-icon-box ${!isPaid ? 'is-unpaid' : ''}`}>
+                          <CalendarDays size={19} />
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="lm-card-title-row">
+                            <h4 className="lm-card-title">{policy.policyName}</h4>
+                            <span className="lm-version-pill">v{policy.version}</span>
+                          </div>
+                          <p className="lm-card-desc">
+                            {mainType?.name || 'Leave'} • {quotaPrimary} {quotaSecondary}
+                          </p>
+                        </div>
+                      </div>
+
+                      <span className={`lm-status-pill ${isActive ? 'is-active' : !isArchived ? 'is-inactive' : ''}`}>
+                        <span className="lm-status-dot" />
+                        <span>{policy.status}</span>
+                      </span>
+                    </div>
+
+                    {/* Clean 3-Metric Strip */}
+                    <div className="lm-metrics-strip">
+                      <div>
+                        <span className="lm-metric-label">Entitlement</span>
+                        <div className="lm-metric-value is-accent">
+                          {quotaPrimary}
+                          {quotaSecondary && <span className="lm-metric-sub">{quotaSecondary}</span>}
+                        </div>
+                      </div>
+
+                      <div>
+                        <span className="lm-metric-label">Leave Type</span>
+                        <div className="lm-metric-value">{mainType?.name || 'Casual Leave (CL)'}</div>
+                      </div>
+
+                      <div>
+                        <span className="lm-metric-label">Pay Type</span>
+                        <div style={{ marginTop: '4px' }}>
+                          <span className={`lm-pay-badge ${!isPaid ? 'is-unpaid' : ''}`}>
+                            {isPaid ? 'Paid' : 'Unpaid'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Single-Row Clean Rules Tags */}
+                    <div className="lm-rules-row">
+                      <span className="lm-rule-chip is-scope">
+                        <Users size={12} />
+                        <span>{eligibilityLabel}</span>
+                      </span>
+
+                      <span className={`lm-rule-chip ${policy.allowCarryForward ? 'is-positive' : ''}`}>
+                        <RefreshCw size={12} />
+                        <span>
+                          {policy.allowCarryForward
+                            ? `Carry Forward: ${policy.maxCarryForwardDays ?? 5}d`
+                            : 'No Rollover'}
+                        </span>
+                      </span>
+
+                      <span className={`lm-rule-chip ${policy.allowEncashment ? 'is-amber' : ''}`}>
+                        <Coins size={12} />
+                        <span>
+                          {policy.allowEncashment
+                            ? `Encashable: ${policy.maxEncashableDays ?? 10}d`
+                            : 'No Encashment'}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Clean Action Footer */}
+                  <div className="lm-card-footer">
+                    {isPrivileged ? (
+                      <>
+                        <div className="lm-footer-left">
+                          <button
+                            type="button"
+                            className="lm-btn-edit"
+                            onClick={() => openEditModal(policy)}
+                            title="Edit Leave Policy"
+                          >
+                            <Edit3 size={13} />
+                            <span>Edit</span>
+                          </button>
+
+                          {!isArchived && (
+                            <label
+                              className="lm-switch-wrap"
+                              title={isActive ? 'Pause this policy' : 'Activate this policy'}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isActive}
+                                onChange={() => toggleMasterLeavePolicyStatus(policy.id)}
+                                style={{ position: 'absolute', opacity: 0, width: 0, height: 0 }}
+                              />
+                              <span className={`lm-switch-track ${isActive ? 'is-on' : ''}`}>
+                                <span className="lm-switch-thumb" />
+                              </span>
+                              <span className="lm-switch-label">{isActive ? 'Active' : 'Paused'}</span>
+                            </label>
+                          )}
+                        </div>
+
+                        <div className="lm-footer-right">
+                          {!isArchived && (
+                            <button
+                              type="button"
+                              className="lm-btn-subtle-action"
+                              onClick={() => {
+                                if (
+                                  window.confirm(
+                                    `Archive "${policy.policyName}"? Historical payroll runs will continue using past versions.`
+                                  )
+                                ) {
+                                  archiveMasterLeavePolicy(policy.id);
+                                }
+                              }}
+                              title="Archive Policy"
+                            >
+                              <Archive size={13} />
+                              <span>Archive</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            className="lm-btn-subtle-action is-danger"
+                            onClick={e => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              if (window.confirm(`Permanently delete "${policy.policyName}"?`)) {
+                                deleteMasterLeavePolicy(policy.id);
+                              }
+                            }}
+                            title="Delete Policy"
+                            aria-label={`Delete ${policy.policyName}`}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.76rem', color: '#64748B', fontWeight: 600 }}>
+                        <Lock size={13} />
+                        <span>Managed by CEO & HR</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* CREATE / EDIT LEAVE POLICY MODAL — COMPACT 2-COLUMN USER-FRIENDLY LAYOUT */}
       {isModalOpen && (
-        <div className="modal-overlay">
-          <div
-            className="modal-content"
-            style={{
-              maxWidth: '580px',
-              width: '95%',
-              maxHeight: '92vh',
-              display: 'flex',
-              flexDirection: 'column',
-              borderRadius: '16px',
-              overflow: 'hidden',
-              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.04)'
-            }}
-          >
-            <div className="modal-header" style={{ borderBottom: '1px solid #E7ECF3', padding: '18px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div
+          className="modal-overlay"
+          onClick={() => setIsModalOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1100,
+            background: 'rgba(15, 23, 42, 0.45)',
+            backdropFilter: 'blur(6px)',
+            WebkitBackdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px'
+          }}
+        >
+          <div className="lm-modal" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true">
+            <div className="lm-modal-header">
               <div>
-                <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#0F172A' }}>
+                <h3 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 700, color: '#0F172A' }}>
                   {editingPolicy ? 'Edit Leave Policy' : 'Create Leave Policy'}
                 </h3>
-                <p style={{ margin: '3px 0 0', fontSize: '0.78rem', color: '#64748B' }}>
-                  Configure entitlement, audience, rollover & encashment rules
+                <p style={{ margin: '2px 0 0', fontSize: '0.78rem', color: '#64748B' }}>
+                  Set leave quota, pay type, employee eligibility, and rollover options.
                 </p>
               </div>
               <button
-                className="close-btn"
-                title="Close"
+                type="button"
                 onClick={() => setIsModalOpen(false)}
-                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748B', display: 'flex', alignItems: 'center', padding: '4px' }}
+                aria-label="Close modal"
+                style={{
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '8px',
+                  border: '1px solid #E2E8F0',
+                  backgroundColor: '#FFFFFF',
+                  color: '#64748B',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer'
+                }}
               >
-                <X size={20} />
+                <X size={16} />
               </button>
             </div>
 
-            <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '18px', padding: '24px', overflowY: 'auto', maxHeight: 'calc(92vh - 140px)' }}>
-                {/* 1. Policy Name */}
-                <div>
-                  <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: 700, color: '#1E293B' }}>
-                    Policy Name <span style={{ color: '#EF4444' }}>*</span>
-                  </label>
-                  <input
-                    type="text"
-                    className="form-control"
-                    value={form.policyName}
-                    onChange={e => setForm(prev => ({ ...prev, policyName: e.target.value }))}
-                    placeholder="e.g. Casual Leave Policy"
-                    required
-                    style={{
-                      width: '100%',
-                      padding: '10px 14px',
-                      borderRadius: '10px',
-                      border: '1px solid #E2E8F0',
-                      fontSize: '0.9rem',
-                      outline: 'none',
-                      boxSizing: 'border-box'
-                    }}
-                  />
-                </div>
-
-                {/* 2. Year / Month */}
-                <div>
-                  <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: 700, color: '#1E293B' }}>
-                    Year / Month <span style={{ color: '#EF4444' }}>*</span>
-                  </label>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                    <div style={{ position: 'relative' }}>
-                      <input
-                        type="number"
-                        className="form-control"
-                        min={0}
-                        step={0.5}
-                        value={form.quotaDays}
-                        onChange={e => setForm(prev => ({ ...prev, quotaDays: parseFloat(e.target.value) || 0 }))}
-                        placeholder="e.g. 1"
-                        required
-                        style={{
-                          width: '100%',
-                          padding: '10px 48px 10px 14px',
-                          borderRadius: '10px',
-                          border: '1px solid #E2E8F0',
-                          fontSize: '0.9rem',
-                          outline: 'none',
-                          boxSizing: 'border-box'
-                        }}
-                      />
-                      <span style={{
-                        position: 'absolute',
-                        right: '12px',
-                        top: '50%',
-                        transform: 'translateY(-50%)',
-                        fontSize: '0.8rem',
-                        color: '#64748B',
-                        fontWeight: 600,
-                        pointerEvents: 'none'
-                      }}>
-                        Days
+            <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', flex: 1 }}>
+              <div className="lm-modal-body">
+                {/* Row 1: Policy Name + Leave Type */}
+                <div className="lm-form-grid-2">
+                  <div>
+                    <label className="lm-field-label" htmlFor="lm-policy-name">
+                      <span>
+                        Policy Name <span style={{ color: '#EF4444' }}>*</span>
                       </span>
-                    </div>
+                    </label>
+                    <input
+                      id="lm-policy-name"
+                      type="text"
+                      className="lm-input"
+                      value={form.policyName}
+                      onChange={e => setForm(prev => ({ ...prev, policyName: e.target.value }))}
+                      placeholder="e.g. Casual Leave Policy"
+                      required
+                    />
+                  </div>
 
+                  <div>
+                    <label className="lm-field-label" htmlFor="lm-leave-type">
+                      <span>
+                        Leave Type <span style={{ color: '#EF4444' }}>*</span>
+                      </span>
+                    </label>
                     <select
-                      className="form-control"
-                      value={form.frequency}
-                      onChange={e => setForm(prev => ({ ...prev, frequency: e.target.value as 'MONTH' | 'YEAR' }))}
-                      style={{
-                        width: '100%',
-                        padding: '10px 14px',
-                        borderRadius: '10px',
-                        border: '1px solid #E2E8F0',
-                        fontSize: '0.9rem',
-                        fontWeight: 600,
-                        color: '#1E293B',
-                        outline: 'none',
-                        backgroundColor: '#FFFFFF',
-                        boxSizing: 'border-box'
+                      id="lm-leave-type"
+                      className="lm-select"
+                      value={form.leaveType}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setForm(prev => {
+                          const nextPolicyName =
+                            (!prev.policyName || prev.policyName === `${prev.leaveType} Policy`) && val !== 'CUSTOM'
+                              ? `${val} Policy`
+                              : prev.policyName;
+                          return {
+                            ...prev,
+                            leaveType: val,
+                            policyName: nextPolicyName || prev.policyName
+                          };
+                        });
                       }}
                     >
-                      <option value="MONTH">Per Month</option>
-                      <option value="YEAR">Per Year</option>
+                      <option value="Casual Leave (CL)">Casual Leave (CL)</option>
+                      <option value="Sick Leave (SL)">Sick Leave (SL)</option>
+                      <option value="Earned Leave (EL)">Earned Leave (EL)</option>
+                      <option value="Privilege Leave (PL)">Privilege Leave (PL)</option>
+                      <option value="Compensatory Off (Comp-Off)">Compensatory Off (Comp-Off)</option>
+                      <option value="Maternity Leave">Maternity Leave</option>
+                      <option value="Paternity Leave">Paternity Leave</option>
+                      <option value="Bereavement Leave">Bereavement Leave</option>
+                      <option value="Loss of Pay (LOP)">Loss of Pay (LOP)</option>
+                      <option value="CUSTOM">Custom Leave Type...</option>
                     </select>
                   </div>
-                  <div style={{ fontSize: '0.78rem', color: '#64748B', marginTop: '6px' }}>
-                    Entitlement: <strong style={{ color: '#0E7490' }}>{form.quotaDays} Day{form.quotaDays !== 1 ? 's' : ''}</strong> {form.frequency === 'MONTH' ? `per Month (${form.quotaDays * 12} days/year)` : 'per Year'}
-                  </div>
                 </div>
 
-                {/* 3. Leave Type */}
-                <div>
-                  <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: 700, color: '#1E293B' }}>
-                    Leave Type <span style={{ color: '#EF4444' }}>*</span>
-                  </label>
-                  <select
-                    className="form-control"
-                    value={form.leaveType}
-                    onChange={e => {
-                      const val = e.target.value;
-                      setForm(prev => {
-                        const nextPolicyName = (!prev.policyName || prev.policyName === `${prev.leaveType} Policy`) && val !== 'CUSTOM'
-                          ? `${val} Policy`
-                          : prev.policyName;
-                        return {
-                          ...prev,
-                          leaveType: val,
-                          policyName: nextPolicyName || prev.policyName
-                        };
-                      });
-                    }}
-                    style={{
-                      width: '100%',
-                      padding: '10px 14px',
-                      borderRadius: '10px',
-                      border: '1px solid #E2E8F0',
-                      fontSize: '0.9rem',
-                      color: '#1E293B',
-                      outline: 'none',
-                      backgroundColor: '#FFFFFF',
-                      boxSizing: 'border-box'
-                    }}
-                  >
-                    <option value="Casual Leave (CL)">Casual Leave (CL)</option>
-                    <option value="Sick Leave (SL)">Sick Leave (SL)</option>
-                    <option value="Earned Leave (EL)">Earned Leave (EL)</option>
-                    <option value="Privilege Leave (PL)">Privilege Leave (PL)</option>
-                    <option value="Compensatory Off (Comp-Off)">Compensatory Off (Comp-Off)</option>
-                    <option value="Maternity Leave">Maternity Leave</option>
-                    <option value="Paternity Leave">Paternity Leave</option>
-                    <option value="Bereavement Leave">Bereavement Leave</option>
-                    <option value="Loss of Pay (LOP)">Loss of Pay (LOP)</option>
-                    <option value="CUSTOM">Custom Leave Type...</option>
-                  </select>
-
-                  {form.leaveType === 'CUSTOM' && (
+                {form.leaveType === 'CUSTOM' && (
+                  <div>
+                    <label className="lm-field-label" htmlFor="lm-custom-type">
+                      <span>
+                        Custom Leave Name <span style={{ color: '#EF4444' }}>*</span>
+                      </span>
+                    </label>
                     <input
+                      id="lm-custom-type"
                       type="text"
-                      className="form-control"
+                      className="lm-input"
                       value={form.customLeaveType}
                       onChange={e => setForm(prev => ({ ...prev, customLeaveType: e.target.value }))}
-                      placeholder="Enter custom leave type name (e.g. Marriage Leave)"
+                      placeholder="e.g. Marriage Leave"
                       required
-                      style={{
-                        width: '100%',
-                        padding: '10px 14px',
-                        borderRadius: '10px',
-                        border: '1px solid #E2E8F0',
-                        fontSize: '0.9rem',
-                        marginTop: '8px',
-                        outline: 'none',
-                        boxSizing: 'border-box'
-                      }}
                     />
-                  )}
-                </div>
+                  </div>
+                )}
 
-                {/* 4. Paid or Unpaid */}
-                <div>
-                  <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.85rem', fontWeight: 700, color: '#1E293B' }}>
-                    Paid or Unpaid <span style={{ color: '#EF4444' }}>*</span>
-                  </label>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                    {/* Paid Option */}
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setForm(prev => ({ ...prev, isPaid: true }))}
-                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') setForm(prev => ({ ...prev, isPaid: true })); }}
-                      style={{
-                        padding: '14px',
-                        borderRadius: '12px',
-                        border: form.isPaid ? '2px solid #0E7490' : '1.5px solid #E2E8F0',
-                        backgroundColor: form.isPaid ? '#ECFEFF' : '#FFFFFF',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '10px',
-                        transition: 'all 0.15s ease'
-                      }}
-                    >
-                      <div style={{
-                        width: '18px',
-                        height: '18px',
-                        borderRadius: '50%',
-                        border: form.isPaid ? '5px solid #0E7490' : '2px solid #CBD5E1',
-                        backgroundColor: '#FFFFFF',
-                        flexShrink: 0
-                      }} />
-                      <div>
-                        <div style={{ fontWeight: 700, fontSize: '0.88rem', color: form.isPaid ? '#0E7490' : '#1E293B' }}>
-                          Paid
-                        </div>
-                        <div style={{ fontSize: '0.72rem', color: '#64748B', marginTop: '2px' }}>
-                          No salary deduction
-                        </div>
+                {/* Row 2: Leave Quota + Pay Treatment */}
+                <div className="lm-form-grid-2">
+                  <div>
+                    <label className="lm-field-label" htmlFor="lm-quota-days">
+                      <span>
+                        Leave Quota <span style={{ color: '#EF4444' }}>*</span>
+                      </span>
+                      <span className="lm-field-hint-badge">{liveEntitlementSummary}</span>
+                    </label>
+                    <div className="lm-quota-combo">
+                      <div className="lm-quota-input-wrap">
+                        <input
+                          id="lm-quota-days"
+                          type="number"
+                          className="lm-input"
+                          min={0}
+                          step={0.5}
+                          value={form.quotaDays}
+                          onChange={e => setForm(prev => ({ ...prev, quotaDays: parseFloat(e.target.value) || 0 }))}
+                          required
+                          style={{ paddingRight: '42px' }}
+                        />
+                        <span className="lm-quota-unit">Days</span>
+                      </div>
+
+                      <div className="lm-freq-toggle" role="group" aria-label="Quota Frequency">
+                        <button
+                          type="button"
+                          onClick={() => setForm(prev => ({ ...prev, frequency: 'MONTH' }))}
+                          className={`lm-freq-btn ${form.frequency === 'MONTH' ? 'is-active' : ''}`}
+                        >
+                          Per Month
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setForm(prev => ({ ...prev, frequency: 'YEAR' }))}
+                          className={`lm-freq-btn ${form.frequency === 'YEAR' ? 'is-active' : ''}`}
+                        >
+                          Per Year
+                        </button>
                       </div>
                     </div>
+                  </div>
 
-                    {/* Unpaid Option */}
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setForm(prev => ({ ...prev, isPaid: false }))}
-                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') setForm(prev => ({ ...prev, isPaid: false })); }}
-                      style={{
-                        padding: '14px',
-                        borderRadius: '12px',
-                        border: !form.isPaid ? '2px solid #EF4444' : '1.5px solid #E2E8F0',
-                        backgroundColor: !form.isPaid ? '#FEF2F2' : '#FFFFFF',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '10px',
-                        transition: 'all 0.15s ease'
-                      }}
-                    >
-                      <div style={{
-                        width: '18px',
-                        height: '18px',
-                        borderRadius: '50%',
-                        border: !form.isPaid ? '5px solid #EF4444' : '2px solid #CBD5E1',
-                        backgroundColor: '#FFFFFF',
-                        flexShrink: 0
-                      }} />
-                      <div>
-                        <div style={{ fontWeight: 700, fontSize: '0.88rem', color: !form.isPaid ? '#DC2626' : '#1E293B' }}>
-                          Unpaid
-                        </div>
-                        <div style={{ fontSize: '0.72rem', color: '#64748B', marginTop: '2px' }}>
-                          Loss of pay (deducted)
-                        </div>
-                      </div>
+                  <div>
+                    <label className="lm-field-label">
+                      <span>
+                        Pay Treatment <span style={{ color: '#EF4444' }}>*</span>
+                      </span>
+                      <span style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: 500 }}>
+                        {form.isPaid ? 'No salary cut' : 'Deducted as LOP'}
+                      </span>
+                    </label>
+                    <div className="lm-pay-grid">
+                      <button
+                        type="button"
+                        onClick={() => setForm(prev => ({ ...prev, isPaid: true }))}
+                        className={`lm-pay-option ${form.isPaid ? 'is-paid-active' : ''}`}
+                      >
+                        {form.isPaid && <Check size={14} />}
+                        <span>Paid</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setForm(prev => ({ ...prev, isPaid: false }))}
+                        className={`lm-pay-option ${!form.isPaid ? 'is-unpaid-active' : ''}`}
+                      >
+                        {!form.isPaid && <Check size={14} />}
+                        <span>Unpaid (LOP)</span>
+                      </button>
                     </div>
                   </div>
                 </div>
 
-                {/* 5. Applicable Employees */}
-                <div style={{ borderTop: '1px solid #E7ECF3', paddingTop: '16px' }}>
-                  <label style={{ display: 'block', marginBottom: '4px', fontSize: '0.85rem', fontWeight: 700, color: '#1E293B' }}>
-                    Applicable Employees <span style={{ color: '#EF4444' }}>*</span>
+                {/* Row 3: Eligible Employees (1-click scope chips) */}
+                <div>
+                  <label className="lm-field-label">
+                    <span>
+                      Eligible Employees <span style={{ color: '#EF4444' }}>*</span>
+                    </span>
                   </label>
-                  <p style={{ margin: '0 0 10px', fontSize: '0.76rem', color: '#64748B' }}>
-                    Define which employees or groups are eligible for this leave policy
-                  </p>
+                  <div className="lm-scope-chips">
+                    {(
+                      [
+                        { id: 'ALL', label: 'All Employees', icon: Users },
+                        { id: 'DEPARTMENT', label: 'Department', icon: Building2 },
+                        { id: 'EMPLOYMENT_TYPE', label: 'Employment Type', icon: Briefcase },
+                        { id: 'GENDER', label: 'Gender', icon: UserCheck },
+                        { id: 'CUSTOM_EMPLOYEES', label: 'Specific Staff', icon: Users }
+                      ] as const
+                    ).map(opt => {
+                      const Icon = opt.icon;
+                      const active = form.applicableScope === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setForm(prev => ({ ...prev, applicableScope: opt.id }))}
+                          className={`lm-scope-chip ${active ? 'is-active' : ''}`}
+                        >
+                          <Icon size={13} />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-                  <select
-                    className="form-control"
-                    value={form.applicableScope}
-                    onChange={e => setForm(prev => ({ ...prev, applicableScope: e.target.value as any }))}
-                    style={{
-                      width: '100%',
-                      padding: '10px 14px',
-                      borderRadius: '10px',
-                      border: '1px solid #E2E8F0',
-                      fontSize: '0.9rem',
-                      fontWeight: 600,
-                      color: '#1E293B',
-                      outline: 'none',
-                      backgroundColor: '#FFFFFF',
-                      marginBottom: '10px'
-                    }}
-                  >
-                    <option value="ALL">All Employees (Company-wide)</option>
-                    <option value="DEPARTMENT">Specific Department(s)</option>
-                    <option value="EMPLOYMENT_TYPE">Employment Type</option>
-                    <option value="GENDER">Gender Specific (Maternity / Paternity)</option>
-                    <option value="CUSTOM_EMPLOYEES">Specific Individual Staff</option>
-                  </select>
-
-                  {/* Scope: Specific Departments */}
                   {form.applicableScope === 'DEPARTMENT' && (
-                    <div style={{ backgroundColor: '#F8FAFC', padding: '12px', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
+                    <div className="lm-subpanel">
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                        <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
-                          Select Applicable Departments:
+                        <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#475569' }}>
+                          Select Departments ({form.selectedDepartments.length} selected)
                         </span>
                         <div style={{ display: 'flex', gap: '8px' }}>
                           <button
                             type="button"
                             onClick={() => setForm(prev => ({ ...prev, selectedDepartments: [...allDepartmentNames] }))}
-                            style={{ background: 'none', border: 'none', color: '#0E7490', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer', padding: 0 }}
+                            style={{ background: 'none', border: 'none', color: '#0E7490', fontSize: '0.74rem', fontWeight: 600, cursor: 'pointer', padding: 0 }}
                           >
                             Select All
                           </button>
-                          <span style={{ color: '#CBD5E1' }}>•</span>
                           <button
                             type="button"
                             onClick={() => setForm(prev => ({ ...prev, selectedDepartments: [] }))}
@@ -1479,34 +1210,24 @@ export const LeaveManagementSettings: React.FC = () => {
                       </div>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
                         {allDepartmentNames.map(dept => {
-                          const isSelected = form.selectedDepartments.includes(dept);
+                          const selected = form.selectedDepartments.includes(dept);
                           return (
                             <button
                               key={dept}
                               type="button"
-                              onClick={() => {
+                              onClick={() =>
                                 setForm(prev => ({
                                   ...prev,
-                                  selectedDepartments: isSelected 
+                                  selectedDepartments: selected
                                     ? prev.selectedDepartments.filter(d => d !== dept)
                                     : [...prev.selectedDepartments, dept]
-                                }));
-                              }}
-                              style={{
-                                padding: '5px 10px',
-                                borderRadius: '8px',
-                                border: isSelected ? '1.5px solid #0E7490' : '1px solid #CBD5E1',
-                                backgroundColor: isSelected ? '#ECFEFF' : '#FFFFFF',
-                                color: isSelected ? '#0E7490' : '#475569',
-                                fontSize: '0.78rem',
-                                fontWeight: isSelected ? 700 : 500,
-                                cursor: 'pointer',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px'
-                              }}
+                                }))
+                              }
+                              className={`lm-scope-chip ${selected ? 'is-active' : ''}`}
+                              style={{ height: '28px', fontSize: '0.74rem' }}
                             >
-                              {isSelected && <Check size={12} />} {dept}
+                              {selected && <Check size={12} />}
+                              <span>{dept}</span>
                             </button>
                           );
                         })}
@@ -1514,25 +1235,16 @@ export const LeaveManagementSettings: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Scope: Employment Type */}
                   {form.applicableScope === 'EMPLOYMENT_TYPE' && (
-                    <div style={{ backgroundColor: '#F8FAFC', padding: '12px', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
-                      <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.76rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
-                        Target Employment Type:
+                    <div className="lm-subpanel">
+                      <label className="lm-field-label" htmlFor="lm-emp-type">
+                        <span>Target Employment Type</span>
                       </label>
                       <select
-                        className="form-control"
+                        id="lm-emp-type"
+                        className="lm-select"
                         value={form.employmentType}
                         onChange={e => setForm(prev => ({ ...prev, employmentType: e.target.value }))}
-                        style={{
-                          width: '100%',
-                          padding: '8px 12px',
-                          borderRadius: '8px',
-                          border: '1px solid #CBD5E1',
-                          fontSize: '0.86rem',
-                          color: '#1E293B',
-                          backgroundColor: '#FFFFFF'
-                        }}
                       >
                         <option value="ALL">All Employment Types</option>
                         {availableEmploymentTypes.map(t => (
@@ -1540,47 +1252,31 @@ export const LeaveManagementSettings: React.FC = () => {
                             {t}
                           </option>
                         ))}
-                        {form.employmentType && 
-                         form.employmentType !== 'ALL' && 
-                         !availableEmploymentTypes.some(t => t.toLowerCase() === form.employmentType.toLowerCase()) && (
-                          <option value={form.employmentType}>{form.employmentType}</option>
-                        )}
+                        {form.employmentType &&
+                          form.employmentType !== 'ALL' &&
+                          !availableEmploymentTypes.some(t => t.toLowerCase() === form.employmentType.toLowerCase()) && (
+                            <option value={form.employmentType}>{form.employmentType}</option>
+                          )}
                       </select>
-                      {availableEmploymentTypes.length === 0 && (
-                        <div style={{ marginTop: '6px', fontSize: '0.75rem', color: '#64748B' }}>
-                          No custom employment types configured yet. You can add them in <strong>Company Settings → Organization Structure</strong>.
-                        </div>
-                      )}
                     </div>
                   )}
 
-                  {/* Scope: Gender Specific */}
                   {form.applicableScope === 'GENDER' && (
-                    <div style={{ backgroundColor: '#F8FAFC', padding: '12px', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
-                      <label style={{ display: 'block', marginBottom: '6px', fontSize: '0.76rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
-                        Gender Eligibility:
-                      </label>
+                    <div className="lm-subpanel">
                       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
                         {(['Female', 'Male', 'ALL'] as const).map(g => {
-                          const isSel = form.gender === g;
+                          const selected = form.gender === g;
                           const label = g === 'Female' ? 'Female Only' : g === 'Male' ? 'Male Only' : 'All Genders';
                           return (
                             <button
                               key={g}
                               type="button"
                               onClick={() => setForm(prev => ({ ...prev, gender: g }))}
-                              style={{
-                                padding: '8px',
-                                borderRadius: '8px',
-                                border: isSel ? '1.5px solid #0E7490' : '1px solid #CBD5E1',
-                                backgroundColor: isSel ? '#ECFEFF' : '#FFFFFF',
-                                color: isSel ? '#0E7490' : '#475569',
-                                fontSize: '0.8rem',
-                                fontWeight: isSel ? 700 : 500,
-                                cursor: 'pointer'
-                              }}
+                              className={`lm-pay-option ${selected ? 'is-paid-active' : ''}`}
+                              style={{ height: '34px', fontSize: '0.78rem' }}
                             >
-                              {label}
+                              {selected && <Check size={13} />}
+                              <span>{label}</span>
                             </button>
                           );
                         })}
@@ -1588,33 +1284,23 @@ export const LeaveManagementSettings: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Scope: Specific Employees */}
                   {form.applicableScope === 'CUSTOM_EMPLOYEES' && (
-                    <div style={{ backgroundColor: '#F8FAFC', padding: '12px', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                        <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
-                          Select Staff Members ({form.selectedEmployeeIds.length} Selected):
+                    <div className="lm-subpanel">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px' }}>
+                        <input
+                          type="text"
+                          className="lm-input"
+                          value={staffSearch}
+                          onChange={e => setStaffSearch(e.target.value)}
+                          placeholder="Search staff by name, ID, or department..."
+                          style={{ height: '32px', fontSize: '0.78rem', flex: 1 }}
+                        />
+                        <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#0E7490', whiteSpace: 'nowrap' }}>
+                          {form.selectedEmployeeIds.length} selected
                         </span>
-                        <div style={{ display: 'flex', gap: '8px' }}>
-                          <button
-                            type="button"
-                            onClick={() => setForm(prev => ({ ...prev, selectedEmployeeIds: employees.map(e => e.employeeId) }))}
-                            style={{ background: 'none', border: 'none', color: '#0E7490', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer', padding: 0 }}
-                          >
-                            Select All
-                          </button>
-                          <span style={{ color: '#CBD5E1' }}>•</span>
-                          <button
-                            type="button"
-                            onClick={() => setForm(prev => ({ ...prev, selectedEmployeeIds: [] }))}
-                            style={{ background: 'none', border: 'none', color: '#64748B', fontSize: '0.74rem', fontWeight: 600, cursor: 'pointer', padding: 0 }}
-                          >
-                            Clear
-                          </button>
-                        </div>
                       </div>
-                      <div style={{ maxHeight: '140px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                        {employees.map(emp => {
+                      <div style={{ maxHeight: '128px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        {filteredModalEmployees.map(emp => {
                           const isChecked = form.selectedEmployeeIds.includes(emp.employeeId);
                           return (
                             <label
@@ -1624,28 +1310,32 @@ export const LeaveManagementSettings: React.FC = () => {
                                 alignItems: 'center',
                                 gap: '8px',
                                 padding: '6px 8px',
-                                borderRadius: '6px',
+                                borderRadius: '8px',
                                 backgroundColor: isChecked ? '#ECFEFF' : '#FFFFFF',
                                 border: '1px solid #E2E8F0',
-                                fontSize: '0.8rem',
+                                fontSize: '0.78rem',
                                 cursor: 'pointer'
                               }}
                             >
                               <input
                                 type="checkbox"
                                 checked={isChecked}
-                                onChange={() => {
+                                onChange={() =>
                                   setForm(prev => ({
                                     ...prev,
                                     selectedEmployeeIds: isChecked
                                       ? prev.selectedEmployeeIds.filter(id => id !== emp.employeeId)
                                       : [...prev.selectedEmployeeIds, emp.employeeId]
-                                  }));
-                                }}
+                                  }))
+                                }
                                 style={{ accentColor: '#0E7490' }}
                               />
-                              <span style={{ fontWeight: 750, color: '#0F172A' }}>{emp.firstName} {emp.lastName}</span>
-                              <span style={{ color: '#64748B', fontSize: '0.72rem' }}>({emp.employeeId} • {emp.department})</span>
+                              <span style={{ fontWeight: 600, color: '#1E293B' }}>
+                                {emp.firstName} {emp.lastName}
+                              </span>
+                              <span style={{ color: '#64748B', fontSize: '0.72rem' }}>
+                                {emp.employeeId} • {emp.department}
+                              </span>
                             </label>
                           );
                         })}
@@ -1654,302 +1344,164 @@ export const LeaveManagementSettings: React.FC = () => {
                   )}
                 </div>
 
-                {/* 6. Carry Forward Configuration */}
-                <div style={{ borderTop: '1px solid #E7ECF3', paddingTop: '16px' }}>
-                  <div
-                    style={{
-                      padding: '14px 16px',
-                      borderRadius: '12px',
-                      border: form.allowCarryForward ? '1.5px solid #0E7490' : '1px solid #E2E8F0',
-                      backgroundColor: form.allowCarryForward ? '#F0FDFA' : '#FAFAFA'
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <div style={{
-                          width: '32px',
-                          height: '32px',
-                          borderRadius: '8px',
-                          backgroundColor: form.allowCarryForward ? '#CCFBF1' : '#F1F5F9',
-                          color: form.allowCarryForward ? '#0F766E' : '#64748B',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center'
-                        }}>
-                          <RefreshCw size={16} />
-                        </div>
-                        <div>
-                          <div style={{ fontWeight: 750, fontSize: '0.88rem', color: '#0F172A' }}>
-                            Allow Carry Forward
-                          </div>
-                          <div style={{ fontSize: '0.75rem', color: '#64748B', marginTop: '2px' }}>
-                            Roll over unused leave balance to the next year or month
-                          </div>
+                {/* Row 4: Carry Forward & Leave Encashment Side-by-Side (No scrolling needed!) */}
+                <div>
+                  <label className="lm-field-label">
+                    <span>Optional Rollover & Encashment</span>
+                  </label>
+                  <div className="lm-form-grid-2">
+                    <div className={`lm-rule-toggle-card ${form.allowCarryForward ? 'is-on' : ''}`}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0 }}>
+                        <RefreshCw size={16} color={form.allowCarryForward ? '#0E7490' : '#64748B'} style={{ flexShrink: 0 }} />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#1E293B' }}>Carry Forward</div>
+                          <div style={{ fontSize: '0.71rem', color: '#64748B' }}>Roll over unused days</div>
                         </div>
                       </div>
-
-                      <label style={{ position: 'relative', display: 'inline-block', width: '42px', height: '24px', cursor: 'pointer', margin: 0 }}>
+                      <label className="lm-switch-wrap" aria-label="Allow Carry Forward">
                         <input
                           type="checkbox"
                           checked={form.allowCarryForward}
                           onChange={e => setForm(prev => ({ ...prev, allowCarryForward: e.target.checked }))}
-                          style={{ opacity: 0, width: 0, height: 0 }}
+                          style={{ position: 'absolute', opacity: 0, width: 0, height: 0 }}
                         />
-                        <span style={{
-                          position: 'absolute',
-                          cursor: 'pointer',
-                          top: 0, left: 0, right: 0, bottom: 0,
-                          backgroundColor: form.allowCarryForward ? '#0E7490' : '#CBD5E1',
-                          borderRadius: '24px',
-                          transition: '0.2s'
-                        }}>
-                          <span style={{
-                            position: 'absolute',
-                            content: '""',
-                            height: '18px',
-                            width: '18px',
-                            left: form.allowCarryForward ? '21px' : '3px',
-                            bottom: '3px',
-                            backgroundColor: '#FFFFFF',
-                            borderRadius: '50%',
-                            transition: '0.2s'
-                          }} />
+                        <span className={`lm-switch-track ${form.allowCarryForward ? 'is-on' : ''}`}>
+                          <span className="lm-switch-thumb" />
                         </span>
                       </label>
                     </div>
 
-                    {form.allowCarryForward && (
-                      <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid #CCFBF1', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                        <div>
-                          <label style={{ display: 'block', marginBottom: '4px', fontSize: '0.76rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase' }}>
-                            Max Carry Forward Days
-                          </label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={60}
-                            value={form.maxCarryForwardDays}
-                            onChange={e => setForm(prev => ({ ...prev, maxCarryForwardDays: parseInt(e.target.value) || 0 }))}
-                            style={{
-                              width: '100%',
-                              padding: '8px 12px',
-                              borderRadius: '8px',
-                              border: '1px solid #CBD5E1',
-                              fontSize: '0.85rem',
-                              backgroundColor: '#FFFFFF',
-                              boxSizing: 'border-box'
-                            }}
-                          />
-                          <span style={{ fontSize: '0.72rem', color: '#64748B', marginTop: '3px', display: 'block' }}>
-                            Max days roll over into next period
-                          </span>
-                        </div>
-
-                        <div>
-                          <label style={{ display: 'block', marginBottom: '4px', fontSize: '0.76rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase' }}>
-                            Rollover Expiry Period
-                          </label>
-                          <select
-                            value={form.carryForwardExpiryMonths}
-                            onChange={e => setForm(prev => ({ ...prev, carryForwardExpiryMonths: parseInt(e.target.value) }))}
-                            style={{
-                              width: '100%',
-                              padding: '8px 12px',
-                              borderRadius: '8px',
-                              border: '1px solid #CBD5E1',
-                              fontSize: '0.85rem',
-                              backgroundColor: '#FFFFFF',
-                              boxSizing: 'border-box'
-                            }}
-                          >
-                            <option value={12}>12 Months (End of Calendar Year)</option>
-                            <option value={3}>3 Months (Quarterly Expiry - 90 Days)</option>
-                            <option value={6}>6 Months (Half-Yearly Expiry)</option>
-                            <option value={0}>Never Expires (Accumulate Across Years)</option>
-                          </select>
-                          <span style={{ fontSize: '0.72rem', color: '#64748B', marginTop: '3px', display: 'block' }}>
-                            Period before unused carried days lapse
-                          </span>
+                    <div className={`lm-rule-toggle-card ${form.allowEncashment ? 'is-amber-on' : ''}`}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0 }}>
+                        <Coins size={16} color={form.allowEncashment ? '#B45309' : '#64748B'} style={{ flexShrink: 0 }} />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#1E293B' }}>Leave Encashment</div>
+                          <div style={{ fontSize: '0.71rem', color: '#64748B' }}>Convert unused to cash</div>
                         </div>
                       </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* 7. Leave Encashment Configuration */}
-                <div style={{ borderTop: '1px solid #E7ECF3', paddingTop: '16px' }}>
-                  <div
-                    style={{
-                      padding: '14px 16px',
-                      borderRadius: '12px',
-                      border: form.allowEncashment ? '1.5px solid #F59E0B' : '1px solid #E2E8F0',
-                      backgroundColor: form.allowEncashment ? '#FFFBEB' : '#FAFAFA'
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <div style={{
-                          width: '32px',
-                          height: '32px',
-                          borderRadius: '8px',
-                          backgroundColor: form.allowEncashment ? '#FEF3C7' : '#F1F5F9',
-                          color: form.allowEncashment ? '#B45309' : '#64748B',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center'
-                        }}>
-                          <Coins size={16} />
-                        </div>
-                        <div>
-                          <div style={{ fontWeight: 750, fontSize: '0.88rem', color: '#0F172A' }}>
-                            Allow Leave Encashment
-                          </div>
-                          <div style={{ fontSize: '0.75rem', color: '#64748B', marginTop: '2px' }}>
-                            Convert accumulated unused leaves into cash during payroll or exit
-                          </div>
-                        </div>
-                      </div>
-
-                      <label style={{ position: 'relative', display: 'inline-block', width: '42px', height: '24px', cursor: 'pointer', margin: 0 }}>
+                      <label className="lm-switch-wrap" aria-label="Allow Leave Encashment">
                         <input
                           type="checkbox"
                           checked={form.allowEncashment}
                           onChange={e => setForm(prev => ({ ...prev, allowEncashment: e.target.checked }))}
-                          style={{ opacity: 0, width: 0, height: 0 }}
+                          style={{ position: 'absolute', opacity: 0, width: 0, height: 0 }}
                         />
-                        <span style={{
-                          position: 'absolute',
-                          cursor: 'pointer',
-                          top: 0, left: 0, right: 0, bottom: 0,
-                          backgroundColor: form.allowEncashment ? '#F59E0B' : '#CBD5E1',
-                          borderRadius: '24px',
-                          transition: '0.2s'
-                        }}>
-                          <span style={{
-                            position: 'absolute',
-                            content: '""',
-                            height: '18px',
-                            width: '18px',
-                            left: form.allowEncashment ? '21px' : '3px',
-                            bottom: '3px',
-                            backgroundColor: '#FFFFFF',
-                            borderRadius: '50%',
-                            transition: '0.2s'
-                          }} />
+                        <span className={`lm-switch-track is-amber ${form.allowEncashment ? 'is-on' : ''}`}>
+                          <span className="lm-switch-thumb" />
                         </span>
                       </label>
                     </div>
+                  </div>
 
-                    {form.allowEncashment && (
-                      <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid #FDE68A', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
+                  {form.allowCarryForward && (
+                    <div className="lm-subpanel">
+                      <div className="lm-form-grid-2">
                         <div>
-                          <label style={{ display: 'block', marginBottom: '4px', fontSize: '0.74rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase' }}>
-                            Max Encashable Days
+                          <label className="lm-field-label" htmlFor="lm-cf-days">
+                            <span>Max Carry Forward Days</span>
                           </label>
                           <input
+                            id="lm-cf-days"
                             type="number"
                             min={1}
                             max={60}
-                            value={form.maxEncashableDays}
-                            onChange={e => setForm(prev => ({ ...prev, maxEncashableDays: parseInt(e.target.value) || 0 }))}
-                            style={{
-                              width: '100%',
-                              padding: '8px 10px',
-                              borderRadius: '8px',
-                              border: '1px solid #CBD5E1',
-                              fontSize: '0.85rem',
-                              backgroundColor: '#FFFFFF',
-                              boxSizing: 'border-box'
-                            }}
+                            className="lm-input"
+                            style={{ height: '36px' }}
+                            value={form.maxCarryForwardDays}
+                            onChange={e => setForm(prev => ({ ...prev, maxCarryForwardDays: parseInt(e.target.value, 10) || 0 }))}
                           />
-                          <span style={{ fontSize: '0.7rem', color: '#64748B', marginTop: '2px', display: 'block' }}>
-                            Max days per cycle
-                          </span>
                         </div>
-
                         <div>
-                          <label style={{ display: 'block', marginBottom: '4px', fontSize: '0.74rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase' }}>
-                            Min Retained Balance
+                          <label className="lm-field-label" htmlFor="lm-cf-expiry">
+                            <span>Rollover Expiry</span>
+                          </label>
+                          <select
+                            id="lm-cf-expiry"
+                            className="lm-select"
+                            style={{ height: '36px' }}
+                            value={form.carryForwardExpiryMonths}
+                            onChange={e => setForm(prev => ({ ...prev, carryForwardExpiryMonths: parseInt(e.target.value, 10) }))}
+                          >
+                            <option value={12}>12 Months (Year End)</option>
+                            <option value={3}>3 Months (Quarterly)</option>
+                            <option value={6}>6 Months (Half-Yearly)</option>
+                            <option value={0}>Never Expires</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {form.allowEncashment && (
+                    <div className="lm-subpanel" style={{ backgroundColor: '#FFFBEB', borderColor: '#FDE68A' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '10px' }}>
+                        <div>
+                          <label className="lm-field-label" htmlFor="lm-enc-max">
+                            <span>Max Days</span>
                           </label>
                           <input
+                            id="lm-enc-max"
+                            type="number"
+                            min={1}
+                            max={60}
+                            className="lm-input"
+                            style={{ height: '36px' }}
+                            value={form.maxEncashableDays}
+                            onChange={e => setForm(prev => ({ ...prev, maxEncashableDays: parseInt(e.target.value, 10) || 0 }))}
+                          />
+                        </div>
+                        <div>
+                          <label className="lm-field-label" htmlFor="lm-enc-min">
+                            <span>Min Retained</span>
+                          </label>
+                          <input
+                            id="lm-enc-min"
                             type="number"
                             min={0}
                             max={30}
+                            className="lm-input"
+                            style={{ height: '36px' }}
                             value={form.minBalanceForEncashment}
-                            onChange={e => setForm(prev => ({ ...prev, minBalanceForEncashment: parseInt(e.target.value) || 0 }))}
-                            style={{
-                              width: '100%',
-                              padding: '8px 10px',
-                              borderRadius: '8px',
-                              border: '1px solid #CBD5E1',
-                              fontSize: '0.85rem',
-                              backgroundColor: '#FFFFFF',
-                              boxSizing: 'border-box'
-                            }}
+                            onChange={e => setForm(prev => ({ ...prev, minBalanceForEncashment: parseInt(e.target.value, 10) || 0 }))}
                           />
-                          <span style={{ fontSize: '0.7rem', color: '#64748B', marginTop: '2px', display: 'block' }}>
-                            Balance to preserve
-                          </span>
                         </div>
-
                         <div>
-                          <label style={{ display: 'block', marginBottom: '4px', fontSize: '0.74rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase' }}>
-                            Calculation Base
+                          <label className="lm-field-label" htmlFor="lm-enc-base">
+                            <span>Rate Base</span>
                           </label>
                           <select
+                            id="lm-enc-base"
+                            className="lm-select"
+                            style={{ height: '36px' }}
                             value={form.encashmentCalculationBase}
                             onChange={e => setForm(prev => ({ ...prev, encashmentCalculationBase: e.target.value as any }))}
-                            style={{
-                              width: '100%',
-                              padding: '8px 8px',
-                              borderRadius: '8px',
-                              border: '1px solid #CBD5E1',
-                              fontSize: '0.82rem',
-                              backgroundColor: '#FFFFFF',
-                              boxSizing: 'border-box'
-                            }}
                           >
                             <option value="BASIC">Basic / 26</option>
                             <option value="GROSS">Gross / 30</option>
                           </select>
-                          <span style={{ fontSize: '0.7rem', color: '#64748B', marginTop: '2px', display: 'block' }}>
-                            Per-day rate basis
-                          </span>
                         </div>
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', padding: '16px 24px', borderTop: '1px solid #E7ECF3', backgroundColor: '#F8FAFC' }}>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setIsModalOpen(false)}
-                  style={{ padding: '8px 18px', borderRadius: '10px' }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  style={{
-                    padding: '8px 22px',
-                    borderRadius: '10px',
-                    backgroundColor: '#0E7490',
-                    borderColor: '#0E7490',
-                    fontWeight: 700
-                  }}
-                >
-                  {editingPolicy ? 'Save Changes' : 'Create Policy'}
-                </button>
+              <div className="lm-modal-footer">
+                <span className="lm-modal-summary">
+                  {activeLeaveTypePreview} • {liveEntitlementSummary} • {form.isPaid ? 'Paid' : 'Unpaid'}
+                </span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                  <button type="button" className="lm-btn-ghost" onClick={() => setIsModalOpen(false)}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="lm-btn-primary">
+                    {editingPolicy ? 'Save Changes' : 'Create Policy'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
         </div>
-      )}
-        </>
       )}
     </div>
   );

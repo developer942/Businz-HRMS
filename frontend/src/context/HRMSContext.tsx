@@ -1252,6 +1252,7 @@ interface HRMSContextType {
   addRewardPolicy: (policy: Omit<RewardPolicy, 'id' | 'createdAt' | 'updatedAt' | 'version' | 'createdBy' | 'updatedBy'>) => void;
   updateRewardPolicy: (id: string, updates: Partial<RewardPolicy>) => void;
   archiveRewardPolicy: (id: string) => void;
+  deleteRewardPolicy: (id: string) => void;
   toggleRewardPolicyStatus: (id: string) => void;
 
   employeeRewardRecords: EmployeeRewardRecord[];
@@ -7477,6 +7478,23 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       performedByRole: currentUser.role === 'Super Admin' ? 'CEO' : currentUser.role,
       changeSummary: `Archived reward policy "${policyName}".`
     });
+  };
+
+  const deleteRewardPolicy = (id: string) => {
+    const target = rewardPolicies.find(p => p.id === id);
+    const updated = rewardPolicies.filter(p => p.id !== id);
+    syncRewardPoliciesState(updated);
+    if (target) {
+      addPolicyAuditLog({
+        policyCategory: 'Rewards & Recognition',
+        policyId: id,
+        policyName: target.rewardName,
+        action: 'DELETE',
+        performedBy: currentUser.name,
+        performedByRole: currentUser.role === 'Super Admin' ? 'CEO' : currentUser.role,
+        changeSummary: `Permanently deleted reward policy "${target.rewardName}".`
+      });
+    }
   };
 
   const toggleRewardPolicyStatus = (id: string) => {
@@ -16178,6 +16196,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       addRewardPolicy,
       updateRewardPolicy,
       archiveRewardPolicy,
+      deleteRewardPolicy,
       toggleRewardPolicyStatus,
       employeeRewardRecords,
       grantRewardToEmployee,

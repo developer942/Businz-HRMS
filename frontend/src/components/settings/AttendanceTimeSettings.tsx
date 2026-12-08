@@ -19,60 +19,46 @@ import {
   Plus,
   Edit3,
   Trash2,
-  CheckCircle2,
-  XCircle,
-  AlertCircle,
   AlertTriangle,
   ShieldCheck,
   MapPin,
   Sliders,
   X,
-  Check,
   Users,
   Building,
   Briefcase,
-  Bell,
-  EyeOff
+  Bell
 } from 'lucide-react';
 import { OvertimePolicySettings } from './OvertimePolicySettings';
 import { WeekOffCalendarSettings } from './WeekOffCalendarSettings';
 
-// Custom Animated Toggle Switch
-const ToggleSwitch: React.FC<{ checked: boolean; onChange: (val: boolean) => void }> = ({ checked, onChange }) => {
+// Clean Accessible Pill Switch (matches Leave Management & Design System)
+const ToggleSwitch: React.FC<{
+  checked: boolean;
+  onChange: (val: boolean) => void;
+  tone?: 'teal' | 'amber' | 'red';
+  ariaLabel?: string;
+  disabled?: boolean;
+}> = ({ checked, onChange, tone = 'teal', ariaLabel, disabled = false }) => {
+  const toneClass = tone === 'amber' ? ' is-amber' : tone === 'red' ? ' is-red' : '';
   return (
-    <div
-      onClick={() => onChange(!checked)}
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      disabled={disabled}
+      onClick={() => !disabled && onChange(!checked)}
+      className={`lm-switch-track${toneClass}${checked ? ' is-on' : ''}`}
       style={{
-        width: '44px',
-        height: '24px',
-        borderRadius: '99px',
-        backgroundColor: checked ? '#0E7490' : '#CBD5E1',
-        padding: '2px',
-        cursor: 'pointer',
-        transition: 'all 0.2s ease',
-        display: 'inline-flex',
-        alignItems: 'center',
-        position: 'relative',
-        flexShrink: 0
+        border: 'none',
+        padding: 0,
+        cursor: disabled ? 'not-allowed' : 'pointer',
+        opacity: disabled ? 0.5 : 1,
       }}
     >
-      <div
-        style={{
-          width: '20px',
-          height: '20px',
-          borderRadius: '50%',
-          backgroundColor: '#FFFFFF',
-          boxShadow: '0 1px 3px rgba(0,0,0,0.25)',
-          transform: checked ? 'translateX(20px)' : 'translateX(0px)',
-          transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center'
-        }}
-      >
-        {checked && <Check size={12} color="#0E7490" strokeWidth={3} />}
-      </div>
-    </div>
+      <span className="lm-switch-thumb" />
+    </button>
   );
 };
 
@@ -345,81 +331,43 @@ export const AttendanceTimeSettings: React.FC = () => {
     }
   };
 
+  const activePolicyCount = masterAttendancePolicies.filter(p => p.status !== 'Archived').length;
+
+  const modalRuleSummary = useMemo(() => {
+    const parts: string[] = [
+      `+${formState.gracePeriodMinutes || 0}m grace`,
+      `${formState.allowedLateCount || 0} free/mo`,
+    ];
+    if (formState.halfDayRuleEnabled) {
+      parts.push(`${formState.halfDayThresholdCount || 4}th Half-Day`);
+    }
+    if (formState.lopRuleEnabled) {
+      parts.push(`${formState.lopThresholdCount || 6}th LOP (1d)`);
+    }
+    return parts.join(' · ');
+  }, [formState]);
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      {/* Section Header & Sub-tab Navigation */}
-      <div style={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        flexWrap: 'wrap',
-        gap: '12px',
-        backgroundColor: '#FFFFFF',
-        padding: '12px 18px',
-        borderRadius: '14px',
-        border: '1px solid #E2E8F0',
-        boxShadow: '0 1px 3px rgba(15, 23, 42, 0.02)'
-      }}>
-        {/* Navigation Tabs */}
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '6px',
-          backgroundColor: '#F1F5F9',
-          padding: '4px',
-          borderRadius: '10px'
-        }}>
+    <div className="lm-root">
+      {/* Unified Sub-tab Toolbar */}
+      <div className="lm-toolbar">
+        <div className="lm-segmented" aria-label="Attendance and time sections">
           <button
             type="button"
+            aria-pressed={activeSubTab === 'policies'}
+            className={`lm-seg-btn${activeSubTab === 'policies' ? ' is-active' : ''}`}
             onClick={() => setActiveSubTab('policies')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '7px 14px',
-              borderRadius: '8px',
-              border: 'none',
-              backgroundColor: activeSubTab === 'policies' ? '#FFFFFF' : 'transparent',
-              color: activeSubTab === 'policies' ? '#0E7490' : '#64748B',
-              boxShadow: activeSubTab === 'policies' ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
-              fontWeight: activeSubTab === 'policies' ? 750 : 600,
-              fontSize: '0.82rem',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease'
-            }}
           >
             <CalendarCheck size={15} />
             <span>Late Policy</span>
-            <span style={{
-              fontSize: '0.7rem',
-              padding: '1px 6px',
-              borderRadius: '999px',
-              backgroundColor: activeSubTab === 'policies' ? '#ECFEFF' : '#E2E8F0',
-              color: activeSubTab === 'policies' ? '#0E7490' : '#64748B',
-              fontWeight: 700
-            }}>
-              {masterAttendancePolicies.filter(p => p.status !== 'Archived').length}
-            </span>
+            <span className="lm-seg-count">{activePolicyCount}</span>
           </button>
 
           <button
             type="button"
+            aria-pressed={activeSubTab === 'week_off'}
+            className={`lm-seg-btn${activeSubTab === 'week_off' ? ' is-active' : ''}`}
             onClick={() => setActiveSubTab('week_off')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '7px 14px',
-              borderRadius: '8px',
-              border: 'none',
-              backgroundColor: activeSubTab === 'week_off' ? '#FFFFFF' : 'transparent',
-              color: activeSubTab === 'week_off' ? '#0E7490' : '#64748B',
-              boxShadow: activeSubTab === 'week_off' ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
-              fontWeight: activeSubTab === 'week_off' ? 750 : 600,
-              fontSize: '0.82rem',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease'
-            }}
           >
             <Calendar size={15} />
             <span>Week Off Calendar</span>
@@ -427,22 +375,9 @@ export const AttendanceTimeSettings: React.FC = () => {
 
           <button
             type="button"
+            aria-pressed={activeSubTab === 'ot_policies'}
+            className={`lm-seg-btn${activeSubTab === 'ot_policies' ? ' is-active' : ''}`}
             onClick={() => setActiveSubTab('ot_policies')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '7px 14px',
-              borderRadius: '8px',
-              border: 'none',
-              backgroundColor: activeSubTab === 'ot_policies' ? '#FFFFFF' : 'transparent',
-              color: activeSubTab === 'ot_policies' ? '#0E7490' : '#64748B',
-              boxShadow: activeSubTab === 'ot_policies' ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
-              fontWeight: activeSubTab === 'ot_policies' ? 750 : 600,
-              fontSize: '0.82rem',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease'
-            }}
           >
             <Sliders size={15} />
             <span>Overtime (OT) Rules</span>
@@ -450,22 +385,9 @@ export const AttendanceTimeSettings: React.FC = () => {
 
           <button
             type="button"
+            aria-pressed={activeSubTab === 'gps'}
+            className={`lm-seg-btn${activeSubTab === 'gps' ? ' is-active' : ''}`}
             onClick={() => setActiveSubTab('gps')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '7px 14px',
-              borderRadius: '8px',
-              border: 'none',
-              backgroundColor: activeSubTab === 'gps' ? '#FFFFFF' : 'transparent',
-              color: activeSubTab === 'gps' ? '#0E7490' : '#64748B',
-              boxShadow: activeSubTab === 'gps' ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
-              fontWeight: activeSubTab === 'gps' ? 750 : 600,
-              fontSize: '0.82rem',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease'
-            }}
           >
             <MapPin size={15} />
             <span>GPS Geofence Perimeter</span>
@@ -474,122 +396,73 @@ export const AttendanceTimeSettings: React.FC = () => {
 
         {/* Primary Action Button */}
         {isPrivileged && activeSubTab === 'policies' && (
-          <button
-            type="button"
-            onClick={openAddPolicyModal}
-            style={{
-              backgroundColor: '#0E7490',
-              color: '#FFFFFF',
-              border: 'none',
-              borderRadius: '8px',
-              padding: '6px 13px',
-              fontWeight: 650,
-              fontSize: '0.80rem',
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '5px',
-              boxShadow: '0 2px 6px rgba(14, 116, 144, 0.2)',
-              transition: 'background-color 0.15s'
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#0891B2')}
-            onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '#0E7490')}
-          >
-            <Plus size={14} strokeWidth={2.2} />
-            <span>Create Policy</span>
-          </button>
+          <div className="lm-toolbar-actions">
+            <button
+              type="button"
+              className="lm-btn-primary"
+              onClick={openAddPolicyModal}
+            >
+              <Plus size={15} strokeWidth={2.2} />
+              <span>Create Policy</span>
+            </button>
+          </div>
         )}
       </div>
 
       {/* TAB 1: LATE ATTENDANCE POLICIES LIST */}
       {activeSubTab === 'policies' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          {/* Attendance Day Cycle Configuration Card (Default 05:00 AM -> Next Day 05:00 AM, Asia/Kolkata) */}
-          <div style={{
-            backgroundColor: '#FFFFFF',
-            border: '1px solid #E7ECF3',
-            borderRadius: '16px',
-            padding: '18px 20px',
-            boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '12px'
-          }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                <div style={{
-                  width: '36px',
-                  height: '36px',
-                  borderRadius: '10px',
-                  backgroundColor: '#ECFEFF',
-                  color: '#0E7490',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0
-                }}>
-                  <Clock size={18} />
-                </div>
-                <div>
-                  <h4 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 750, color: '#0F172A' }}>
-                    Attendance Day Cycle
-                  </h4>
-                  <p style={{ margin: '2px 0 0', fontSize: '0.80rem', color: '#64748B' }}>
-                    Active window: <strong style={{ color: '#0E7490' }}>{formatTime24To12(dayStartTimeInput)} → Next Day {formatTime24To12(dayStartTimeInput)}</strong> (Asia/Kolkata). Prevents midnight reset for late-night Punch Outs while preserving valid overnight shifts.
-                  </p>
-                </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          {/* Compact Attendance Day Cycle Strip */}
+          <div className="at-cycle-bar">
+            <div className="at-cycle-info">
+              <div className="at-cycle-icon">
+                <Clock size={17} />
               </div>
+              <div style={{ minWidth: 0 }}>
+                <div className="at-cycle-title-row">
+                  <h4 className="at-cycle-title">Attendance Day Cycle</h4>
+                  <span className="at-cycle-window-pill">
+                    {formatTime24To12(dayStartTimeInput)} → Next Day {formatTime24To12(dayStartTimeInput)}
+                  </span>
+                  <span className="lm-version-pill">IST</span>
+                </div>
+                <p className="at-cycle-sub">
+                  Keeps overnight shifts and late-night punch-outs inside the same work day without midnight resets.
+                </p>
+              </div>
+            </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '0.80rem', fontWeight: 650, color: '#334155', margin: 0 }}>
-                  <span>Day Start Time</span>
-                  <input
-                    type="time"
-                    aria-label="Attendance Day Start Time"
-                    value={dayStartTimeInput}
-                    disabled={!isPrivileged || isSavingDayCycle}
-                    onChange={(e) => setDayStartTimeInput(e.target.value)}
-                    style={{
-                      height: '36px',
-                      padding: '0 10px',
-                      borderRadius: '10px',
-                      border: '1px solid #CBD5E1',
-                      fontSize: '0.84rem',
-                      fontWeight: 650,
-                      color: '#0F172A',
-                      backgroundColor: '#FFFFFF'
-                    }}
-                  />
-                </label>
-                {isPrivileged && (
-                  <button
-                    type="button"
-                    disabled={isSavingDayCycle}
-                    onClick={handleSaveDayCycle}
-                    style={{
-                      height: '36px',
-                      padding: '0 14px',
-                      borderRadius: '10px',
-                      border: 'none',
-                      backgroundColor: '#0E7490',
-                      color: '#FFFFFF',
-                      fontSize: '0.80rem',
-                      fontWeight: 700,
-                      cursor: isSavingDayCycle ? 'not-allowed' : 'pointer',
-                      opacity: isSavingDayCycle ? 0.65 : 1,
-                    }}
-                  >
-                    {isSavingDayCycle ? 'Saving...' : 'Save Day Cycle'}
-                  </button>
-                )}
-              </div>
+            <div className="at-cycle-controls">
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', fontSize: '0.78rem', fontWeight: 600, color: '#475569', margin: 0 }}>
+                <span>Day Start</span>
+                <input
+                  type="time"
+                  aria-label="Attendance Day Start Time"
+                  className="at-time-input"
+                  value={dayStartTimeInput}
+                  disabled={!isPrivileged || isSavingDayCycle}
+                  onChange={(e) => setDayStartTimeInput(e.target.value)}
+                />
+              </label>
+              {isPrivileged && (
+                <button
+                  type="button"
+                  className="lm-btn-primary"
+                  style={{ height: '34px', padding: '0 13px', fontSize: '0.78rem', opacity: isSavingDayCycle ? 0.65 : 1 }}
+                  disabled={isSavingDayCycle}
+                  onClick={handleSaveDayCycle}
+                >
+                  {isSavingDayCycle ? 'Saving...' : 'Save Cycle'}
+                </button>
+              )}
             </div>
 
             {dayCycleFeedback && (
               <div style={{
+                width: '100%',
                 padding: '8px 12px',
                 borderRadius: '10px',
-                fontSize: '0.80rem',
+                fontSize: '0.78rem',
                 fontWeight: 600,
                 backgroundColor: dayCycleFeedback.type === 'success' ? '#F0FDF4' : '#FEF2F2',
                 border: `1px solid ${dayCycleFeedback.type === 'success' ? '#BBF7D0' : '#FECACA'}`,
@@ -606,43 +479,53 @@ export const AttendanceTimeSettings: React.FC = () => {
               backgroundColor: '#FFFBEB',
               border: '1px solid #FDE68A',
               borderRadius: '12px',
-              padding: '12px 16px',
+              padding: '11px 14px',
               display: 'flex',
               alignItems: 'center',
-              gap: '12px',
-              fontSize: '0.84rem',
+              gap: '10px',
+              fontSize: '0.8rem',
               color: '#92400E'
             }}>
-              <AlertTriangle size={20} color="#D97706" style={{ flexShrink: 0 }} />
+              <AlertTriangle size={18} color="#D97706" style={{ flexShrink: 0 }} />
               <div>
-                <strong>Policy Conflict Warning:</strong> Multiple active late policies overlap in shift or employee assignments.
-                BUSINZ automatically enforces deterministic precedence: <code>Specific Staff &gt; Shift &gt; Designation &gt; Department &gt; Company-Wide</code> to prevent duplicate penalties.
+                <strong>Overlapping active policies detected.</strong> Priority is applied automatically:{' '}
+                <code>Specific Staff &gt; Shift &gt; Designation &gt; Department &gt; All Staff</code>.
               </div>
             </div>
           )}
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '16px' }}>
+          {/* Late Policy Cards */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             {masterAttendancePolicies.length === 0 ? (
               <div style={{
-                gridColumn: '1 / -1',
                 backgroundColor: '#FFFFFF',
                 borderRadius: '16px',
                 border: '1.5px dashed #CBD5E1',
-                padding: '48px 24px',
+                padding: '44px 24px',
                 textAlign: 'center',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
-                gap: '12px'
+                gap: '10px'
               }}>
-                <div style={{ width: '48px', height: '48px', borderRadius: '50%', backgroundColor: '#ECFEFF', color: '#0E7490', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                  <Clock size={24} />
+                <div className="lm-icon-box" style={{ width: '44px', height: '44px', borderRadius: '12px' }}>
+                  <Clock size={22} />
                 </div>
-                <div style={{ fontWeight: 750, fontSize: '1.05rem', color: '#0F172A' }}>No Late Attendance Policies Configured</div>
-                <div style={{ color: '#64748B', fontSize: '0.86rem', maxWidth: '440px', lineHeight: 1.5 }}>
-                  Click <strong>+ Create Policy</strong> above to configure your organization's late attendance grace period, monthly allowed late count, warnings, Half-Day conversion, and Loss of Pay (LOP) rules across all shifts.
+                <div style={{ fontWeight: 700, fontSize: '1rem', color: '#1E293B' }}>No Late Policies Yet</div>
+                <div style={{ color: '#64748B', fontSize: '0.83rem', maxWidth: '420px', lineHeight: 1.5 }}>
+                  Create a late policy to configure grace period, monthly free lates, warnings, Half-Day conversion, and LOP rules.
                 </div>
+                {isPrivileged && (
+                  <button
+                    type="button"
+                    className="lm-btn-primary"
+                    style={{ marginTop: '4px' }}
+                    onClick={openAddPolicyModal}
+                  >
+                    <Plus size={15} /> Create Policy
+                  </button>
+                )}
               </div>
             ) : (
               masterAttendancePolicies.map(policy => {
@@ -650,10 +533,9 @@ export const AttendanceTimeSettings: React.FC = () => {
                 const isArchived = policy.status === 'Archived';
                 const hasConflict = conflictingPolicyIds.has(policy.id);
 
-                // Scope description
                 let scopeLabel = 'All Employees & Shifts';
                 if (Array.isArray(policy.applicableEmployees) && policy.applicableEmployees.length > 0) {
-                  scopeLabel = `Specific: ${policy.applicableEmployees.length} Staff`;
+                  scopeLabel = `${policy.applicableEmployees.length} Specific Staff`;
                 } else if (Array.isArray(policy.applicableShifts) && policy.applicableShifts.length > 0) {
                   scopeLabel = `Shifts: ${policy.applicableShifts.join(', ')}`;
                 } else if (Array.isArray(policy.applicableDepartments) && policy.applicableDepartments.length > 0) {
@@ -665,231 +547,128 @@ export const AttendanceTimeSettings: React.FC = () => {
                 return (
                   <div
                     key={policy.id}
-                    style={{
-                      backgroundColor: '#FFFFFF',
-                      borderRadius: '16px',
-                      border: hasConflict ? '1.5px solid #F59E0B' : '1px solid #E2E8F0',
-                      padding: '20px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      justifyContent: 'space-between',
-                      boxShadow: '0 1px 3px rgba(15, 23, 42, 0.03)',
-                      opacity: isArchived ? 0.6 : 1,
-                      transition: 'all 0.18s ease'
-                    }}
-                    onMouseEnter={e => e.currentTarget.style.boxShadow = '0 4px 14px rgba(15, 23, 42, 0.06)'}
-                    onMouseLeave={e => e.currentTarget.style.boxShadow = '0 1px 3px rgba(15, 23, 42, 0.03)'}
+                    className={`lm-card${isArchived ? ' is-archived' : ''}`}
+                    style={hasConflict ? { borderColor: '#F59E0B' } : undefined}
                   >
-                    <div>
-                      {/* Card Header */}
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '14px' }}>
-                        <div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                            <h4 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 750, color: '#0F172A', letterSpacing: '-0.01em' }}>
-                              {policy.policyName}
-                            </h4>
-                            <span style={{ fontSize: '0.72rem', color: '#94A3B8', fontWeight: 600 }}>
-                              v{policy.version}
+                    {/* Card Header */}
+                    <div className="lm-card-header">
+                      <div className="lm-card-identity">
+                        <div className="lm-icon-box">
+                          <Clock size={18} />
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="lm-card-title-row">
+                            <h4 className="lm-card-title">{policy.policyName}</h4>
+                            <span className="lm-version-pill">v{policy.version}</span>
+                            <span className="lm-rule-chip is-scope" style={{ padding: '2px 9px', fontSize: '0.71rem' }}>
+                              <Users size={11} />
+                              {scopeLabel}
                             </span>
                             {hasConflict && (
-                              <span style={{
-                                fontSize: '0.70rem',
-                                fontWeight: 700,
-                                padding: '2px 8px',
-                                borderRadius: '999px',
-                                backgroundColor: '#FEF3C7',
-                                color: '#B45309',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px'
-                              }}>
+                              <span className="at-pill-badge is-amber">
                                 <AlertTriangle size={11} /> Overlap
                               </span>
                             )}
                           </div>
-                          <span style={{ fontSize: '0.78rem', color: '#0E7490', fontWeight: 600, display: 'inline-block', marginTop: '3px' }}>
-                            Scope: {scopeLabel}
-                          </span>
+                          <p className="lm-card-desc">
+                            Calculated dynamically from each employee&apos;s assigned shift start time.
+                          </p>
                         </div>
-
-                        <span style={{
-                          padding: '3px 10px',
-                          borderRadius: '999px',
-                          fontSize: '0.72rem',
-                          fontWeight: 700,
-                          backgroundColor: isActive ? '#DCFCE7' : '#F1F5F9',
-                          color: isActive ? '#15803D' : '#64748B'
-                        }}>
-                          ● {policy.status}
-                        </span>
                       </div>
 
-                      {/* 7 Policy Parameters Grid */}
-                      <div style={{
-                        backgroundColor: '#F8FAFC',
-                        padding: '14px',
-                        borderRadius: '12px',
-                        fontSize: '0.82rem',
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(2, 1fr)',
-                        gap: '12px',
-                        marginBottom: '14px',
-                        border: '1px solid #F1F5F9'
-                      }}>
-                        {/* 1. Grace Period */}
-                        <div>
-                          <span style={{ color: '#64748B', fontSize: '0.74rem', fontWeight: 600, display: 'block', textTransform: 'uppercase' }}>
-                            Grace Period:
-                          </span>
-                          <div style={{ fontWeight: 700, color: '#0E7490', marginTop: '2px' }}>
-                            +{policy.graceTimeMinutes ?? 10} Mins Grace
-                          </div>
-                        </div>
+                      <span className={`lm-status-pill ${isActive ? 'is-active' : 'is-inactive'}`}>
+                        <span className="lm-status-dot" />
+                        {policy.status}
+                      </span>
+                    </div>
 
-                        {/* 2. Allowed Late Count */}
-                        <div>
-                          <span style={{ color: '#64748B', fontSize: '0.74rem', fontWeight: 600, display: 'block', textTransform: 'uppercase' }}>
-                            Allowed Late Count:
-                          </span>
-                          <div style={{ fontWeight: 700, color: '#16A34A', marginTop: '2px' }}>
-                            {policy.allowedLateCount ?? 3} Free / Month
-                          </div>
+                    {/* Balanced 5-Column Escalation Strip */}
+                    <div className="at-metrics-5">
+                      <div>
+                        <span className="lm-metric-label">Grace Period</span>
+                        <div className="lm-metric-value is-accent">
+                          +{policy.graceTimeMinutes ?? 10} mins
                         </div>
+                      </div>
 
-                        {/* 3. Warning System */}
-                        <div>
-                          <span style={{ color: '#64748B', fontSize: '0.74rem', fontWeight: 600, display: 'block', textTransform: 'uppercase' }}>
-                            Warning System:
-                          </span>
-                          <div style={{ marginTop: '2px' }}>
-                            <span style={{
-                              fontSize: '0.72rem',
-                              fontWeight: 700,
-                              padding: '2px 8px',
-                              borderRadius: '6px',
-                              backgroundColor: policy.warningSystemEnabled ? '#EFF6FF' : '#F1F5F9',
-                              color: policy.warningSystemEnabled ? '#1E40AF' : '#64748B'
-                            }}>
-                              {policy.warningSystemEnabled ? '✓ Enabled' : 'Disabled'}
-                            </span>
-                          </div>
+                      <div>
+                        <span className="lm-metric-label">Free Lates</span>
+                        <div className="lm-metric-value" style={{ color: '#15803D' }}>
+                          {policy.allowedLateCount ?? 3}
+                          <span className="lm-metric-sub">/ month</span>
                         </div>
+                      </div>
 
-                        {/* 4. Half-Day Rule */}
-                        <div>
-                          <span style={{ color: '#64748B', fontSize: '0.74rem', fontWeight: 600, display: 'block', textTransform: 'uppercase' }}>
-                            Half-Day Rule:
+                      <div>
+                        <span className="lm-metric-label">Warning</span>
+                        <div style={{ marginTop: '4px' }}>
+                          <span className={`at-pill-badge${policy.warningSystemEnabled ? ' is-info' : ''}`}>
+                            {policy.warningSystemEnabled ? 'Enabled' : 'Off'}
                           </span>
-                          <div style={{ marginTop: '2px' }}>
-                            <span style={{
-                              fontSize: '0.72rem',
-                              fontWeight: 700,
-                              padding: '2px 8px',
-                              borderRadius: '6px',
-                              backgroundColor: policy.halfDayRuleEnabled ? '#FEF3C7' : '#F1F5F9',
-                              color: policy.halfDayRuleEnabled ? '#B45309' : '#64748B'
-                            }}>
-                              {policy.halfDayRuleEnabled ? `Trigger @ ${policy.halfDayThresholdCount ?? 4}th Late` : 'Disabled'}
-                            </span>
-                          </div>
                         </div>
+                      </div>
 
-                        {/* 5. Loss of Pay (LOP) */}
-                        <div style={{ gridColumn: '1 / -1' }}>
-                          <span style={{ color: '#64748B', fontSize: '0.74rem', fontWeight: 600, display: 'block', textTransform: 'uppercase' }}>
-                            Loss of Pay (LOP):
+                      <div>
+                        <span className="lm-metric-label">Half-Day Rule</span>
+                        <div style={{ marginTop: '4px' }}>
+                          <span className={`at-pill-badge${policy.halfDayRuleEnabled ? ' is-amber' : ''}`}>
+                            {policy.halfDayRuleEnabled ? `At ${policy.halfDayThresholdCount ?? 4}th late` : 'Off'}
                           </span>
-                          <div style={{ marginTop: '2px' }}>
-                            <span style={{
-                              fontSize: '0.72rem',
-                              fontWeight: 700,
-                              padding: '2px 8px',
-                              borderRadius: '6px',
-                              backgroundColor: policy.lopRuleEnabled ? '#FEE2E2' : '#F1F5F9',
-                              color: policy.lopRuleEnabled ? '#DC2626' : '#64748B'
-                            }}>
-                              {policy.lopRuleEnabled ? `Trigger @ ${policy.lopThresholdCount ?? 6}th Late (1 Day LOP)` : 'Disabled'}
-                            </span>
-                          </div>
+                        </div>
+                      </div>
+
+                      <div>
+                        <span className="lm-metric-label">Loss of Pay (LOP)</span>
+                        <div style={{ marginTop: '4px' }}>
+                          <span className={`at-pill-badge${policy.lopRuleEnabled ? ' is-red' : ''}`}>
+                            {policy.lopRuleEnabled ? `At ${policy.lopThresholdCount ?? 6}th late (1d)` : 'Off'}
+                          </span>
                         </div>
                       </div>
                     </div>
 
-                    {/* Actions */}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #F1F5F9', paddingTop: '14px', marginTop: '12px' }}>
-                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    {/* Clean Card Footer */}
+                    <div className="lm-card-footer">
+                      <div className="lm-footer-left">
                         {isPrivileged ? (
                           <>
                             <button
                               type="button"
-                              className="btn btn-primary btn-sm"
-                              style={{
-                                fontSize: '0.78rem',
-                                padding: '6px 14px',
-                                borderRadius: '8px',
-                                backgroundColor: '#0E7490',
-                                color: '#FFFFFF',
-                                border: 'none',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '6px',
-                                fontWeight: 700,
-                                cursor: 'pointer'
-                              }}
+                              className="lm-btn-edit"
                               onClick={() => openEditPolicyModal(policy)}
                               title="Edit this Late Attendance Policy"
                             >
                               <Edit3 size={13} /> Edit Policy
                             </button>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              style={{
-                                fontSize: '0.78rem',
-                                padding: '6px 12px',
-                                borderRadius: '8px',
-                                backgroundColor: '#F8FAFC',
-                                border: '1px solid #CBD5E1',
-                                color: '#334155',
-                                cursor: 'pointer',
-                                fontWeight: 600
-                              }}
-                              onClick={() => toggleMasterAttendancePolicyStatus(policy.id)}
-                              disabled={isArchived}
-                            >
-                              {isActive ? 'Disable' : 'Enable'}
-                            </button>
+                            <label className={`lm-switch-wrap${isArchived ? ' is-disabled' : ''}`}>
+                              <ToggleSwitch
+                                checked={isActive}
+                                disabled={isArchived}
+                                ariaLabel={`Toggle ${policy.policyName} active status`}
+                                onChange={() => toggleMasterAttendancePolicyStatus(policy.id)}
+                              />
+                              <span className="lm-switch-label">{isActive ? 'Active' : 'Paused'}</span>
+                            </label>
                           </>
                         ) : (
                           <span style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: 600 }}>
-                            🔒 Active Policy (CEO & HR Managed)
+                            Managed by CEO &amp; HR
                           </span>
                         )}
                       </div>
 
-                      {isPrivileged && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          style={{
-                            color: '#EF4444',
-                            padding: '6px 12px',
-                            borderRadius: '8px',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            backgroundColor: '#FEF2F2',
-                            border: '1px solid #FECACA',
-                            fontSize: '0.78rem',
-                            fontWeight: 600,
-                            cursor: 'pointer'
-                          }}
-                          onClick={() => handleDeletePolicy(policy)}
-                          title="Delete Policy safely (Historical attendance records preserved)"
-                        >
-                          <Trash2 size={13} /> Delete
-                        </button>
-                      )}
+                      <div className="lm-footer-right">
+                        {isPrivileged && (
+                          <button
+                            type="button"
+                            className="lm-btn-subtle-action is-danger"
+                            onClick={() => handleDeletePolicy(policy)}
+                            title="Delete Policy safely (Historical attendance records preserved)"
+                          >
+                            <Trash2 size={13} /> Delete
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -914,58 +693,112 @@ export const AttendanceTimeSettings: React.FC = () => {
         <GPSGeofenceSettings />
       )}
 
-      {/* CREATE / EDIT LATE POLICY MODAL (EXACTLY 7 CLEAN FIELDS) */}
+      {/* CLEAN CREATE / EDIT LATE POLICY MODAL */}
       {isPolicyModalOpen && (
-        <div className="modal-overlay">
-          <div className="modal-content" style={{ maxWidth: '640px', maxHeight: '92vh', overflowY: 'auto' }}>
-            <div className="modal-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Clock size={20} color="#0E7490" />
-                <h3 style={{ margin: 0 }}>
-                  {editingPolicy ? `Edit Late Policy: ${editingPolicy.policyName}` : 'Create Late Policy'}
-                </h3>
+        <div className="modal-overlay" onClick={() => setIsPolicyModalOpen(false)}>
+          <div className="lm-modal" onClick={e => e.stopPropagation()}>
+            <div className="lm-modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div className="lm-icon-box" style={{ width: '36px', height: '36px', borderRadius: '10px' }}>
+                  <Clock size={17} />
+                </div>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#1E293B' }}>
+                    {editingPolicy ? `Edit Late Policy` : 'Create Late Policy'}
+                  </h3>
+                  <p style={{ margin: '2px 0 0', fontSize: '0.76rem', color: '#64748B' }}>
+                    Grace window, monthly free allowance, and automatic penalty thresholds
+                  </p>
+                </div>
               </div>
-              <button className="close-btn" title="Close" onClick={() => setIsPolicyModalOpen(false)}>
-                <X size={20} />
+              <button
+                type="button"
+                className="close-btn"
+                title="Close"
+                onClick={() => setIsPolicyModalOpen(false)}
+                style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer', padding: '4px', display: 'flex' }}
+              >
+                <X size={19} />
               </button>
             </div>
 
-            <form onSubmit={handleSavePolicy}>
-              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-
-                {/* 1. Policy Name */}
+            <form
+              onSubmit={handleSavePolicy}
+              style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', flex: 1, minHeight: 0 }}
+            >
+              <div className="lm-modal-body" style={{ gap: '15px' }}>
+                {/* Row 1: Policy Name */}
                 <div>
-                  <label className="form-label" style={{ fontWeight: 700, fontSize: '0.86rem', color: '#0F172A' }}>
-                    1. Policy Name <span style={{ color: '#EF4444' }}>*</span>
+                  <label className="lm-field-label" htmlFor="late-policy-name-input">
+                    <span>Policy Name <span style={{ color: '#EF4444' }}>*</span></span>
                   </label>
                   <input
+                    id="late-policy-name-input"
                     type="text"
-                    className="form-control"
-                    placeholder="e.g. General Late Policy, Operations Shift Late Rule"
+                    className="lm-input"
+                    placeholder="e.g. Standard Late Policy, Operations Shift Rule"
                     value={formState.policyName}
                     onChange={e => setFormState({ ...formState, policyName: e.target.value })}
                     required
                   />
                 </div>
 
-                {/* 2. Applicable Employees (Multi-Shift, Dept, Desig, or Specific Staff) */}
-                <div style={{ borderTop: '1px solid #E2E8F0', paddingTop: '16px' }}>
-                  <div style={{ marginBottom: '10px' }}>
-                    <label className="form-label" style={{ fontWeight: 700, fontSize: '0.86rem', color: '#0F172A', marginBottom: '2px' }}>
-                      2. Applicable Employees & Multi-Shift Support <span style={{ color: '#EF4444' }}>*</span>
+                {/* Row 2: Grace Period | Allowed Late Count */}
+                <div className="lm-form-grid-2">
+                  <div>
+                    <label className="lm-field-label" htmlFor="late-grace-input">
+                      <span>Grace Period <span style={{ color: '#EF4444' }}>*</span></span>
+                      <span className="lm-field-hint-badge">Per shift start</span>
                     </label>
-                    <div style={{ fontSize: '0.78rem', color: '#64748B' }}>
-                      Users are NOT required to create one late policy per shift. Select multiple shifts or groups under this single policy; lateness will be calculated dynamically from each shift's individual start time.
+                    <div className="at-unit-field">
+                      <input
+                        id="late-grace-input"
+                        type="number"
+                        min={0}
+                        max={120}
+                        value={formState.gracePeriodMinutes}
+                        onChange={e => setFormState({ ...formState, gracePeriodMinutes: parseInt(e.target.value) || 0 })}
+                        required
+                      />
+                      <span className="at-unit-suffix">mins</span>
                     </div>
                   </div>
 
-                  {/* Scope Selector Pills */}
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' }}>
+                  <div>
+                    <label className="lm-field-label" htmlFor="late-allowance-input">
+                      <span>Free Lates Allowed <span style={{ color: '#EF4444' }}>*</span></span>
+                      <span className="lm-field-hint-badge">Before penalty</span>
+                    </label>
+                    <div className="at-unit-field">
+                      <input
+                        id="late-allowance-input"
+                        type="number"
+                        min={0}
+                        max={31}
+                        value={formState.allowedLateCount}
+                        onChange={e => setFormState({ ...formState, allowedLateCount: parseInt(e.target.value) || 0 })}
+                        required
+                      />
+                      <span className="at-unit-suffix">days / mo</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Row 3: Applies To Scope Chips */}
+                <div>
+                  <div className="lm-field-label">
+                    <span>Applies To <span style={{ color: '#EF4444' }}>*</span></span>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 500, color: '#64748B' }}>
+                      Uses each shift&apos;s own start time
+                    </span>
+                  </div>
+
+                  <div className="lm-scope-chips">
                     {[
-                      { key: 'ALL', label: 'All Employees & Shifts', icon: Users },
-                      { key: 'SHIFT', label: 'Specific Shift(s)', icon: Clock },
-                      { key: 'DEPARTMENT', label: 'Department(s)', icon: Building },
-                      { key: 'DESIGNATION', label: 'Designation(s)', icon: Briefcase },
+                      { key: 'ALL', label: 'All Staff & Shifts', icon: Users },
+                      { key: 'SHIFT', label: 'Specific Shifts', icon: Clock },
+                      { key: 'DEPARTMENT', label: 'Departments', icon: Building },
+                      { key: 'DESIGNATION', label: 'Designations', icon: Briefcase },
                       { key: 'SPECIFIC', label: 'Specific Staff', icon: ShieldCheck }
                     ].map(tab => {
                       const Icon = tab.icon;
@@ -974,22 +807,10 @@ export const AttendanceTimeSettings: React.FC = () => {
                         <button
                           key={tab.key}
                           type="button"
+                          className={`lm-scope-chip${isSelected ? ' is-active' : ''}`}
                           onClick={() => setFormState({ ...formState, applicableScope: tab.key as any })}
-                          style={{
-                            padding: '6px 12px',
-                            borderRadius: '8px',
-                            border: `1.5px solid ${isSelected ? '#0E7490' : '#E2E8F0'}`,
-                            backgroundColor: isSelected ? '#ECFEFF' : '#FFFFFF',
-                            color: isSelected ? '#0E7490' : '#475569',
-                            fontWeight: isSelected ? 700 : 500,
-                            fontSize: '0.80rem',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            cursor: 'pointer'
-                          }}
                         >
-                          <Icon size={14} />
+                          <Icon size={13} />
                           {tab.label}
                         </button>
                       );
@@ -998,10 +819,10 @@ export const AttendanceTimeSettings: React.FC = () => {
 
                   {/* Shift Selection Multi-select */}
                   {formState.applicableScope === 'SHIFT' && (
-                    <div style={{ backgroundColor: '#F8FAFC', padding: '14px', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                        <span style={{ fontSize: '0.80rem', fontWeight: 700, color: '#334155' }}>
-                          Select Applicable Shifts ({formState.applicableShifts.length} selected):
+                    <div className="lm-subpanel">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                        <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155' }}>
+                          Select Shifts ({formState.applicableShifts.length} selected)
                         </span>
                         <button
                           type="button"
@@ -1013,23 +834,22 @@ export const AttendanceTimeSettings: React.FC = () => {
                             }
                           }}
                           style={{
-                            fontSize: '0.74rem',
+                            fontSize: '0.73rem',
                             color: '#0E7490',
                             fontWeight: 700,
                             background: 'none',
                             border: 'none',
-                            cursor: 'pointer',
-                            textDecoration: 'underline'
+                            cursor: 'pointer'
                           }}
                         >
-                          {formState.applicableShifts.length === allShifts.length ? 'Deselect All' : 'Select All Shifts'}
+                          {formState.applicableShifts.length === allShifts.length ? 'Clear all' : 'Select all'}
                         </button>
                       </div>
 
                       {allShifts.length === 0 ? (
-                        <div style={{ fontSize: '0.78rem', color: '#64748B' }}>No shifts configured in Shift Settings yet.</div>
+                        <div style={{ fontSize: '0.76rem', color: '#64748B' }}>No shifts configured yet.</div>
                       ) : (
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: '8px' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(185px, 1fr))', gap: '7px' }}>
                           {allShifts.map(s => {
                             const isChecked = formState.applicableShifts.includes(s.shiftName) || formState.applicableShifts.includes(s.id);
                             return (
@@ -1039,10 +859,10 @@ export const AttendanceTimeSettings: React.FC = () => {
                                   display: 'flex',
                                   alignItems: 'center',
                                   gap: '8px',
-                                  fontSize: '0.78rem',
-                                  padding: '8px 10px',
-                                  backgroundColor: isChecked ? '#EFF6FF' : '#FFFFFF',
-                                  border: `1px solid ${isChecked ? '#BFDBFE' : '#E2E8F0'}`,
+                                  fontSize: '0.77rem',
+                                  padding: '7px 10px',
+                                  backgroundColor: isChecked ? '#ECFEFF' : '#FFFFFF',
+                                  border: `1px solid ${isChecked ? '#A5F3FC' : '#E2E8F0'}`,
                                   borderRadius: '8px',
                                   cursor: 'pointer'
                                 }}
@@ -1060,8 +880,8 @@ export const AttendanceTimeSettings: React.FC = () => {
                                   style={{ accentColor: '#0E7490' }}
                                 />
                                 <div>
-                                  <div style={{ fontWeight: 700, color: '#1E293B' }}>{s.shiftName}</div>
-                                  <div style={{ fontSize: '0.72rem', color: '#64748B' }}>{s.startTime} – {s.endTime}</div>
+                                  <div style={{ fontWeight: 600, color: '#1E293B' }}>{s.shiftName}</div>
+                                  <div style={{ fontSize: '0.7rem', color: '#64748B' }}>{s.startTime} – {s.endTime}</div>
                                 </div>
                               </label>
                             );
@@ -1073,11 +893,11 @@ export const AttendanceTimeSettings: React.FC = () => {
 
                   {/* Department Selection Multi-select */}
                   {formState.applicableScope === 'DEPARTMENT' && (
-                    <div style={{ backgroundColor: '#F8FAFC', padding: '14px', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
-                      <span style={{ fontSize: '0.80rem', fontWeight: 700, color: '#334155', display: 'block', marginBottom: '10px' }}>
-                        Select Applicable Departments:
+                    <div className="lm-subpanel">
+                      <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', display: 'block', marginBottom: '8px' }}>
+                        Select Departments ({formState.applicableDepartments.length} selected)
                       </span>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: '8px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '7px' }}>
                         {allDepartmentNames.map(dept => {
                           const isChecked = formState.applicableDepartments.includes(dept);
                           return (
@@ -1086,9 +906,9 @@ export const AttendanceTimeSettings: React.FC = () => {
                               style={{
                                 display: 'flex',
                                 alignItems: 'center',
-                                gap: '8px',
-                                fontSize: '0.78rem',
-                                padding: '6px 10px',
+                                gap: '7px',
+                                fontSize: '0.77rem',
+                                padding: '6px 9px',
                                 backgroundColor: isChecked ? '#ECFEFF' : '#FFFFFF',
                                 border: `1px solid ${isChecked ? '#A5F3FC' : '#E2E8F0'}`,
                                 borderRadius: '8px',
@@ -1117,11 +937,11 @@ export const AttendanceTimeSettings: React.FC = () => {
 
                   {/* Designation Selection Multi-select */}
                   {formState.applicableScope === 'DESIGNATION' && (
-                    <div style={{ backgroundColor: '#F8FAFC', padding: '14px', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
-                      <span style={{ fontSize: '0.80rem', fontWeight: 700, color: '#334155', display: 'block', marginBottom: '10px' }}>
-                        Select Applicable Designations:
+                    <div className="lm-subpanel">
+                      <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', display: 'block', marginBottom: '8px' }}>
+                        Select Designations ({formState.applicableDesignations.length} selected)
                       </span>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: '8px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(165px, 1fr))', gap: '7px' }}>
                         {allDesignationNames.map(desig => {
                           const isChecked = formState.applicableDesignations.includes(desig);
                           return (
@@ -1130,9 +950,9 @@ export const AttendanceTimeSettings: React.FC = () => {
                               style={{
                                 display: 'flex',
                                 alignItems: 'center',
-                                gap: '8px',
-                                fontSize: '0.78rem',
-                                padding: '6px 10px',
+                                gap: '7px',
+                                fontSize: '0.77rem',
+                                padding: '6px 9px',
                                 backgroundColor: isChecked ? '#ECFEFF' : '#FFFFFF',
                                 border: `1px solid ${isChecked ? '#A5F3FC' : '#E2E8F0'}`,
                                 borderRadius: '8px',
@@ -1161,11 +981,11 @@ export const AttendanceTimeSettings: React.FC = () => {
 
                   {/* Specific Staff Selection */}
                   {formState.applicableScope === 'SPECIFIC' && (
-                    <div style={{ backgroundColor: '#F8FAFC', padding: '14px', borderRadius: '10px', border: '1px solid #E2E8F0', maxHeight: '180px', overflowY: 'auto' }}>
-                      <span style={{ fontSize: '0.80rem', fontWeight: 700, color: '#334155', display: 'block', marginBottom: '10px' }}>
-                        Select Specific Staff ({formState.applicableEmployees.length} selected):
+                    <div className="lm-subpanel" style={{ maxHeight: '165px', overflowY: 'auto' }}>
+                      <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#334155', display: 'block', marginBottom: '8px' }}>
+                        Select Staff ({formState.applicableEmployees.length} selected)
                       </span>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: '8px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: '7px' }}>
                         {employees.map(emp => {
                           const isChecked = formState.applicableEmployees.includes(emp.employeeId);
                           return (
@@ -1174,11 +994,11 @@ export const AttendanceTimeSettings: React.FC = () => {
                               style={{
                                 display: 'flex',
                                 alignItems: 'center',
-                                gap: '8px',
-                                fontSize: '0.78rem',
-                                padding: '6px 10px',
-                                backgroundColor: isChecked ? '#EFF6FF' : '#FFFFFF',
-                                border: `1px solid ${isChecked ? '#BFDBFE' : '#E2E8F0'}`,
+                                gap: '7px',
+                                fontSize: '0.76rem',
+                                padding: '6px 9px',
+                                backgroundColor: isChecked ? '#ECFEFF' : '#FFFFFF',
+                                border: `1px solid ${isChecked ? '#A5F3FC' : '#E2E8F0'}`,
                                 borderRadius: '8px',
                                 cursor: 'pointer'
                               }}
@@ -1197,7 +1017,7 @@ export const AttendanceTimeSettings: React.FC = () => {
                               />
                               <div>
                                 <span style={{ fontWeight: 600, color: '#1E293B' }}>{emp.firstName} {emp.lastName}</span>
-                                <span style={{ fontSize: '0.70rem', color: '#64748B', display: 'block' }}>{emp.employeeId} • {emp.department}</span>
+                                <span style={{ fontSize: '0.69rem', color: '#64748B', display: 'block' }}>{emp.employeeId} · {emp.department}</span>
                               </div>
                             </label>
                           );
@@ -1205,207 +1025,130 @@ export const AttendanceTimeSettings: React.FC = () => {
                       </div>
                     </div>
                   )}
-
-                  {formState.applicableScope === 'ALL' && (
-                    <div style={{
-                      backgroundColor: '#ECFEFF',
-                      border: '1px solid #CFFAFE',
-                      padding: '10px 14px',
-                      borderRadius: '8px',
-                      fontSize: '0.80rem',
-                      color: '#0E7490',
-                      fontWeight: 600
-                    }}>
-                      ✓ Applies automatically company-wide to all shifts and active employees.
-                    </div>
-                  )}
                 </div>
 
-                {/* 3. Grace Period & 4. Allowed Late Count Row */}
-                <div style={{ borderTop: '1px solid #E2E8F0', paddingTop: '16px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
-                  {/* 3. Grace Period */}
-                  <div>
-                    <label className="form-label" style={{ fontWeight: 700, fontSize: '0.86rem', color: '#0F172A', marginBottom: '2px' }}>
-                      3. Grace Period (Minutes) <span style={{ color: '#EF4444' }}>*</span>
-                    </label>
-                    <div style={{ fontSize: '0.76rem', color: '#64748B', marginBottom: '6px' }}>
-                      Calculated from each shift's individual start time.
-                    </div>
-                    <div style={{ position: 'relative' }}>
-                      <input
-                        type="number"
-                        className="form-control"
-                        min={0}
-                        max={120}
-                        value={formState.gracePeriodMinutes}
-                        onChange={e => setFormState({ ...formState, gracePeriodMinutes: parseInt(e.target.value) || 0 })}
-                        required
-                        style={{ paddingRight: '55px' }}
-                      />
-                      <span style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', fontSize: '0.78rem', color: '#94A3B8', fontWeight: 600 }}>
-                        Mins
-                      </span>
-                    </div>
+                {/* Row 4: 3-Column Penalty Escalation Ladder */}
+                <div>
+                  <div className="lm-field-label">
+                    <span>Penalty Escalation</span>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 500, color: '#64748B' }}>
+                      Monthly late triggers
+                    </span>
                   </div>
 
-                  {/* 4. Allowed Late Count */}
-                  <div>
-                    <label className="form-label" style={{ fontWeight: 700, fontSize: '0.86rem', color: '#0F172A', marginBottom: '2px' }}>
-                      4. Allowed Late Count (per Month) <span style={{ color: '#EF4444' }}>*</span>
-                    </label>
-                    <div style={{ fontSize: '0.76rem', color: '#64748B', marginBottom: '6px' }}>
-                      Free late entries allowed per employee each month.
-                    </div>
-                    <div style={{ position: 'relative' }}>
-                      <input
-                        type="number"
-                        className="form-control"
-                        min={0}
-                        max={31}
-                        value={formState.allowedLateCount}
-                        onChange={e => setFormState({ ...formState, allowedLateCount: parseInt(e.target.value) || 0 })}
-                        required
-                        style={{ paddingRight: '75px' }}
-                      />
-                      <span style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', fontSize: '0.78rem', color: '#94A3B8', fontWeight: 600 }}>
-                        Days/Mo
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 5. Warning System */}
-                <div style={{
-                  borderTop: '1px solid #E2E8F0',
-                  paddingTop: '16px',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  backgroundColor: '#F8FAFC',
-                  padding: '14px',
-                  borderRadius: '12px',
-                  border: '1px solid #F1F5F9'
-                }}>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: '0.86rem', color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Bell size={16} color="#0E7490" />
-                      5. Warning System
-                    </div>
-                    <div style={{ fontSize: '0.78rem', color: '#64748B', marginTop: '2px' }}>
-                      Display late arrival warning counters on employee dashboard and notify reporting managers.
-                    </div>
-                  </div>
-                  <ToggleSwitch
-                    checked={formState.warningSystemEnabled}
-                    onChange={val => setFormState({ ...formState, warningSystemEnabled: val })}
-                  />
-                </div>
-
-                {/* 6. Half-Day Rule */}
-                <div style={{
-                  borderTop: '1px solid #E2E8F0',
-                  paddingTop: '16px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '10px',
-                  backgroundColor: formState.halfDayRuleEnabled ? '#FFFBEB' : '#F8FAFC',
-                  padding: '14px',
-                  borderRadius: '12px',
-                  border: `1px solid ${formState.halfDayRuleEnabled ? '#FDE68A' : '#F1F5F9'}`
-                }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div>
-                      <div style={{ fontWeight: 700, fontSize: '0.86rem', color: '#0F172A' }}>
-                        6. Half-Day Rule
+                  <div className="at-ladder-grid">
+                    {/* Warning Card */}
+                    <div className={`at-ladder-card${formState.warningSystemEnabled ? ' is-teal-on' : ''}`}>
+                      <div>
+                        <div className="at-ladder-head">
+                          <span className="at-ladder-title">
+                            <Bell size={14} color={formState.warningSystemEnabled ? '#0E7490' : '#94A3B8'} />
+                            Warning
+                          </span>
+                          <ToggleSwitch
+                            checked={formState.warningSystemEnabled}
+                            ariaLabel="Enable Warning System"
+                            onChange={val => setFormState({ ...formState, warningSystemEnabled: val })}
+                          />
+                        </div>
+                        <div className="at-ladder-desc" style={{ marginTop: '6px' }}>
+                          Show late counters on dashboard and notify manager.
+                        </div>
                       </div>
-                      <div style={{ fontSize: '0.78rem', color: '#64748B', marginTop: '2px' }}>
-                        Automatically mark attendance penalty as half-day once the late threshold count is reached.
+                      <div className="at-ladder-trigger" style={{ color: formState.warningSystemEnabled ? '#0E7490' : '#94A3B8' }}>
+                        {formState.warningSystemEnabled ? 'Active on late punches' : 'Notifications muted'}
                       </div>
                     </div>
-                    <ToggleSwitch
-                      checked={formState.halfDayRuleEnabled}
-                      onChange={val => setFormState({ ...formState, halfDayRuleEnabled: val })}
-                    />
-                  </div>
 
-                  {formState.halfDayRuleEnabled && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '6px' }}>
-                      <span style={{ fontSize: '0.80rem', fontWeight: 600, color: '#334155' }}>
-                        Trigger at Late Count:
-                      </span>
-                      <input
-                        type="number"
-                        className="form-control"
-                        min={1}
-                        max={31}
-                        value={formState.halfDayThresholdCount}
-                        onChange={e => setFormState({ ...formState, halfDayThresholdCount: parseInt(e.target.value) || 4 })}
-                        style={{ width: '90px' }}
-                      />
-                      <span style={{ fontSize: '0.78rem', color: '#64748B' }}>
-                        th late occurrence in month (e.g. 4th late marks as half-day)
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                {/* 7. Loss of Pay (LOP) */}
-                <div style={{
-                  borderTop: '1px solid #E2E8F0',
-                  paddingTop: '16px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '10px',
-                  backgroundColor: formState.lopRuleEnabled ? '#FEF2F2' : '#F8FAFC',
-                  padding: '14px',
-                  borderRadius: '12px',
-                  border: `1px solid ${formState.lopRuleEnabled ? '#FECACA' : '#F1F5F9'}`
-                }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div>
-                      <div style={{ fontWeight: 700, fontSize: '0.86rem', color: '#0F172A' }}>
-                        7. Loss of Pay (LOP)
+                    {/* Half-Day Card */}
+                    <div className={`at-ladder-card${formState.halfDayRuleEnabled ? ' is-amber-on' : ''}`}>
+                      <div>
+                        <div className="at-ladder-head">
+                          <span className="at-ladder-title">Half-Day</span>
+                          <ToggleSwitch
+                            checked={formState.halfDayRuleEnabled}
+                            tone="amber"
+                            ariaLabel="Enable Half-Day Rule"
+                            onChange={val => setFormState({ ...formState, halfDayRuleEnabled: val })}
+                          />
+                        </div>
+                        <div className="at-ladder-desc" style={{ marginTop: '6px' }}>
+                          Mark half-day attendance penalty at threshold.
+                        </div>
                       </div>
-                      <div style={{ fontSize: '0.78rem', color: '#64748B', marginTop: '2px' }}>
-                        Deduct full day salary via existing Payroll Framework (avoids duplicate Half-Day deduction).
+
+                      {formState.halfDayRuleEnabled ? (
+                        <div className="at-ladder-trigger">
+                          <span>At</span>
+                          <input
+                            type="number"
+                            aria-label="Half-Day trigger late count"
+                            className="at-ladder-input"
+                            min={1}
+                            max={31}
+                            value={formState.halfDayThresholdCount}
+                            onChange={e => setFormState({ ...formState, halfDayThresholdCount: parseInt(e.target.value) || 4 })}
+                          />
+                          <span>th late</span>
+                        </div>
+                      ) : (
+                        <div className="at-ladder-trigger" style={{ color: '#94A3B8' }}>Disabled</div>
+                      )}
+                    </div>
+
+                    {/* Loss of Pay Card */}
+                    <div className={`at-ladder-card${formState.lopRuleEnabled ? ' is-red-on' : ''}`}>
+                      <div>
+                        <div className="at-ladder-head">
+                          <span className="at-ladder-title">Loss of Pay</span>
+                          <ToggleSwitch
+                            checked={formState.lopRuleEnabled}
+                            tone="red"
+                            ariaLabel="Enable Loss of Pay Rule"
+                            onChange={val => setFormState({ ...formState, lopRuleEnabled: val })}
+                          />
+                        </div>
+                        <div className="at-ladder-desc" style={{ marginTop: '6px' }}>
+                          Deduct 1 full day salary via Payroll (no duplicate half-day).
+                        </div>
                       </div>
+
+                      {formState.lopRuleEnabled ? (
+                        <div className="at-ladder-trigger">
+                          <span>At</span>
+                          <input
+                            type="number"
+                            aria-label="Loss of Pay trigger late count"
+                            className="at-ladder-input"
+                            min={1}
+                            max={31}
+                            value={formState.lopThresholdCount}
+                            onChange={e => setFormState({ ...formState, lopThresholdCount: parseInt(e.target.value) || 6 })}
+                          />
+                          <span>th late</span>
+                        </div>
+                      ) : (
+                        <div className="at-ladder-trigger" style={{ color: '#94A3B8' }}>Disabled</div>
+                      )}
                     </div>
-                    <ToggleSwitch
-                      checked={formState.lopRuleEnabled}
-                      onChange={val => setFormState({ ...formState, lopRuleEnabled: val })}
-                    />
                   </div>
-
-                  {formState.lopRuleEnabled && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '6px' }}>
-                      <span style={{ fontSize: '0.80rem', fontWeight: 600, color: '#334155' }}>
-                        Trigger at Late Count:
-                      </span>
-                      <input
-                        type="number"
-                        className="form-control"
-                        min={1}
-                        max={31}
-                        value={formState.lopThresholdCount}
-                        onChange={e => setFormState({ ...formState, lopThresholdCount: parseInt(e.target.value) || 6 })}
-                        style={{ width: '90px' }}
-                      />
-                      <span style={{ fontSize: '0.78rem', color: '#64748B' }}>
-                        th late occurrence in month (e.g. 6th late incurs 1 full-day LOP)
-                      </span>
-                    </div>
-                  )}
                 </div>
-
               </div>
 
-              <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-                <button type="button" className="btn btn-secondary" onClick={() => setIsPolicyModalOpen(false)}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary" style={{ backgroundColor: '#0E7490', border: 'none' }}>
-                  {editingPolicy ? 'Update Policy' : 'Create Policy'}
-                </button>
+              <div className="lm-modal-footer">
+                <span className="lm-modal-summary">{modalRuleSummary}</span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className="lm-btn-ghost"
+                    onClick={() => setIsPolicyModalOpen(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" className="lm-btn-primary">
+                    {editingPolicy ? 'Update Policy' : 'Create Policy'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>

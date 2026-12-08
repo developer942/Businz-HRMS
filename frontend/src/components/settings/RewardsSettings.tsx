@@ -9,6 +9,7 @@ import {
   Plus, 
   Edit3, 
   Archive, 
+  Trash2,
   CreditCard, 
   CheckCircle2, 
   Send, 
@@ -25,6 +26,7 @@ export const RewardsSettings: React.FC = () => {
     addRewardPolicy, 
     updateRewardPolicy, 
     archiveRewardPolicy, 
+    deleteRewardPolicy,
     toggleRewardPolicyStatus,
     employeeRewardRecords,
     grantRewardToEmployee,
@@ -457,19 +459,34 @@ export const RewardsSettings: React.FC = () => {
                           </button>
                         </div>
 
-                        {!isArchived && (
+                        <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                          {!isArchived && (
+                            <button
+                              type="button"
+                              className="lm-btn-subtle-action"
+                              title={`Archive "${policy.rewardName}"`}
+                              onClick={() => {
+                                if (window.confirm(`Archive "${policy.rewardName}"?`)) {
+                                  archiveRewardPolicy(policy.id);
+                                }
+                              }}
+                            >
+                              <Archive size={14} /> Archive
+                            </button>
+                          )}
                           <button
-                            className="btn btn-secondary btn-sm"
-                            style={{ color: '#EF4444' }}
+                            type="button"
+                            className="lm-btn-subtle-action is-danger"
+                            title={`Delete "${policy.rewardName}" permanently`}
                             onClick={() => {
-                              if (window.confirm(`Archive "${policy.rewardName}"?`)) {
-                                archiveRewardPolicy(policy.id);
+                              if (window.confirm(`Permanently delete reward policy "${policy.rewardName}"? Past granted awards will be preserved.`)) {
+                                deleteRewardPolicy(policy.id);
                               }
                             }}
                           >
-                            <Archive size={14} />
+                            <Trash2 size={14} /> Delete
                           </button>
-                        )}
+                        </div>
                       </div>
                     )}
                   </div>
