@@ -57,7 +57,7 @@ import {
   Coins
 } from 'lucide-react';
 
-export const Dashboard: React.FC = () => {
+export const Dashboard: React.FC = React.memo(() => {
   const { 
     currentUser, 
     employees, 
@@ -159,8 +159,20 @@ export const Dashboard: React.FC = () => {
     currentUser.employeeId === activeCustodianId
   );
 
-  // Current month's daily overtime report (OT hours & OT amount) for the logged-in employee
+  // Current month's daily overtime report (only computed when rendering Employee Dashboard)
   const employeeMonthlyOtReport = useMemo(() => {
+    if (!isEmployee) {
+      return {
+        excluded: true,
+        showOtFields: false,
+        eligibilityReason: 'Admin dashboard view',
+        eligibilitySource: 'Admin view',
+        rows: [],
+        totalShiftWorkHours: 0,
+        totalApprovedOtHours: 0,
+        totalApprovedOtAmount: 0,
+      };
+    }
     const month = getMonthInfo();
     const userEmpId = (currentUser.employeeId || currentUser.id || '').trim().toLowerCase();
     const userName = (currentUser.name || '').trim().toLowerCase();
@@ -183,6 +195,7 @@ export const Dashboard: React.FC = () => {
       year: month.year
     });
   }, [
+    isEmployee,
     currentUser,
     employees,
     attendanceRecords,
@@ -247,9 +260,34 @@ export const Dashboard: React.FC = () => {
     return !!leaveName && !!fullName && leaveName === fullName;
   };
 
-  // Current user's individual attendance metrics for Employee Dashboard (shared across Desktop and Mobile)
+  // Current user's individual attendance metrics for Employee Dashboard (short-circuited for CEO/HR views)
   const employeeAttendanceStats = useMemo(() => {
     const month = getMonthInfo();
+    if (!isEmployee) {
+      return {
+        todayStatus: 'Not Marked',
+        checkInTime: '--:--',
+        checkOutTime: '--:--',
+        attendanceRate: 0,
+        adjPresent: 0,
+        workedDays: 0,
+        fullPresentDays: 0,
+        halfDays: 0,
+        paidLeaveDays: 0,
+        holidaysCount: 0,
+        paidDays: 0,
+        calendarDaysElapsed: 0,
+        totalWorkingDays: 0,
+        scheduledWorkingDays: 0,
+        adjLeave: 0,
+        remainingLeaves: 0,
+        annualQuota: 0,
+        leaveBalances: [],
+        shiftName: 'NORMAL SHIFT',
+        shiftTimes: '09:30 - 18:30',
+        monthLabel: month.label
+      };
+    }
     const userEmpId = (currentUser.employeeId || currentUser.id || '').trim().toLowerCase();
     const userName = (currentUser.name || '').trim().toLowerCase();
     const userEmail = (currentUser.email || '').trim().toLowerCase();
@@ -414,7 +452,7 @@ export const Dashboard: React.FC = () => {
       shiftTimes: resolvedShiftTimes,
       monthLabel: month.label
     };
-  }, [currentUser, attendanceRecords, leaveRequests, faceLogs, shifts, todayStr, masterLeavePolicies, leavePolicies, employees, holidayPolicies, weeklySchedules]);
+  }, [isEmployee, currentUser, attendanceRecords, leaveRequests, faceLogs, shifts, todayStr, masterLeavePolicies, leavePolicies, employees, holidayPolicies, weeklySchedules]);
 
   // Dynamically calculate upcoming holidays from holiday policies (strictly from today onwards, NO past holidays)
   const upcomingHolidaysList = useMemo(() => {
@@ -2482,4 +2520,4 @@ export const Dashboard: React.FC = () => {
       )}
     </div>
   );
-};
+});

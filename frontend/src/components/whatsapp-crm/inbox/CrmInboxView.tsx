@@ -268,6 +268,7 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
   const [loadingMoreConvs, setLoadingMoreConvs] = useState(false);
   const [updatingConvStatus, setUpdatingConvStatus] = useState(false);
   const convListSeqRef = useRef<number>(0);
+  const convFingerprintRef = useRef<string>('');
   const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Active Chat State
@@ -393,12 +394,26 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
     };
   }, [statusFilter, searchQuery]);
 
-  // Subtle background refresh so new inbound chats & unread counts stay live
+  // Subtle background refresh so new inbound chats & unread counts stay live (paused while tab is hidden)
   useEffect(() => {
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       loadConversations({ status: statusFilter, search: searchQuery, silent: true });
-    }, 15000);
-    return () => clearInterval(interval);
+    }, 30000);
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        loadConversations({ status: statusFilter, search: searchQuery, silent: true });
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+    return () => {
+      clearInterval(interval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+    };
   }, [statusFilter, searchQuery]);
 
   // Handle initialContactId passed from Contacts Directory
@@ -414,8 +429,9 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
       document.body.classList.add('crm-in-active-chat');
       loadConversationData(selectedConvId);
       const interval = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
         pollMessages(selectedConvId);
-      }, 5000);
+      }, 8000);
       return () => {
         clearInterval(interval);
       };
@@ -536,10 +552,19 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
               merged.push(item);
             }
           }
+          convFingerprintRef.current = merged
+            .map(c => `${c.id}|${c.status}|${c.unreadCount || 0}|${c.lastMessageTimestamp || ''}|${c.lastMessageText || ''}`)
+            .join('\n');
           return merged;
         });
       } else {
-        setConversations(data);
+        const nextFingerprint = `${activeStatus}::${activeSearch}::${data
+          .map(c => `${c.id}|${c.status}|${c.unreadCount || 0}|${c.lastMessageTimestamp || ''}|${c.lastMessageText || ''}`)
+          .join('\n')}`;
+        if (!silent || nextFingerprint !== convFingerprintRef.current) {
+          convFingerprintRef.current = nextFingerprint;
+          setConversations(data);
+        }
         // On desktop (> 900px), automatically select the first conversation if none selected
         if (data.length > 0 && !selectedConvIdRef.current && !initialContactId && !silent) {
           if (typeof window !== 'undefined' && window.innerWidth > 900) {

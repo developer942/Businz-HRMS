@@ -883,7 +883,10 @@ export class CrmRepository {
              ct.consent_status AS joined_consent_status,
              ct.consent_source AS joined_consent_source,
              ct.consent_timestamp AS joined_consent_timestamp,
-             ct.avatar_url AS joined_avatar_url,
+             CASE
+               WHEN ct.avatar_url LIKE 'data:%' AND length(ct.avatar_url) > 2048 THEN NULL
+               ELSE ct.avatar_url
+             END AS joined_avatar_url,
              ct.notes AS joined_notes,
              ct.created_at AS joined_created_at,
              ct.updated_at AS joined_updated_at,

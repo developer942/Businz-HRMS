@@ -21,6 +21,22 @@ import type {
 } from '../types/pettyCash';
 
 const API_BASE = `${getApiBaseUrl()}/petty-cash`;
+const PETTY_CASH_READ_CACHE_TTL_MS = 60_000;
+
+interface CachedReadEntry<T> {
+  data: T;
+  expiresAt: number;
+}
+
+let activeCustodianCache: CachedReadEntry<PettyCashAccount | null> | null = null;
+let inFlightActiveCustodian: Promise<PettyCashAccount | null> | null = null;
+const requestsCache = new Map<string, CachedReadEntry<PettyCashRequest[]>>();
+const inFlightRequests = new Map<string, Promise<PettyCashRequest[]>>();
+
+function invalidatePettyCashReadCache() {
+  activeCustodianCache = null;
+  requestsCache.clear();
+}
 
 interface ApiResponse<T> {
   success: boolean;
@@ -31,6 +47,7 @@ interface ApiResponse<T> {
 }
 
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(options.headers as Record<string, string>),
@@ -63,13 +80,35 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     throw new Error(errorMsg);
   }
 
+  if (method !== 'GET') {
+    invalidatePettyCashReadCache();
+  }
+
   return body.data;
 }
 
 export const pettyCashService = {
-  // 1. Custodian & Account
-  async getActiveCustodianAccount(): Promise<PettyCashAccount | null> {
-    return request<PettyCashAccount | null>('/custodian/active');
+  // 1. Custodian & Account (60s cache + in-flight deduplication)
+  async getActiveCustodianAccount(options?: { force?: boolean }): Promise<PettyCashAccount | null> {
+    const now = Date.now();
+    if (!options?.force && activeCustodianCache && activeCustodianCache.expiresAt > now) {
+      return activeCustodianCache.data;
+    }
+    if (!options?.force && inFlightActiveCustodian) {
+      return inFlightActiveCustodian;
+    }
+    const promise = request<PettyCashAccount | null>('/custodian/active')
+      .then((data) => {
+        activeCustodianCache = { data, expiresAt: Date.now() + PETTY_CASH_READ_CACHE_TTL_MS };
+        return data;
+      })
+      .finally(() => {
+        if (inFlightActiveCustodian === promise) {
+          inFlightActiveCustodian = null;
+        }
+      });
+    inFlightActiveCustodian = promise;
+    return promise;
   },
 
   async getAccountHistory(): Promise<PettyCashAccount[]> {
@@ -101,7 +140,7 @@ export const pettyCashService = {
     return ((result as any)?.newAccount ?? result) as PettyCashAccount;
   },
 
-  // 2. Fund Requests
+  // 2. Fund Requests (60s cache + in-flight deduplication)
   async requestPettyCash(payload: CreatePettyCashRequestPayload): Promise<PettyCashRequest> {
     return request<PettyCashRequest>('/requests', {
       method: 'POST',
@@ -109,12 +148,37 @@ export const pettyCashService = {
     });
   },
 
-  async getRequests(filters?: { status?: string; employeeId?: string }): Promise<PettyCashRequest[]> {
+  async getRequests(filters?: { status?: string; employeeId?: string; force?: boolean }): Promise<PettyCashRequest[]> {
     const params = new URLSearchParams();
     if (filters?.status) params.set('status', filters.status);
     if (filters?.employeeId) params.set('employeeId', filters.employeeId);
     const qs = params.toString();
-    return request<PettyCashRequest[]>(`/requests${qs ? `?${qs}` : ''}`);
+    const cacheKey = qs || '__ALL__';
+    const now = Date.now();
+
+    if (!filters?.force) {
+      const cached = requestsCache.get(cacheKey);
+      if (cached && cached.expiresAt > now) {
+        return cached.data;
+      }
+      const pending = inFlightRequests.get(cacheKey);
+      if (pending) {
+        return pending;
+      }
+    }
+
+    const promise = request<PettyCashRequest[]>(`/requests${qs ? `?${qs}` : ''}`)
+      .then((data) => {
+        requestsCache.set(cacheKey, { data, expiresAt: Date.now() + PETTY_CASH_READ_CACHE_TTL_MS });
+        return data;
+      })
+      .finally(() => {
+        if (inFlightRequests.get(cacheKey) === promise) {
+          inFlightRequests.delete(cacheKey);
+        }
+      });
+    inFlightRequests.set(cacheKey, promise);
+    return promise;
   },
 
   async approveRequest(requestId: string, payload: CeoApprovalPayload): Promise<PettyCashRequest> {

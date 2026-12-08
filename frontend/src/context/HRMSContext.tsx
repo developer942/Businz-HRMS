@@ -7673,8 +7673,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   };
 
-  // RBAC Permission Check
-  const hasPermission = (module: ModuleName, action: PermissionAction): boolean => {
+  // RBAC Permission Check (memoized so MemoizedModuleViewport in AppLayout does not bust React.memo)
+  const hasPermission = useCallback((module: ModuleName, action: PermissionAction): boolean => {
     // Unrestricted Master Authority for Super Admin and CEO across all modules & actions
     if (
       currentUser.role === 'Super Admin' ||
@@ -7774,7 +7774,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (!rolePermissions) return false;
     const actions = rolePermissions[module];
     return actions ? actions.includes(action) : false;
-  };
+  }, [currentUser, permissionMatrix]);
 
   const updatePermission = (role: Role, module: ModuleName, action: PermissionAction, enabled: boolean) => {
     setPermissionMatrix(prev => {
@@ -14158,7 +14158,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
       };
 
-      setIsEmployeesLoading(true);
+      const shouldToggleEmpLoading = isInitial || employees.length === 0;
+      if (shouldToggleEmpLoading) {
+        setIsEmployeesLoading(true);
+      }
       const shouldFetchLoansInTier1 = Date.now() - lastLoanRecordMutationAtRef.current >= 12000;
       const loanFetchPromise: Promise<{ ok: true; data: any } | { ok: false; err: any } | null> = shouldFetchLoansInTier1
         ? fetchAdvanceSalaryData({ companyId: activeCompanyId })
@@ -14190,7 +14193,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         supabaseDirect.getCompanySettingsMetadata().catch(() => ({})),
         loanFetchPromise
       ]);
-      setIsEmployeesLoading(false);
+      if (shouldToggleEmpLoading) {
+        setIsEmployeesLoading(false);
+      }
       const rawEmployees = employeeFetchResult.rows;
 
       // Merge previously cached heavy static settings (company_info, employee_profiles_data, etc.)

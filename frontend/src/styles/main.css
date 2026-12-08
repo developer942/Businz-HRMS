@@ -379,6 +379,12 @@ input[type="number"] {
   width: 68px;
 }
 
+.hrms-sidebar.hover-overlay {
+  width: 260px;
+  z-index: 60;
+  box-shadow: 8px 0 24px -6px rgba(15, 23, 42, 0.14);
+}
+
 /* Floating Top Company Card */
 .sidebar-top-card {
   background: #FFFFFF;

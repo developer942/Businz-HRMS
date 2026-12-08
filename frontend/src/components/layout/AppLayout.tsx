@@ -137,9 +137,8 @@ const MemoizedModuleViewport: React.FC<ModuleViewportProps> = React.memo(({
 });
 
 export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
-    // Folded by default: expands automatically on cursor hover, folds on mouse leave
+    // Folded by default: sidebar floats cleanly on hover without reflowing the main workspace
     const [isPinned, setIsPinned] = useState(false);
-    const [isHovered, setIsHovered] = useState(false);
     const [isMobileOpen, setIsMobileOpen] = useState(false);
     const [isMobile, setIsMobile] = useState<boolean>(() =>
         typeof window !== 'undefined' ? window.innerWidth <= 1024 : false
@@ -205,9 +204,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
 
     const handleCloseMobile = useCallback(() => setIsMobileOpen(false), []);
     const handleTogglePin = useCallback(() => setIsPinned(prev => !prev), []);
-    const handleHoverChange = useCallback((hovered: boolean) => {
-        if (!isMobileRef.current) setIsHovered(hovered);
-    }, []);
     const handleCloseQuickAdd = useCallback(() => setQuickAddModal(null), []);
     const handleOpenQuickAdd = useCallback((type: any) => {
         if (type === 'employee') handleSelectModule('employees');
@@ -223,7 +219,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
     const handleToastNavigate = useCallback((mod: string) => handleSelectModule(mod as ModuleName), [handleSelectModule]);
     const handleOpenSidebarMobile = useCallback(() => setIsMobileOpen(true), []);
 
-    const isExpanded = isMobile ? isMobileOpen : (isPinned || isHovered);
+    const isMainExpanded = isMobile ? isMobileOpen : isPinned;
 
     return (
         <div className="hrms-layout">
@@ -237,22 +233,21 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
             )}
 
             <Sidebar
-                isCollapsed={!isExpanded}
+                isCollapsed={!isMainExpanded}
                 isPinned={isPinned}
                 isMobileOpen={isMobileOpen}
                 onCloseMobile={handleCloseMobile}
                 onTogglePin={handleTogglePin}
-                onHoverChange={handleHoverChange}
                 toggleSidebar={toggleSidebar}
                 onLogout={onLogout}
                 pendingModule={pendingModule}
                 onSelectModule={handleSelectModule}
             />
 
-            <div className={`hrms-main-wrapper ${!isExpanded ? 'sidebar-collapsed' : ''}`}>
+            <div className={`hrms-main-wrapper ${!isMainExpanded ? 'sidebar-collapsed' : ''}`}>
                 <Header
                     toggleSidebar={toggleSidebar}
-                    isSidebarCollapsed={!isExpanded}
+                    isSidebarCollapsed={!isMainExpanded}
                     onLogout={onLogout}
                     onOpenQuickAdd={handleOpenQuickAdd}
                 />

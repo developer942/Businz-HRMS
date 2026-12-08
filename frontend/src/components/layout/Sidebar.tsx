@@ -99,6 +99,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [isSearchActive, setIsSearchActive] = useState<boolean>(false);
   const effectiveExpanded = isMobileOpen || isPinned || isHovered || isSearchActive;
   const effectiveCollapsed = !effectiveExpanded;
+  const isHoverOverlay = !isMobileOpen && !isPinned && (isHovered || isSearchActive);
 
   const {
     activeModule,
@@ -563,7 +564,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
   return (
     <aside
-      className={`hrms-sidebar ${effectiveCollapsed ? 'collapsed' : ''} ${isMobileOpen ? 'mobile-open' : ''}`}
+      className={`hrms-sidebar ${effectiveCollapsed ? 'collapsed' : ''} ${isHoverOverlay ? 'hover-expanded hover-overlay' : ''} ${isMobileOpen ? 'mobile-open' : ''}`}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >

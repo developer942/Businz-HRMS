@@ -20,6 +20,28 @@ const DATABASE_REST_URL = resolveDatabaseRestBaseUrl();
 const nativeFetch = globalThis.fetch.bind(globalThis);
 let restOfflineUntil = 0;
 
+type AttendancePhotoRow = {
+  id: string;
+  check_in_photo: string | null;
+  check_out_photo: string | null;
+};
+
+const MAX_ATTENDANCE_PHOTO_CACHE = 250;
+const attendancePhotoCache = new Map<string, AttendancePhotoRow>();
+const inFlightPhotoRequests = new Map<string, Promise<AttendancePhotoRow>>();
+
+const setAttendancePhotoCache = (id: string, entry: AttendancePhotoRow) => {
+  if (attendancePhotoCache.has(id)) {
+    attendancePhotoCache.delete(id);
+  }
+  attendancePhotoCache.set(id, entry);
+  while (attendancePhotoCache.size > MAX_ATTENDANCE_PHOTO_CACHE) {
+    const oldestKey = attendancePhotoCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    attendancePhotoCache.delete(oldestKey);
+  }
+};
+
 const fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   if (Date.now() < restOfflineUntil) {
     return new Response('[]', { status: 503, headers: { 'Content-Type': 'application/json' } });
@@ -1411,19 +1433,87 @@ export const supabaseDirect = {
     try {
       const cleanIds = Array.from(new Set((ids || []).map((v) => String(v || '').trim()).filter(Boolean)));
       if (cleanIds.length === 0) return [];
-      const inList = cleanIds.map((id) => `"${id.replace(/"/g, '')}"`).join(',');
-      const res = await fetch(
-        `${DATABASE_REST_URL}/rest/v1/attendance_records?select=id,check_in_photo,check_out_photo&id=in.(${encodeURIComponent(inList)})`,
-        { headers: getHeaders() }
-      );
-      if (!res.ok) return [];
-      const rows = await res.json();
-      if (!Array.isArray(rows)) return [];
-      return rows.map((row: any) => ({
-        ...row,
-        check_in_photo: normalizeImageDataUri(row?.check_in_photo) || null,
-        check_out_photo: normalizeImageDataUri(row?.check_out_photo) || null,
-      }));
+
+      const resultById = new Map<string, AttendancePhotoRow>();
+      const missingIds: string[] = [];
+
+      for (const id of cleanIds) {
+        const cached = attendancePhotoCache.get(id);
+        if (cached) {
+          // Refresh LRU recency
+          attendancePhotoCache.delete(id);
+          attendancePhotoCache.set(id, cached);
+          resultById.set(id, cached);
+        } else {
+          missingIds.push(id);
+        }
+      }
+
+      if (missingIds.length > 0) {
+        // Deduplicate against any in-flight fetches for overlapping IDs
+        const inFlightSet = new Map<string, Promise<AttendancePhotoRow>>();
+        const fetchIds: string[] = [];
+        for (const id of missingIds) {
+          const pending = inFlightPhotoRequests.get(id);
+          if (pending) {
+            inFlightSet.set(id, pending);
+          } else {
+            fetchIds.push(id);
+          }
+        }
+
+        if (fetchIds.length > 0) {
+          const inList = fetchIds.map((id) => `"${id.replace(/"/g, '')}"`).join(',');
+          const batchPromise = fetch(
+            `${DATABASE_REST_URL}/rest/v1/attendance_records?select=id,check_in_photo,check_out_photo&id=in.(${encodeURIComponent(inList)})`,
+            { headers: getHeaders() }
+          )
+            .then(async (res) => {
+              if (!res.ok) return new Map<string, AttendancePhotoRow>();
+              const rows = await res.json();
+              const byId = new Map<string, AttendancePhotoRow>();
+              if (Array.isArray(rows)) {
+                for (const row of rows) {
+                  if (!row?.id) continue;
+                  const normalized: AttendancePhotoRow = {
+                    ...row,
+                    id: String(row.id),
+                    check_in_photo: normalizeImageDataUri(row?.check_in_photo) || null,
+                    check_out_photo: normalizeImageDataUri(row?.check_out_photo) || null,
+                  };
+                  byId.set(normalized.id, normalized);
+                }
+              }
+              return byId;
+            })
+            .catch(() => new Map<string, AttendancePhotoRow>());
+
+          for (const id of fetchIds) {
+            const perIdPromise = batchPromise
+              .then((byId) => {
+                const entry = byId.get(id) || { id, check_in_photo: null, check_out_photo: null };
+                setAttendancePhotoCache(id, entry);
+                return entry;
+              })
+              .finally(() => {
+                if (inFlightPhotoRequests.get(id) === perIdPromise) {
+                  inFlightPhotoRequests.delete(id);
+                }
+              });
+            inFlightPhotoRequests.set(id, perIdPromise);
+            inFlightSet.set(id, perIdPromise);
+          }
+        }
+
+        const resolvedRows = await Promise.all(inFlightSet.values());
+        for (const entry of resolvedRows) {
+          resultById.set(entry.id, entry);
+        }
+      }
+
+      return cleanIds
+        .map((id) => resultById.get(id))
+        .filter((r): r is AttendancePhotoRow => Boolean(r));
     } catch {
       return [];
     }

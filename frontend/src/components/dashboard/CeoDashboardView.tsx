@@ -67,7 +67,7 @@ export interface CeoDashboardViewProps {
   isHydrating?: boolean;
 }
 
-export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
+export const CeoDashboardView: React.FC<CeoDashboardViewProps> = React.memo(({
   currentUser,
   employees,
   filteredEmployees,
@@ -1500,4 +1500,4 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = ({
       </div>
     </div>
   );
-};
+});
