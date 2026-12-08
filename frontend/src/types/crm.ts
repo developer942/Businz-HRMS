@@ -64,6 +64,14 @@ export interface CrmConversation {
   updatedAt: string;
 }
 
+export interface CrmConversationCounts {
+  all: number;
+  unread: number;
+  unreadMessages: number;
+  open: number;
+  closed: number;
+}
+
 export interface CrmMessage {
   id: string;
   conversationId: string;
@@ -107,6 +115,24 @@ export interface CrmBroadcast {
   createdByEmployeeId?: string;
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface CrmBroadcastRecipient {
+  id: string;
+  broadcastId: string;
+  contactId: string;
+  phone: string;
+  contactName?: string;
+  companyName?: string | null;
+  category?: string | null;
+  wamid?: string | null;
+  status: 'pending' | 'sending' | 'sent' | 'delivered' | 'read' | 'replied' | 'failed' | 'skipped_no_consent';
+  sentAt?: string | null;
+  deliveredAt?: string | null;
+  readAt?: string | null;
+  repliedAt?: string | null;
+  errorMessage?: string | null;
+  createdAt: string;
 }
 
 export interface CrmAnalyticsKPIs {

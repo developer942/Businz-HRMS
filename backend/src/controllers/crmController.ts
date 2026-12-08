@@ -6,7 +6,7 @@
  */
 
 import { Request, Response } from 'express';
-import { crmRepository } from '../repositories/crmRepository.js';
+import { crmRepository, isSuppressedMetaTemplate } from '../repositories/crmRepository.js';
 import { crmMessageSender } from '../services/whatsapp/crmMessageSender.js';
 import { metaApiClient } from '../services/whatsapp/metaApiClient.js';
 
@@ -283,10 +283,12 @@ export class CrmController {
       const status = req.query.status as string;
       const assignedEmployeeId = req.query.assignedEmployeeId as string;
       const search = req.query.search as string;
-      const limit = parseInt(req.query.limit as string || '50', 10);
-      const offset = parseInt(req.query.offset as string || '0', 10);
+      const parsedLimit = parseInt(req.query.limit as string || '500', 10);
+      const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(1, parsedLimit), 2000) : 500;
+      const parsedOffset = parseInt(req.query.offset as string || '0', 10);
+      const offset = Number.isFinite(parsedOffset) ? Math.max(0, parsedOffset) : 0;
 
-      const convs = await crmRepository.getConversations({
+      const page = await crmRepository.getConversationsPage({
         companyId,
         status,
         assignedEmployeeId,
@@ -295,7 +297,13 @@ export class CrmController {
         offset
       });
 
-      res.status(200).json({ success: true, data: convs });
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(200).json({
+        success: true,
+        data: page.conversations,
+        total: page.total,
+        counts: page.counts
+      });
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to fetch conversations' });
     }
@@ -360,14 +368,54 @@ export class CrmController {
     }
   }
 
+  async updateConversationStatus(req: Request, res: Response): Promise<void> {
+    try {
+      const companyId = req.user?.company_id || 'company-a';
+      const id = String(req.params.id || '').trim();
+      const status = String(req.body?.status || '').trim().toLowerCase();
+      if (!['open', 'closed', 'snoozed'].includes(status)) {
+        res.status(400).json({ success: false, error: 'Status must be open, closed, or snoozed' });
+        return;
+      }
+
+      const updated = await crmRepository.updateConversationStatus(id, status as any, companyId);
+      if (!updated) {
+        res.status(404).json({ success: false, error: 'Conversation not found' });
+        return;
+      }
+
+      const counts = await crmRepository.getConversationCounts(companyId);
+      res.status(200).json({ success: true, data: updated, counts });
+    } catch (err) {
+      res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to update conversation status' });
+    }
+  }
+
   async markAsRead(req: Request, res: Response): Promise<void> {
     try {
       const companyId = req.user?.company_id || 'company-a';
       const id = String(req.params.id);
       await crmRepository.markConversationRead(id, companyId);
-      res.status(200).json({ success: true });
+      const counts = await crmRepository.getConversationCounts(companyId);
+      res.status(200).json({ success: true, counts });
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to mark as read' });
+    }
+  }
+
+  async markAsUnread(req: Request, res: Response): Promise<void> {
+    try {
+      const companyId = req.user?.company_id || 'company-a';
+      const id = String(req.params.id);
+      const updated = await crmRepository.markConversationUnread(id, companyId);
+      if (!updated) {
+        res.status(404).json({ success: false, error: 'Conversation not found' });
+        return;
+      }
+      const counts = await crmRepository.getConversationCounts(companyId);
+      res.status(200).json({ success: true, data: updated, counts });
+    } catch (err) {
+      res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to mark as unread' });
     }
   }
 
@@ -762,11 +810,16 @@ export class CrmController {
       let templates = await crmRepository.getTemplates(companyId, { category, status, search });
 
       // If database has 0 templates and no query filters, attempt an initial auto-sync with Meta
+      // while respecting deleted template tombstones so intentionally deleted templates never resurrect
       if (!skipAutoSync && templates.length === 0 && !category && !status && !search) {
         try {
-          const metaRes = await metaApiClient.getTemplates(companyId);
+          const [metaRes, deletedMap] = await Promise.all([
+            metaApiClient.getTemplates(companyId),
+            crmRepository.getDeletedTemplatesMap(companyId),
+          ]);
           if (metaRes.success && Array.isArray(metaRes.data) && metaRes.data.length > 0) {
             for (const mt of metaRes.data) {
+              if (isSuppressedMetaTemplate(mt, deletedMap)) continue;
               await crmRepository.upsertMetaTemplate(mt, companyId);
             }
             templates = await crmRepository.getTemplates(companyId);
@@ -776,6 +829,7 @@ export class CrmController {
         }
       }
 
+      res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({ success: true, data: templates });
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to fetch templates' });
@@ -894,6 +948,9 @@ export class CrmController {
         },
         companyId
       );
+
+      // Creating/saving a fresh template with this name clears any prior delete suppression
+      await crmRepository.clearDeletedTemplate(companyId, cleanName, language || 'en');
 
       res.status(200).json({ success: true, data: saved });
     } catch (err) {
@@ -1089,23 +1146,41 @@ export class CrmController {
   async syncMetaTemplates(req: Request, res: Response): Promise<void> {
     try {
       const companyId = req.user?.company_id || 'company-a';
-      const metaRes = await metaApiClient.getTemplates(companyId);
+      const [metaRes, deletedMap] = await Promise.all([
+        metaApiClient.getTemplates(companyId),
+        crmRepository.getDeletedTemplatesMap(companyId),
+      ]);
       if (!metaRes.success) {
         res.status(400).json({ success: false, error: metaRes.error });
         return;
       }
 
-      const metaTemplates = metaRes.data || [];
+      const rawMetaTemplates = metaRes.data || [];
+      const activeMetaTemplates: any[] = [];
       let syncedCount = 0;
 
-      for (const tmpl of metaTemplates) {
+      for (const tmpl of rawMetaTemplates) {
+        if (isSuppressedMetaTemplate(tmpl, deletedMap)) {
+          continue;
+        }
         await crmRepository.upsertMetaTemplate(tmpl, companyId);
+        activeMetaTemplates.push(tmpl);
         syncedCount++;
       }
 
+      // Clean up non-localOnly tombstones once Meta itself stops returning those deleted templates
+      await crmRepository.pruneObsoleteDeletedTemplates(
+        companyId,
+        rawMetaTemplates.map((tmpl: any) => ({
+          id: tmpl.id,
+          name: String(tmpl.name || '').toLowerCase().trim(),
+          language: String(tmpl.language || 'en').trim()
+        }))
+      );
+
       const prunedCount = await crmRepository.pruneMissingMetaTemplates(
         companyId,
-        metaTemplates.map((tmpl: any) => ({
+        activeMetaTemplates.map((tmpl: any) => ({
           name: String(tmpl.name || '').toLowerCase().trim(),
           language: String(tmpl.language || 'en').trim()
         }))
@@ -1113,6 +1188,7 @@ export class CrmController {
 
       const allTemplates = await crmRepository.getTemplates(companyId);
       const removedNote = prunedCount > 0 ? ` Removed ${prunedCount} deleted template(s).` : '';
+      res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({
         success: true,
         message: `Successfully synchronized ${syncedCount} template(s) from Meta Cloud API.${removedNote}`,
@@ -1186,14 +1262,17 @@ export class CrmController {
       const isMetaTemplate = Boolean(template.metaTemplateId || (template.status && template.status !== 'DRAFT'));
       let metaDeleted = false;
       let metaAlreadyMissing = false;
+      let deletedByName = false;
 
       // Delete on Meta Cloud API first for synced/submitted templates unless user explicitly chose local-only removal
       if (isMetaTemplate && !localOnly) {
         const metaRes = await metaApiClient.deleteTemplate(template.name, companyId, template.metaTemplateId);
         if (metaRes.success) {
           metaDeleted = true;
+          deletedByName = Boolean(metaRes.deletedByName);
         } else if (metaRes.notFoundOnMeta) {
           metaAlreadyMissing = true;
+          deletedByName = Boolean(metaRes.deletedByName);
         } else {
           console.warn('[CrmController] Meta template deletion failed:', metaRes);
           res.status(400).json({
@@ -1206,7 +1285,11 @@ export class CrmController {
         }
       }
 
-      const deleted = await crmRepository.deleteTemplate(id, companyId);
+      const deleted = await crmRepository.deleteTemplate(id, companyId, {
+        name: template.name,
+        language: template.language,
+        deleteAllLanguagesByName: deletedByName,
+      });
       if (!deleted) {
         res.status(500).json({
           success: false,
@@ -1215,18 +1298,32 @@ export class CrmController {
         return;
       }
 
+      // Persist tombstone so Meta eventual consistency or subsequent Sync Meta never resurrects deleted templates
+      if (isMetaTemplate) {
+        await crmRepository.recordDeletedTemplate({
+          companyId,
+          name: template.name,
+          language: template.language,
+          metaTemplateId: template.metaTemplateId,
+          localOnly,
+          allLanguages: deletedByName,
+        });
+      }
+
       const message = localOnly
-        ? `Template "${template.name}" removed from HRMS database (Meta Cloud API untouched).`
+        ? `Template "${template.name}" permanently removed from HRMS.`
         : metaDeleted
         ? `Template "${template.name}" deleted from Meta Cloud API and HRMS database.`
         : metaAlreadyMissing
         ? `Template "${template.name}" was already absent on Meta and has been deleted from HRMS.`
         : `Template draft "${template.name}" deleted successfully.`;
 
+      res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({
         success: true,
         metaDeleted,
         localOnly,
+        deletedByName,
         message
       });
     } catch (err) {

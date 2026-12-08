@@ -617,15 +617,26 @@
    3. SHARED INBOX (CrmInboxView.tsx)
    ============================================================================ */
 
-/* App View Layout Container: Locks viewport below header & eliminates window scrolling */
+/* App View Layout Container:
+   - Non-inbox CRM tabs (Templates, Broadcasts, Contacts, Analytics) scroll naturally without clipping.
+   - Inbox mode locks viewport below header so chat list & message panes scroll independently. */
 .hrms-content.hrms-content-app-view {
+  height: auto !important;
+  max-height: none !important;
+  min-height: calc(100vh - 72px);
+  padding: 12px 18px 36px !important;
+  overflow-y: visible !important;
+  overflow-x: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+  box-sizing: border-box !important;
+}
+
+.hrms-content.hrms-content-app-view:has(.crm-module-inbox-mode) {
   height: calc(100vh - 72px) !important;
   max-height: calc(100vh - 72px) !important;
   padding: 12px 18px !important;
   overflow: hidden !important;
-  display: flex !important;
-  flex-direction: column !important;
-  box-sizing: border-box !important;
 }
 
 .crm-module-wrapper.crm-module-inbox-mode {
@@ -3161,7 +3172,7 @@
 }
 
 .crm-templates-list-grid {
-  padding: 16px;
+  padding: 16px 16px 28px 16px;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 14px;
@@ -4334,6 +4345,13 @@
 
   .crm-module-wrapper,
   .crm-shell {
+    gap: 10px !important;
+    padding: 0 0 84px 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .crm-module-wrapper.crm-module-inbox-mode {
     gap: 0 !important;
     padding: 0 !important;
     height: 100vh !important;
@@ -4341,8 +4359,13 @@
     overflow: hidden !important;
   }
 
-  .crm-section-body,
-  .crm-section-body-inbox {
+  .crm-section-body {
+    height: auto !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  .crm-section-body.crm-section-body-inbox {
     height: 100% !important;
     padding: 0 !important;
     overflow: hidden !important;
@@ -4579,5 +4602,546 @@
 
   .crm-editor-footer-actions {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ============================================================================
+   INBOX STATUS CHIPS, CLOSED TAG & CLOSE/REOPEN CONTROLS
+   ============================================================================ */
+
+.crm-inbox-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 29px;
+  padding: 0 9px;
+  font-size: 0.73rem;
+  flex-shrink: 0;
+}
+
+.crm-inbox-chip-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background-color: #E2E8F0;
+  color: #334155;
+  line-height: 1;
+}
+
+.crm-inbox-chip.active .crm-inbox-chip-count {
+  background-color: rgba(255, 255, 255, 0.24);
+  color: #FFFFFF;
+}
+
+.crm-conv-closed-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  font-size: 0.65rem;
+  font-weight: 600;
+  background-color: #F1F5F9;
+  color: #475569;
+  border: 1px solid #CBD5E1;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.crm-chat-status-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 9px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.crm-chat-status-btn.close {
+  border: 1px solid #E2E8F0;
+  background-color: #F8FAFC;
+  color: #334155;
+}
+
+.crm-chat-status-btn.close:hover:not(:disabled) {
+  border-color: #0E7490;
+  background-color: #ECFEFF;
+  color: #0E7490;
+}
+
+.crm-chat-status-btn.reopen {
+  border: 1px solid #A5F3FC;
+  background-color: #ECFEFF;
+  color: #0E7490;
+}
+
+.crm-chat-status-btn.reopen:hover:not(:disabled) {
+  background-color: #CFFAFE;
+}
+
+.crm-chat-status-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* ============================================================================
+   BROADCAST CLICKABLE METRICS & DELIVERY REPORT MODAL
+   ============================================================================ */
+
+.crm-broadcast-name-link {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: #1E293B;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.crm-broadcast-name-link:hover {
+  color: #0E7490;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.crm-metric-click-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 0.84rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.crm-metric-click-btn.neutral {
+  color: #1E293B;
+}
+
+.crm-metric-click-btn.neutral:hover {
+  background-color: #F1F5F9;
+  border-color: #CBD5E1;
+}
+
+.crm-metric-click-btn.sent {
+  color: #0E7490;
+}
+
+.crm-metric-click-btn.sent:hover {
+  background-color: #ECFEFF;
+  border-color: #A5F3FC;
+}
+
+.crm-metric-click-btn.delivered {
+  color: #16A34A;
+}
+
+.crm-metric-click-btn.delivered:hover {
+  background-color: #F0FDF4;
+  border-color: #BBF7D0;
+}
+
+.crm-metric-click-btn.read {
+  color: #0284C7;
+}
+
+.crm-metric-click-btn.read:hover {
+  background-color: #F0F9FF;
+  border-color: #BAE6FD;
+}
+
+.crm-metric-click-btn.failed {
+  color: #DC2626;
+}
+
+.crm-metric-click-btn.failed:hover {
+  background-color: #FEF2F2;
+  border-color: #FECACA;
+}
+
+.crm-metric-click-btn.muted {
+  color: #64748B;
+}
+
+.crm-metric-click-btn.muted:hover {
+  background-color: #F8FAFC;
+  border-color: #E2E8F0;
+}
+
+.crm-mobile-metric-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid #E7ECF3;
+  background-color: #F8FAFC;
+  color: #475569;
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.crm-mobile-metric-pill:active {
+  background-color: #ECFEFF;
+  border-color: #A5F3FC;
+}
+
+.crm-broadcast-report-modal {
+  width: 100%;
+  max-width: 780px;
+  max-height: 86vh;
+  background-color: #FFFFFF;
+  border-radius: 20px;
+  border: 1px solid #E7ECF3;
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.04);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.crm-broadcast-report-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid #E7ECF3;
+}
+
+.crm-broadcast-report-title {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: #1E293B;
+}
+
+.crm-broadcast-report-subtitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 0.78rem;
+  color: #64748B;
+  flex-wrap: wrap;
+}
+
+.crm-broadcast-report-tmpl {
+  color: #0E7490;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 600;
+}
+
+.crm-broadcast-report-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 22px;
+  border-bottom: 1px solid #E7ECF3;
+  background-color: #F8FAFC;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.crm-broadcast-report-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.crm-report-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  border: 1px solid #E2E8F0;
+  background-color: #FFFFFF;
+  color: #475569;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+.crm-report-tab-btn:hover {
+  border-color: #CBD5E1;
+  color: #1E293B;
+}
+
+.crm-report-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  background-color: #F1F5F9;
+  color: #334155;
+  font-variant-numeric: tabular-nums;
+}
+
+.crm-report-tab-btn.tone-sent .crm-report-tab-count {
+  background-color: #ECFEFF;
+  color: #0E7490;
+}
+
+.crm-report-tab-btn.tone-delivered .crm-report-tab-count {
+  background-color: #DCFCE7;
+  color: #15803D;
+}
+
+.crm-report-tab-btn.tone-read .crm-report-tab-count {
+  background-color: #E0F2FE;
+  color: #0369A1;
+}
+
+.crm-report-tab-btn.tone-failed .crm-report-tab-count {
+  background-color: #FEE2E2;
+  color: #DC2626;
+}
+
+.crm-report-tab-btn.active {
+  background-color: #0E7490;
+  border-color: #0E7490;
+  color: #FFFFFF;
+}
+
+.crm-report-tab-btn.active.tone-delivered {
+  background-color: #16A34A;
+  border-color: #16A34A;
+}
+
+.crm-report-tab-btn.active.tone-read {
+  background-color: #0284C7;
+  border-color: #0284C7;
+}
+
+.crm-report-tab-btn.active.tone-failed {
+  background-color: #DC2626;
+  border-color: #DC2626;
+}
+
+.crm-report-tab-btn.active .crm-report-tab-count {
+  background-color: rgba(255, 255, 255, 0.22);
+  color: #FFFFFF;
+}
+
+.crm-broadcast-report-search-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 22px;
+  border-bottom: 1px solid #F1F5F9;
+  flex-wrap: wrap;
+}
+
+.crm-broadcast-report-showing {
+  font-size: 0.78rem;
+  color: #64748B;
+  white-space: nowrap;
+}
+
+.crm-broadcast-report-body {
+  flex: 1;
+  min-height: 220px;
+  overflow-y: auto;
+  padding: 6px 0;
+}
+
+.crm-broadcast-report-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 48px 24px;
+  color: #64748B;
+  font-size: 0.86rem;
+}
+
+.crm-broadcast-recipient-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.crm-broadcast-recipient-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 22px;
+  border-bottom: 1px solid #F1F5F9;
+  transition: background-color 0.12s ease;
+}
+
+.crm-broadcast-recipient-row:hover {
+  background-color: #F8FAFC;
+}
+
+.crm-broadcast-recipient-row:last-child {
+  border-bottom: none;
+}
+
+.crm-broadcast-recipient-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+
+.crm-broadcast-recipient-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background-color: #ECFEFF;
+  color: #0E7490;
+  border: 1px solid #CFFAFE;
+  font-size: 0.75rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.crm-broadcast-recipient-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.crm-broadcast-recipient-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.crm-broadcast-recipient-name {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: #1E293B;
+  word-break: break-word;
+}
+
+.crm-broadcast-recipient-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+  font-size: 0.76rem;
+  color: #64748B;
+}
+
+.crm-broadcast-recipient-error {
+  margin-top: 6px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background-color: #FEF2F2;
+  border: 1px solid #FECACA;
+  color: #991B1B;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+  word-break: break-word;
+}
+
+.crm-broadcast-recipient-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.crm-recipient-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.crm-recipient-status-badge.status-read {
+  background-color: #E0F2FE;
+  color: #0369A1;
+  border: 1px solid #BAE6FD;
+}
+
+.crm-recipient-status-badge.status-delivered {
+  background-color: #DCFCE7;
+  color: #15803D;
+  border: 1px solid #BBF7D0;
+}
+
+.crm-recipient-status-badge.status-sent {
+  background-color: #ECFEFF;
+  color: #0E7490;
+  border: 1px solid #A5F3FC;
+}
+
+.crm-recipient-status-badge.status-failed {
+  background-color: #FEE2E2;
+  color: #B91C1C;
+  border: 1px solid #FECACA;
+}
+
+.crm-recipient-status-badge.status-pending {
+  background-color: #F1F5F9;
+  color: #475569;
+  border: 1px solid #E2E8F0;
+}
+
+@media (max-width: 640px) {
+  .crm-broadcast-report-modal {
+    max-height: 92vh;
+    border-radius: 16px;
+  }
+
+  .crm-broadcast-report-header,
+  .crm-broadcast-report-tabs,
+  .crm-broadcast-report-search-row,
+  .crm-broadcast-recipient-row {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .crm-broadcast-recipient-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .crm-broadcast-recipient-right {
+    justify-content: space-between;
+    padding-left: 45px;
   }
 }

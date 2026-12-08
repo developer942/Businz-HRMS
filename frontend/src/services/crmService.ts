@@ -10,8 +10,11 @@ import type {
   CrmContact,
   CrmTag,
   CrmConversation,
+  CrmConversationCounts,
+  CrmConversationStatus,
   CrmMessage,
   CrmBroadcast,
+  CrmBroadcastRecipient,
   CrmAnalyticsKPIs,
   CrmTemplate,
   CrmConsentStatus
@@ -274,6 +277,33 @@ export const crmService = {
   },
 
   // 4. Conversations
+  async getConversationsWithMeta(params?: {
+    status?: string;
+    assignedEmployeeId?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<{ conversations: CrmConversation[]; total: number; counts?: CrmConversationCounts }> {
+    const q = new URLSearchParams();
+    if (params?.status) q.append('status', params.status);
+    if (params?.assignedEmployeeId) q.append('assignedEmployeeId', params.assignedEmployeeId);
+    if (params?.search) q.append('search', params.search);
+    q.append('limit', String(params?.limit ?? 500));
+    if (params?.offset) q.append('offset', String(params.offset));
+
+    const res = await fetch(`${getApiBase()}/conversations?${q.toString()}`, {
+      headers: getHeaders(),
+      cache: 'no-store'
+    });
+    const data = await res.json();
+    const list: CrmConversation[] = data.data || [];
+    return {
+      conversations: list,
+      total: typeof data.total === 'number' ? data.total : list.length,
+      counts: data.counts
+    };
+  },
+
   async getConversations(params?: {
     status?: string;
     assignedEmployeeId?: string;
@@ -281,16 +311,8 @@ export const crmService = {
     limit?: number;
     offset?: number;
   }): Promise<CrmConversation[]> {
-    const q = new URLSearchParams();
-    if (params?.status) q.append('status', params.status);
-    if (params?.assignedEmployeeId) q.append('assignedEmployeeId', params.assignedEmployeeId);
-    if (params?.search) q.append('search', params.search);
-    if (params?.limit) q.append('limit', String(params.limit));
-    if (params?.offset) q.append('offset', String(params.offset));
-
-    const res = await fetch(`${getApiBase()}/conversations?${q.toString()}`, { headers: getHeaders() });
-    const data = await res.json();
-    return data.data || [];
+    const { conversations } = await this.getConversationsWithMeta(params);
+    return conversations;
   },
 
   async getConversationById(id: string): Promise<CrmConversation | null> {
@@ -320,11 +342,37 @@ export const crmService = {
     return !!data.success;
   },
 
-  async markAsRead(id: string): Promise<void> {
-    await fetch(`${getApiBase()}/conversations/${id}/read`, {
+  async updateConversationStatus(
+    id: string,
+    status: CrmConversationStatus
+  ): Promise<{ conversation: CrmConversation; counts?: CrmConversationCounts }> {
+    const res = await fetch(`${getApiBase()}/conversations/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      headers: getHeaders(),
+      body: JSON.stringify({ status })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || 'Failed to update conversation status');
+    return { conversation: data.data, counts: data.counts };
+  },
+
+  async markAsRead(id: string): Promise<{ counts?: CrmConversationCounts }> {
+    const res = await fetch(`${getApiBase()}/conversations/${encodeURIComponent(id)}/read`, {
       method: 'POST',
       headers: getHeaders()
     });
+    const data = await res.json().catch(() => ({}));
+    return { counts: data.counts };
+  },
+
+  async markAsUnread(id: string): Promise<{ conversation?: CrmConversation; counts?: CrmConversationCounts }> {
+    const res = await fetch(`${getApiBase()}/conversations/${encodeURIComponent(id)}/unread`, {
+      method: 'POST',
+      headers: getHeaders()
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.error || 'Failed to mark conversation as unread');
+    return { conversation: data.data, counts: data.counts };
   },
 
   // 5. Messages
@@ -435,9 +483,15 @@ export const crmService = {
     }
   },
 
-  async getBroadcastById(id: string): Promise<{ broadcast: CrmBroadcast; recipients: any[] }> {
-    const res = await fetch(`${getApiBase()}/broadcasts/${id}`, { headers: getHeaders() });
+  async getBroadcastById(id: string): Promise<{ broadcast: CrmBroadcast; recipients: CrmBroadcastRecipient[] }> {
+    const res = await fetch(`${getApiBase()}/broadcasts/${encodeURIComponent(id)}`, {
+      headers: getHeaders(),
+      cache: 'no-store'
+    });
     const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || 'Failed to load broadcast details');
+    }
     return { broadcast: data.data, recipients: data.recipients || [] };
   },
 
@@ -454,7 +508,10 @@ export const crmService = {
     if (params?.search) q.append('search', params.search);
     if (params?.skipAutoSync) q.append('skipAutoSync', 'true');
 
-    const res = await fetch(`${getApiBase()}/templates?${q.toString()}`, { headers: getHeaders() });
+    const res = await fetch(`${getApiBase()}/templates?${q.toString()}`, {
+      headers: getHeaders(),
+      cache: 'no-store'
+    });
     const data = await res.json();
     return data.data || [];
   },
@@ -550,7 +607,7 @@ export const crmService = {
   async deleteTemplate(
     id: string,
     options?: { localOnly?: boolean }
-  ): Promise<{ success: boolean; message?: string; metaDeleted?: boolean; localOnly?: boolean }> {
+  ): Promise<{ success: boolean; message?: string; metaDeleted?: boolean; localOnly?: boolean; deletedByName?: boolean }> {
     const qs = options?.localOnly ? '?localOnly=true' : '';
     const res = await fetch(`${getApiBase()}/templates/${encodeURIComponent(id)}${qs}`, {
       method: 'DELETE',
@@ -582,7 +639,8 @@ export const crmService = {
       success: true,
       message: data.message,
       metaDeleted: Boolean(data.metaDeleted),
-      localOnly: Boolean(data.localOnly)
+      localOnly: Boolean(data.localOnly),
+      deletedByName: Boolean(data.deletedByName)
     };
   },
 

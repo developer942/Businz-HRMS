@@ -49,7 +49,9 @@ crmRouter.get('/conversations', requirePermission('whatsapp_crm', 'view'), (req,
 crmRouter.post('/conversations', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.startOrGetConversation(req, res));
 crmRouter.get('/conversations/:id', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.getConversationById(req, res));
 crmRouter.put('/conversations/:id/assign', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.assignConversation(req, res));
+crmRouter.patch('/conversations/:id/status', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.updateConversationStatus(req, res));
 crmRouter.post('/conversations/:id/read', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.markAsRead(req, res));
+crmRouter.post('/conversations/:id/unread', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.markAsUnread(req, res));
 
 // 5. Messages
 crmRouter.get('/conversations/:id/messages', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.getMessages(req, res));

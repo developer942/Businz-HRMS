@@ -621,6 +621,7 @@ export class MetaApiClient {
   ): Promise<{
     success: boolean;
     notFoundOnMeta?: boolean;
+    deletedByName?: boolean;
     error?: string;
     errorCode?: number;
     errorSubcode?: number;
@@ -658,10 +659,15 @@ export class MetaApiClient {
     };
 
     try {
+      let usedNameOnly = !cleanHsmId;
       let { res, data } = await executeDelete(Boolean(cleanHsmId));
 
-      // If Meta rejected the hsm_id parameter specifically, retry once by template name alone
-      if (!res.ok && cleanHsmId && data?.error?.code === 100 && /hsm_id/i.test(String(data?.error?.message || ''))) {
+      // If deleting with a stored hsm_id fails for any non-auth reason (stale hsm_id,
+      // parameter error, or template ID mismatch), retry once by template name alone
+      // so Meta actually deletes the template cleanly.
+      const isAuthFailure = res.status === 401 || data?.error?.code === 190;
+      if (!res.ok && cleanHsmId && !isAuthFailure) {
+        usedNameOnly = true;
         ({ res, data } = await executeDelete(false));
       }
 
@@ -687,13 +693,14 @@ export class MetaApiClient {
         return {
           success: false,
           notFoundOnMeta,
+          deletedByName: usedNameOnly,
           error: details || `Failed to delete template (${res.status})`,
           errorCode: errCode,
           errorSubcode: errSubcode
         };
       }
 
-      return { success: true };
+      return { success: true, deletedByName: usedNameOnly };
     } catch (err) {
       return {
         success: false,
@@ -704,6 +711,7 @@ export class MetaApiClient {
 
   /**
    * Fetches official message templates registered on Meta WABA
+   * Paginates across pages and excludes DELETED / PENDING_DELETION templates.
    */
   async getTemplates(companyId = 'company-a'): Promise<{ success: boolean; data?: any[]; error?: string }> {
     const config = await this.getConfig(companyId);
@@ -711,22 +719,37 @@ export class MetaApiClient {
       return { success: false, error: 'WhatsApp WABA ID not configured' };
     }
 
-    const url = `${this.baseUrl}/${config.wabaId}/message_templates?fields=id,name,status,category,language,components,quality_score,rejected_reason&limit=100`;
+    let nextUrl: string | null = `${this.baseUrl}/${config.wabaId}/message_templates?fields=id,name,status,category,language,components,quality_score,rejected_reason&limit=100`;
+    const collected: any[] = [];
 
     try {
-      const res = await fetch(url, {
-        method: 'GET',
-        headers: {
-          'Authorization': `Bearer ${config.accessToken}`
-        }
-      });
+      for (let page = 0; page < 10 && nextUrl; page++) {
+        const res = await fetch(nextUrl, {
+          method: 'GET',
+          headers: {
+            'Authorization': `Bearer ${config.accessToken}`
+          }
+        });
 
-      const data = await res.json() as any;
-      if (!res.ok) {
-        return { success: false, error: data?.error?.message || 'Failed to fetch templates' };
+        const data = await res.json() as any;
+        if (!res.ok) {
+          return { success: false, error: data?.error?.message || 'Failed to fetch templates' };
+        }
+
+        const rows = Array.isArray(data?.data) ? data.data : [];
+        for (const row of rows) {
+          const normStatus = String(row?.status || '').toUpperCase();
+          if (normStatus === 'DELETED' || normStatus === 'PENDING_DELETION') {
+            continue;
+          }
+          collected.push(row);
+        }
+
+        const candidateNext = typeof data?.paging?.next === 'string' ? data.paging.next : null;
+        nextUrl = candidateNext && candidateNext.startsWith('https://graph.facebook.com/') ? candidateNext : null;
       }
 
-      return { success: true, data: data?.data || [] };
+      return { success: true, data: collected };
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : 'Failed to fetch templates' };
     }

@@ -12,6 +12,8 @@ import {
   CrmContact,
   CrmTag,
   CrmConversation,
+  CrmConversationCounts,
+  CrmConversationStatus,
   CrmMessage,
   CrmBroadcast,
   CrmBroadcastRecipient,
@@ -56,8 +58,189 @@ const isReusableHeaderMediaUrl = (val?: string | null): boolean => {
   );
 };
 
+export interface DeletedTemplateRecord {
+  companyId: string;
+  templateName: string;
+  language: string;
+  metaTemplateId: string | null;
+  localOnly: boolean;
+  deletedAt: string;
+}
+
+const META_DELETED_STATUSES = new Set(['DELETED', 'PENDING_DELETION']);
+
+export const isDeletedMetaStatus = (status?: string | null): boolean =>
+  META_DELETED_STATUSES.has(String(status || '').trim().toUpperCase());
+
+export const makeDeletedTemplateKey = (name: string, language?: string | null): string =>
+  `${String(name || '').toLowerCase().trim()}::${String(language || 'en').trim().toLowerCase()}`;
+
+/**
+ * Pure suppression check preventing deleted Meta/local templates from resurrecting on Sync Meta.
+ * - Always suppresses Meta DELETED / PENDING_DELETION statuses.
+ * - Always suppresses localOnly deletions unless the user explicitly recreates a draft.
+ * - Suppresses Meta-deleted templates while Meta still returns the same meta_template_id
+ *   (eventual consistency) or within a short grace window when no ID was recorded.
+ * - Allows re-import if Meta returns a brand-new meta_template_id created later.
+ */
+export const isSuppressedMetaTemplate = (
+  metaTmpl: { id?: string | number | null; name?: string | null; language?: string | null; status?: string | null },
+  deletedMap: Map<string, DeletedTemplateRecord>,
+  nowMs = Date.now()
+): boolean => {
+  if (isDeletedMetaStatus(metaTmpl.status)) return true;
+  const cleanName = String(metaTmpl.name || '').toLowerCase().trim();
+  if (!cleanName) return true;
+  const key = makeDeletedTemplateKey(cleanName, metaTmpl.language);
+  const wildcardKey = `${cleanName}::*`;
+  const entry = deletedMap.get(key) || deletedMap.get(wildcardKey);
+  if (!entry) return false;
+
+  if (entry.localOnly) return true;
+
+  const incomingMetaId = metaTmpl.id ? String(metaTmpl.id).trim() : '';
+  if (entry.metaTemplateId && incomingMetaId) {
+    // Same Meta template ID still being returned due to Meta eventual consistency
+    return entry.metaTemplateId === incomingMetaId;
+  }
+
+  // No metaTemplateId recorded on one side: suppress for 30 minutes to cover Meta delete lag
+  const deletedMs = Date.parse(entry.deletedAt || '');
+  if (!Number.isFinite(deletedMs)) return true;
+  return nowMs - deletedMs < 30 * 60 * 1000;
+};
+
 export class CrmRepository {
   private mediaAssetsTableReady = false;
+  private deletedTemplatesTableReady = false;
+
+  private async ensureDeletedTemplatesTable(): Promise<void> {
+    if (this.deletedTemplatesTableReady) return;
+    await query(`
+      CREATE TABLE IF NOT EXISTS public.crm_deleted_templates (
+        id UUID PRIMARY KEY,
+        company_id TEXT NOT NULL DEFAULT 'company-a',
+        template_name TEXT NOT NULL,
+        language TEXT NOT NULL DEFAULT 'en',
+        meta_template_id TEXT,
+        local_only BOOLEAN NOT NULL DEFAULT FALSE,
+        deleted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CONSTRAINT uq_crm_deleted_templates_key UNIQUE (company_id, template_name, language)
+      )
+    `);
+    this.deletedTemplatesTableReady = true;
+  }
+
+  async recordDeletedTemplate(params: {
+    companyId?: string;
+    name: string;
+    language?: string | null;
+    metaTemplateId?: string | null;
+    localOnly?: boolean;
+    allLanguages?: boolean;
+  }): Promise<void> {
+    const companyId = params.companyId || 'company-a';
+    const cleanName = String(params.name || '').toLowerCase().trim();
+    if (!cleanName) return;
+    const cleanLang = params.allLanguages ? '*' : String(params.language || 'en').trim().toLowerCase();
+    const metaId = params.metaTemplateId ? String(params.metaTemplateId).trim() : null;
+    const localOnly = Boolean(params.localOnly);
+
+    try {
+      await this.ensureDeletedTemplatesTable();
+      await query(
+        `INSERT INTO public.crm_deleted_templates
+           (id, company_id, template_name, language, meta_template_id, local_only, deleted_at)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW())
+         ON CONFLICT (company_id, template_name, language)
+         DO UPDATE SET
+           meta_template_id = COALESCE(EXCLUDED.meta_template_id, public.crm_deleted_templates.meta_template_id),
+           local_only = EXCLUDED.local_only,
+           deleted_at = NOW()`,
+        [crypto.randomUUID(), companyId, cleanName, cleanLang, metaId, localOnly]
+      );
+    } catch (err) {
+      console.warn('[CrmRepository] Failed to record deleted template tombstone:', err);
+    }
+  }
+
+  async clearDeletedTemplate(companyId = 'company-a', name: string, language?: string | null): Promise<void> {
+    const cleanName = String(name || '').toLowerCase().trim();
+    if (!cleanName) return;
+    const cleanLang = String(language || 'en').trim().toLowerCase();
+    try {
+      await this.ensureDeletedTemplatesTable();
+      await query(
+        `DELETE FROM public.crm_deleted_templates
+         WHERE company_id = $1
+           AND template_name = $2
+           AND (language = $3 OR language = '*')`,
+        [companyId, cleanName, cleanLang]
+      );
+    } catch (err) {
+      console.warn('[CrmRepository] Failed to clear deleted template tombstone:', err);
+    }
+  }
+
+  async getDeletedTemplatesMap(companyId = 'company-a'): Promise<Map<string, DeletedTemplateRecord>> {
+    const map = new Map<string, DeletedTemplateRecord>();
+    try {
+      await this.ensureDeletedTemplatesTable();
+      const res = await query(
+        `SELECT company_id, template_name, language, meta_template_id, local_only, deleted_at
+         FROM public.crm_deleted_templates
+         WHERE company_id = $1`,
+        [companyId]
+      );
+      for (const row of res.rows || []) {
+        const rec: DeletedTemplateRecord = {
+          companyId: row.company_id,
+          templateName: String(row.template_name || '').toLowerCase().trim(),
+          language: String(row.language || 'en').trim().toLowerCase(),
+          metaTemplateId: row.meta_template_id ? String(row.meta_template_id) : null,
+          localOnly: Boolean(row.local_only),
+          deletedAt: row.deleted_at ? new Date(row.deleted_at).toISOString() : new Date().toISOString(),
+        };
+        map.set(`${rec.templateName}::${rec.language}`, rec);
+      }
+    } catch (err) {
+      console.warn('[CrmRepository] Failed to load deleted template tombstones:', err);
+    }
+    return map;
+  }
+
+  async pruneObsoleteDeletedTemplates(
+    companyId = 'company-a',
+    activeMetaTemplates: Array<{ id?: string | number | null; name: string; language: string }> = []
+  ): Promise<void> {
+    try {
+      await this.ensureDeletedTemplatesTable();
+      const activeByExact = new Set(
+        activeMetaTemplates.map((t) => makeDeletedTemplateKey(t.name, t.language))
+      );
+      const activeByName = new Set(
+        activeMetaTemplates.map((t) => String(t.name || '').toLowerCase().trim())
+      );
+
+      const res = await query(
+        `SELECT id, template_name, language, local_only
+         FROM public.crm_deleted_templates
+         WHERE company_id = $1 AND local_only = FALSE`,
+        [companyId]
+      );
+
+      for (const row of res.rows || []) {
+        const name = String(row.template_name || '').toLowerCase().trim();
+        const lang = String(row.language || 'en').trim().toLowerCase();
+        const stillOnMeta = lang === '*' ? activeByName.has(name) : activeByExact.has(`${name}::${lang}`);
+        if (!stillOnMeta) {
+          await query(`DELETE FROM public.crm_deleted_templates WHERE id = $1`, [row.id]);
+        }
+      }
+    } catch (err) {
+      console.warn('[CrmRepository] Failed to prune obsolete deleted template tombstones:', err);
+    }
+  }
 
   private async ensureMediaAssetsTable(): Promise<void> {
     if (this.mediaAssetsTableReady) return;
@@ -580,6 +763,243 @@ export class CrmRepository {
   // 3. CONVERSATIONS
   // ============================================================
 
+  async getConversationCounts(companyId = 'company-a'): Promise<CrmConversationCounts> {
+    const cleanCompanyId = companyId || 'company-a';
+
+    try {
+      const res = await query(
+        `SELECT
+           COUNT(*)::int AS all_count,
+           COUNT(*) FILTER (WHERE COALESCE(unread_count, 0) > 0)::int AS unread_count,
+           COALESCE(SUM(GREATEST(COALESCE(unread_count, 0), 0)), 0)::int AS unread_messages,
+           COUNT(*) FILTER (WHERE LOWER(COALESCE(status, 'open')) = 'open')::int AS open_count,
+           COUNT(*) FILTER (WHERE LOWER(COALESCE(status, 'open')) = 'closed')::int AS closed_count
+         FROM public.crm_conversations
+         WHERE company_id = $1`,
+        [cleanCompanyId]
+      );
+      const row = res.rows?.[0];
+      if (row) {
+        return {
+          all: Number(row.all_count || 0),
+          unread: Number(row.unread_count || 0),
+          unreadMessages: Number(row.unread_messages || 0),
+          open: Number(row.open_count || 0),
+          closed: Number(row.closed_count || 0),
+        };
+      }
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL getConversationCounts failed, falling back to PostgREST:', sqlErr);
+    }
+
+    const supabase = getSupabaseAdmin();
+    const [allRes, unreadRes, openRes, closedRes] = await Promise.all([
+      supabase.from('crm_conversations').select('id', { count: 'exact', head: true }).eq('company_id', cleanCompanyId),
+      supabase.from('crm_conversations').select('unread_count', { count: 'exact' }).eq('company_id', cleanCompanyId).gt('unread_count', 0),
+      supabase.from('crm_conversations').select('id', { count: 'exact', head: true }).eq('company_id', cleanCompanyId).eq('status', 'open'),
+      supabase.from('crm_conversations').select('id', { count: 'exact', head: true }).eq('company_id', cleanCompanyId).eq('status', 'closed'),
+    ]);
+
+    const unreadMessages = (unreadRes.data || []).reduce(
+      (sum: number, r: any) => sum + Math.max(0, Number(r.unread_count || 0)),
+      0
+    );
+
+    return {
+      all: allRes.count || 0,
+      unread: unreadRes.count || 0,
+      unreadMessages,
+      open: openRes.count || 0,
+      closed: closedRes.count || 0,
+    };
+  }
+
+  async getConversationsPage(params: {
+    companyId: string;
+    status?: string;
+    assignedEmployeeId?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<{ conversations: CrmConversation[]; total: number; counts: CrmConversationCounts }> {
+    const cleanCompanyId = params.companyId || 'company-a';
+    const rawLimit = Number.isFinite(params.limit) ? Number(params.limit) : 500;
+    const limit = Math.min(Math.max(1, rawLimit), 2000);
+    const offset = Math.max(0, Number.isFinite(params.offset) ? Number(params.offset) : 0);
+    const normalizedStatus = String(params.status || '').trim().toLowerCase();
+    const searchTerm = String(params.search || '').trim();
+
+    // 1. Prefer direct PostgreSQL query: supports >50 / >1000 rows cleanly, exact SQL search & unread filter
+    try {
+      const conditions: string[] = ['c.company_id = $1'];
+      const values: any[] = [cleanCompanyId];
+
+      if (normalizedStatus && normalizedStatus !== 'all') {
+        if (normalizedStatus === 'unread') {
+          conditions.push('COALESCE(c.unread_count, 0) > 0');
+        } else if (normalizedStatus === 'open') {
+          conditions.push(`LOWER(COALESCE(c.status, 'open')) = 'open'`);
+        } else if (normalizedStatus === 'closed') {
+          conditions.push(`LOWER(COALESCE(c.status, 'open')) = 'closed'`);
+        } else {
+          values.push(normalizedStatus);
+          conditions.push(`LOWER(COALESCE(c.status, 'open')) = $${values.length}`);
+        }
+      }
+
+      if (params.assignedEmployeeId) {
+        values.push(params.assignedEmployeeId);
+        conditions.push(`c.assigned_employee_id = $${values.length}`);
+      }
+
+      if (searchTerm) {
+        values.push(`%${searchTerm}%`);
+        const pIdx = values.length;
+        conditions.push(
+          `(COALESCE(ct.name, '') ILIKE $${pIdx} OR COALESCE(ct.phone, '') ILIKE $${pIdx} OR COALESCE(ct.phone_normalized, '') ILIKE $${pIdx} OR COALESCE(c.last_message_text, '') ILIKE $${pIdx})`
+        );
+      }
+
+      const limitIdx = values.length + 1;
+      const offsetIdx = values.length + 2;
+      values.push(limit, offset);
+
+      const [rowsRes, counts] = await Promise.all([
+        query(
+          `SELECT
+             c.*,
+             COUNT(*) OVER()::int AS total_matches,
+             ct.id AS joined_contact_id,
+             ct.company_id AS joined_company_id,
+             ct.phone AS joined_phone,
+             ct.phone_normalized AS joined_phone_normalized,
+             ct.name AS joined_name,
+             ct.email AS joined_email,
+             ct.company_name AS joined_company_name,
+             ct.designation AS joined_designation,
+             ct.category AS joined_category,
+             ct.source_type AS joined_source_type,
+             ct.source_id AS joined_source_id,
+             ct.consent_status AS joined_consent_status,
+             ct.consent_source AS joined_consent_source,
+             ct.consent_timestamp AS joined_consent_timestamp,
+             ct.avatar_url AS joined_avatar_url,
+             ct.notes AS joined_notes,
+             ct.created_at AS joined_created_at,
+             ct.updated_at AS joined_updated_at,
+             ct.consent_recorded_by_id AS joined_consent_recorded_by_id,
+             ct.consent_recorded_by_name AS joined_consent_recorded_by_name,
+             ct.consent_notes AS joined_consent_notes
+           FROM public.crm_conversations c
+           LEFT JOIN public.crm_contacts ct ON ct.id = c.contact_id
+           WHERE ${conditions.join(' AND ')}
+           ORDER BY COALESCE(c.last_message_at, c.updated_at, c.created_at) DESC
+           LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+          values
+        ),
+        this.getConversationCounts(cleanCompanyId),
+      ]);
+
+      const rows = rowsRes.rows || [];
+      const total = rows.length > 0 ? Number(rows[0].total_matches || rows.length) : 0;
+
+      const conversations: CrmConversation[] = rows.map((r: any) => {
+        const contactObj = r.joined_contact_id
+          ? this.mapContactRow({
+              id: r.joined_contact_id,
+              company_id: r.joined_company_id,
+              phone: r.joined_phone,
+              phone_normalized: r.joined_phone_normalized,
+              name: r.joined_name,
+              email: r.joined_email,
+              company_name: r.joined_company_name,
+              designation: r.joined_designation,
+              category: r.joined_category,
+              source_type: r.joined_source_type,
+              source_id: r.joined_source_id,
+              consent_status: r.joined_consent_status,
+              consent_source: r.joined_consent_source,
+              consent_timestamp: r.joined_consent_timestamp,
+              avatar_url: r.joined_avatar_url,
+              notes: r.joined_notes,
+              created_at: r.joined_created_at,
+              updated_at: r.joined_updated_at,
+              consent_recorded_by_id: r.joined_consent_recorded_by_id,
+              consent_recorded_by_name: r.joined_consent_recorded_by_name,
+              consent_notes: r.joined_consent_notes,
+            })
+          : undefined;
+
+        const baseConv = this.mapConversationRow({
+          ...r,
+          crm_contacts: r.joined_contact_id
+            ? {
+                name: r.joined_name,
+                phone: r.joined_phone,
+                category: r.joined_category,
+                avatar_url: r.joined_avatar_url,
+                consent_status: r.joined_consent_status,
+              }
+            : undefined,
+        });
+
+        return {
+          ...baseConv,
+          contact: contactObj,
+        };
+      });
+
+      return { conversations, total, counts };
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL getConversationsPage failed, falling back to PostgREST:', sqlErr);
+    }
+
+    // 2. Fallback to PostgREST (with proper unread_count > 0 handling)
+    const supabase = getSupabaseAdmin();
+    let q = supabase.from('crm_conversations')
+      .select(`*, crm_contacts(${CRM_CONTACT_LIST_COLUMNS})`, { count: 'exact' })
+      .eq('company_id', cleanCompanyId);
+
+    if (normalizedStatus && normalizedStatus !== 'all') {
+      if (normalizedStatus === 'unread') {
+        q = q.gt('unread_count', 0);
+      } else {
+        q = q.eq('status', normalizedStatus);
+      }
+    }
+    if (params.assignedEmployeeId) {
+      q = q.eq('assigned_employee_id', params.assignedEmployeeId);
+    }
+
+    q = q.order('last_message_at', { ascending: false }).range(offset, offset + limit - 1);
+
+    const [{ data, count, error }, counts] = await Promise.all([
+      q,
+      this.getConversationCounts(cleanCompanyId),
+    ]);
+    if (error) throw new Error(error.message);
+
+    let mapped = (data || []).map((r: any) => ({
+      ...this.mapConversationRow(r),
+      contact: r.crm_contacts ? this.mapContactRow(r.crm_contacts) : undefined
+    }));
+
+    if (searchTerm) {
+      const term = searchTerm.toLowerCase();
+      mapped = mapped.filter((c: any) =>
+        String(c.contactName || c.contact?.name || '').toLowerCase().includes(term) ||
+        String(c.contactPhone || c.contact?.phone || '').toLowerCase().includes(term) ||
+        String(c.lastMessageText || '').toLowerCase().includes(term)
+      );
+    }
+
+    return {
+      conversations: mapped,
+      total: searchTerm ? mapped.length : (count ?? mapped.length),
+      counts,
+    };
+  }
+
   async getConversations(params: {
     companyId: string;
     status?: string;
@@ -588,38 +1008,8 @@ export class CrmRepository {
     limit?: number;
     offset?: number;
   }): Promise<CrmConversation[]> {
-    const supabase = getSupabaseAdmin();
-    let query = supabase.from('crm_conversations')
-      .select(`*, crm_contacts(${CRM_CONTACT_LIST_COLUMNS})`)
-      .eq('company_id', params.companyId || 'company-a');
-
-    if (params.status && params.status !== 'ALL' && params.status !== 'all') {
-      query = query.eq('status', params.status.toLowerCase());
-    }
-    if (params.assignedEmployeeId) {
-      query = query.eq('assigned_employee_id', params.assignedEmployeeId);
-    }
-
-    query = query.order('last_message_at', { ascending: false }).range(params.offset || 0, (params.offset || 0) + (params.limit || 100) - 1);
-
-    const { data, error } = await query;
-    if (error) throw new Error(error.message);
-
-    let mapped = (data || []).map((r: any) => ({
-      ...this.mapConversationRow(r),
-      contact: r.crm_contacts ? this.mapContactRow(r.crm_contacts) : undefined
-    }));
-
-    if (params.search && params.search.trim()) {
-      const term = params.search.trim().toLowerCase();
-      mapped = mapped.filter((c: any) =>
-        String(c.contactName || c.contact?.name || '').toLowerCase().includes(term) ||
-        String(c.contactPhone || c.contact?.phone || '').toLowerCase().includes(term) ||
-        String(c.lastMessageText || '').toLowerCase().includes(term)
-      );
-    }
-
-    return mapped;
+    const page = await this.getConversationsPage(params);
+    return page.conversations;
   }
 
   async getConversationById(id: string, companyId = 'company-a'): Promise<CrmConversation | null> {
@@ -688,13 +1078,93 @@ export class CrmRepository {
     return !error;
   }
 
+  async updateConversationStatus(
+    conversationId: string,
+    status: CrmConversationStatus,
+    companyId = 'company-a'
+  ): Promise<CrmConversation | null> {
+    const cleanStatus = String(status || 'open').toLowerCase() as CrmConversationStatus;
+    const nowIso = new Date().toISOString();
+
+    try {
+      const res = await query(
+        `UPDATE public.crm_conversations
+         SET status = $1, updated_at = $2
+         WHERE id = $3 AND company_id = $4
+         RETURNING *`,
+        [cleanStatus, nowIso, conversationId, companyId]
+      );
+      if (res.rows.length > 0) {
+        return this.mapConversationRow(res.rows[0]);
+      }
+      return null;
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL updateConversationStatus failed, falling back to PostgREST:', sqlErr);
+    }
+
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase.from('crm_conversations')
+      .update({ status: cleanStatus, updated_at: nowIso })
+      .eq('id', conversationId)
+      .eq('company_id', companyId)
+      .select()
+      .maybeSingle();
+
+    if (error || !data) return null;
+    return this.mapConversationRow(data);
+  }
+
   async markConversationRead(conversationId: string, companyId = 'company-a'): Promise<boolean> {
+    const nowIso = new Date().toISOString();
+    try {
+      const res = await query(
+        `UPDATE public.crm_conversations
+         SET unread_count = 0, updated_at = $1
+         WHERE id = $2 AND company_id = $3`,
+        [nowIso, conversationId, companyId]
+      );
+      return (res.rowCount || 0) >= 0;
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL markConversationRead failed, falling back to PostgREST:', sqlErr);
+    }
+
     const supabase = getSupabaseAdmin();
     const { error } = await supabase.from('crm_conversations')
-      .update({ unread_count: 0, updated_at: new Date().toISOString() })
+      .update({ unread_count: 0, updated_at: nowIso })
       .eq('id', conversationId)
       .eq('company_id', companyId);
     return !error;
+  }
+
+  async markConversationUnread(conversationId: string, companyId = 'company-a'): Promise<CrmConversation | null> {
+    const nowIso = new Date().toISOString();
+    try {
+      const res = await query(
+        `UPDATE public.crm_conversations
+         SET unread_count = GREATEST(COALESCE(unread_count, 0), 1),
+             updated_at = $1
+         WHERE id = $2 AND company_id = $3
+         RETURNING *`,
+        [nowIso, conversationId, companyId]
+      );
+      if (res.rows.length > 0) {
+        return this.mapConversationRow(res.rows[0]);
+      }
+      return null;
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL markConversationUnread failed, falling back to PostgREST:', sqlErr);
+    }
+
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase.from('crm_conversations')
+      .update({ unread_count: 1, updated_at: nowIso })
+      .eq('id', conversationId)
+      .eq('company_id', companyId)
+      .select()
+      .maybeSingle();
+
+    if (error || !data) return null;
+    return this.mapConversationRow(data);
   }
 
   // ============================================================
@@ -953,6 +1423,49 @@ export class CrmRepository {
    * Recalculates metrics on crm_broadcasts from its recipients
    */
   async refreshBroadcastMetrics(broadcastId: string): Promise<void> {
+    try {
+      const aggRes = await query(
+        `SELECT
+           COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE status IN ('sent', 'delivered', 'read', 'replied'))::int AS sent,
+           COUNT(*) FILTER (WHERE status IN ('delivered', 'read', 'replied'))::int AS delivered,
+           COUNT(*) FILTER (WHERE status IN ('read', 'replied'))::int AS read,
+           COUNT(*) FILTER (WHERE status IN ('failed', 'skipped_no_consent'))::int AS failed
+         FROM public.crm_broadcast_recipients
+         WHERE broadcast_id = $1`,
+        [broadcastId]
+      );
+      const row = aggRes.rows?.[0];
+      if (row) {
+        const total = Number(row.total || 0);
+        const sent = Number(row.sent || 0);
+        const delivered = Number(row.delivered || 0);
+        const read = Number(row.read || 0);
+        const failed = Number(row.failed || 0);
+
+        let newStatus: CrmBroadcastStatus = 'sending';
+        if (sent + failed >= total && total > 0) {
+          newStatus = failed === total ? 'failed' : 'sent';
+        }
+
+        await query(
+          `UPDATE public.crm_broadcasts
+           SET total_recipients = $1,
+               sent_count = $2,
+               delivered_count = $3,
+               read_count = $4,
+               failed_count = $5,
+               status = $6,
+               updated_at = $7
+           WHERE id = $8`,
+          [total, sent, delivered, read, failed, newStatus, new Date().toISOString(), broadcastId]
+        );
+        return;
+      }
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL refreshBroadcastMetrics failed, falling back to PostgREST:', sqlErr);
+    }
+
     const supabase = getSupabaseAdmin();
     const { data: recs, error } = await supabase.from('crm_broadcast_recipients')
       .select('status')
@@ -961,9 +1474,9 @@ export class CrmRepository {
     if (error || !recs) return;
 
     const total = recs.length;
-    const sent = recs.filter((r: any) => ['sent', 'delivered', 'read'].includes(r.status)).length;
-    const delivered = recs.filter((r: any) => ['delivered', 'read'].includes(r.status)).length;
-    const read = recs.filter((r: any) => r.status === 'read').length;
+    const sent = recs.filter((r: any) => ['sent', 'delivered', 'read', 'replied'].includes(r.status)).length;
+    const delivered = recs.filter((r: any) => ['delivered', 'read', 'replied'].includes(r.status)).length;
+    const read = recs.filter((r: any) => ['read', 'replied'].includes(r.status)).length;
     const failed = recs.filter((r: any) => ['failed', 'skipped_no_consent'].includes(r.status)).length;
 
     let newStatus: CrmBroadcastStatus = 'sending';
@@ -1002,6 +1515,53 @@ export class CrmRepository {
     broadcast: CrmBroadcast | null;
     recipients: CrmBroadcastRecipient[];
   }> {
+    // 1. Direct PostgreSQL query first (no PostgREST row cap; joins full contact metadata cleanly)
+    try {
+      const bRes = await query(
+        `SELECT * FROM public.crm_broadcasts WHERE id = $1 AND company_id = $2 LIMIT 1`,
+        [id, companyId]
+      );
+      if (bRes.rows.length === 0) return { broadcast: null, recipients: [] };
+
+      const rRes = await query(
+        `SELECT
+           r.*,
+           ct.name AS joined_contact_name,
+           ct.company_name AS joined_company_name,
+           ct.category AS joined_category
+         FROM public.crm_broadcast_recipients r
+         LEFT JOIN public.crm_contacts ct ON ct.id = r.contact_id
+         WHERE r.broadcast_id = $1
+         ORDER BY r.created_at ASC`,
+        [id]
+      );
+
+      const recipients: CrmBroadcastRecipient[] = (rRes.rows || []).map((r: any) => ({
+        id: r.id,
+        broadcastId: r.broadcast_id,
+        contactId: r.contact_id,
+        phone: r.phone,
+        contactName: r.joined_contact_name || r.contact_name || r.phone,
+        companyName: r.joined_company_name || null,
+        category: r.joined_category || null,
+        wamid: r.wamid,
+        status: r.status,
+        sentAt: r.sent_at,
+        deliveredAt: r.delivered_at,
+        readAt: r.read_at,
+        repliedAt: r.replied_at,
+        errorMessage: r.error_message,
+        createdAt: r.created_at,
+      }));
+
+      return {
+        broadcast: this.mapBroadcastRow(bRes.rows[0]),
+        recipients,
+      };
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL getBroadcastById failed, falling back to PostgREST:', sqlErr);
+    }
+
     const supabase = getSupabaseAdmin();
     const { data: bData, error: bError } = await supabase.from('crm_broadcasts')
       .select('*')
@@ -1012,7 +1572,7 @@ export class CrmRepository {
     if (bError || !bData) return { broadcast: null, recipients: [] };
 
     const { data: rData } = await supabase.from('crm_broadcast_recipients')
-      .select('*, crm_contacts(name)')
+      .select('*, crm_contacts(name, company_name, category)')
       .eq('broadcast_id', id)
       .order('created_at', { ascending: true });
 
@@ -1021,7 +1581,9 @@ export class CrmRepository {
       broadcastId: r.broadcast_id,
       contactId: r.contact_id,
       phone: r.phone,
-      contactName: r.crm_contacts?.name || r.contact_name,
+      contactName: r.crm_contacts?.name || r.contact_name || r.phone,
+      companyName: r.crm_contacts?.company_name || null,
+      category: r.crm_contacts?.category || null,
       wamid: r.wamid,
       status: r.status,
       sentAt: r.sent_at,
@@ -1125,7 +1687,10 @@ export class CrmRepository {
   ): Promise<CrmTemplate[]> {
     // 1. Prefer direct authoritative PostgreSQL query first (avoids PostgREST schema/cache drift)
     try {
-      const conditions: string[] = ['company_id = $1'];
+      const conditions: string[] = [
+        'company_id = $1',
+        `UPPER(COALESCE(status, 'DRAFT')) NOT IN ('DELETED', 'PENDING_DELETION')`,
+      ];
       const params: any[] = [companyId];
 
       if (filters?.category && filters.category !== 'ALL') {
@@ -1169,7 +1734,9 @@ export class CrmRepository {
     q = q.order('created_at', { ascending: false });
     const { data, error } = await q;
     if (error) throw new Error(error.message);
-    return (data || []).map((r: any) => this.mapTemplateRow(r));
+    return (data || [])
+      .filter((r: any) => !isDeletedMetaStatus(r?.status))
+      .map((r: any) => this.mapTemplateRow(r));
   }
 
   async getTemplateById(id: string, companyId = 'company-a'): Promise<CrmTemplate | null> {
@@ -1476,6 +2043,7 @@ export class CrmRepository {
 
   async upsertMetaTemplate(
     metaTmpl: {
+      id?: string | number;
       name: string;
       category: string;
       language: string;
@@ -1486,7 +2054,6 @@ export class CrmRepository {
     },
     companyId = 'company-a'
   ): Promise<CrmTemplate> {
-    const supabase = getSupabaseAdmin();
     let headerType = 'NONE';
     let headerContent: string | null = null;
     let headerExample: string[] | null = null;
@@ -1520,22 +2087,18 @@ export class CrmRepository {
 
     const cleanName = metaTmpl.name.toLowerCase().trim();
     const cleanLang = metaTmpl.language || 'en';
+    const normCategory = (metaTmpl.category || 'UTILITY').toUpperCase();
+    const normStatus = (metaTmpl.status || 'PENDING').toUpperCase();
+    const metaId = (metaTmpl as any).id ? String((metaTmpl as any).id) : null;
+    const nowIso = new Date().toISOString();
 
-    const { data: match } = await supabase.from('crm_templates')
-      .select('id, header_type, header_content, header_example')
-      .eq('company_id', companyId)
-      .eq('name', cleanName)
-      .eq('language', cleanLang)
-      .maybeSingle();
-
-    // Preserve any user-configured header image/media URL on existing templates so Meta Sync
-    // never overwrites a custom header image back to the default vrm-banner.png
-    if (match && ['IMAGE', 'VIDEO', 'DOCUMENT'].includes(headerType)) {
-      const existingHeaderContent = match.header_content;
-      const existingHeaderExample = Array.isArray(match.header_example)
-        ? match.header_example[0]
-        : typeof match.header_example === 'string'
-        ? (() => { try { const p = JSON.parse(match.header_example); return Array.isArray(p) ? p[0] : null; } catch { return null; } })()
+    const preserveCustomHeader = (existingRow: any) => {
+      if (!existingRow || !['IMAGE', 'VIDEO', 'DOCUMENT'].includes(headerType)) return;
+      const existingHeaderContent = existingRow.header_content;
+      const existingHeaderExample = Array.isArray(existingRow.header_example)
+        ? existingRow.header_example[0]
+        : typeof existingRow.header_example === 'string'
+        ? (() => { try { const p = JSON.parse(existingRow.header_example); return Array.isArray(p) ? p[0] : null; } catch { return null; } })()
         : null;
       if (isReusableHeaderMediaUrl(existingHeaderContent)) {
         headerContent = String(existingHeaderContent).trim();
@@ -1545,14 +2108,112 @@ export class CrmRepository {
       if (isReusableHeaderMediaUrl(headerContent)) {
         headerExample = [headerContent!];
       }
+    };
+
+    // 1. Prefer direct authoritative PostgreSQL upsert first (consistent with getTemplates/deleteTemplate)
+    try {
+      const existingRes = await query(
+        `SELECT id, header_type, header_content, header_example
+         FROM public.crm_templates
+         WHERE company_id = $1 AND LOWER(name) = LOWER($2) AND language = $3
+         LIMIT 1`,
+        [companyId, cleanName, cleanLang]
+      );
+      const match = existingRes.rows?.[0] || null;
+      preserveCustomHeader(match);
+
+      if (match) {
+        const upd = await query(
+          `UPDATE public.crm_templates
+           SET category = $1,
+               status = $2,
+               header_type = $3,
+               header_content = $4,
+               header_example = $5::jsonb,
+               body_text = $6,
+               body_example_values = $7::jsonb,
+               footer_text = $8,
+               buttons = $9::jsonb,
+               raw_components = $10::jsonb,
+               meta_template_id = $11,
+               rejection_reason = $12,
+               quality_score = $13,
+               last_synced_at = $14,
+               updated_at = $14
+           WHERE id = $15 AND company_id = $16
+           RETURNING *`,
+          [
+            normCategory,
+            normStatus,
+            headerType,
+            headerContent,
+            JSON.stringify(headerExample || []),
+            bodyText,
+            JSON.stringify(bodyExampleValues || []),
+            footerText,
+            JSON.stringify(buttons),
+            JSON.stringify(metaTmpl.components || []),
+            metaId,
+            metaTmpl.rejected_reason || null,
+            metaTmpl.quality_score || null,
+            nowIso,
+            match.id,
+            companyId,
+          ]
+        );
+        if (upd.rows.length > 0) return this.mapTemplateRow(upd.rows[0]);
+      } else {
+        const ins = await query(
+          `INSERT INTO public.crm_templates (
+             company_id, name, category, language, status, header_type, header_content,
+             header_example, body_text, body_example_values, footer_text, buttons,
+             raw_components, meta_template_id, rejection_reason, quality_score,
+             last_synced_at, updated_at
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10::jsonb, $11, $12::jsonb, $13::jsonb, $14, $15, $16, $17, $17)
+           RETURNING *`,
+          [
+            companyId,
+            cleanName,
+            normCategory,
+            cleanLang,
+            normStatus,
+            headerType,
+            headerContent,
+            JSON.stringify(headerExample || []),
+            bodyText,
+            JSON.stringify(bodyExampleValues || []),
+            footerText,
+            JSON.stringify(buttons),
+            JSON.stringify(metaTmpl.components || []),
+            metaId,
+            metaTmpl.rejected_reason || null,
+            metaTmpl.quality_score || null,
+            nowIso,
+          ]
+        );
+        if (ins.rows.length > 0) return this.mapTemplateRow(ins.rows[0]);
+      }
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL upsertMetaTemplate failed, falling back to PostgREST:', sqlErr);
     }
+
+    const supabase = getSupabaseAdmin();
+    const { data: match } = await supabase.from('crm_templates')
+      .select('id, header_type, header_content, header_example')
+      .eq('company_id', companyId)
+      .eq('name', cleanName)
+      .eq('language', cleanLang)
+      .maybeSingle();
+
+    preserveCustomHeader(match);
 
     const record: any = {
       company_id: companyId,
       name: cleanName,
-      category: (metaTmpl.category || 'UTILITY').toUpperCase(),
+      category: normCategory,
       language: cleanLang,
-      status: (metaTmpl.status || 'PENDING').toUpperCase(),
+      status: normStatus,
       header_type: headerType,
       header_content: headerContent,
       header_example: headerExample || [],
@@ -1561,11 +2222,11 @@ export class CrmRepository {
       footer_text: footerText,
       buttons: buttons,
       raw_components: metaTmpl.components || [],
-      meta_template_id: (metaTmpl as any).id ? String((metaTmpl as any).id) : null,
+      meta_template_id: metaId,
       rejection_reason: metaTmpl.rejected_reason || null,
       quality_score: metaTmpl.quality_score || null,
-      last_synced_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
+      last_synced_at: nowIso,
+      updated_at: nowIso
     };
 
     if (match) {
@@ -1586,17 +2247,42 @@ export class CrmRepository {
     }
   }
 
-  async deleteTemplate(id: string, companyId = 'company-a'): Promise<CrmTemplate | null> {
+  async deleteTemplate(
+    id: string,
+    companyId = 'company-a',
+    options?: { name?: string; language?: string; deleteAllLanguagesByName?: boolean }
+  ): Promise<CrmTemplate | null> {
+    const cleanName = options?.name ? String(options.name).toLowerCase().trim() : '';
+    const cleanLang = options?.language ? String(options.language).trim() : '';
+
     // 1. Direct authoritative PostgreSQL DELETE first (avoids PostgREST Accept/GRANT/cache failures)
     try {
-      const sqlRes = await query(
-        `DELETE FROM public.crm_templates
-         WHERE id = $1 AND company_id = $2
-         RETURNING *`,
-        [id, companyId]
-      );
+      let sqlRes;
+      if (options?.deleteAllLanguagesByName && cleanName) {
+        sqlRes = await query(
+          `DELETE FROM public.crm_templates
+           WHERE company_id = $1 AND (id = $2 OR LOWER(name) = LOWER($3))
+           RETURNING *`,
+          [companyId, id, cleanName]
+        );
+      } else if (cleanName && cleanLang) {
+        sqlRes = await query(
+          `DELETE FROM public.crm_templates
+           WHERE company_id = $1 AND (id = $2 OR (LOWER(name) = LOWER($3) AND language = $4))
+           RETURNING *`,
+          [companyId, id, cleanName, cleanLang]
+        );
+      } else {
+        sqlRes = await query(
+          `DELETE FROM public.crm_templates
+           WHERE id = $1 AND company_id = $2
+           RETURNING *`,
+          [id, companyId]
+        );
+      }
       if (sqlRes.rows.length > 0) {
-        return this.mapTemplateRow(sqlRes.rows[0]);
+        const primary = sqlRes.rows.find((r: any) => String(r.id) === String(id)) || sqlRes.rows[0];
+        return this.mapTemplateRow(primary);
       }
       return null;
     } catch (sqlErr) {

@@ -22,11 +22,65 @@ import {
   Square,
   ChevronDown,
   ChevronUp,
-  Image as ImageIcon
+  Image as ImageIcon,
+  MessageSquare,
+  Check,
+  Clock,
+  Phone
 } from 'lucide-react';
 import { crmService, resolveTemplateHeaderImageUrl } from '../../../services/crmService';
 import { renderWhatsAppFormattedText } from '../../../utils/whatsappFormatting';
-import type { CrmBroadcast, CrmContact, CrmTemplate } from '../../../types/crm';
+import type { CrmBroadcast, CrmBroadcastRecipient, CrmContact, CrmTemplate } from '../../../types/crm';
+
+export type BroadcastRecipientFilterTab = 'all' | 'sent' | 'delivered' | 'read' | 'failed';
+
+export const matchesBroadcastRecipientTab = (
+  rawStatus?: string | null,
+  tab: BroadcastRecipientFilterTab = 'all'
+): boolean => {
+  const s = String(rawStatus || '').toLowerCase();
+  if (tab === 'all') return true;
+  if (tab === 'sent') return ['sent', 'delivered', 'read', 'replied'].includes(s);
+  if (tab === 'delivered') return ['delivered', 'read', 'replied'].includes(s);
+  if (tab === 'read') return ['read', 'replied'].includes(s);
+  if (tab === 'failed') return ['failed', 'skipped_no_consent'].includes(s);
+  return true;
+};
+
+const formatRecipientErrorSummary = (rawError?: string | null): string => {
+  const err = String(rawError || '').trim();
+  if (!err) return '';
+  try {
+    if (err.startsWith('[') || err.startsWith('{')) {
+      const parsed = JSON.parse(err);
+      const item = Array.isArray(parsed) ? parsed[0] : (parsed.error || parsed);
+      if (item) {
+        const code = item.code ? `Meta #${item.code}: ` : '';
+        const detail = item.error_data?.details || item.error_user_msg || item.title || item.message;
+        if (detail) return `${code}${detail}`;
+      }
+    }
+  } catch {
+    // Plain text fallback
+  }
+  return err;
+};
+
+const formatRecipientTimestamp = (iso?: string | null): string => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString([], {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+};
+
+interface CrmBroadcastManagerProps {
+  onOpenChat?: (contactId: string) => void;
+}
 
 interface VariableMapping {
   source: 'name' | 'company' | 'phone' | 'custom';
@@ -43,9 +97,18 @@ const getInitials = (name?: string): string => {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 };
 
-export const CrmBroadcastManager: React.FC = () => {
+export const CrmBroadcastManager: React.FC<CrmBroadcastManagerProps> = ({ onOpenChat }) => {
   const [broadcasts, setBroadcasts] = useState<CrmBroadcast[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
+
+  // Broadcast Recipients Breakdown Modal state
+  const [detailBroadcast, setDetailBroadcast] = useState<CrmBroadcast | null>(null);
+  const [detailRecipients, setDetailRecipients] = useState<CrmBroadcastRecipient[]>([]);
+  const [detailLoading, setDetailLoading] = useState<boolean>(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<BroadcastRecipientFilterTab>('all');
+  const [detailSearch, setDetailSearch] = useState<string>('');
+  const detailReqSeqRef = useRef<number>(0);
 
   // Wizard state
   const [showWizard, setShowWizard] = useState<boolean>(false);
@@ -88,6 +151,120 @@ export const CrmBroadcastManager: React.FC = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const openBroadcastDetails = async (
+    broadcast: CrmBroadcast,
+    initialTab: BroadcastRecipientFilterTab = 'all'
+  ) => {
+    const reqSeq = ++detailReqSeqRef.current;
+    setDetailBroadcast(broadcast);
+    setDetailTab(initialTab);
+    setDetailSearch('');
+    setDetailError(null);
+    setDetailRecipients([]);
+    setDetailLoading(true);
+
+    try {
+      const res = await crmService.getBroadcastById(broadcast.id);
+      if (reqSeq !== detailReqSeqRef.current) return;
+      if (res.broadcast) {
+        setDetailBroadcast(res.broadcast);
+      }
+      setDetailRecipients(res.recipients || []);
+    } catch (err: any) {
+      if (reqSeq !== detailReqSeqRef.current) return;
+      setDetailError(err?.message || 'Failed to load broadcast recipients.');
+    } finally {
+      if (reqSeq === detailReqSeqRef.current) {
+        setDetailLoading(false);
+      }
+    }
+  };
+
+  const closeBroadcastDetails = () => {
+    detailReqSeqRef.current++;
+    setDetailBroadcast(null);
+    setDetailRecipients([]);
+    setDetailError(null);
+    setDetailSearch('');
+  };
+
+  const detailTabCounts = useMemo(() => {
+    if (detailRecipients.length === 0 && detailBroadcast && detailLoading) {
+      return {
+        all: detailBroadcast.totalRecipients || 0,
+        sent: detailBroadcast.sentCount || 0,
+        delivered: detailBroadcast.deliveredCount || 0,
+        read: detailBroadcast.readCount || 0,
+        failed: detailBroadcast.failedCount || 0,
+      };
+    }
+    return {
+      all: detailRecipients.length,
+      sent: detailRecipients.filter(r => matchesBroadcastRecipientTab(r.status, 'sent')).length,
+      delivered: detailRecipients.filter(r => matchesBroadcastRecipientTab(r.status, 'delivered')).length,
+      read: detailRecipients.filter(r => matchesBroadcastRecipientTab(r.status, 'read')).length,
+      failed: detailRecipients.filter(r => matchesBroadcastRecipientTab(r.status, 'failed')).length,
+    };
+  }, [detailRecipients, detailBroadcast, detailLoading]);
+
+  const filteredDetailRecipients = useMemo(() => {
+    const byTab = detailRecipients.filter(r => matchesBroadcastRecipientTab(r.status, detailTab));
+    const q = detailSearch.trim().toLowerCase();
+    if (!q) return byTab;
+    return byTab.filter(r => {
+      const errTxt = formatRecipientErrorSummary(r.errorMessage).toLowerCase();
+      return (
+        String(r.contactName || '').toLowerCase().includes(q) ||
+        String(r.phone || '').toLowerCase().includes(q) ||
+        String(r.companyName || '').toLowerCase().includes(q) ||
+        String(r.category || '').toLowerCase().includes(q) ||
+        errTxt.includes(q)
+      );
+    });
+  }, [detailRecipients, detailTab, detailSearch]);
+
+  const renderRecipientStatusBadge = (status?: string) => {
+    const s = String(status || 'pending').toLowerCase();
+    if (s === 'read' || s === 'replied') {
+      return (
+        <span className="crm-recipient-status-badge status-read">
+          <CheckCheck size={12} />
+          <span>{s === 'replied' ? 'Replied' : 'Read'}</span>
+        </span>
+      );
+    }
+    if (s === 'delivered') {
+      return (
+        <span className="crm-recipient-status-badge status-delivered">
+          <CheckCheck size={12} />
+          <span>Delivered</span>
+        </span>
+      );
+    }
+    if (s === 'sent') {
+      return (
+        <span className="crm-recipient-status-badge status-sent">
+          <Check size={12} />
+          <span>Sent</span>
+        </span>
+      );
+    }
+    if (s === 'failed' || s === 'skipped_no_consent') {
+      return (
+        <span className="crm-recipient-status-badge status-failed">
+          <AlertCircle size={12} />
+          <span>{s === 'skipped_no_consent' ? 'Skipped' : 'Failed'}</span>
+        </span>
+      );
+    }
+    return (
+      <span className="crm-recipient-status-badge status-pending">
+        <Clock size={12} />
+        <span>Pending</span>
+      </span>
+    );
   };
 
   const startNewBroadcastWizard = async () => {
@@ -497,7 +674,14 @@ export const CrmBroadcastManager: React.FC = () => {
                 broadcasts.map(b => (
                   <tr key={b.id}>
                     <td style={{ fontWeight: 600, color: '#17212C' }}>
-                      {b.name || b.campaignName || 'Campaign'}
+                      <button
+                        type="button"
+                        onClick={() => openBroadcastDetails(b, 'all')}
+                        className="crm-broadcast-name-link"
+                        title="Click to inspect all recipients for this broadcast"
+                      >
+                        {b.name || b.campaignName || 'Campaign'}
+                      </button>
                     </td>
                     <td style={{ color: '#0E7490', fontFamily: 'monospace', fontSize: '0.8rem' }}>
                       {b.templateName}
@@ -516,14 +700,55 @@ export const CrmBroadcastManager: React.FC = () => {
                         })()}
                       </span>
                     </td>
-                    <td style={{ fontWeight: 600, color: '#17212C' }}>{b.totalRecipients || 0}</td>
-                    <td style={{ fontWeight: 600, color: '#0E7490' }}>{b.sentCount || 0}</td>
-                    <td style={{ fontWeight: 600, color: '#16A34A' }}>
-                      {b.deliveredCount || 0}
+                    <td>
+                      <button
+                        type="button"
+                        onClick={() => openBroadcastDetails(b, 'all')}
+                        className="crm-metric-click-btn neutral"
+                        title="View all recipients"
+                      >
+                        {b.totalRecipients || 0}
+                      </button>
                     </td>
-                    <td style={{ fontWeight: 600, color: '#0284C7' }}>{b.readCount || 0}</td>
-                    <td style={{ fontWeight: 600, color: (b.failedCount || 0) > 0 ? '#DC2626' : '#64748B' }}>
-                      {b.failedCount || 0}
+                    <td>
+                      <button
+                        type="button"
+                        onClick={() => openBroadcastDetails(b, 'sent')}
+                        className="crm-metric-click-btn sent"
+                        title="View sent recipients"
+                      >
+                        {b.sentCount || 0}
+                      </button>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        onClick={() => openBroadcastDetails(b, 'delivered')}
+                        className="crm-metric-click-btn delivered"
+                        title="View delivered recipients"
+                      >
+                        {b.deliveredCount || 0}
+                      </button>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        onClick={() => openBroadcastDetails(b, 'read')}
+                        className="crm-metric-click-btn read"
+                        title="View read recipients"
+                      >
+                        {b.readCount || 0}
+                      </button>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        onClick={() => openBroadcastDetails(b, 'failed')}
+                        className={`crm-metric-click-btn ${(b.failedCount || 0) > 0 ? 'failed' : 'muted'}`}
+                        title="View failed recipients & reasons"
+                      >
+                        {b.failedCount || 0}
+                      </button>
                     </td>
                     <td>{renderStatusPill(b.status)}</td>
                     <td style={{ textAlign: 'right', color: '#667085', fontSize: '0.78rem', whiteSpace: 'nowrap' }}>
@@ -564,23 +789,44 @@ export const CrmBroadcastManager: React.FC = () => {
                 </div>
 
                 <div className="crm-mobile-broadcast-metrics">
-                  <span>
+                  <button
+                    type="button"
+                    onClick={() => openBroadcastDetails(b, 'all')}
+                    className="crm-mobile-metric-pill"
+                  >
                     Total: <strong>{b.totalRecipients || 0}</strong>
-                  </span>
-                  <span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openBroadcastDetails(b, 'sent')}
+                    className="crm-mobile-metric-pill"
+                  >
                     Sent: <strong style={{ color: '#0E7490' }}>{b.sentCount || 0}</strong>
-                  </span>
-                  <span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openBroadcastDetails(b, 'delivered')}
+                    className="crm-mobile-metric-pill"
+                  >
                     Delivered: <strong style={{ color: '#16A34A' }}>{b.deliveredCount || 0}</strong>
-                  </span>
-                  <span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openBroadcastDetails(b, 'read')}
+                    className="crm-mobile-metric-pill"
+                  >
                     Read: <strong style={{ color: '#0284C7' }}>{b.readCount || 0}</strong>
-                  </span>
-                  {(b.failedCount || 0) > 0 && (
-                    <span>
-                      Failed: <strong style={{ color: '#DC2626' }}>{b.failedCount}</strong>
-                    </span>
-                  )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openBroadcastDetails(b, 'failed')}
+                    className="crm-mobile-metric-pill"
+                  >
+                    Failed:{' '}
+                    <strong style={{ color: (b.failedCount || 0) > 0 ? '#DC2626' : '#64748B' }}>
+                      {b.failedCount || 0}
+                    </strong>
+                  </button>
                   <span style={{ marginLeft: 'auto', color: '#667085' }}>
                     {b.createdAt ? new Date(b.createdAt).toLocaleDateString() : '—'}
                   </span>
@@ -1319,6 +1565,239 @@ export const CrmBroadcastManager: React.FC = () => {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Broadcast Delivery Report Modal (Clickable Recipients / Sent / Delivered / Read / Failed) */}
+      {detailBroadcast && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="broadcast-recipients-modal-title"
+          onClick={closeBroadcastDetails}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1200,
+            background: 'rgba(15, 23, 42, 0.48)',
+            backdropFilter: 'blur(6px)',
+            WebkitBackdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px'
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="crm-broadcast-report-modal"
+          >
+            {/* Modal Header */}
+            <div className="crm-broadcast-report-header">
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <h3 id="broadcast-recipients-modal-title" className="crm-broadcast-report-title">
+                    {detailBroadcast.name || detailBroadcast.campaignName || 'Broadcast Report'}
+                  </h3>
+                  {renderStatusPill(detailBroadcast.status)}
+                </div>
+                <div className="crm-broadcast-report-subtitle">
+                  <span className="crm-broadcast-report-tmpl">{detailBroadcast.templateName}</span>
+                  <span>•</span>
+                  <span>
+                    {detailBroadcast.createdAt
+                      ? new Date(detailBroadcast.createdAt).toLocaleString([], {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit'
+                        })
+                      : '—'}
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                <button
+                  type="button"
+                  onClick={() => openBroadcastDetails(detailBroadcast, detailTab)}
+                  disabled={detailLoading}
+                  className="crm-icon-btn bordered"
+                  title="Refresh delivery statuses"
+                  aria-label="Refresh delivery statuses"
+                >
+                  <RefreshCw size={14} className={detailLoading ? 'animate-spin' : ''} />
+                </button>
+                <button
+                  type="button"
+                  onClick={closeBroadcastDetails}
+                  className="crm-icon-btn bordered"
+                  aria-label="Close delivery report"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+
+            {/* Clickable Status Filter Tabs */}
+            <div className="crm-broadcast-report-tabs" role="tablist" aria-label="Filter broadcast recipients by status">
+              {(
+                [
+                  { id: 'all', label: 'All Recipients', count: detailTabCounts.all, tone: 'neutral' },
+                  { id: 'sent', label: 'Sent', count: detailTabCounts.sent, tone: 'sent' },
+                  { id: 'delivered', label: 'Delivered', count: detailTabCounts.delivered, tone: 'delivered' },
+                  { id: 'read', label: 'Read', count: detailTabCounts.read, tone: 'read' },
+                  { id: 'failed', label: 'Failed', count: detailTabCounts.failed, tone: 'failed' },
+                ] as const
+              ).map(tab => {
+                const isActive = detailTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => setDetailTab(tab.id)}
+                    className={`crm-report-tab-btn tone-${tab.tone} ${isActive ? 'active' : ''}`}
+                  >
+                    <span>{tab.label}</span>
+                    <span className="crm-report-tab-count">{tab.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Search Bar */}
+            <div className="crm-broadcast-report-search-row">
+              <div className="crm-search-box" style={{ flex: 1 }}>
+                <Search size={15} className="crm-search-icon" />
+                <input
+                  type="text"
+                  placeholder="Search by contact name, phone number, company, or failure reason..."
+                  value={detailSearch}
+                  onChange={e => setDetailSearch(e.target.value)}
+                  className="crm-search-input"
+                />
+                {detailSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setDetailSearch('')}
+                    className="crm-search-clear"
+                    aria-label="Clear recipient search"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+              <div className="crm-broadcast-report-showing">
+                Showing <strong>{filteredDetailRecipients.length}</strong> of{' '}
+                <strong>{detailTabCounts[detailTab]}</strong>
+              </div>
+            </div>
+
+            {/* Recipient List Body */}
+            <div className="crm-broadcast-report-body">
+              {detailLoading ? (
+                <div className="crm-broadcast-report-empty">
+                  <RefreshCw size={22} className="animate-spin" style={{ color: '#0E7490', marginBottom: '8px' }} />
+                  <div>Loading recipient delivery breakdown...</div>
+                </div>
+              ) : detailError ? (
+                <div className="crm-broadcast-report-empty" style={{ color: '#B91C1C' }}>
+                  <AlertCircle size={22} style={{ marginBottom: '8px' }} />
+                  <div>{detailError}</div>
+                </div>
+              ) : filteredDetailRecipients.length === 0 ? (
+                <div className="crm-broadcast-report-empty">
+                  <Users size={24} style={{ opacity: 0.4, marginBottom: '8px' }} />
+                  <div style={{ fontWeight: 600, color: '#1E293B' }}>
+                    {detailRecipients.length === 0
+                      ? 'No recipient delivery logs recorded'
+                      : `No ${detailTab === 'all' ? '' : `${detailTab} `}recipients match this filter`}
+                  </div>
+                  <div style={{ fontSize: '0.8rem', color: '#64748B', marginTop: '4px' }}>
+                    {detailSearch.trim()
+                      ? 'Try clearing the search query or selecting another status tab.'
+                      : 'Delivery, read, and failure statuses update automatically as Meta webhooks arrive.'}
+                  </div>
+                </div>
+              ) : (
+                <div className="crm-broadcast-recipient-list">
+                  {filteredDetailRecipients.map(r => {
+                    const displayName = r.contactName || r.phone || 'Unknown Contact';
+                    const errText = formatRecipientErrorSummary(r.errorMessage);
+                    const timeLabel = r.readAt
+                      ? `Read ${formatRecipientTimestamp(r.readAt)}`
+                      : r.deliveredAt
+                      ? `Delivered ${formatRecipientTimestamp(r.deliveredAt)}`
+                      : r.sentAt
+                      ? `Sent ${formatRecipientTimestamp(r.sentAt)}`
+                      : formatRecipientTimestamp(r.createdAt);
+
+                    return (
+                      <div key={r.id} className="crm-broadcast-recipient-row">
+                        <div className="crm-broadcast-recipient-main">
+                          <div className="crm-broadcast-recipient-avatar">
+                            {getInitials(displayName)}
+                          </div>
+                          <div className="crm-broadcast-recipient-info">
+                            <div className="crm-broadcast-recipient-name-row">
+                              <span className="crm-broadcast-recipient-name">{displayName}</span>
+                              {r.category && (
+                                <span className="crm-subtle-pill" style={{ fontSize: '0.68rem', padding: '1px 7px' }}>
+                                  {r.category}
+                                </span>
+                              )}
+                            </div>
+                            <div className="crm-broadcast-recipient-meta">
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                <Phone size={11} />
+                                {r.phone}
+                              </span>
+                              {r.companyName && (
+                                <>
+                                  <span>•</span>
+                                  <span>{r.companyName}</span>
+                                </>
+                              )}
+                              <span>•</span>
+                              <span>{timeLabel}</span>
+                            </div>
+                            {errText && (
+                              <div className="crm-broadcast-recipient-error">
+                                <AlertCircle size={13} style={{ flexShrink: 0, marginTop: '1px' }} />
+                                <span>{errText}</span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="crm-broadcast-recipient-right">
+                          {renderRecipientStatusBadge(r.status)}
+                          {onOpenChat && r.contactId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const targetId = r.contactId;
+                                closeBroadcastDetails();
+                                onOpenChat(targetId);
+                              }}
+                              className="crm-btn-sm-outline"
+                              title={`Open WhatsApp chat with ${displayName}`}
+                            >
+                              <MessageSquare size={12} />
+                              <span>Chat</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

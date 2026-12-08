@@ -7,7 +7,7 @@
 export type CrmContactCategory = 'Employees' | 'Scanned Contacts' | 'Customers' | 'Others';
 export type CrmContactSource = 'HRMS_EMPLOYEE' | 'VISITING_CARD' | 'MANUAL' | 'INBOUND_CHAT';
 export type CrmConsentStatus = 'Opted In' | 'Not Opted In' | 'Unknown';
-export type CrmConversationStatus = 'open' | 'pending' | 'closed';
+export type CrmConversationStatus = 'open' | 'pending' | 'closed' | 'snoozed';
 export type CrmSenderType = 'customer' | 'agent' | 'bot';
 export type CrmContentType = 'text' | 'image' | 'document' | 'audio' | 'video' | 'location' | 'template' | 'interactive';
 export type CrmMessageStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed';
@@ -70,6 +70,14 @@ export interface CrmConversation {
   updatedAt: string;
 }
 
+export interface CrmConversationCounts {
+  all: number;
+  unread: number;
+  unreadMessages: number;
+  open: number;
+  closed: number;
+}
+
 export interface CrmMessage {
   id: string;
   conversationId: string;
@@ -120,6 +128,8 @@ export interface CrmBroadcastRecipient {
   contactId: string;
   phone: string;
   contactName?: string;
+  companyName?: string | null;
+  category?: string | null;
   wamid?: string | null;
   status: CrmRecipientStatus;
   sentAt?: string | null;

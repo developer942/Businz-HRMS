@@ -217,7 +217,16 @@ export const CrmTemplateManager: React.FC = () => {
 
     try {
       const result = await crmService.deleteTemplate(target.id, { localOnly });
-      setTemplates(prev => prev.filter(item => item.id !== target.id));
+      const targetNameLower = String(target.name || '').toLowerCase().trim();
+      setTemplates(prev =>
+        prev.filter(item => {
+          if (item.id === target.id) return false;
+          if (result.deletedByName && String(item.name || '').toLowerCase().trim() === targetNameLower) {
+            return false;
+          }
+          return true;
+        })
+      );
       setDeleteTarget(null);
       setDeleteModalError(null);
       setActionAlert({
@@ -955,7 +964,7 @@ export const CrmTemplateManager: React.FC = () => {
                   <div>{deleteModalError.message}</div>
                   {deleteModalError.canForceLocalDelete && (
                     <div style={{ marginTop: '6px', color: '#7F1D1D', fontSize: '0.78rem' }}>
-                      You can still remove this template from HRMS locally below (clicking Sync Meta later will re-import it until removed in Meta WhatsApp Manager).
+                      You can permanently remove this template from HRMS below — it will stay hidden even if you click Sync Meta later.
                     </div>
                   )}
                 </div>

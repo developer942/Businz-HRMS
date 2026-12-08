@@ -264,7 +264,7 @@ export const WhatsAppCRMModule: React.FC = () => {
           <CrmContactsDirectory onStartChat={handleStartChatFromDirectory} />
         )}
         {activeTab === 'broadcasts' && (
-          <CrmBroadcastManager />
+          <CrmBroadcastManager onOpenChat={handleStartChatFromDirectory} />
         )}
         {activeTab === 'templates' && (
           <CrmTemplateManager />
