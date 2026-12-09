@@ -226,28 +226,7 @@ export const Settings: React.FC<SettingsProps> = ({ onLogout, initialSection }) 
     <div style={{ padding: '0 8px 48px', minHeight: '100%', fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif" }}>
       {/* If no section is selected (activeSection === null), show the Separate One-by-One Settings Cards List */}
       {activeSection === null ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          {/* Top Banner Card */}
-          <div className="welcome-banner-card" style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '16px'
-          }}>
-            <div>
-              <h1 className="welcome-banner-title">
-                Settings
-              </h1>
-              <p className="welcome-banner-subtitle">
-                Configure personal credentials, organizational rules, shift timings, and payroll structures.
-              </p>
-            </div>
-          </div>
-
-          {/* One by One Cards List */}
-          <SettingsDashboard onSelectSection={handleSelectSection} />
-        </div>
+        <SettingsDashboard onSelectSection={handleSelectSection} />
       ) : (
         /* If a section is selected, render it SEPARATELY in full-width with ONLY the back arrow icon */
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', width: '100%' }}>
