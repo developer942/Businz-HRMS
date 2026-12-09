@@ -27,7 +27,6 @@ interface SettingsRowItem {
   icon: LucideIcon;
   color: string;
   bgColor: string;
-  statusBadge: string | null;
 }
 
 interface SettingsGroup {
@@ -39,21 +38,8 @@ export const SettingsDashboard: React.FC<SettingsDashboardProps> = ({
   onSelectSection,
   searchQuery = ''
 }) => {
-  const {
-    companyInfo,
-    masterAttendancePolicies,
-    masterLeavePolicies,
-    payrollSettingsConfig,
-    rewardPolicies,
-    currentUser
-  } = useHRMS();
-
+  const { currentUser } = useHRMS();
   const isEmployee = currentUser.role === 'Employee';
-
-  const activeAttCount = masterAttendancePolicies.filter(p => p.status === 'Active').length;
-  const activeLeaveCount = masterLeavePolicies.filter(p => p.status === 'Active').length;
-  const activeSalaryComps = (payrollSettingsConfig.components || []).filter(c => c.active).length;
-  const activeRewardsCount = rewardPolicies.filter(p => p.status === 'Active').length;
 
   const groups: SettingsGroup[] = [
     {
@@ -65,8 +51,7 @@ export const SettingsDashboard: React.FC<SettingsDashboardProps> = ({
           description: 'Contact details, password and notification preferences.',
           icon: User,
           color: '#0E7490',
-          bgColor: '#ECFEFF',
-          statusBadge: `${currentUser.name} (${currentUser.role})`
+          bgColor: '#ECFEFF'
         },
         {
           id: 'company_details',
@@ -74,8 +59,7 @@ export const SettingsDashboard: React.FC<SettingsDashboardProps> = ({
           description: 'Company registration, branches and departments.',
           icon: Building2,
           color: '#0E7490',
-          bgColor: '#ECFEFF',
-          statusBadge: companyInfo.companyName || 'Configure Details'
+          bgColor: '#ECFEFF'
         },
         {
           id: 'integrations',
@@ -83,8 +67,7 @@ export const SettingsDashboard: React.FC<SettingsDashboardProps> = ({
           description: 'WhatsApp, Gmail, Tally and other connected services.',
           icon: Layers,
           color: '#0E7490',
-          bgColor: '#ECFEFF',
-          statusBadge: null
+          bgColor: '#ECFEFF'
         }
       ]
     },
@@ -97,8 +80,7 @@ export const SettingsDashboard: React.FC<SettingsDashboardProps> = ({
           description: 'Shifts, overtime and GPS geofences.',
           icon: Clock,
           color: '#1D4ED8',
-          bgColor: '#EFF6FF',
-          statusBadge: `${activeAttCount} active ${activeAttCount === 1 ? 'policy' : 'policies'}`
+          bgColor: '#EFF6FF'
         },
         {
           id: 'leave_management',
@@ -106,8 +88,7 @@ export const SettingsDashboard: React.FC<SettingsDashboardProps> = ({
           description: 'Leave balances, unpaid leave and approvals.',
           icon: CalendarDays,
           color: '#7C3AED',
-          bgColor: '#F3E8FF',
-          statusBadge: `${activeLeaveCount} active ${activeLeaveCount === 1 ? 'policy' : 'policies'}`
+          bgColor: '#F3E8FF'
         }
       ]
     },
@@ -120,8 +101,7 @@ export const SettingsDashboard: React.FC<SettingsDashboardProps> = ({
           description: 'Salary components, deductions and contributions.',
           icon: CreditCard,
           color: '#15803D',
-          bgColor: '#ECFDF5',
-          statusBadge: `${activeSalaryComps} active ${activeSalaryComps === 1 ? 'component' : 'components'}`
+          bgColor: '#ECFDF5'
         },
         {
           id: 'rewards_recognition',
@@ -129,8 +109,7 @@ export const SettingsDashboard: React.FC<SettingsDashboardProps> = ({
           description: 'Attendance rewards and eligibility.',
           icon: Trophy,
           color: '#EA580C',
-          bgColor: '#FFF7ED',
-          statusBadge: `${activeRewardsCount} active ${activeRewardsCount === 1 ? 'program' : 'programs'}`
+          bgColor: '#FFF7ED'
         },
         {
           id: 'advance_loan_policy',
@@ -138,8 +117,7 @@ export const SettingsDashboard: React.FC<SettingsDashboardProps> = ({
           description: 'Advance limits and repayment terms.',
           icon: Banknote,
           color: '#15803D',
-          bgColor: '#ECFDF5',
-          statusBadge: null
+          bgColor: '#ECFDF5'
         }
       ]
     }
@@ -155,8 +133,7 @@ export const SettingsDashboard: React.FC<SettingsDashboardProps> = ({
         if (!normalizedQuery) return true;
         return (
           item.title.toLowerCase().includes(normalizedQuery) ||
-          item.description.toLowerCase().includes(normalizedQuery) ||
-          (item.statusBadge ? item.statusBadge.toLowerCase().includes(normalizedQuery) : false)
+          item.description.toLowerCase().includes(normalizedQuery)
         );
       })
     }))
@@ -195,14 +172,6 @@ export const SettingsDashboard: React.FC<SettingsDashboardProps> = ({
                   <span className="settings-list-copy">
                     <span className="settings-list-title">{item.title}</span>
                     <span className="settings-list-desc">{item.description}</span>
-                  </span>
-
-                  <span className="settings-list-badge-slot">
-                    {item.statusBadge ? (
-                      <span className="settings-list-badge" title={item.statusBadge}>
-                        {item.statusBadge}
-                      </span>
-                    ) : null}
                   </span>
 
                   <span className="settings-list-chevron" aria-hidden="true">
