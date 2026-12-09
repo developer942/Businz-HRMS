@@ -1185,11 +1185,11 @@ export class CrmRepository {
       .select('*')
       .eq('conversation_id', conversationId)
       .eq('company_id', companyId)
-      .order('created_at', { ascending: true })
+      .order('created_at', { ascending: false })
       .range(offset, offset + limit - 1);
 
     if (error) throw new Error(error.message);
-    return (data || []).map(this.mapMessageRow);
+    return (data || []).reverse().map(this.mapMessageRow);
   }
 
   async insertMessage(data: {

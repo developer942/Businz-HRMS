@@ -5,7 +5,7 @@
  * Copyright (c) 2026 Arnas Donauskas - MIT License
  */
 
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Search,
   Send,
@@ -319,8 +319,12 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
   const [showScrollBottomPill, setShowScrollBottomPill] = useState(false);
   const [unreadNewCount, setUnreadNewCount] = useState(0);
   const chatAreaRef = useRef<HTMLDivElement>(null);
+  const messagesContentRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef<boolean>(true);
   const prevMessagesLengthRef = useRef<number>(0);
+  const pendingInitialScrollConvIdRef = useRef<string | null>(null);
+  const lastScrollHeightRef = useRef<number>(0);
+  const lastScrollTopRef = useRef<number>(0);
 
   // Concurrency & Stale Request Guard
   const selectedConvIdRef = useRef<string | null>(null);
@@ -426,6 +430,8 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
   // Handle active conversation change & toggle body class for full-screen mobile chat
   useEffect(() => {
     if (selectedConvId) {
+      pendingInitialScrollConvIdRef.current = selectedConvId;
+      isNearBottomRef.current = true;
       document.body.classList.add('crm-in-active-chat');
       loadConversationData(selectedConvId);
       const interval = setInterval(() => {
@@ -454,30 +460,49 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
 
   // Auto-scroll logic: scroll to bottom if near bottom or initial load
   const scrollToBottom = useCallback((smooth = true) => {
-    if (chatAreaRef.current) {
-      chatAreaRef.current.scrollTo({
-        top: chatAreaRef.current.scrollHeight,
-        behavior: smooth ? 'smooth' : 'auto'
-      });
+    const el = chatAreaRef.current;
+    if (el) {
+      if (smooth) {
+        el.scrollTo({
+          top: el.scrollHeight,
+          behavior: 'smooth'
+        });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+      lastScrollHeightRef.current = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
       isNearBottomRef.current = true;
       setShowScrollBottomPill(false);
       setUnreadNewCount(0);
     }
   }, []);
 
-  // Watch messages change to handle scroll & notification
-  useEffect(() => {
+  // Watch messages change to handle scroll & notification synchronously before paint
+  useLayoutEffect(() => {
+    if (!selectedConvId || loadingMessages) return;
+
     const currentLength = messages.length;
-    const prevLength = prevMessagesLengthRef.current;
-    prevMessagesLengthRef.current = currentLength;
-
-    if (currentLength === 0) return;
-
-    // If initial load for a conversation, jump immediately to bottom without smooth transition
-    if (prevLength === 0 || loadingMessages) {
-      scrollToBottom(false);
+    if (currentLength === 0) {
+      prevMessagesLengthRef.current = 0;
       return;
     }
+
+    // On initial load for a conversation, jump immediately to bottom before paint + after 1 layout frame
+    if (pendingInitialScrollConvIdRef.current === selectedConvId) {
+      pendingInitialScrollConvIdRef.current = null;
+      prevMessagesLengthRef.current = currentLength;
+      scrollToBottom(false);
+      const rafId = requestAnimationFrame(() => {
+        if (isNearBottomRef.current) {
+          scrollToBottom(false);
+        }
+      });
+      return () => cancelAnimationFrame(rafId);
+    }
+
+    const prevLength = prevMessagesLengthRef.current;
+    prevMessagesLengthRef.current = currentLength;
 
     // If new messages arrived:
     if (currentLength > prevLength) {
@@ -492,17 +517,60 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
         setShowScrollBottomPill(true);
       }
     }
-  }, [messages, loadingMessages, scrollToBottom]);
+  }, [selectedConvId, messages, loadingMessages, scrollToBottom]);
+
+  // Keep bottom pinned if late-loading media/templates grow content height while near bottom
+  useEffect(() => {
+    const areaEl = chatAreaRef.current;
+    const contentEl = messagesContentRef.current;
+    if (!selectedConvId || loadingMessages || !areaEl || !contentEl) return;
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        if (isNearBottomRef.current) {
+          scrollToBottom(false);
+        }
+      });
+      observer.observe(contentEl);
+    }
+
+    const handleMediaLoad = () => {
+      if (isNearBottomRef.current) {
+        scrollToBottom(false);
+      }
+    };
+    areaEl.addEventListener('load', handleMediaLoad, true);
+
+    return () => {
+      observer?.disconnect();
+      areaEl.removeEventListener('load', handleMediaLoad, true);
+    };
+  }, [selectedConvId, loadingMessages, scrollToBottom]);
 
   const handleChatScroll = () => {
-    if (!chatAreaRef.current) return;
-    const { scrollTop, scrollHeight, clientHeight } = chatAreaRef.current;
-    const threshold = 90;
-    const near = scrollHeight - scrollTop - clientHeight <= threshold;
+    const el = chatAreaRef.current;
+    if (!el) return;
+    const { scrollTop, scrollHeight, clientHeight } = el;
+    const grewWithoutUserScrollingUp =
+      scrollHeight > lastScrollHeightRef.current && scrollTop >= lastScrollTopRef.current - 2;
+    lastScrollHeightRef.current = scrollHeight;
+    lastScrollTopRef.current = scrollTop;
+
+    if (grewWithoutUserScrollingUp && isNearBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+      return;
+    }
+
+    const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
+    const near = distanceFromBottom <= 90;
     isNearBottomRef.current = near;
     if (near) {
       setShowScrollBottomPill(false);
       setUnreadNewCount(0);
+    } else if (distanceFromBottom > 220) {
+      setShowScrollBottomPill(true);
     }
   };
 
@@ -644,8 +712,10 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
 
   // Safe conversation selection with Draft Preservation
   const handleSelectConversation = (conv: CrmConversation) => {
+    const isSwitching = selectedConvIdRef.current !== conv.id;
+
     // 1. Save draft of previously selected conversation
-    if (selectedConvIdRef.current && selectedConvIdRef.current !== conv.id) {
+    if (selectedConvIdRef.current && isSwitching) {
       draftsRef.current[selectedConvIdRef.current] = inputText;
     }
 
@@ -661,11 +731,19 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
       textareaRef.current.style.height = 'auto';
     }
 
-    // 4. Reset scroll state
+    // 4. Clear stale messages & reset scroll state when switching, or jump to bottom if re-clicked
     setShowScrollBottomPill(false);
     setUnreadNewCount(0);
     isNearBottomRef.current = true;
-    prevMessagesLengthRef.current = 0;
+    if (isSwitching) {
+      setMessages([]);
+      pendingInitialScrollConvIdRef.current = conv.id;
+      prevMessagesLengthRef.current = 0;
+      lastScrollHeightRef.current = 0;
+      lastScrollTopRef.current = 0;
+    } else {
+      scrollToBottom(true);
+    }
   };
 
   const handleBackToList = () => {
@@ -715,18 +793,25 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
       const msgs = await crmService.getMessages(convId);
       if (currentSeq !== loadRequestSeqRef.current || selectedConvIdRef.current !== convId) return;
 
+      // Render fetched messages immediately and clear loading flag before markAsRead
+      // so initial bottom-scroll runs on the mounted message stream.
       setMessages(msgs);
+      setLoadingMessages(false);
 
-      // Mark conversation as read
-      const hadUnread = Boolean((conv?.unreadCount || 0) > 0);
-      const readRes = await crmService.markAsRead(convId);
-      setConversations(prev =>
-        prev.map(c => (c.id === convId ? { ...c, unreadCount: 0 } : c))
-      );
-      if (readRes?.counts) {
-        setConvCounts(readRes.counts);
-      } else if (hadUnread) {
-        setConvCounts(prev => (prev ? { ...prev, unread: Math.max(0, prev.unread - 1) } : prev));
+      // Mark conversation as read (non-blocking for message stream render)
+      try {
+        const hadUnread = Boolean((conv?.unreadCount || 0) > 0);
+        const readRes = await crmService.markAsRead(convId);
+        setConversations(prev =>
+          prev.map(c => (c.id === convId ? { ...c, unreadCount: 0 } : c))
+        );
+        if (readRes?.counts) {
+          setConvCounts(readRes.counts);
+        } else if (hadUnread) {
+          setConvCounts(prev => (prev ? { ...prev, unread: Math.max(0, prev.unread - 1) } : prev));
+        }
+      } catch (readErr) {
+        console.error('Error marking conversation read:', readErr);
       }
     } catch (err) {
       console.error('Error loading conversation data:', err);
@@ -1763,7 +1848,8 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
                   </button>
                 </div>
               ) : (
-                messages.map((msg, idx) => {
+                <div ref={messagesContentRef} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {messages.map((msg, idx) => {
                   const isOutbound =
                     msg.senderType === 'agent' || msg.senderType === 'bot' || msg.senderType === 'system';
                   const prevMsg = idx > 0 ? messages[idx - 1] : null;
@@ -2034,7 +2120,8 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
                       </div>
                     </React.Fragment>
                   );
-                })
+                })}
+                </div>
               )}
             </div>
 
