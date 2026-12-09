@@ -709,16 +709,16 @@ export const FieldAllowanceModule: React.FC = () => {
                           />
                         </th>
                         <th style={{ width: '42px', textAlign: 'center' }}>#</th>
-                        <th>Trip #</th>
-                        {showEmployeeColumn && <th>Employee</th>}
-                        <th>Purpose & Destination</th>
-                        <th>Trip Dates</th>
-                        <th style={{ textAlign: 'right' }}>Requested</th>
-                        <th style={{ textAlign: 'right' }}>Allocated</th>
-                        <th style={{ textAlign: 'right' }}>Spent</th>
-                        <th style={{ textAlign: 'right' }}>Balance</th>
-                        <th>Status</th>
-                        <th style={{ textAlign: 'center' }}>Action</th>
+                        <th style={{ whiteSpace: 'nowrap' }}>Trip #</th>
+                        {showEmployeeColumn && <th style={{ minWidth: '175px' }}>Employee</th>}
+                        <th style={{ minWidth: '170px' }}>Purpose & Destination</th>
+                        <th style={{ whiteSpace: 'nowrap' }}>Trip Dates</th>
+                        <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Requested</th>
+                        <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Allocated</th>
+                        <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Spent</th>
+                        <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Balance</th>
+                        <th style={{ whiteSpace: 'nowrap' }}>Status</th>
+                        <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -769,18 +769,18 @@ export const FieldAllowanceModule: React.FC = () => {
                               <td style={{ textAlign: 'center', color: '#0E7490', fontWeight: 700, fontSize: '0.82rem' }}>
                                 {serialNo}
                               </td>
-                              <td style={{ fontWeight: 700, fontFamily: 'monospace', color: '#0F172A' }}>
+                              <td style={{ fontWeight: 700, fontFamily: 'monospace', color: '#0F172A', whiteSpace: 'nowrap' }}>
                                 {row.trip_code}
                               </td>
                               {showEmployeeColumn && (
-                                <td>
+                                <td style={{ minWidth: '175px' }}>
                                   <div style={{ fontWeight: 700, color: '#0F172A' }}>{row.employee_name}</div>
-                                  <div style={{ fontSize: '0.74rem', color: 'var(--color-text-secondary)' }}>
+                                  <div style={{ fontSize: '0.74rem', color: 'var(--color-text-secondary)', whiteSpace: 'nowrap' }}>
                                     {row.employee_id} • {row.department_name || 'Operations'}
                                   </div>
                                 </td>
                               )}
-                              <td style={{ maxWidth: '230px' }}>
+                              <td style={{ minWidth: '170px' }}>
                                 <div style={{ fontWeight: 650, color: '#1E293B' }}>{row.purpose}</div>
                                 <div
                                   style={{
@@ -802,13 +802,13 @@ export const FieldAllowanceModule: React.FC = () => {
                                   to {formatDateDDMMYYYY(row.end_date)}
                                 </div>
                               </td>
-                              <td style={{ textAlign: 'right', fontWeight: 700 }}>
+                              <td style={{ textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
                                 {row.advance_required ? formatInr(row.requested_amount) : 'No Advance'}
                               </td>
-                              <td style={{ textAlign: 'right', fontWeight: 700, color: '#0E7490' }}>
+                              <td style={{ textAlign: 'right', fontWeight: 700, color: '#0E7490', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
                                 {formatInr(row.allocated_amount)}
                               </td>
-                              <td style={{ textAlign: 'right', fontWeight: 700, color: '#DC2626' }}>
+                              <td style={{ textAlign: 'right', fontWeight: 700, color: '#DC2626', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
                                 {formatInr(row.total_spent)}
                               </td>
                               <td
@@ -816,11 +816,13 @@ export const FieldAllowanceModule: React.FC = () => {
                                   textAlign: 'right',
                                   fontWeight: 800,
                                   color: row.balance < 0 ? '#DC2626' : '#15803D',
+                                  whiteSpace: 'nowrap',
+                                  fontVariantNumeric: 'tabular-nums',
                                 }}
                               >
                                 {formatSignedInr(row.balance)}
                               </td>
-                              <td>
+                              <td style={{ whiteSpace: 'nowrap' }}>
                                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '3px' }}>
                                   <span className={`status-pill ${getStatusPillClass(row.status)}`}>
                                     {STATUS_LABELS[row.status] || row.status}
@@ -837,8 +839,8 @@ export const FieldAllowanceModule: React.FC = () => {
                                   )}
                                 </div>
                               </td>
-                              <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
-                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                              <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px' }}>
                                   {reviewPerm.allowed ? (
                                     <button
                                       type="button"

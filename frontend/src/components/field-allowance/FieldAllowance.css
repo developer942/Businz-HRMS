@@ -7,6 +7,44 @@
   box-sizing: border-box;
 }
 
+.petty-cash-container.fa-root {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  background-color: transparent;
+  min-height: auto;
+  overflow-x: clip;
+}
+
+.fa-root .petty-cash-section-card {
+  padding: 20px;
+}
+
+.fa-root .petty-cash-table th {
+  padding: 12px 12px;
+  white-space: nowrap;
+}
+
+.fa-root .petty-cash-table td {
+  padding: 13px 12px;
+}
+
+.fa-root .petty-cash-table th:first-child,
+.fa-root .petty-cash-table td:first-child {
+  padding-left: 14px;
+  padding-right: 8px;
+}
+
+.fa-root .petty-cash-table th:last-child,
+.fa-root .petty-cash-table td:last-child {
+  padding-right: 16px;
+}
+
+.fa-root .status-pill {
+  white-space: nowrap;
+}
+
 .fa-root {
   max-width: 100%;
   overflow-x: clip;
@@ -323,6 +361,10 @@
 }
 
 @media (max-width: 768px) {
+  .petty-cash-container.fa-root {
+    padding: 0;
+  }
+
   .fa-desktop-table {
     display: none !important;
   }
