@@ -14,6 +14,7 @@ import {
 import { computeDueStatus, EnhancedTask } from '../../types/tasks';
 import { formatDateDayMonthYear } from '../../utils/dateUtils';
 import { preventSpaceEnterPropagation } from '../../utils/keyboardUtils';
+import { isTaskAssignedByUser } from '../../utils/taskPermissions';
 
 interface Props {
   onViewTask: (taskId: string) => void;
@@ -81,6 +82,14 @@ export const TeamTasks: React.FC<Props> = ({ onViewTask }) => {
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [rowsPerPage, setRowsPerPage] = useState<number>(10);
   const [jumpPageInput, setJumpPageInput] = useState<string>('');
+
+  const deletableSelectedIds = useMemo(() => {
+    const byId = new Map(enhancedTasks.map(t => [t.id, t]));
+    return selectedTaskIds.filter(id => {
+      const t = byId.get(id);
+      return t ? isTaskAssignedByUser(t, currentUser, employees) : false;
+    });
+  }, [selectedTaskIds, enhancedTasks, currentUser, employees]);
 
   const isManagerOrAdmin = useMemo(() => {
     return (
@@ -203,12 +212,12 @@ export const TeamTasks: React.FC<Props> = ({ onViewTask }) => {
   };
 
   const handleBulkDelete = () => {
-    if (selectedTaskIds.length === 0) return;
-    if (window.confirm(`Are you sure you want to delete ${selectedTaskIds.length} selected team task(s)?`)) {
-      selectedTaskIds.forEach(id => {
+    if (deletableSelectedIds.length === 0) return;
+    if (window.confirm(`Are you sure you want to delete ${deletableSelectedIds.length} selected team task(s)?`)) {
+      deletableSelectedIds.forEach(id => {
         deleteEnhancedTask?.(id);
       });
-      setSelectedTaskIds([]);
+      setSelectedTaskIds(prev => prev.filter(id => !deletableSelectedIds.includes(id)));
     }
   };
 
@@ -1319,12 +1328,17 @@ export const TeamTasks: React.FC<Props> = ({ onViewTask }) => {
           >
             <span>✏️ Edit Info</span>
           </button>
-          {isManagerOrAdmin && (
+          {deletableSelectedIds.length > 0 && (
             <>
               <span style={{ color: '#475569' }}>|</span>
               <button
                 type="button"
                 onClick={handleBulkDelete}
+                title={
+                  deletableSelectedIds.length < selectedTaskIds.length
+                    ? 'Only tasks assigned by you can be deleted'
+                    : 'Delete selected team task(s)'
+                }
                 style={{
                   background: 'none',
                   border: 'none',
@@ -1338,7 +1352,11 @@ export const TeamTasks: React.FC<Props> = ({ onViewTask }) => {
                 }}
               >
                 <Trash2 size={14} />
-                <span>🗑️ Delete</span>
+                <span>
+                  {deletableSelectedIds.length < selectedTaskIds.length
+                    ? `🗑️ Delete (${deletableSelectedIds.length})`
+                    : '🗑️ Delete'}
+                </span>
               </button>
             </>
           )}

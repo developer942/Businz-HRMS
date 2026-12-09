@@ -23,6 +23,7 @@ import {
   formatDateDayMonthYear
 } from '../../utils/dateUtils';
 import { preventSpaceEnterPropagation } from '../../utils/keyboardUtils';
+import { isTaskAssignedByUser } from '../../utils/taskPermissions';
 
 interface Props {
   onViewTask: (taskId: string) => void;
@@ -79,14 +80,13 @@ export const TaskRegister: React.FC<Props> = ({
   const [rowsPerPage, setRowsPerPage] = useState<number>(10);
   const [jumpPageInput, setJumpPageInput] = useState<string>('');
 
-  const isManagerOrAdmin = useMemo(() => {
-    return (
-      currentUser.role === 'Super Admin' ||
-      currentUser.role === 'CEO' ||
-      currentUser.role === 'HR' ||
-      currentUser.role === 'Manager'
-    );
-  }, [currentUser.role]);
+  const deletableSelectedIds = useMemo(() => {
+    const byId = new Map(enhancedTasks.map(t => [t.id, t]));
+    return selectedTaskIds.filter(id => {
+      const t = byId.get(id);
+      return t ? isTaskAssignedByUser(t, currentUser, employees) : false;
+    });
+  }, [selectedTaskIds, enhancedTasks, currentUser, employees]);
 
   useEffect(() => {
     setSelectedStatus(externalStatusFilter);
@@ -268,12 +268,12 @@ export const TaskRegister: React.FC<Props> = ({
   };
 
   const handleBulkDelete = () => {
-    if (selectedTaskIds.length === 0) return;
-    if (window.confirm(`Are you sure you want to delete ${selectedTaskIds.length} selected task(s)?`)) {
-      selectedTaskIds.forEach(id => {
+    if (deletableSelectedIds.length === 0) return;
+    if (window.confirm(`Are you sure you want to delete ${deletableSelectedIds.length} selected task(s)?`)) {
+      deletableSelectedIds.forEach(id => {
         deleteEnhancedTask?.(id);
       });
-      setSelectedTaskIds([]);
+      setSelectedTaskIds(prev => prev.filter(id => !deletableSelectedIds.includes(id)));
     }
   };
 
@@ -1239,12 +1239,17 @@ export const TaskRegister: React.FC<Props> = ({
           >
             <span>✏️ Edit Info</span>
           </button>
-          {isManagerOrAdmin && (
+          {deletableSelectedIds.length > 0 && (
             <>
               <span style={{ color: '#475569' }}>|</span>
               <button
                 type="button"
                 onClick={handleBulkDelete}
+                title={
+                  deletableSelectedIds.length < selectedTaskIds.length
+                    ? 'Only tasks assigned by you can be deleted'
+                    : 'Delete selected task(s)'
+                }
                 style={{
                   background: 'none',
                   border: 'none',
@@ -1258,7 +1263,11 @@ export const TaskRegister: React.FC<Props> = ({
                 }}
               >
                 <Trash2 size={14} />
-                <span>🗑️ Delete</span>
+                <span>
+                  {deletableSelectedIds.length < selectedTaskIds.length
+                    ? `🗑️ Delete (${deletableSelectedIds.length})`
+                    : '🗑️ Delete'}
+                </span>
               </button>
             </>
           )}

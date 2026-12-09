@@ -417,14 +417,15 @@ export function mergeLoanRecordsSetting(params: {
 }
 
 function matchesCallerName(raw: unknown, callerName: string): boolean {
-  if (!callerName) return false;
+  const cleanCaller = String(callerName || '').trim().toLowerCase();
+  if (!cleanCaller) return false;
   const normalized = String(raw || '').trim().toLowerCase();
   if (!normalized) return false;
-  if (normalized === callerName) return true;
+  if (normalized === cleanCaller) return true;
   // Web TaskManagement stores assigned_by as "First Last (Role)"
-  if (normalized.startsWith(`${callerName} (`)) return true;
+  if (normalized.startsWith(`${cleanCaller} (`)) return true;
   const stripped = normalized.replace(/\s*\([^)]*\)\s*$/, '').trim();
-  return stripped === callerName;
+  return stripped === cleanCaller;
 }
 
 function isRowOwnedByCaller(row: Record<string, any>, callerEmpCode: string, callerUuid: string): boolean {
@@ -457,6 +458,8 @@ export function isTaskCreatorCaller(
     taskData.assignedBy,
     taskData.assignedById,
     taskData.assignedByName,
+    taskData.assigned_by_name,
+    taskData.createdBy,
     taskData.createdById,
   ];
   return creatorValues.some((value) => {
@@ -869,6 +872,29 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
         } else if (payload.working_hours !== undefined && Number(payload.working_hours) < 0) {
           payload.working_hours = 0;
         }
+      } else if (table === 'enterprise_tasks' && method === 'DELETE') {
+        // Strictly ONLY the person who assigned/created the task may delete it (regardless of role).
+        const taskIdFilter = new URLSearchParams(queryString).get('id') || '';
+        const taskId = taskIdFilter.startsWith('eq.') ? taskIdFilter.slice(3) : '';
+        if (!taskId) {
+          res.status(400).json({
+            success: false,
+            error: { code: 'TASK_ID_REQUIRED', message: 'A single task ID is required for task deletion.' },
+          });
+          return;
+        }
+        const currentTaskResult = await query(
+          `SELECT * FROM public.enterprise_tasks WHERE id::text = $1 LIMIT 1`,
+          [taskId]
+        );
+        const currentTask = currentTaskResult.rows[0];
+        if (!currentTask || !isTaskCreatorCaller(currentTask, callerEmpCode, callerUuid, callerName)) {
+          res.status(403).json({
+            success: false,
+            error: { code: 'FORBIDDEN', message: 'Only the person who assigned this task can delete it.' },
+          });
+          return;
+        }
       } else if (table === 'enterprise_tasks' && !isPrivileged) {
         const taskPermissions = rbacRepository.getRolePermissions(userRole);
         const moduleActions = taskPermissions?.modulePermissions.tasks || [];
@@ -878,28 +904,6 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
           specialPermissions.includes('assign_tasks');
         if (method === 'POST' && canCreateTask) {
           // Authorized task creators may insert through the compatibility gateway.
-        } else if (method === 'DELETE') {
-          const taskIdFilter = new URLSearchParams(queryString).get('id') || '';
-          const taskId = taskIdFilter.startsWith('eq.') ? taskIdFilter.slice(3) : '';
-          if (!taskId) {
-            res.status(400).json({
-              success: false,
-              error: { code: 'TASK_ID_REQUIRED', message: 'A single task ID is required for task deletion.' },
-            });
-            return;
-          }
-          const currentTaskResult = await query(
-            `SELECT * FROM public.enterprise_tasks WHERE id::text = $1 LIMIT 1`,
-            [taskId]
-          );
-          const currentTask = currentTaskResult.rows[0];
-          if (!currentTask || !isTaskCreatorCaller(currentTask, callerEmpCode, callerUuid, callerName)) {
-            res.status(403).json({
-              success: false,
-              error: { code: 'FORBIDDEN', message: 'You can only delete tasks you created.' },
-            });
-            return;
-          }
         } else if (method !== 'PATCH') {
           res.status(403).json({
             success: false,

@@ -27,6 +27,7 @@ import {
 } from '../../utils/dateUtils';
 import { exportToExcel, exportToPDF } from '../../utils/exportUtils';
 import { preventSpaceEnterPropagation, handleFormKeyDown } from '../../utils/keyboardUtils';
+import { isTaskAssignedByUser } from '../../utils/taskPermissions';
 
 interface Props {
   taskId: string;
@@ -58,6 +59,7 @@ export const TaskDetailModal: React.FC<Props> = ({ taskId, onClose }) => {
     closeTask,
     reopenTask,
     updateEnhancedTask,
+    deleteEnhancedTask,
     addNotification,
     markTaskViewed,
     markTaskDailyReportsSeen,
@@ -165,7 +167,7 @@ export const TaskDetailModal: React.FC<Props> = ({ taskId, onClose }) => {
     return false;
   };
 
-  const isAssignedByCurrentUser = matchesCurrentUser(task.assignedById, task.assignedByName);
+  const isAssignedByCurrentUser = isTaskAssignedByUser(task, currentUser, employees);
   const isResponsiblePerson = matchesCurrentUser(task.responsiblePersonId, task.responsiblePersonName);
   const myAssigneeObj = task.assignees.find(a => matchesCurrentUser(a.employeeId, a.employeeName));
   const isAssigneeMember = Boolean(myAssigneeObj);
@@ -1902,6 +1904,35 @@ export const TaskDetailModal: React.FC<Props> = ({ taskId, onClose }) => {
                   }}
                 >
                   <RotateCcw size={15} /> Reopen Task
+                </button>
+              )}
+              {isAssignedByCurrentUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm(`Are you sure you want to delete "${task.title}"?`)) {
+                      deleteEnhancedTask?.(task.id);
+                      onClose();
+                    }
+                  }}
+                  style={{
+                    height: '42px',
+                    padding: '0 14px',
+                    borderRadius: '12px',
+                    border: '1px solid #FECACA',
+                    background: '#FEF2F2',
+                    color: '#DC2626',
+                    fontSize: '0.86rem',
+                    fontWeight: 700,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                    cursor: 'pointer'
+                  }}
+                  title="Only the person who assigned this task can delete it"
+                >
+                  <Trash2 size={15} /> Delete
                 </button>
               )}
               <button

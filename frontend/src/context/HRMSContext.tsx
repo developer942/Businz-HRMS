@@ -16,6 +16,7 @@ import {
   submitAdvanceSalaryApi,
 } from '../services/advanceSalaryService';
 import { resolveApproversForRequest } from '../utils/approvalRoutingUtils';
+import { isTaskAssignedByUser } from '../utils/taskPermissions';
 import React, { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback, ReactNode } from 'react';
 import {
   Role,
@@ -10317,9 +10318,27 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const deleteTask = (id: string) => {
+    const targetEnhanced = enhancedTasks.find(t => t.id === id);
+    const targetLegacy = tasks.find(t => t.id === id);
+    const targetTask = targetEnhanced || targetLegacy;
+    if (targetTask && !isTaskAssignedByUser(targetTask, currentUser, employees)) {
+      window.alert('Only the person who assigned this task can delete it.');
+      return;
+    }
+
     setTasks(prev => prev.filter(t => t.id !== id));
     setEnhancedTasks(prev => prev.filter(t => t.id !== id));
-    supabaseDirect.deleteTask(id);
+    void supabaseDirect.deleteTask(id).then((ok) => {
+      if (!ok) {
+        if (targetLegacy) {
+          setTasks(prev => (prev.some(t => t.id === id) ? prev : [...prev, targetLegacy]));
+        }
+        if (targetEnhanced) {
+          setEnhancedTasks(prev => (prev.some(t => t.id === id) ? prev : [...prev, targetEnhanced]));
+        }
+        window.alert('Only the person who assigned this task can delete it.');
+      }
+    });
   };
 
   // ─────────────────────────────────────────────────────────────
