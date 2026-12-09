@@ -1,228 +1,219 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { useHRMS } from '../../context/HRMSContext';
-import { 
-  Building2, 
-  Clock, 
-  CalendarDays, 
-  CreditCard, 
-  Trophy, 
+import {
+  Building2,
+  Clock,
+  CalendarDays,
+  CreditCard,
+  Trophy,
   ChevronRight,
   User,
   Banknote,
-  Layers
+  Layers,
+  type LucideIcon
 } from 'lucide-react';
 import { NewSettingsSection } from '../../types/settings';
+import './SettingsDashboard.css';
 
 interface SettingsDashboardProps {
   onSelectSection: (section: NewSettingsSection) => void;
   searchQuery?: string;
 }
 
-export const SettingsDashboard: React.FC<SettingsDashboardProps> = ({ onSelectSection, searchQuery = '' }) => {
-  const { 
-    companyInfo, 
-    masterAttendancePolicies, 
-    masterLeavePolicies, 
-    payrollSettingsConfig, 
-    rewardPolicies, 
-    loanPolicies = [],
-    currentUser 
+interface SettingsRowItem {
+  id: NewSettingsSection;
+  title: string;
+  description: string;
+  icon: LucideIcon;
+  color: string;
+  bgColor: string;
+  statusBadge: string | null;
+}
+
+interface SettingsGroup {
+  key: string;
+  items: SettingsRowItem[];
+}
+
+export const SettingsDashboard: React.FC<SettingsDashboardProps> = ({
+  onSelectSection,
+  searchQuery = ''
+}) => {
+  const {
+    companyInfo,
+    masterAttendancePolicies,
+    masterLeavePolicies,
+    payrollSettingsConfig,
+    rewardPolicies,
+    currentUser
   } = useHRMS();
 
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const isEmployee = currentUser.role === 'Employee';
 
   const activeAttCount = masterAttendancePolicies.filter(p => p.status === 'Active').length;
   const activeLeaveCount = masterLeavePolicies.filter(p => p.status === 'Active').length;
   const activeSalaryComps = (payrollSettingsConfig.components || []).filter(c => c.active).length;
   const activeRewardsCount = rewardPolicies.filter(p => p.status === 'Active').length;
-  const activeLoanCount = loanPolicies.filter(p => p.status === 'Active').length;
 
-  const sections = [
+  const groups: SettingsGroup[] = [
     {
-      id: 'my_profile' as NewSettingsSection,
-      title: '1. Personal Profile & Credentials',
-      icon: User,
-      color: '#0E7490',
-      bgColor: '#ECFEFF',
-      description: 'Personal contact details and notification preferences.',
-      statusBadge: `${currentUser.name} (${currentUser.role})`
+      key: 'account_org',
+      items: [
+        {
+          id: 'my_profile',
+          title: 'Personal Profile & Credentials',
+          description: 'Contact details, password and notification preferences.',
+          icon: User,
+          color: '#0E7490',
+          bgColor: '#ECFEFF',
+          statusBadge: `${currentUser.name} (${currentUser.role})`
+        },
+        {
+          id: 'company_details',
+          title: 'Company Details',
+          description: 'Company registration, branches and departments.',
+          icon: Building2,
+          color: '#0E7490',
+          bgColor: '#ECFEFF',
+          statusBadge: companyInfo.companyName || 'Configure Details'
+        },
+        {
+          id: 'integrations',
+          title: 'Third-Party Integrations & APIs',
+          description: 'WhatsApp, Gmail, Tally and other connected services.',
+          icon: Layers,
+          color: '#0E7490',
+          bgColor: '#ECFEFF',
+          statusBadge: null
+        }
+      ]
     },
     {
-      id: 'company_details' as NewSettingsSection,
-      title: '2. Company Details',
-      icon: Building2,
-      color: '#0891B2',
-      bgColor: '#F0FDFA',
-      description: 'Corporate ROC/GST/PAN identity, multi-branch network, and organizational team hierarchy.',
-      statusBadge: companyInfo.companyName || 'Configure Details'
+      key: 'time_attendance',
+      items: [
+        {
+          id: 'attendance_time',
+          title: 'Attendance & Time',
+          description: 'Shifts, overtime and GPS geofences.',
+          icon: Clock,
+          color: '#1D4ED8',
+          bgColor: '#EFF6FF',
+          statusBadge: `${activeAttCount} active ${activeAttCount === 1 ? 'policy' : 'policies'}`
+        },
+        {
+          id: 'leave_management',
+          title: 'Leave Management',
+          description: 'Leave balances, unpaid leave and approvals.',
+          icon: CalendarDays,
+          color: '#7C3AED',
+          bgColor: '#F3E8FF',
+          statusBadge: `${activeLeaveCount} active ${activeLeaveCount === 1 ? 'policy' : 'policies'}`
+        }
+      ]
     },
     {
-      id: 'attendance_time' as NewSettingsSection,
-      title: '3. Attendance & Time',
-      icon: Clock,
-      color: '#0284C7',
-      bgColor: '#F0F9FF',
-      description: 'Shift hours, grace window, custom late deduction rules, and GPS Geofencing map coordinates.',
-      statusBadge: `${activeAttCount} Policy Active`
-    },
-    {
-      id: 'leave_management' as NewSettingsSection,
-      title: '4. Leave Management',
-      icon: CalendarDays,
-      color: '#7C3AED',
-      bgColor: '#F5F3FF',
-      description: 'Leave quota masters, free monthly unpaid leave thresholds, and multi-tier approval flows.',
-      statusBadge: `${activeLeaveCount} Master Policy Active`
-    },
-    {
-      id: 'payroll_settings' as NewSettingsSection,
-      title: '5. Payroll Settings',
-      icon: CreditCard,
-      color: '#16A34A',
-      bgColor: '#F0FDF4',
-      description: 'Salary components, statutory EPF (12%) & ESIC (0.75%) rules, and live mathematical formula builder.',
-      statusBadge: `${activeSalaryComps} Components Active`
-    },
-    {
-      id: 'rewards_recognition' as NewSettingsSection,
-      title: '6. Rewards & Recognition',
-      icon: Trophy,
-      color: '#EA580C',
-      bgColor: '#FFF7ED',
-      description: 'Monthly Attendance Reward (₹1,000) for zero leave, zero absent days and zero late punches.',
-      statusBadge: `${activeRewardsCount} Program Active`
-    },
-    {
-      id: 'advance_loan_policy' as NewSettingsSection,
-      title: '7. Advance Salary Policy',
-      icon: Banknote,
-      color: '#059669',
-      bgColor: '#ECFDF5',
-      description: '13 standard settings: Minimum tenure, max amount & salary %, request limit, pending rules, EMI repayment, and deduction start.',
-      statusBadge: `${activeLoanCount} Policies Active`
-    },
-    {
-      id: 'integrations' as NewSettingsSection,
-      title: '8. Third-Party Integrations & APIs',
-      icon: Layers,
-      color: '#0E7490',
-      bgColor: '#ECFEFF',
-      description: 'Connect WhatsApp Business, Meta Ads lead sync, Google Gemini AI, Gmail SMTP, Tally Prime, and Biometrics.',
-      statusBadge: 'Integrations Available'
+      key: 'payroll_incentives',
+      items: [
+        {
+          id: 'payroll_settings',
+          title: 'Payroll Settings',
+          description: 'Salary components, deductions and contributions.',
+          icon: CreditCard,
+          color: '#15803D',
+          bgColor: '#ECFDF5',
+          statusBadge: `${activeSalaryComps} active ${activeSalaryComps === 1 ? 'component' : 'components'}`
+        },
+        {
+          id: 'rewards_recognition',
+          title: 'Rewards & Recognition',
+          description: 'Attendance rewards and eligibility.',
+          icon: Trophy,
+          color: '#EA580C',
+          bgColor: '#FFF7ED',
+          statusBadge: `${activeRewardsCount} active ${activeRewardsCount === 1 ? 'program' : 'programs'}`
+        },
+        {
+          id: 'advance_loan_policy',
+          title: 'Advance Salary Policy',
+          description: 'Advance limits and repayment terms.',
+          icon: Banknote,
+          color: '#15803D',
+          bgColor: '#ECFDF5',
+          statusBadge: null
+        }
+      ]
     }
   ];
 
-  const filteredSections = sections.filter(sec => {
-    if (isEmployee && sec.id !== 'my_profile') return false;
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return sec.title.toLowerCase().includes(q) || sec.description.toLowerCase().includes(q);
-  });
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const visibleGroups = groups
+    .map(group => ({
+      ...group,
+      items: group.items.filter(item => {
+        if (isEmployee && item.id !== 'my_profile') return false;
+        if (!normalizedQuery) return true;
+        return (
+          item.title.toLowerCase().includes(normalizedQuery) ||
+          item.description.toLowerCase().includes(normalizedQuery) ||
+          (item.statusBadge ? item.statusBadge.toLowerCase().includes(normalizedQuery) : false)
+        );
+      })
+    }))
+    .filter(group => group.items.length > 0);
+
+  if (visibleGroups.length === 0) {
+    return (
+      <div className="settings-list-empty">
+        No settings match your search for "{searchQuery}".
+      </div>
+    );
+  }
 
   return (
-    <div className="settings-dashboard-grid">
-      {filteredSections.length === 0 ? (
-        <div style={{
-          padding: '36px',
-          textAlign: 'center',
-          backgroundColor: '#FFFFFF',
-          borderRadius: '14px',
-          border: '1px solid #E7ECF3',
-          color: '#64748B',
-          fontSize: '0.9rem'
-        }}>
-          No settings match your search for "{searchQuery}".
+    <div className="settings-list-card" role="region" aria-label="Settings Categories">
+      {visibleGroups.map(group => (
+        <div key={group.key} className="settings-list-group" data-group={group.key}>
+          {group.items.map(item => {
+            const Icon = item.icon;
+            return (
+              <div key={item.id} className="settings-list-row-wrap">
+                <button
+                  type="button"
+                  className="settings-list-row"
+                  data-section-id={item.id}
+                  onClick={() => onSelectSection(item.id)}
+                >
+                  <span
+                    className="settings-list-icon"
+                    style={{ backgroundColor: item.bgColor, color: item.color }}
+                    aria-hidden="true"
+                  >
+                    <Icon size={20} />
+                  </span>
+
+                  <span className="settings-list-copy">
+                    <span className="settings-list-title">{item.title}</span>
+                    <span className="settings-list-desc">{item.description}</span>
+                  </span>
+
+                  <span className="settings-list-badge-slot">
+                    {item.statusBadge ? (
+                      <span className="settings-list-badge" title={item.statusBadge}>
+                        {item.statusBadge}
+                      </span>
+                    ) : null}
+                  </span>
+
+                  <span className="settings-list-chevron" aria-hidden="true">
+                    <ChevronRight size={18} />
+                  </span>
+                </button>
+              </div>
+            );
+          })}
         </div>
-      ) : (
-        filteredSections.map(sec => {
-        const Icon = sec.icon;
-        const isHovered = hoveredId === sec.id;
-
-        return (
-          <div
-            key={sec.id}
-            onClick={() => onSelectSection(sec.id)}
-            onMouseEnter={() => setHoveredId(sec.id)}
-            onMouseLeave={() => setHoveredId(null)}
-            style={{
-              backgroundColor: isHovered ? '#FAFCFD' : '#FFFFFF',
-              borderRadius: '14px',
-              border: isHovered ? `1.5px solid #0E7490` : '1px solid #E7ECF3',
-              padding: '22px',
-              cursor: 'pointer',
-              transition: 'all 0.18s cubic-bezier(0.4, 0, 0.2, 1)',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'stretch',
-              justifyContent: 'space-between',
-              minHeight: '214px',
-              gap: '18px',
-              boxShadow: isHovered ? '0 4px 12px rgba(14, 116, 144, 0.08)' : '0 1px 2px rgba(0,0,0,0.02)',
-              transform: isHovered ? 'translateY(-1px)' : 'none'
-            }}
-          >
-            {/* Card header: icon and navigation affordance */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' }}>
-              <div style={{
-                width: '50px',
-                height: '50px',
-                borderRadius: '15px',
-                backgroundColor: sec.bgColor,
-                color: sec.color,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-                transition: 'transform 0.18s ease',
-                transform: isHovered ? 'scale(1.05)' : 'none'
-              }}>
-                <Icon size={23} />
-              </div>
-              <div style={{ color: isHovered ? '#0E7490' : '#94A3B8', display: 'flex', alignItems: 'center', transition: 'all 0.18s ease', transform: isHovered ? 'translateX(3px)' : 'none' }}>
-                <ChevronRight size={20} />
-              </div>
-            </div>
-
-            <div style={{ minWidth: 0, marginTop: '18px', flex: 1 }}>
-              <h3 style={{
-                margin: 0,
-                fontSize: '15px',
-                fontWeight: 800,
-                color: isHovered ? '#0E7490' : '#1E293B',
-                letterSpacing: '-0.2px',
-                transition: 'color 0.15s ease'
-              }}>
-                {sec.title.replace(/^\d+\.\s*/, '')}
-              </h3>
-              <p style={{
-                margin: '8px 0 0',
-                fontSize: '12.5px',
-                color: '#64748B',
-                lineHeight: 1.55
-              }}>
-                {sec.description}
-              </p>
-            </div>
-
-            {/* Status badge */}
-            <div style={{ display: 'flex', alignItems: 'center', marginTop: '16px' }}>
-              <span style={{
-                fontSize: '11.5px',
-                fontWeight: 600,
-                padding: '4px 12px',
-                borderRadius: '9999px',
-                backgroundColor: isHovered ? '#ECFEFF' : '#F8FAFC',
-                color: isHovered ? '#0E7490' : '#475569',
-                border: isHovered ? '1px solid #CFFAFE' : '1px solid #E2E8F0',
-                transition: 'all 0.15s ease'
-              }}>
-                {sec.statusBadge}
-              </span>
-            </div>
-          </div>
-        );
-      }))}
+      ))}
     </div>
   );
 };

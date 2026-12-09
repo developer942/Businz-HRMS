@@ -2,14 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { NewSettingsSection } from '../../types/settings';
 import { 
-  Building2, 
-  Clock, 
-  CalendarDays, 
-  CreditCard, 
-  Trophy, 
   ShieldAlert, 
   User,
-  Banknote,
   ArrowLeft
 } from 'lucide-react';
 
@@ -160,7 +154,7 @@ export const Settings: React.FC<SettingsProps> = ({ onLogout, initialSection }) 
       case 'payroll_settings': return 'Payroll Settings';
       case 'rewards_recognition': return 'Rewards & Recognition';
       case 'advance_loan_policy': return 'Advance Salary Policy';
-      case 'integrations': return '8. Third-Party Enterprise Integrations & APIs';
+      case 'integrations': return 'Third-Party Integrations & APIs';
       default: return 'Settings';
     }
   };
