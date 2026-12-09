@@ -35,16 +35,32 @@ export const PerformancePillarBarChart: React.FC<Props> = ({
   onSelectMonth,
   title = 'Performance Overview'
 }) => {
-  const currentMonth = selectedMonth || getMonthInfo().fullLabel;
+  const currentMonthInfo = getMonthInfo();
+  const currentMonth = selectedMonth || currentMonthInfo.fullLabel;
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-  const [timeFilter, setTimeFilter] = useState<'2026' | 'Last 6M' | 'This Month'>('2026');
+  const [timeFilter, setTimeFilter] = useState<'FULL' | 'Last 6M' | 'This Month'>('FULL');
+
+  const displayedData = React.useMemo(() => {
+    if (!data || data.length === 0) return [];
+    if (timeFilter === 'Last 6M') {
+      return data.slice(-6);
+    }
+    if (timeFilter === 'This Month') {
+      const target =
+        data.find(d => d.fullName.toLowerCase() === currentMonth.toLowerCase()) ||
+        data.find(d => d.fullName.toLowerCase() === currentMonthInfo.fullLabel.toLowerCase()) ||
+        data[data.length - 1];
+      return target ? [target] : [];
+    }
+    return data;
+  }, [data, timeFilter, currentMonth, currentMonthInfo.fullLabel]);
 
   // Active month is either currently hovered, or selected, or default to current month
-  const selectedIndex = data.findIndex(d => d.fullName.toLowerCase() === currentMonth.toLowerCase());
-  const fallbackIdx = data.findIndex(d => d.fullName.toLowerCase() === getMonthInfo().fullLabel.toLowerCase());
-  const defaultIdx = fallbackIdx !== -1 ? fallbackIdx : Math.max(0, data.length - 1);
-  const activeIndex = hoveredIndex !== null ? hoveredIndex : (selectedIndex !== -1 ? selectedIndex : defaultIdx);
-  const activeItem = data[activeIndex] || data[defaultIdx] || data[0];
+  const selectedIndex = displayedData.findIndex(d => d.fullName.toLowerCase() === currentMonth.toLowerCase());
+  const fallbackIdx = displayedData.findIndex(d => d.fullName.toLowerCase() === currentMonthInfo.fullLabel.toLowerCase());
+  const defaultIdx = fallbackIdx !== -1 ? fallbackIdx : Math.max(0, displayedData.length - 1);
+  const activeHoverIdx = hoveredIndex !== null && hoveredIndex < displayedData.length ? hoveredIndex : null;
+  const activeIndex = activeHoverIdx !== null ? activeHoverIdx : (selectedIndex !== -1 ? selectedIndex : defaultIdx);
 
   return (
     <div style={{
@@ -83,7 +99,10 @@ export const PerformancePillarBarChart: React.FC<Props> = ({
         <div style={{ position: 'relative' }}>
           <select
             value={timeFilter}
-            onChange={e => setTimeFilter(e.target.value as any)}
+            onChange={e => {
+              setHoveredIndex(null);
+              setTimeFilter(e.target.value as 'FULL' | 'Last 6M' | 'This Month');
+            }}
             style={{
               padding: '6px 28px 6px 12px',
               borderRadius: '9999px',
@@ -98,7 +117,7 @@ export const PerformancePillarBarChart: React.FC<Props> = ({
               WebkitAppearance: 'none'
             }}
           >
-            <option value="2026">Year 2026</option>
+            <option value="FULL">Year {currentMonthInfo.year}</option>
             <option value="Last 6M">Last 6 Months</option>
             <option value="This Month">This Month</option>
           </select>
@@ -162,12 +181,12 @@ export const PerformancePillarBarChart: React.FC<Props> = ({
         </div>
 
         {/* Floating Tooltip Card (Shown ONLY on Cursor Hover) */}
-        {hoveredIndex !== null && data[hoveredIndex] && (
+        {activeHoverIdx !== null && displayedData[activeHoverIdx] && (
           <div
             style={{
               position: 'absolute',
               top: '8px',
-              left: `${Math.max(18, Math.min(82, 10 + ((hoveredIndex + 0.5) / data.length) * 88))}%`,
+              left: `${Math.max(18, Math.min(82, 10 + ((activeHoverIdx + 0.5) / Math.max(1, displayedData.length)) * 88))}%`,
               transform: 'translateX(-50%)',
               background: '#FFFFFF',
               borderRadius: '12px',
@@ -182,30 +201,30 @@ export const PerformancePillarBarChart: React.FC<Props> = ({
             }}
           >
             <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#0F172A', marginBottom: '6px' }}>
-              {data[hoveredIndex].fullName}
+              {displayedData[activeHoverIdx].fullName}
             </div>
-            {data[hoveredIndex].score > 0 ? (
+            {displayedData[activeHoverIdx].score > 0 ? (
               <>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontSize: '0.72rem', marginBottom: '3px' }}>
                   <span style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#64748B' }}>
                     <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#0E7490' }} />
                     KPI Target:
                   </span>
-                  <span style={{ fontWeight: 750, color: '#0F172A' }}>{data[hoveredIndex].kpiRate}%</span>
+                  <span style={{ fontWeight: 750, color: '#0F172A' }}>{displayedData[activeHoverIdx].kpiRate}%</span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontSize: '0.72rem', marginBottom: '3px' }}>
                   <span style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#64748B' }}>
                     <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#22C55E' }} />
                     Attendance:
                   </span>
-                  <span style={{ fontWeight: 750, color: '#0F172A' }}>{data[hoveredIndex].attendanceRate}%</span>
+                  <span style={{ fontWeight: 750, color: '#0F172A' }}>{displayedData[activeHoverIdx].attendanceRate}%</span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontSize: '0.72rem' }}>
                   <span style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#64748B' }}>
                     <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#8B5CF6' }} />
                     KRI Score:
                   </span>
-                  <span style={{ fontWeight: 750, color: '#8B5CF6' }}>{data[hoveredIndex].kriScore}%</span>
+                  <span style={{ fontWeight: 750, color: '#8B5CF6' }}>{displayedData[activeHoverIdx].kriScore}%</span>
                 </div>
               </>
             ) : (
@@ -228,7 +247,7 @@ export const PerformancePillarBarChart: React.FC<Props> = ({
           paddingRight: '6px',
           marginBottom: '28px'
         }}>
-          {data.map((item, idx) => {
+          {displayedData.map((item, idx) => {
             const isActive = idx === activeIndex;
             // Bar height relative to 100% max (180px canvas)
             const heightPercent = item.score > 0 ? Math.max(8, Math.min(100, item.score)) : 0;

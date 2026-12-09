@@ -1,9 +1,11 @@
 import React, { useState, useMemo } from 'react';
-import { 
-  ComputedEmployeePerformance, 
-  CompanyPerformanceSummary 
+import {
+  ComputedEmployeePerformance,
+  CompanyPerformanceSummary,
+  getRollingMonthWindow
 } from './performanceEngine';
 import { getMonthInfo } from '../../utils/monthUtils';
+import { exportToExcel } from '../../utils/exportUtils';
 import { PerformancePillarBarChart } from './charts/PerformancePillarBarChart';
 import { PerformanceSpeedometerGauge } from './charts/PerformanceSpeedometerGauge';
 import { DEPARTMENT_TEMPLATES } from '../../data/performanceInitialData';
@@ -31,6 +33,7 @@ import {
 interface Props {
   companySummary: CompanyPerformanceSummary;
   employeeProfiles: ComputedEmployeePerformance[];
+  departmentOptions?: string[];
   selectedMonth: string;
   onMonthChange: (month: string) => void;
   selectedDepartment: string;
@@ -43,6 +46,7 @@ interface Props {
 export const PerformanceDashboardView: React.FC<Props> = ({
   companySummary,
   employeeProfiles,
+  departmentOptions: propDepartmentOptions,
   selectedMonth,
   onMonthChange,
   selectedDepartment,
@@ -56,14 +60,11 @@ export const PerformanceDashboardView: React.FC<Props> = ({
 
   const monthOptions = useMemo(() => {
     const cur = getMonthInfo();
-    const opts: { label: string; value: string }[] = [];
-    opts.push({ label: `This Month (${cur.label})`, value: cur.fullLabel });
-
-    for (let i = 1; i <= 3; i++) {
-      const prevDate = new Date(cur.year, cur.monthIndex - i, 1);
-      const prevInfo = getMonthInfo(prevDate);
-      opts.push({ label: prevInfo.fullLabel, value: prevInfo.fullLabel });
-    }
+    const rolling = getRollingMonthWindow(8).slice().reverse();
+    const opts: { label: string; value: string }[] = rolling.map((m, idx) => ({
+      label: idx === 0 ? `This Month (${cur.label})` : m.fullName,
+      value: m.fullName
+    }));
 
     const quarter = Math.floor(cur.monthIndex / 3) + 1;
     opts.push({ label: `Q${quarter} ${cur.year}`, value: `Q${quarter} ${cur.year}` });
@@ -76,11 +77,13 @@ export const PerformanceDashboardView: React.FC<Props> = ({
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [goToPageInput, setGoToPageInput] = useState<string>('');
 
-  // Department options strictly from user-configured departments in companySummary
+  // Department options preserved across all departments even when scoped
   const departmentOptions = useMemo(() => {
-    const depts = companySummary.departmentPerformances.map(d => d.department);
-    return ['ALL', ...depts];
-  }, [companySummary.departmentPerformances]);
+    const source = (propDepartmentOptions && propDepartmentOptions.length > 0)
+      ? propDepartmentOptions
+      : companySummary.departmentPerformances.map(d => d.department);
+    return ['ALL', ...source.filter(d => d && d !== 'ALL')];
+  }, [propDepartmentOptions, companySummary.departmentPerformances]);
 
   // Filtered employees for table
   const filteredEmployees = useMemo(() => {
@@ -109,8 +112,50 @@ export const PerformanceDashboardView: React.FC<Props> = ({
   // Pagination logic
   const totalEntries = filteredEmployees.length;
   const totalPages = Math.max(1, Math.ceil(totalEntries / pageSize));
-  const startIndex = (currentPage - 1) * pageSize;
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const startIndex = (safeCurrentPage - 1) * pageSize;
   const paginatedEmployees = filteredEmployees.slice(startIndex, startIndex + pageSize);
+
+  const handleExportReport = () => {
+    const rows = filteredEmployees.map(emp => ({
+      employeeId: emp.employeeId,
+      name: emp.name,
+      department: emp.department,
+      designation: emp.designation,
+      period: selectedMonth,
+      attendanceRate: `${emp.attendanceRate}%`,
+      presentDays: emp.presentDays,
+      lateDays: emp.lateDays,
+      tasksCompleted: emp.tasksCompleted,
+      tasksTotal: emp.tasksTotal,
+      taskCompletionRate: `${emp.taskCompletionRate}%`,
+      overallScore: `${emp.overallScore}%`,
+      rating: `${emp.overallScore > 0 ? (emp.overallScore / 20).toFixed(1) : '0.0'} / 5.0`,
+      status: emp.status.tier
+    }));
+    const deptSlug = selectedDepartment === 'ALL' ? 'All_Departments' : selectedDepartment.replace(/\s+/g, '_');
+    const periodSlug = selectedMonth.replace(/\s+/g, '_');
+    exportToExcel(
+      rows,
+      [
+        { key: 'employeeId', header: 'Employee ID' },
+        { key: 'name', header: 'Employee Name' },
+        { key: 'department', header: 'Department' },
+        { key: 'designation', header: 'Designation' },
+        { key: 'period', header: 'Period' },
+        { key: 'attendanceRate', header: 'Attendance %' },
+        { key: 'presentDays', header: 'Present Days' },
+        { key: 'lateDays', header: 'Late Days' },
+        { key: 'tasksCompleted', header: 'Tasks Completed' },
+        { key: 'tasksTotal', header: 'Total Tasks' },
+        { key: 'taskCompletionRate', header: 'Task Completion %' },
+        { key: 'overallScore', header: 'Overall KRI Score' },
+        { key: 'rating', header: 'Rating' },
+        { key: 'status', header: 'Status Tier' }
+      ],
+      `Performance_Report_${deptSlug}_${periodSlug}`
+    );
+  };
 
   const handlePageChange = (page: number) => {
     if (page >= 1 && page <= totalPages) {
@@ -224,9 +269,9 @@ export const PerformanceDashboardView: React.FC<Props> = ({
           {/* Export Button */}
           <button
             type="button"
-            onClick={() => alert(`Exporting Performance & KPI Report for ${selectedMonth}...`)}
-            title="Download"
-            aria-label="Download"
+            onClick={handleExportReport}
+            title="Download Performance Report (Excel)"
+            aria-label="Download Performance Report"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -800,7 +845,7 @@ export const PerformanceDashboardView: React.FC<Props> = ({
                 borderRadius: '6px',
                 fontWeight: 700
               }}>
-                Company Attendance: {companySummary.averageAttendance}%
+                {selectedDepartment === 'ALL' ? 'Company Attendance' : `${selectedDepartment} Attendance`}: {companySummary.averageAttendance}%
               </span>
             </div>
 
@@ -1137,7 +1182,7 @@ export const PerformanceDashboardView: React.FC<Props> = ({
               gap: '10px'
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.78rem', color: '#64748B' }}>
-                <span>Showing {startIndex + 1} to {Math.min(startIndex + pageSize, totalEntries)} of {totalEntries} employees</span>
+                <span>Showing {totalEntries === 0 ? 0 : startIndex + 1} to {Math.min(startIndex + pageSize, totalEntries)} of {totalEntries} employees</span>
                 <select
                   value={pageSize}
                   onChange={e => {
@@ -1154,32 +1199,32 @@ export const PerformanceDashboardView: React.FC<Props> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                 <button
                   onClick={() => handlePageChange(1)}
-                  disabled={currentPage === 1}
-                  style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #E2E8F0', background: '#FFFFFF', cursor: currentPage === 1 ? 'not-allowed' : 'pointer' }}
+                  disabled={safeCurrentPage === 1}
+                  style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #E2E8F0', background: '#FFFFFF', cursor: safeCurrentPage === 1 ? 'not-allowed' : 'pointer' }}
                 >
                   <ChevronsLeft size={14} />
                 </button>
                 <button
-                  onClick={() => handlePageChange(currentPage - 1)}
-                  disabled={currentPage === 1}
-                  style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #E2E8F0', background: '#FFFFFF', cursor: currentPage === 1 ? 'not-allowed' : 'pointer' }}
+                  onClick={() => handlePageChange(safeCurrentPage - 1)}
+                  disabled={safeCurrentPage === 1}
+                  style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #E2E8F0', background: '#FFFFFF', cursor: safeCurrentPage === 1 ? 'not-allowed' : 'pointer' }}
                 >
                   <ChevronLeft size={14} />
                 </button>
                 <span style={{ fontSize: '0.78rem', padding: '0 8px', fontWeight: 600, color: '#0E7490' }}>
-                  Page {currentPage} of {totalPages}
+                  Page {safeCurrentPage} of {totalPages}
                 </span>
                 <button
-                  onClick={() => handlePageChange(currentPage + 1)}
-                  disabled={currentPage === totalPages}
-                  style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #E2E8F0', background: '#FFFFFF', cursor: currentPage === totalPages ? 'not-allowed' : 'pointer' }}
+                  onClick={() => handlePageChange(safeCurrentPage + 1)}
+                  disabled={safeCurrentPage === totalPages}
+                  style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #E2E8F0', background: '#FFFFFF', cursor: safeCurrentPage === totalPages ? 'not-allowed' : 'pointer' }}
                 >
                   <ChevronRight size={14} />
                 </button>
                 <button
                   onClick={() => handlePageChange(totalPages)}
-                  disabled={currentPage === totalPages}
-                  style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #E2E8F0', background: '#FFFFFF', cursor: currentPage === totalPages ? 'not-allowed' : 'pointer' }}
+                  disabled={safeCurrentPage === totalPages}
+                  style={{ padding: '4px 8px', borderRadius: '6px', border: '1px solid #E2E8F0', background: '#FFFFFF', cursor: safeCurrentPage === totalPages ? 'not-allowed' : 'pointer' }}
                 >
                   <ChevronsRight size={14} />
                 </button>

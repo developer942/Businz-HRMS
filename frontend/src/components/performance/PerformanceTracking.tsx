@@ -50,15 +50,18 @@ export const PerformanceTracking: React.FC = () => {
     );
   }, [currentUser]);
 
-  // Compute real data profiles
+  // Compute real data profiles scoped by active period and department
   const { employeeProfiles, companySummary } = useMemo(() => {
     return calculateCompanyPerformance(
       employees,
       attendanceRecords,
       enhancedTasks,
-      orgStructure?.departments || []
+      orgStructure?.departments || [],
+      undefined,
+      selectedMonth,
+      isCeoFullAccess ? selectedDepartment : 'ALL'
     );
-  }, [employees, attendanceRecords, enhancedTasks, orgStructure?.departments]);
+  }, [employees, attendanceRecords, enhancedTasks, orgStructure?.departments, selectedMonth, isCeoFullAccess, selectedDepartment]);
 
   // Resolve target employee profile for personal view (Employee / HR / Accounts / Manager) or CEO drilldown
   const currentEmpProfile = useMemo(() => {
@@ -91,7 +94,7 @@ export const PerformanceTracking: React.FC = () => {
           (p) => (p.employeeId || '').trim().toLowerCase() === (matchedEmp.employeeId || '').trim().toLowerCase()
         );
         if (fromProfiles) return fromProfiles;
-        return calculateSingleEmployeePerformance(matchedEmp, attendanceRecords, enhancedTasks);
+        return calculateSingleEmployeePerformance(matchedEmp, attendanceRecords, enhancedTasks, undefined, selectedMonth);
       }
 
       // 3. Safe self-profile fallback (never falls back to another employee's record)
@@ -121,7 +124,7 @@ export const PerformanceTracking: React.FC = () => {
         faceRegistered: false,
         documents: [],
       };
-      return calculateSingleEmployeePerformance(selfFallbackEmp, attendanceRecords, enhancedTasks);
+      return calculateSingleEmployeePerformance(selfFallbackEmp, attendanceRecords, enhancedTasks, undefined, selectedMonth);
     }
 
     if (viewingEmpDetailId) {
@@ -141,6 +144,7 @@ export const PerformanceTracking: React.FC = () => {
     employees,
     attendanceRecords,
     enhancedTasks,
+    selectedMonth,
   ]);
 
   // ========================================================
@@ -183,6 +187,11 @@ export const PerformanceTracking: React.FC = () => {
     );
   }
 
+  const handleDepartmentChange = (dept: string) => {
+    setSelectedDepartment(dept);
+    setSelectedEmployeeId('ALL');
+  };
+
   // ========================================================
   // 3. CEO FULL COMPANY PERFORMANCE DASHBOARD VIEW
   // ========================================================
@@ -190,10 +199,11 @@ export const PerformanceTracking: React.FC = () => {
     <PerformanceDashboardView
       companySummary={companySummary}
       employeeProfiles={employeeProfiles}
+      departmentOptions={companySummary.departmentOptions}
       selectedMonth={selectedMonth}
       onMonthChange={setSelectedMonth}
       selectedDepartment={selectedDepartment}
-      onDepartmentChange={setSelectedDepartment}
+      onDepartmentChange={handleDepartmentChange}
       selectedEmployeeId={selectedEmployeeId}
       onEmployeeChange={setSelectedEmployeeId}
       onViewEmployeeDetail={(empId) => setViewingEmpDetailId(empId)}

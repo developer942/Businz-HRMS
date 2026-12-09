@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { ComputedEmployeePerformance } from './performanceEngine';
+import { ComputedEmployeePerformance, getRollingMonthWindow } from './performanceEngine';
 import { getMonthInfo } from '../../utils/monthUtils';
 import { PerformancePillarBarChart } from './charts/PerformancePillarBarChart';
 import { PerformanceSpeedometerGauge } from './charts/PerformanceSpeedometerGauge';
@@ -39,14 +39,11 @@ export const EmployeeDetailPerformanceView: React.FC<Props> = ({
 
   const monthOptions = useMemo(() => {
     const cur = getMonthInfo();
-    const opts: { label: string; value: string }[] = [];
-    opts.push({ label: `${cur.fullLabel} (Current)`, value: cur.fullLabel });
-
-    for (let i = 1; i <= 3; i++) {
-      const prevDate = new Date(cur.year, cur.monthIndex - i, 1);
-      const prevInfo = getMonthInfo(prevDate);
-      opts.push({ label: prevInfo.fullLabel, value: prevInfo.fullLabel });
-    }
+    const rolling = getRollingMonthWindow(8).slice().reverse();
+    const opts: { label: string; value: string }[] = rolling.map((m, idx) => ({
+      label: idx === 0 ? `${m.fullName} (Current)` : m.fullName,
+      value: m.fullName
+    }));
 
     const quarter = Math.floor(cur.monthIndex / 3) + 1;
     opts.push({ label: `Q${quarter} ${cur.year} Cumulative`, value: `Q${quarter} ${cur.year}` });
@@ -423,14 +420,7 @@ export const EmployeeDetailPerformanceView: React.FC<Props> = ({
         {/* Left Column: Monthly Trend Pillar Bar Chart */}
         <div style={{ minHeight: '340px' }}>
           <PerformancePillarBarChart
-            data={performance.monthlyTrend.map(m => ({
-              month: m.month,
-              fullName: `${m.month} 2026`,
-              score: m.score,
-              kpiRate: performance.taskCompletionRate,
-              attendanceRate: performance.attendanceRate,
-              kriScore: m.score
-            }))}
+            data={performance.monthlyTrend}
             selectedMonth={selectedMonth}
             onSelectMonth={onMonthChange}
             title={`${performance.name.split(' ')[0]}'s Performance Trend`}

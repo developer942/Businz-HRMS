@@ -116,8 +116,15 @@ export interface ComputedEmployeePerformance {
   overallScore: number;
   status: PerformanceStatusInfo;
 
-  // Monthly trend (Jan - Sep)
-  monthlyTrend: { month: string; score: number }[];
+  // Dynamic monthly trend for bar chart
+  monthlyTrend: {
+    month: string;
+    fullName: string;
+    score: number;
+    kpiRate: number;
+    attendanceRate: number;
+    kriScore: number;
+  }[];
 }
 
 export interface DepartmentPerformanceSummary {
@@ -168,25 +175,269 @@ export interface CompanyPerformanceSummary {
     kriScore: number;
   }[];
 
-  // Insights
+  // Quick insights
   topPerformer: ComputedEmployeePerformance | null;
   bestDepartment: DepartmentPerformanceSummary | null;
   needsAttentionCount: number;
   overdueTasksCount: number;
+  departmentOptions?: string[];
 }
 
 // ========================================================
-// 5. CALCULATION ENGINE LOGIC
+// 5. PERIOD / DATE FILTERING HELPERS
+// ========================================================
+const MONTH_NAMES_MAP: Record<string, string> = {
+  jan: '01', january: '01',
+  feb: '02', february: '02',
+  mar: '03', march: '03',
+  apr: '04', april: '04',
+  may: '05',
+  jun: '06', june: '06',
+  jul: '07', july: '07',
+  aug: '08', august: '08',
+  sep: '09', sept: '09', september: '09',
+  oct: '10', october: '10',
+  nov: '11', november: '11',
+  dec: '12', december: '12',
+};
+
+export const extractYearMonth = (rawDate?: string | null): string | null => {
+  if (!rawDate) return null;
+  const trimmed = String(rawDate).trim();
+  if (!trimmed) return null;
+
+  // ISO / YYYY-MM-DD...
+  const isoMatch = trimmed.match(/^(\d{4})[-/](\d{1,2})/);
+  if (isoMatch) {
+    const year = isoMatch[1];
+    const monthNum = Number(isoMatch[2]);
+    if (monthNum >= 1 && monthNum <= 12) {
+      return `${year}-${String(monthNum).padStart(2, '0')}`;
+    }
+  }
+
+  // DD/MM/YYYY or DD-MM-YYYY
+  const dmyMatch = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (dmyMatch) {
+    const monthNum = Number(dmyMatch[2]);
+    const year = dmyMatch[3];
+    if (monthNum >= 1 && monthNum <= 12) {
+      return `${year}-${String(monthNum).padStart(2, '0')}`;
+    }
+  }
+
+  return null;
+};
+
+export const resolvePeriodMonthKeys = (selectedPeriod?: string): string[] | null => {
+  if (!selectedPeriod) return null;
+  const normalized = String(selectedPeriod).trim().toLowerCase();
+  if (!normalized || normalized === 'all') return null;
+
+  // Quarter format: "Q4 2026"
+  const quarterMatch = normalized.match(/^q([1-4])\s+(\d{4})$/);
+  if (quarterMatch) {
+    const q = Number(quarterMatch[1]);
+    const year = quarterMatch[2];
+    const startMonth = (q - 1) * 3 + 1;
+    return [
+      `${year}-${String(startMonth).padStart(2, '0')}`,
+      `${year}-${String(startMonth + 1).padStart(2, '0')}`,
+      `${year}-${String(startMonth + 2).padStart(2, '0')}`,
+    ];
+  }
+
+  // Month Year format: "December 2026" or "Dec 2026"
+  const monthYearMatch = normalized.match(/^([a-z]+)\s+(\d{4})$/);
+  if (monthYearMatch) {
+    const monthNum = MONTH_NAMES_MAP[monthYearMatch[1]];
+    const year = monthYearMatch[2];
+    if (monthNum) return [`${year}-${monthNum}`];
+  }
+
+  // Direct YYYY-MM
+  const directKey = extractYearMonth(normalized);
+  return directKey ? [directKey] : null;
+};
+
+export const getRollingMonthWindow = (count = 8): { month: string; fullName: string; key: string }[] => {
+  const cur = getMonthInfo();
+  const windowList: { month: string; fullName: string; key: string }[] = [];
+  for (let i = count - 1; i >= 0; i--) {
+    const d = new Date(cur.year, cur.monthIndex - i, 15, 12, 0, 0);
+    const info = getMonthInfo(d);
+    windowList.push({
+      month: info.monthShort,
+      fullName: info.fullLabel,
+      key: info.monthKey,
+    });
+  }
+  return windowList;
+};
+
+const filterAttendanceByMonthKeys = (
+  records: AttendanceRecord[],
+  monthKeys: string[] | null
+): AttendanceRecord[] => {
+  if (!monthKeys || monthKeys.length === 0) return records || [];
+  const allowed = new Set(monthKeys);
+  return (records || []).filter((r) => {
+    const ym = extractYearMonth(r.shiftDate || r.date);
+    return ym ? allowed.has(ym) : false;
+  });
+};
+
+const filterTasksByMonthKeys = (
+  tasks: TaskItemEnhanced[],
+  monthKeys: string[] | null
+): TaskItemEnhanced[] => {
+  if (!monthKeys || monthKeys.length === 0) return tasks || [];
+  const allowed = new Set(monthKeys);
+  return (tasks || []).filter((t) => {
+    const ym = extractYearMonth(t.dueDate || t.startDate || t.createdAt);
+    return ym ? allowed.has(ym) : false;
+  });
+};
+
+// ========================================================
+// 6. CALCULATION ENGINE LOGIC
 // ========================================================
 
+const computeEmployeePeriodMetrics = (
+  emp: Employee,
+  attendanceRecords: AttendanceRecord[],
+  enhancedTasks: TaskItemEnhanced[],
+  weights: PerformanceScoringConfig = DEFAULT_PERFORMANCE_WEIGHTS
+) => {
+  const targetEmpCode = (emp.employeeId || '').trim().toLowerCase();
+  const targetEmpUuid = (emp.id || '').trim().toLowerCase();
+
+  // 1. Attendance calculation strictly from real working-day attendance records
+  const empAttLogs = (attendanceRecords || []).filter((a) => {
+    const recEmpId = (a.employeeId || '').trim().toLowerCase();
+    return Boolean(recEmpId && (recEmpId === targetEmpCode || (targetEmpUuid && recEmpId === targetEmpUuid)));
+  });
+
+  let presentDays = 0;
+  let absentDays = 0;
+  let leaveDays = 0;
+  let lateDays = 0;
+
+  empAttLogs.forEach(log => {
+    if (log.status === 'Present' || log.status === 'Late' || log.status === 'Work From Home') {
+      presentDays++;
+    } else if (log.status === 'Absent') {
+      absentDays++;
+    } else if (log.status === 'On Leave' || log.status === 'Half Day') {
+      leaveDays++;
+    }
+
+    if (log.status === 'Late' || (log.lateStatus && log.lateStatus.includes('Late'))) {
+      lateDays++;
+    }
+  });
+
+  const countableLogs = presentDays + absentDays + leaveDays;
+  let attendanceRate = countableLogs > 0
+    ? Math.round(((presentDays + (leaveDays * 0.5)) / countableLogs) * 100)
+    : 0;
+  if (attendanceRate > 100) attendanceRate = 100;
+
+  const onTimeAttendanceRate = countableLogs > 0
+    ? Math.round((Math.max(0, presentDays - lateDays) / countableLogs) * 100)
+    : 0;
+
+  // 2. Task metrics strictly from assigned tasks
+  const assignedTasks = (enhancedTasks || []).filter((t) => {
+    const respId = (t.responsiblePersonId || '').trim().toLowerCase();
+    if (respId && (respId === targetEmpCode || (targetEmpUuid && respId === targetEmpUuid))) {
+      return true;
+    }
+    return Boolean(
+      t.assignees?.some((a) => {
+        const aId = (a.employeeId || '').trim().toLowerCase();
+        return Boolean(aId && (aId === targetEmpCode || (targetEmpUuid && aId === targetEmpUuid)));
+      })
+    );
+  });
+
+  const tasksTotal = assignedTasks.length;
+  let tasksCompleted = 0;
+  let tasksPending = 0;
+  let tasksOverdue = 0;
+  let onTimeTasks = 0;
+
+  const todayStr = getMonthInfo().todayStr;
+
+  assignedTasks.forEach(task => {
+    const assignee = task.assignees?.find((a) => {
+      const aId = (a.employeeId || '').trim().toLowerCase();
+      return Boolean(aId && (aId === targetEmpCode || (targetEmpUuid && aId === targetEmpUuid)));
+    });
+    const isDone = assignee?.individualStatus === 'Completed' || task.overallStatus === 'COMPLETED' || task.overallStatus === 'CLOSED';
+    const isTaskOverdue = task.dueDate ? (task.dueDate < todayStr && task.overallStatus !== 'COMPLETED' && task.overallStatus !== 'CLOSED') : false;
+
+    if (isDone) {
+      tasksCompleted++;
+      if (!isTaskOverdue) onTimeTasks++;
+    } else {
+      tasksPending++;
+      if (isTaskOverdue) tasksOverdue++;
+    }
+  });
+
+  const taskCompletionRate = tasksTotal > 0 ? Math.round((tasksCompleted / tasksTotal) * 100) : 0;
+  const onTimeCompletionRate = tasksCompleted > 0
+    ? Math.round((onTimeTasks / tasksCompleted) * 100)
+    : 0;
+
+  // 3. Score formula strictly from actual records
+  let overallScore = 0;
+  const hasAttendance = countableLogs > 0;
+  const hasTasks = tasksTotal > 0;
+
+  if (hasAttendance && hasTasks) {
+    overallScore = Math.round(
+      (attendanceRate * weights.nonSales.attendanceWeight) +
+      (taskCompletionRate * weights.nonSales.taskCompletionWeight) +
+      (onTimeCompletionRate * weights.nonSales.onTimeCompletionWeight)
+    );
+  } else if (hasAttendance && !hasTasks) {
+    overallScore = attendanceRate;
+  } else if (!hasAttendance && hasTasks) {
+    overallScore = Math.round((taskCompletionRate * 0.6) + (onTimeCompletionRate * 0.4));
+  }
+
+  overallScore = Math.max(0, Math.min(100, overallScore));
+  const status = getPerformanceStatus(overallScore, hasAttendance || hasTasks);
+
+  return {
+    attendanceRate,
+    onTimeAttendanceRate,
+    taskCompletionRate,
+    onTimeCompletionRate,
+    tasksTotal,
+    tasksCompleted,
+    tasksPending,
+    tasksOverdue,
+    presentDays,
+    absentDays,
+    leaveDays,
+    lateDays,
+    overallScore,
+    status,
+  };
+};
+
 /**
- * Calculates a single employee's performance based on real attendance, tasks & sales
+ * Calculates a single employee's performance based on real attendance & tasks for a period
  */
 export const calculateSingleEmployeePerformance = (
   emp: Employee,
   attendanceRecords: AttendanceRecord[],
   enhancedTasks: TaskItemEnhanced[],
-  weights: PerformanceScoringConfig = DEFAULT_PERFORMANCE_WEIGHTS
+  weights: PerformanceScoringConfig = DEFAULT_PERFORMANCE_WEIGHTS,
+  selectedPeriod?: string
 ): ComputedEmployeePerformance => {
   if (!emp) {
     return {
@@ -215,129 +466,25 @@ export const calculateSingleEmployeePerformance = (
   }
 
   const isSales = emp.department?.toLowerCase() === 'sales';
-  const targetEmpCode = (emp.employeeId || '').trim().toLowerCase();
-  const targetEmpUuid = (emp.id || '').trim().toLowerCase();
+  const periodKeys = resolvePeriodMonthKeys(selectedPeriod);
+  const periodAtt = filterAttendanceByMonthKeys(attendanceRecords, periodKeys);
+  const periodTasks = filterTasksByMonthKeys(enhancedTasks, periodKeys);
+  const metrics = computeEmployeePeriodMetrics(emp, periodAtt, periodTasks, weights);
 
-  // 1. Attendance calculation strictly from real attendance records
-  const empAttLogs = (attendanceRecords || []).filter((a) => {
-    const recEmpId = (a.employeeId || '').trim().toLowerCase();
-    return Boolean(recEmpId && (recEmpId === targetEmpCode || (targetEmpUuid && recEmpId === targetEmpUuid)));
+  const monthWindow = getRollingMonthWindow(8);
+  const monthlyTrend = monthWindow.map((m) => {
+    const mAtt = filterAttendanceByMonthKeys(attendanceRecords, [m.key]);
+    const mTasks = filterTasksByMonthKeys(enhancedTasks, [m.key]);
+    const mMetrics = computeEmployeePeriodMetrics(emp, mAtt, mTasks, weights);
+    return {
+      month: m.month,
+      fullName: m.fullName,
+      score: mMetrics.overallScore,
+      kpiRate: mMetrics.taskCompletionRate,
+      attendanceRate: mMetrics.attendanceRate,
+      kriScore: mMetrics.overallScore,
+    };
   });
-  const totalAttLogs = empAttLogs.length;
-
-  let presentDays = 0;
-  let absentDays = 0;
-  let leaveDays = 0;
-  let lateDays = 0;
-
-  empAttLogs.forEach(log => {
-    if (log.status === 'Present' || log.status === 'Late' || log.status === 'Work From Home') presentDays++;
-    else if (log.status === 'Absent') absentDays++;
-    else if (log.status === 'On Leave' || log.status === 'Half Day') leaveDays++;
-    
-    if (log.status === 'Late' || (log.lateStatus && log.lateStatus.includes('Late'))) lateDays++;
-  });
-
-  // Calculate Attendance % (0% if no records logged yet)
-  let attendanceRate = totalAttLogs > 0
-    ? Math.round(((presentDays + (leaveDays * 0.5)) / totalAttLogs) * 100)
-    : 0;
-  if (attendanceRate > 100) attendanceRate = 100;
-
-  // Real On-Time Attendance %
-  const onTimeAttendanceRate = totalAttLogs > 0
-    ? Math.round((Math.max(0, presentDays - lateDays) / totalAttLogs) * 100)
-    : 0;
-
-  // 2. Task metrics strictly from assigned tasks
-  const assignedTasks = (enhancedTasks || []).filter((t) => {
-    const respId = (t.responsiblePersonId || '').trim().toLowerCase();
-    if (respId && (respId === targetEmpCode || (targetEmpUuid && respId === targetEmpUuid))) {
-      return true;
-    }
-    return Boolean(
-      t.assignees?.some((a) => {
-        const aId = (a.employeeId || '').trim().toLowerCase();
-        return Boolean(aId && (aId === targetEmpCode || (targetEmpUuid && aId === targetEmpUuid)));
-      })
-    );
-  });
-
-  let tasksTotal = assignedTasks.length;
-  let tasksCompleted = 0;
-  let tasksPending = 0;
-  let tasksOverdue = 0;
-  let onTimeTasks = 0;
-
-  const todayStr = new Date().toISOString().split('T')[0];
-
-  assignedTasks.forEach(task => {
-    const assignee = task.assignees?.find((a) => {
-      const aId = (a.employeeId || '').trim().toLowerCase();
-      return Boolean(aId && (aId === targetEmpCode || (targetEmpUuid && aId === targetEmpUuid)));
-    });
-    const isDone = assignee?.individualStatus === 'Completed' || task.overallStatus === 'COMPLETED' || task.overallStatus === 'CLOSED';
-    const isTaskOverdue = task.dueDate ? (task.dueDate < todayStr && task.overallStatus !== 'COMPLETED' && task.overallStatus !== 'CLOSED') : false;
-
-    if (isDone) {
-      tasksCompleted++;
-      if (!isTaskOverdue) onTimeTasks++;
-    } else {
-      tasksPending++;
-      if (isTaskOverdue) tasksOverdue++;
-    }
-  });
-
-  const taskCompletionRate = tasksTotal > 0 ? Math.round((tasksCompleted / tasksTotal) * 100) : 0;
-  const onTimeCompletionRate = tasksCompleted > 0
-    ? Math.round((onTimeTasks / tasksCompleted) * 100)
-    : 0;
-
-  // 3. Sales target
-  let salesTargetRate: number | null = null;
-  let salesTargetAmount: number | undefined;
-  let salesAchievedAmount: number | undefined;
-
-  // 4. Score formula strictly from actual records
-  let overallScore = 0;
-  const hasAttendance = totalAttLogs > 0;
-  const hasTasks = tasksTotal > 0;
-
-  if (hasAttendance && hasTasks) {
-    overallScore = Math.round(
-      (attendanceRate * weights.nonSales.attendanceWeight) +
-      (taskCompletionRate * weights.nonSales.taskCompletionWeight) +
-      (onTimeCompletionRate * weights.nonSales.onTimeCompletionWeight)
-    );
-  } else if (hasAttendance && !hasTasks) {
-    overallScore = attendanceRate;
-  } else if (!hasAttendance && hasTasks) {
-    overallScore = Math.round((taskCompletionRate * 0.6) + (onTimeCompletionRate * 0.4));
-  } else {
-    overallScore = 0;
-  }
-
-  // Bound between 0 and 100
-  overallScore = Math.max(0, Math.min(100, overallScore));
-
-  const status = getPerformanceStatus(overallScore, hasAttendance || hasTasks);
-
-  // 5. Monthly Trend generation (May - Dec, matching current month)
-  const monthConfigs = [
-    { month: 'May', key: '2026-05' },
-    { month: 'Jun', key: '2026-06' },
-    { month: 'Jul', key: '2026-07' },
-    { month: 'Aug', key: '2026-08' },
-    { month: 'Sep', key: '2026-09' },
-    { month: 'Oct', key: '2026-10' },
-    { month: 'Nov', key: '2026-11' },
-    { month: 'Dec', key: '2026-12' },
-  ];
-  const currentMonthKey = getMonthInfo().monthKey;
-  const monthlyTrend = monthConfigs.map((m) => ({
-    month: m.month,
-    score: m.key === currentMonthKey ? overallScore : 0,
-  }));
 
   return {
     employeeId: emp.employeeId,
@@ -346,69 +493,81 @@ export const calculateSingleEmployeePerformance = (
     designation: emp.designation || 'Staff',
     avatar: emp.avatar,
     isSales,
-    attendanceRate,
-    taskCompletionRate,
-    onTimeCompletionRate,
-    salesTargetRate,
-    salesTargetAmount,
-    salesAchievedAmount,
-    tasksTotal,
-    tasksCompleted,
-    tasksPending,
-    tasksOverdue,
-    presentDays,
-    absentDays,
-    leaveDays,
-    lateDays,
-    onTimeAttendanceRate,
-    overallScore,
-    status,
+    attendanceRate: metrics.attendanceRate,
+    taskCompletionRate: metrics.taskCompletionRate,
+    onTimeCompletionRate: metrics.onTimeCompletionRate,
+    salesTargetRate: null,
+    tasksTotal: metrics.tasksTotal,
+    tasksCompleted: metrics.tasksCompleted,
+    tasksPending: metrics.tasksPending,
+    tasksOverdue: metrics.tasksOverdue,
+    presentDays: metrics.presentDays,
+    absentDays: metrics.absentDays,
+    leaveDays: metrics.leaveDays,
+    lateDays: metrics.lateDays,
+    onTimeAttendanceRate: metrics.onTimeAttendanceRate,
+    overallScore: metrics.overallScore,
+    status: metrics.status,
     monthlyTrend
   };
 };
 
-/**
- * Computes all employee and company-wide performance summaries for CEO / HR
- */
-export const calculateCompanyPerformance = (
-  employees: Employee[],
-  attendanceRecords: AttendanceRecord[],
-  enhancedTasks: TaskItemEnhanced[],
-  configuredDepartments: string[] = [],
-  weights: PerformanceScoringConfig = DEFAULT_PERFORMANCE_WEIGHTS
+const aggregateCompanySummaryForEmployees = (
+  scopedEmps: Employee[],
+  periodAtt: AttendanceRecord[],
+  periodTasks: TaskItemEnhanced[],
+  distinctDepts: string[],
+  weights: PerformanceScoringConfig,
+  allAttendance: AttendanceRecord[],
+  allTasks: TaskItemEnhanced[],
+  allDepartmentNames: string[]
 ): {
   employeeProfiles: ComputedEmployeePerformance[];
   companySummary: CompanyPerformanceSummary;
 } => {
-  // Filter active employees (excluding system account if needed)
-  const activeEmps = (employees || []).filter(e => e.status === 'Active');
+  const employeeProfiles = scopedEmps.map(emp => {
+    const metrics = computeEmployeePeriodMetrics(emp, periodAtt, periodTasks, weights);
+    return {
+      employeeId: emp.employeeId,
+      name: `${emp.firstName} ${emp.lastName}`.trim(),
+      department: emp.department || 'General',
+      designation: emp.designation || 'Staff',
+      avatar: emp.avatar,
+      isSales: emp.department?.toLowerCase() === 'sales',
+      attendanceRate: metrics.attendanceRate,
+      taskCompletionRate: metrics.taskCompletionRate,
+      onTimeCompletionRate: metrics.onTimeCompletionRate,
+      salesTargetRate: null as number | null,
+      tasksTotal: metrics.tasksTotal,
+      tasksCompleted: metrics.tasksCompleted,
+      tasksPending: metrics.tasksPending,
+      tasksOverdue: metrics.tasksOverdue,
+      presentDays: metrics.presentDays,
+      absentDays: metrics.absentDays,
+      leaveDays: metrics.leaveDays,
+      lateDays: metrics.lateDays,
+      onTimeAttendanceRate: metrics.onTimeAttendanceRate,
+      overallScore: metrics.overallScore,
+      status: metrics.status,
+      monthlyTrend: [] as ComputedEmployeePerformance['monthlyTrend'],
+    };
+  });
 
-  const employeeProfiles = activeEmps.map(emp =>
-    calculateSingleEmployeePerformance(emp, attendanceRecords, enhancedTasks, weights)
-  );
-
-  // 1. Company Overall Score
   const empsWithScore = employeeProfiles.filter(e => e.overallScore > 0);
   const overallScore = empsWithScore.length > 0
     ? Math.round(empsWithScore.reduce((sum, e) => sum + e.overallScore, 0) / empsWithScore.length)
-    : (employeeProfiles.length > 0 ? Math.round(employeeProfiles.reduce((sum, e) => sum + e.overallScore, 0) / employeeProfiles.length) : 0);
+    : 0;
 
-  // 2. Average Attendance
-  const empsWithAtt = employeeProfiles.filter(e => e.attendanceRate > 0);
+  const empsWithAtt = employeeProfiles.filter(e => (e.presentDays + e.absentDays + e.leaveDays) > 0);
   const averageAttendance = empsWithAtt.length > 0
     ? Math.round(empsWithAtt.reduce((sum, e) => sum + e.attendanceRate, 0) / empsWithAtt.length)
     : 0;
 
-  // 3. Average Task Completion
   const empsWithTasks = employeeProfiles.filter(e => e.tasksTotal > 0);
   const taskCompletionRate = empsWithTasks.length > 0
     ? Math.round(empsWithTasks.reduce((sum, e) => sum + e.taskCompletionRate, 0) / empsWithTasks.length)
     : 0;
 
-  // 4. Sales Target Achievement
-  const salesTargetAchievement = 0;
-
-  // 5. Attendance Breakdown strictly from records
   const totalPresent = employeeProfiles.reduce((sum, e) => sum + e.presentDays, 0);
   const totalAbsent = employeeProfiles.reduce((sum, e) => sum + e.absentDays, 0);
   const totalLeave = employeeProfiles.reduce((sum, e) => sum + e.leaveDays, 0);
@@ -423,7 +582,6 @@ export const calculateCompanyPerformance = (
     totalLogs
   };
 
-  // 6. Task Breakdown strictly from tasks
   const totalTasks = employeeProfiles.reduce((sum, e) => sum + e.tasksTotal, 0);
   const completedTasks = employeeProfiles.reduce((sum, e) => sum + e.tasksCompleted, 0);
   const pendingTasks = employeeProfiles.reduce((sum, e) => sum + e.tasksPending, 0);
@@ -436,20 +594,6 @@ export const calculateCompanyPerformance = (
     overdue: overdueTasks,
     completionPercent: totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0
   };
-
-  // 7. Department Performances across ONLY user-configured departments in Settings OR actual employee departments
-  const employeeDepts = Array.from(new Set(
-    employeeProfiles
-      .filter(e => e.employeeId !== 'EMP-000')
-      .map(e => e.department)
-      .filter(Boolean)
-  ));
-  const distinctDepts = (configuredDepartments && configuredDepartments.length > 0)
-    ? Array.from(new Set([
-        ...configuredDepartments.filter(Boolean),
-        ...employeeDepts
-      ]))
-    : employeeDepts;
 
   const departmentPerformances: DepartmentPerformanceSummary[] = distinctDepts.map(deptName => {
     const deptEmployees = employeeProfiles.filter(
@@ -484,49 +628,65 @@ export const calculateCompanyPerformance = (
     };
   });
 
-  // 8. Dynamic monthly progression for bar chart (May - Dec)
-  const monthConfigs = [
-    { month: 'May', fullName: 'May 2026', key: '2026-05' },
-    { month: 'Jun', fullName: 'June 2026', key: '2026-06' },
-    { month: 'Jul', fullName: 'July 2026', key: '2026-07' },
-    { month: 'Aug', fullName: 'August 2026', key: '2026-08' },
-    { month: 'Sep', fullName: 'September 2026', key: '2026-09' },
-    { month: 'Oct', fullName: 'October 2026', key: '2026-10' },
-    { month: 'Nov', fullName: 'November 2026', key: '2026-11' },
-    { month: 'Dec', fullName: 'December 2026', key: '2026-12' },
-  ];
+  // Real dynamic monthly progression across the rolling 8-month window for the active scope
+  const monthWindow = getRollingMonthWindow(8);
+  const monthlyTrend = monthWindow.map(m => {
+    const mAtt = filterAttendanceByMonthKeys(allAttendance, [m.key]);
+    const mTasks = filterTasksByMonthKeys(allTasks, [m.key]);
+    const mMetrics = scopedEmps.map(emp => computeEmployeePeriodMetrics(emp, mAtt, mTasks, weights));
 
-  const currentMonthKey = getMonthInfo().monthKey;
-  const monthlyTrend = monthConfigs.map(m => {
-    if (m.key === currentMonthKey) {
-      return {
-        month: m.month,
-        fullName: m.fullName,
-        score: overallScore,
-        kpiRate: taskBreakdown.completionPercent,
-        attendanceRate: averageAttendance,
-        kriScore: overallScore
-      };
-    }
+    const mWithScore = mMetrics.filter(x => x.overallScore > 0);
+    const mScore = mWithScore.length > 0
+      ? Math.round(mWithScore.reduce((s, x) => s + x.overallScore, 0) / mWithScore.length)
+      : 0;
+
+    const mWithAtt = mMetrics.filter(x => (x.presentDays + x.absentDays + x.leaveDays) > 0);
+    const mAttRate = mWithAtt.length > 0
+      ? Math.round(mWithAtt.reduce((s, x) => s + x.attendanceRate, 0) / mWithAtt.length)
+      : 0;
+
+    const mTasksTotal = mMetrics.reduce((s, x) => s + x.tasksTotal, 0);
+    const mTasksDone = mMetrics.reduce((s, x) => s + x.tasksCompleted, 0);
+    const mKpiRate = mTasksTotal > 0 ? Math.round((mTasksDone / mTasksTotal) * 100) : 0;
+
     return {
       month: m.month,
       fullName: m.fullName,
-      score: 0,
-      kpiRate: 0,
-      attendanceRate: 0,
-      kriScore: 0
+      score: mScore,
+      kpiRate: mKpiRate,
+      attendanceRate: mAttRate,
+      kriScore: mScore,
     };
   });
 
-  // 9. Quick Insights
+  // Attach shared trend shape for completeness on employeeProfiles
+  const sharedMonthTrend = monthlyTrend;
+  employeeProfiles.forEach(p => {
+    const empRecord = scopedEmps.find(e => e.employeeId === p.employeeId);
+    if (empRecord) {
+      p.monthlyTrend = monthWindow.map(m => {
+        const mAtt = filterAttendanceByMonthKeys(allAttendance, [m.key]);
+        const mTasks = filterTasksByMonthKeys(allTasks, [m.key]);
+        const mm = computeEmployeePeriodMetrics(empRecord, mAtt, mTasks, weights);
+        return {
+          month: m.month,
+          fullName: m.fullName,
+          score: mm.overallScore,
+          kpiRate: mm.taskCompletionRate,
+          attendanceRate: mm.attendanceRate,
+          kriScore: mm.overallScore,
+        };
+      });
+    } else {
+      p.monthlyTrend = sharedMonthTrend;
+    }
+  });
+
   const sortedProfiles = [...employeeProfiles].filter(e => e.overallScore > 0).sort((a, b) => b.overallScore - a.overallScore);
   const topPerformer = sortedProfiles[0] || (employeeProfiles[0] || null);
-
   const sortedDepts = [...departmentPerformances].filter(d => d.employeeCount > 0).sort((a, b) => b.averageScore - a.averageScore);
   const bestDepartment = sortedDepts[0] || null;
-
   const needsAttentionCount = employeeProfiles.filter(e => e.overallScore > 0 && e.overallScore < 70).length;
-  const overdueTasksCount = taskBreakdown.overdue;
 
   return {
     employeeProfiles,
@@ -534,8 +694,8 @@ export const calculateCompanyPerformance = (
       overallScore,
       averageAttendance,
       taskCompletionRate,
-      salesTargetAchievement,
-      activeEmployeeCount: activeEmps.length,
+      salesTargetAchievement: 0,
+      activeEmployeeCount: scopedEmps.length,
       attendanceBreakdown,
       taskBreakdown,
       departmentPerformances,
@@ -543,7 +703,65 @@ export const calculateCompanyPerformance = (
       topPerformer,
       bestDepartment,
       needsAttentionCount,
-      overdueTasksCount
+      overdueTasksCount: taskBreakdown.overdue,
+      departmentOptions: allDepartmentNames,
     }
   };
+};
+
+/**
+ * Computes scoped employee and company-wide performance summaries for CEO / HR
+ */
+export const calculateCompanyPerformance = (
+  employees: Employee[],
+  attendanceRecords: AttendanceRecord[],
+  enhancedTasks: TaskItemEnhanced[],
+  configuredDepartments: string[] = [],
+  weights: PerformanceScoringConfig = DEFAULT_PERFORMANCE_WEIGHTS,
+  selectedPeriod?: string,
+  selectedDepartment: string = 'ALL'
+): {
+  employeeProfiles: ComputedEmployeePerformance[];
+  companySummary: CompanyPerformanceSummary;
+} => {
+  const activeEmps = (employees || []).filter(e => e.status === 'Active');
+
+  const allEmployeeDepts = Array.from(new Set(
+    activeEmps
+      .filter(e => e.employeeId !== 'EMP-000')
+      .map(e => (e.department || '').trim())
+      .filter(Boolean)
+  ));
+  const allDepartmentNames = (configuredDepartments && configuredDepartments.length > 0)
+    ? Array.from(new Set([
+        ...configuredDepartments.map(d => (d || '').trim()).filter(Boolean),
+        ...allEmployeeDepts
+      ]))
+    : allEmployeeDepts;
+
+  const deptFilterNorm = String(selectedDepartment || 'ALL').trim().toLowerCase();
+  const isAllDepts = !deptFilterNorm || deptFilterNorm === 'all';
+
+  const scopedEmps = isAllDepts
+    ? activeEmps
+    : activeEmps.filter(e => (e.department || '').trim().toLowerCase() === deptFilterNorm);
+
+  const distinctDepts = isAllDepts
+    ? allDepartmentNames
+    : allDepartmentNames.filter(d => d.toLowerCase() === deptFilterNorm);
+
+  const periodKeys = resolvePeriodMonthKeys(selectedPeriod);
+  const periodAtt = filterAttendanceByMonthKeys(attendanceRecords, periodKeys);
+  const periodTasks = filterTasksByMonthKeys(enhancedTasks, periodKeys);
+
+  return aggregateCompanySummaryForEmployees(
+    scopedEmps,
+    periodAtt,
+    periodTasks,
+    distinctDepts.length > 0 ? distinctDepts : (isAllDepts ? [] : [selectedDepartment]),
+    weights,
+    attendanceRecords,
+    enhancedTasks,
+    allDepartmentNames
+  );
 };
