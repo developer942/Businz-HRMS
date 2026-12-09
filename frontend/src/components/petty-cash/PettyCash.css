@@ -29,11 +29,11 @@
 
 .petty-cash-container {
   width: 100%;
-  max-width: 1400px;
-  margin: 0 auto;
-  padding: 24px 20px;
-  background-color: var(--color-bg);
-  min-height: calc(100vh - 72px);
+  max-width: none;
+  margin: 0;
+  padding: 0 0 32px 0;
+  background-color: transparent;
+  min-height: auto;
   box-sizing: border-box;
   font-family: 'DM Sans', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   color: var(--color-text-primary);
@@ -764,7 +764,7 @@
 
 @media (max-width: 768px) {
   .petty-cash-container {
-    padding: 16px 12px;
+    padding: 4px 0 24px 0;
   }
 
   .petty-cash-header {

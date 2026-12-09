@@ -48,8 +48,6 @@ import {
   Route,
   AlertTriangle
 } from 'lucide-react';
-import { EmployeeFieldActivityModal } from '../tracking/EmployeeFieldActivityModal';
-import type { FieldAssignment, FieldTripSession } from '../../types/tracking';
 import { formatDateDDMMYYYY, normalizeToYYYYMMDD, formatTimeDisplay } from '../../utils/dateUtils';
 import {
   parseTimeToMinutes,
@@ -302,10 +300,6 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     finalizeServerTrackingSession,
     attendanceConfig
   } = useHRMS();
-  const [inspectingRouteModal, setInspectingRouteModal] = useState<{
-    assignment: FieldAssignment;
-    trip?: FieldTripSession;
-  } | null>(null);
   const [selectedEmpId, setSelectedEmpId] = useState<string>(() => currentUser.employeeId || employees[0]?.employeeId || 'EMP-001');
   const [isCameraActive, setIsCameraActive] = useState<boolean>(false);
   const [isMirrored, setIsMirrored] = useState<boolean>(() => {
@@ -4173,98 +4167,6 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                           })()}
                         </span>
                       </div>
-                      {(() => {
-                        const recDateNorm = normalizeToYYYYMMDD(recDate) || recDate;
-                        const matchedTrip = tripSessions.find(
-                          t =>
-                            ((rec as any).trackingSessionId && t.id === (rec as any).trackingSessionId) ||
-                            (t.attendanceRecordId && t.attendanceRecordId === rec.id) ||
-                            (String(t.employeeId || '').toLowerCase() === String(rec.employeeId || '').toLowerCase() &&
-                              String(t.tripStartTime || '').slice(0, 10) === recDateNorm)
-                        );
-                        const empMatch = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
-                        const isTrackRow =
-                          String((rec as any).attendanceMethod || empMatch?.attendanceMethod || '').toLowerCase() === 'tracking field' ||
-                          Boolean(matchedTrip);
-                        if (!isTrackRow) return null;
-                        const kmVal = typeof (rec as any).travelKm === 'number'
-                          ? (rec as any).travelKm
-                          : (typeof matchedTrip?.totalKm === 'number' ? matchedTrip.totalKm : 0);
-                        const trackStatus = (rec as any).trackingSessionStatus || matchedTrip?.status || (hasIn && !hasOut ? 'Active' : 'Completed');
-                        const qualityVal = (rec as any).gpsQuality || matchedTrip?.gpsQuality || 'Partial GPS Data';
-                        return (
-                          <div
-                            data-testid="mobile-tracking-field-summary"
-                            style={{
-                              gridColumn: '1 / -1',
-                              marginTop: '4px',
-                              padding: '8px 10px',
-                              borderRadius: '10px',
-                              backgroundColor: '#ECFEFF',
-                              border: '1px solid #A5F3FC',
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: '6px'
-                            }}
-                          >
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', justifyContent: 'space-between' }}>
-                              <span style={{ fontWeight: 700, color: '#0E7490', fontSize: '0.74rem' }}>
-                                Travel: {kmVal.toFixed(2)} km • {trackStatus}
-                              </span>
-                              <span style={{ fontSize: '0.7rem', color: '#475569', fontWeight: 600 }}>
-                                {qualityVal}
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              data-testid="attendance-log-view-route-btn"
-                              onClick={() => {
-                                const synthAssign: FieldAssignment = {
-                                  id: matchedTrip?.id || rec.id,
-                                  employeeId: rec.employeeId,
-                                  employeeName: personName,
-                                  department: rec.department || empMatch?.department || 'Operations',
-                                  dutyType: 'Permanent Field',
-                                  scheduleType: 'One Day',
-                                  startDate: recDateNorm,
-                                  endDate: recDateNorm,
-                                  startTime: '09:00',
-                                  endTime: '18:00',
-                                  customerSiteName: matchedTrip?.customerSiteName || 'Tracking Field Duty',
-                                  siteAddress: inLocation || matchedTrip?.startAddress || 'Punch In Location',
-                                  purpose: 'Tracking Field Attendance Session',
-                                  trackingRequired: true,
-                                  travelKmRequired: true,
-                                  attendanceType: 'Flexible Field Check-in',
-                                  allowedRadiusMeters: 200,
-                                  isPermanentField: true,
-                                  status: trackStatus === 'Completed' ? 'Completed' : 'Active',
-                                  createdAt: matchedTrip?.createdAt || new Date().toISOString(),
-                                  updatedAt: matchedTrip?.updatedAt || new Date().toISOString(),
-                                };
-                                setInspectingRouteModal({ assignment: synthAssign, trip: matchedTrip });
-                              }}
-                              style={{
-                                alignSelf: 'flex-start',
-                                padding: '6px 12px',
-                                borderRadius: '8px',
-                                border: '1px solid #0E7490',
-                                backgroundColor: '#FFFFFF',
-                                color: '#0E7490',
-                                fontSize: '0.74rem',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '5px'
-                              }}
-                            >
-                              <Route size={13} />
-                              <span>View Route</span>
-                            </button>
-                          </div>
-                        );
-                      })()}
                       {inLocation ? (
                         <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'flex-start', gap: '4px' }}>
                           <MapPin size={12} color="#64748b" style={{ flexShrink: 0, marginTop: '2px' }} />
@@ -4322,7 +4224,6 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                 <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'right' }}>Working Hrs</th>
                 <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'right' }}>OT Hrs</th>
                 <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'right' }}>OT Amount</th>
-                <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', minWidth: '250px' }}>Field Tracking</th>
                 <th style={{ padding: '12px 14px', fontWeight: 700, color: '#64748b', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap', textAlign: 'left' }}>Status</th>
               </tr>
             </thead>
@@ -4462,123 +4363,6 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                       {formatCurrency(dailyOt.otAmount)}
                     </td>
 
-                    {/* Field Tracking (Tracking Field rows only) */}
-                    <td style={{ padding: '11px 14px', whiteSpace: 'nowrap', minWidth: '250px' }}>
-                      {(() => {
-                        const recDateNorm = normalizeToYYYYMMDD(recDate) || recDate;
-                        const matchedTrip = tripSessions.find(
-                          t =>
-                            ((rec as any).trackingSessionId && t.id === (rec as any).trackingSessionId) ||
-                            (t.attendanceRecordId && t.attendanceRecordId === rec.id) ||
-                            (String(t.employeeId || '').toLowerCase() === String(rec.employeeId || '').toLowerCase() &&
-                              String(t.tripStartTime || '').slice(0, 10) === recDateNorm)
-                        );
-                        const empMatch = employees.find(e => e.employeeId === rec.employeeId || e.id === rec.employeeId);
-                        const isTrackRow =
-                          String((rec as any).attendanceMethod || empMatch?.attendanceMethod || '').toLowerCase() === 'tracking field' ||
-                          Boolean(matchedTrip);
-                        if (!isTrackRow) {
-                          return <span style={{ color: '#cbd5e1', fontSize: '0.8rem' }}>—</span>;
-                        }
-                        const kmVal = typeof (rec as any).travelKm === 'number'
-                          ? (rec as any).travelKm
-                          : (typeof matchedTrip?.totalKm === 'number' ? matchedTrip.totalKm : 0);
-                        const trackStatus = (rec as any).trackingSessionStatus || matchedTrip?.status || (hasIn && !rec.checkOut ? 'Active' : 'Completed');
-                        const qualityVal = (rec as any).gpsQuality || matchedTrip?.gpsQuality || 'Partial GPS Data';
-                        return (
-                          <div
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              gap: '12px',
-                              width: '100%'
-                            }}
-                          >
-                            <div style={{ minWidth: 0, flex: 1 }}>
-                              <div
-                                data-testid="record-travel-km"
-                                style={{
-                                  fontWeight: 700,
-                                  color: '#0f172a',
-                                  fontSize: '0.80rem',
-                                  fontVariantNumeric: 'tabular-nums',
-                                  lineHeight: 1.25
-                                }}
-                              >
-                                {kmVal.toFixed(2)} km
-                              </div>
-                              <div
-                                title={`${trackStatus} • ${qualityVal}`}
-                                style={{
-                                  fontSize: '0.69rem',
-                                  color: '#64748b',
-                                  marginTop: '2px',
-                                  whiteSpace: 'nowrap',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  maxWidth: '150px'
-                                }}
-                              >
-                                {trackStatus} • {qualityVal}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              className="attendance-route-btn"
-                              data-testid="attendance-log-view-route-btn"
-                              onClick={() => {
-                                const synthAssign: FieldAssignment = {
-                                  id: matchedTrip?.id || rec.id,
-                                  employeeId: rec.employeeId,
-                                  employeeName: personName,
-                                  department: rec.department || empMatch?.department || 'Operations',
-                                  dutyType: 'Permanent Field',
-                                  scheduleType: 'One Day',
-                                  startDate: recDateNorm,
-                                  endDate: recDateNorm,
-                                  startTime: '09:00',
-                                  endTime: '18:00',
-                                  customerSiteName: matchedTrip?.customerSiteName || 'Tracking Field Duty',
-                                  siteAddress: inLocation || matchedTrip?.startAddress || 'Punch In Location',
-                                  purpose: 'Tracking Field Attendance Session',
-                                  trackingRequired: true,
-                                  travelKmRequired: true,
-                                  attendanceType: 'Flexible Field Check-in',
-                                  allowedRadiusMeters: 200,
-                                  isPermanentField: true,
-                                  status: trackStatus === 'Completed' ? 'Completed' : 'Active',
-                                  createdAt: matchedTrip?.createdAt || new Date().toISOString(),
-                                  updatedAt: matchedTrip?.updatedAt || new Date().toISOString(),
-                                };
-                                setInspectingRouteModal({ assignment: synthAssign, trip: matchedTrip });
-                              }}
-                              style={{
-                                height: '30px',
-                                padding: '0 10px',
-                                borderRadius: '8px',
-                                border: '1px solid #A5F3FC',
-                                backgroundColor: '#ECFEFF',
-                                color: '#0E7490',
-                                fontSize: '0.72rem',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                gap: '5px',
-                                flexShrink: 0,
-                                whiteSpace: 'nowrap'
-                              }}
-                            >
-                              <Route size={12} />
-                              <span>View Route</span>
-                            </button>
-                          </div>
-                        );
-                      })()}
-                    </td>
-
                     {/* Status (Plain text + tiny indicator dot) */}
                     <td style={{ padding: '11px 16px', whiteSpace: 'nowrap' }}>
                       {renderPlainStatus(effStatus)}
@@ -4592,7 +4376,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                 <td colSpan={showEmployeeCol ? 7 : 5} style={{ padding: '10px 16px', fontWeight: 600, color: '#334155', fontSize: '0.78rem' }}>
                   Total OT Hours: {formatHoursAndMinutes(totalViewOtHours)}
                 </td>
-                <td colSpan={4} style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: '#0f172a', fontSize: '0.8rem' }}>
+                <td colSpan={3} style={{ padding: '10px 16px', textAlign: 'right', fontWeight: 600, color: '#0f172a', fontSize: '0.8rem' }}>
                   Total OT Amount: {formatCurrency(totalViewOtAmount)}
                 </td>
               </tr>
@@ -6930,14 +6714,6 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
             </div>
           </div>
         </div>
-      )}
-
-      {inspectingRouteModal && (
-        <EmployeeFieldActivityModal
-          assignment={inspectingRouteModal.assignment}
-          trip={inspectingRouteModal.trip}
-          onClose={() => setInspectingRouteModal(null)}
-        />
       )}
     </div>
   );

@@ -7762,9 +7762,9 @@ div[style*="overflow-x: auto"] {
    Customer Module & Unified Layout Optimization (Apple-Inspired)
    ============================================================ */
 .customer-module-wrapper {
-  padding: 18px 24px 32px 24px;
-  max-width: 1440px;
-  margin: 0 auto;
+  padding: 0 0 32px 0;
+  max-width: none;
+  margin: 0;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -9058,8 +9058,8 @@ div[style*="overflow-x: auto"] {
    Add / Scan Customer View (Desktop & Mobile)
    ============================================================ */
 .customer-add-view-wrapper {
-  max-width: 1120px;
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
   display: flex;
   flex-direction: column;
   gap: 16px;

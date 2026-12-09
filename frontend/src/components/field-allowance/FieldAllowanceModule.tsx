@@ -321,7 +321,6 @@ export const FieldAllowanceModule: React.FC = () => {
       <div className="fa-header">
         <div className="fa-title-wrap">
           <h1>
-            <WalletCards size={26} color="var(--color-primary-blue)" />
             <span>{pageHeading}</span>
           </h1>
         </div>
