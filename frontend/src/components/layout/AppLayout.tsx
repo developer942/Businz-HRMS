@@ -137,8 +137,9 @@ const MemoizedModuleViewport: React.FC<ModuleViewportProps> = React.memo(({
 });
 
 export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
-    // Folded by default: sidebar floats cleanly on hover without reflowing the main workspace
+    // Folded by default: sidebar smoothly shifts the main workspace when expanded so content is never covered
     const [isPinned, setIsPinned] = useState(false);
+    const [isHovered, setIsHovered] = useState(false);
     const [isMobileOpen, setIsMobileOpen] = useState(false);
     const [isMobile, setIsMobile] = useState<boolean>(() =>
         typeof window !== 'undefined' ? window.innerWidth <= 1024 : false
@@ -177,6 +178,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
             setIsMobile(mobile);
             if (!mobile) {
                 setIsMobileOpen(false);
+            } else {
+                setIsHovered(false);
             }
         };
         window.addEventListener('resize', handleResize);
@@ -204,6 +207,11 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
 
     const handleCloseMobile = useCallback(() => setIsMobileOpen(false), []);
     const handleTogglePin = useCallback(() => setIsPinned(prev => !prev), []);
+    const handleHoverChange = useCallback((hovered: boolean) => {
+        if (!isMobileRef.current) {
+            setIsHovered(hovered);
+        }
+    }, []);
     const handleCloseQuickAdd = useCallback(() => setQuickAddModal(null), []);
     const handleOpenQuickAdd = useCallback((type: any) => {
         if (type === 'employee') handleSelectModule('employees');
@@ -219,7 +227,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
     const handleToastNavigate = useCallback((mod: string) => handleSelectModule(mod as ModuleName), [handleSelectModule]);
     const handleOpenSidebarMobile = useCallback(() => setIsMobileOpen(true), []);
 
-    const isMainExpanded = isMobile ? isMobileOpen : isPinned;
+    const isMainExpanded = isMobile ? isMobileOpen : (isPinned || isHovered);
 
     return (
         <div className="hrms-layout">
@@ -238,6 +246,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
                 isMobileOpen={isMobileOpen}
                 onCloseMobile={handleCloseMobile}
                 onTogglePin={handleTogglePin}
+                onHoverChange={handleHoverChange}
                 toggleSidebar={toggleSidebar}
                 onLogout={onLogout}
                 pendingModule={pendingModule}
