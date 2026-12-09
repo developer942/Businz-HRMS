@@ -710,7 +710,7 @@ export const TaskRegister: React.FC<Props> = ({
           </div>
         ) : (
           <div style={{ width: '100%', overflowX: 'auto' }}>
-            <table className="hrms-table" style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
+            <table className="hrms-table" style={{ width: '100%', minWidth: '920px', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
               <thead>
                 <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E2E8F0' }}>
                   <th style={{ width: '40px', textAlign: 'center', padding: '12px 8px' }}>
@@ -724,22 +724,22 @@ export const TaskRegister: React.FC<Props> = ({
                   <th style={{ width: '125px', padding: '12px 12px', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
                     Task ID
                   </th>
-                  <th style={{ width: '28%', padding: '12px 12px', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
+                  <th style={{ padding: '12px 12px', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
                     Task &amp; Department
                   </th>
-                  <th style={{ width: '19%', padding: '12px 12px', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
+                  <th style={{ width: '175px', padding: '12px 12px', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
                     Assigned To
                   </th>
-                  <th style={{ width: '125px', padding: '12px 12px', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
+                  <th style={{ width: '120px', padding: '12px 12px', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
                     Due Date
                   </th>
-                  <th style={{ width: '95px', padding: '12px 12px', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
+                  <th style={{ width: '90px', padding: '12px 12px', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
                     Priority
                   </th>
                   <th style={{ width: '140px', padding: '12px 12px', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
                     Status
                   </th>
-                  <th style={{ width: '80px', padding: '12px 12px', textAlign: 'right', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
+                  <th style={{ width: '100px', padding: '12px 16px', textAlign: 'right', fontSize: '0.72rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
                     Action
                   </th>
                 </tr>
@@ -891,7 +891,7 @@ export const TaskRegister: React.FC<Props> = ({
                           {sStyle.label}
                         </span>
                       </td>
-                      <td style={{ padding: '12px 12px', textAlign: 'right' }}>
+                      <td style={{ padding: '12px 16px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <button
                           type="button"
                           onClick={e => {
@@ -909,7 +909,8 @@ export const TaskRegister: React.FC<Props> = ({
                             cursor: 'pointer',
                             display: 'inline-flex',
                             alignItems: 'center',
-                            gap: '4px'
+                            gap: '4px',
+                            whiteSpace: 'nowrap'
                           }}
                         >
                           <Eye size={13} /> View
