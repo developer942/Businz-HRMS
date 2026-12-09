@@ -226,7 +226,19 @@ export const Settings: React.FC<SettingsProps> = ({ onLogout, initialSection }) 
     <div style={{ padding: '0 8px 48px', minHeight: '100%', fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif" }}>
       {/* If no section is selected (activeSection === null), show the Separate One-by-One Settings Cards List */}
       {activeSection === null ? (
-        <SettingsDashboard onSelectSection={handleSelectSection} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <h1 style={{
+            fontSize: '1.5rem',
+            fontWeight: 800,
+            color: '#0F172A',
+            letterSpacing: '-0.02em',
+            margin: '2px 0 0'
+          }}>
+            Settings
+          </h1>
+
+          <SettingsDashboard onSelectSection={handleSelectSection} />
+        </div>
       ) : (
         /* If a section is selected, render it SEPARATELY in full-width with ONLY the back arrow icon */
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', width: '100%' }}>
