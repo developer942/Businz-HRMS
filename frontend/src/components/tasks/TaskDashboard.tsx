@@ -48,7 +48,7 @@ export const TaskDashboard: React.FC<TaskDashboardProps> = ({ onNavigateTab, onS
   const roleScopedTasks = useMemo(() => {
     if (isEmployee) {
       return enhancedTasks.filter(t => 
-        t.assignees.some(a => a.employeeId === (currentUser.employeeId || 'EMP-001')) ||
+        (Array.isArray(t.assignees) ? t.assignees : []).some(a => a.employeeId === (currentUser.employeeId || 'EMP-001')) ||
         t.responsiblePersonId === (currentUser.employeeId || 'EMP-001')
       );
     }
@@ -128,7 +128,8 @@ export const TaskDashboard: React.FC<TaskDashboardProps> = ({ onNavigateTab, onS
   const noUpdateTasksList = useMemo(() => {
     return filteredTasks.filter(t => {
       if (t.overallStatus === 'COMPLETED' || t.overallStatus === 'CLOSED') return false;
-      return t.overallProgress === 0 || t.updates.length === 0;
+      const updateCount = Array.isArray(t.updates) ? t.updates.length : 0;
+      return t.overallProgress === 0 || updateCount === 0;
     });
   }, [filteredTasks]);
 

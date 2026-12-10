@@ -4661,38 +4661,62 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [tasks, setTasks] = useState<TaskItem[]>([]);
 
   // Ensure tasks are never self-assigned ("oru person own task assign pannakudathu")
+  // and always have normalized array fields (e.g. tasks created from mobile app or older rows).
   const sanitizeSelfAssignedTask = (task: TaskItemEnhanced): TaskItemEnhanced => {
-    const rawBy = (task.assignedBy || task.createdBy || '').toLowerCase();
+    const safeAssignees = Array.isArray(task?.assignees) ? task.assignees : [];
+    const safeUpdates = Array.isArray(task?.updates) ? task.updates : [];
+    const safeDailyReports = Array.isArray(task?.dailyReports) ? task.dailyReports : [];
+    const safeComments = Array.isArray(task?.comments) ? task.comments : [];
+    const safeAttachments = Array.isArray(task?.attachments) ? task.attachments : [];
+    const safeLinks = Array.isArray(task?.links) ? task.links : [];
+    const safeTimeline = Array.isArray(task?.timeline) ? task.timeline : [];
+    const safeAuditLogs = Array.isArray(task?.auditLogs) ? task.auditLogs : [];
+
+    const rawBy = (task?.assignedBy || task?.createdBy || '').toLowerCase();
     const assignedByClean = rawBy.replace(/\s*\([^)]*\)/g, '').trim();
 
     // Check if any assignee is the same person as assignedBy / createdBy
-    const hasSelfAssignee = task.assignees?.some(a => {
-      const aName = (a.employeeName || '').toLowerCase().trim();
+    const hasSelfAssignee = safeAssignees.some(a => {
+      const aName = (a?.employeeName || '').toLowerCase().trim();
       return aName && assignedByClean && (aName === assignedByClean || assignedByClean.startsWith(aName) || aName.startsWith(assignedByClean));
     });
 
     const { overallStatus, overallProgress } = computeTaskOverallStatusAndProgress(
-      task.assignees || [],
-      task.overallStatus,
-      task.dueDate
+      safeAssignees,
+      task?.overallStatus,
+      task?.dueDate
     );
+
+    const normalizedBase: TaskItemEnhanced = {
+      ...task,
+      title: task?.title || 'Untitled Task',
+      taskNumber: task?.taskNumber || '',
+      department: task?.department || 'General',
+      responsiblePersonName: task?.responsiblePersonName || '',
+      assignees: safeAssignees,
+      updates: safeUpdates,
+      dailyReports: safeDailyReports,
+      comments: safeComments,
+      attachments: safeAttachments,
+      links: safeLinks,
+      timeline: safeTimeline,
+      auditLogs: safeAuditLogs,
+      overallStatus,
+      overallProgress
+    };
 
     if (hasSelfAssignee) {
       return {
-        ...task,
-        overallStatus,
-        overallProgress,
+        ...normalizedBase,
         assignedBy: 'Velmurugan M (CEO)',
         assignedByName: 'Velmurugan M',
         createdBy: 'Velmurugan M (CEO)'
       };
     }
-    const cleanName = (task.assignedByName || task.assignedBy || task.createdBy || '').replace(/\s*\([^)]*\)/g, '').trim();
+    const cleanName = (task?.assignedByName || task?.assignedBy || task?.createdBy || '').replace(/\s*\([^)]*\)/g, '').trim();
     return {
-      ...task,
-      assignedByName: cleanName || task.assignedByName,
-      overallStatus,
-      overallProgress
+      ...normalizedBase,
+      assignedByName: cleanName || task?.assignedByName
     };
   };
 
@@ -4702,7 +4726,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const cached = localStorage.getItem('vrm_hrms_enhanced_tasks');
       if (cached) {
         const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed.map(sanitizeSelfAssignedTask);
       }
     } catch (e) { }
     return [];
@@ -10517,7 +10541,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         editedAt: new Date().toISOString(),
         editedBy: currentUser.name,
         updatedAt: today,
-        auditLogs: [audit, ...t.auditLogs]
+        auditLogs: [audit, ...(Array.isArray(t.auditLogs) ? t.auditLogs : [])]
       };
       supabaseDirect.saveTask(updated);
       return updated;
@@ -10580,8 +10604,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setEnhancedTasks(prev => prev.map(task => {
       if (task.id !== taskId) return task;
 
+      const safeAssignees = Array.isArray(task.assignees) ? task.assignees : [];
       const myKeys = getUserNotificationKeys();
-      const myAssignee = task.assignees.find(a => {
+      const myAssignee = safeAssignees.find(a => {
         const aId = String(a.id || '').trim().toLowerCase();
         const empId = String(a.employeeId || '').trim().toLowerCase();
         const empName = String(a.employeeName || '').trim().toLowerCase();
@@ -10605,7 +10630,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const actualStart = targetAssignee.actualStartDate || (clampedProgress > 0 ? today : undefined);
       const completedDate = isNowCompleted ? (targetAssignee.completedDate || today) : undefined;
 
-      const updatedAssignees: TaskAssignee[] = task.assignees.map(asn => {
+      const updatedAssignees: TaskAssignee[] = safeAssignees.map(asn => {
         const isSameAssignee =
           (asn.id && targetAssignee.id && asn.id === targetAssignee.id) ||
           (asn.employeeId && targetAssignee.employeeId && asn.employeeId.toLowerCase() === targetAssignee.employeeId.toLowerCase()) ||
@@ -10710,9 +10735,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         overallStatus: newOverallStatus,
         overallProgress: newOverallProgress,
         assignees: updatedAssignees,
-        updates: [newUpdate, ...task.updates],
-        timeline: [newTimeline, ...task.timeline],
-        auditLogs: [...auditEntries, ...task.auditLogs],
+        updates: [newUpdate, ...(Array.isArray(task.updates) ? task.updates : [])],
+        timeline: [newTimeline, ...(Array.isArray(task.timeline) ? task.timeline : [])],
+        auditLogs: [...auditEntries, ...(Array.isArray(task.auditLogs) ? task.auditLogs : [])],
         updatedAt: today
       };
       supabaseDirect.saveTask(updatedTask);
@@ -10767,8 +10792,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         closedAt: new Date().toISOString(),
         closedBy,
         closureRemarks: closureRemarks || 'Verified and completed successfully.',
-        timeline: [newTimeline, ...t.timeline],
-        auditLogs: [newAudit, ...t.auditLogs],
+        timeline: [newTimeline, ...(Array.isArray(t.timeline) ? t.timeline : [])],
+        auditLogs: [newAudit, ...(Array.isArray(t.auditLogs) ? t.auditLogs : [])],
         updatedAt: today
       };
       supabaseDirect.saveTask(updated);
@@ -10791,7 +10816,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
 
-      const reopenedAssignees = t.assignees.map(a => {
+      const reopenedAssignees = (Array.isArray(t.assignees) ? t.assignees : []).map(a => {
         if (a.individualStatus === 'Completed' || a.individualStatus === 'Under Review') {
           return {
             ...a,
@@ -10840,8 +10865,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         closedAt: undefined,
         closedBy: undefined,
         closureRemarks: undefined,
-        timeline: [newTimeline, ...t.timeline],
-        auditLogs: [newAudit, ...t.auditLogs],
+        timeline: [newTimeline, ...(Array.isArray(t.timeline) ? t.timeline : [])],
+        auditLogs: [newAudit, ...(Array.isArray(t.auditLogs) ? t.auditLogs : [])],
         updatedAt: today
       };
       supabaseDirect.saveTask(updated);
@@ -10900,7 +10925,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       };
 
       const myKeys = getUserNotificationKeys();
-      const updatedAssignees = t.assignees.map(a => {
+      const updatedAssignees = (Array.isArray(t.assignees) ? t.assignees : []).map(a => {
         const empId = String(a.employeeId || '').trim().toLowerCase();
         const empName = String(a.employeeName || '').trim().toLowerCase();
         const empEmail = String(a.employeeEmail || '').trim().toLowerCase();
@@ -10950,9 +10975,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         overallStatus,
         overallProgress,
         assignees: updatedAssignees,
-        dailyReports: [newDailyReport, ...(t.dailyReports || [])],
-        timeline: [newTimeline, ...t.timeline],
-        auditLogs: [newAudit, ...t.auditLogs],
+        dailyReports: [newDailyReport, ...(Array.isArray(t.dailyReports) ? t.dailyReports : [])],
+        timeline: [newTimeline, ...(Array.isArray(t.timeline) ? t.timeline : [])],
+        auditLogs: [newAudit, ...(Array.isArray(t.auditLogs) ? t.auditLogs : [])],
         updatedAt: today
       };
       supabaseDirect.saveTask(updated);
@@ -10994,9 +11019,11 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const currentEmpId = (currentUser.employeeId || currentUser.id || '').toLowerCase().trim();
       const currentEmpName = (currentUser.name || '').toLowerCase().trim();
 
+      const safeAssignees = Array.isArray(t.assignees) ? t.assignees : [];
+
       // STRICT REQUIREMENT 3: Only the assigned employee can change their own task status!
       // No other person (not even assigner, HR, or CEO) can change another employee's status!
-      const myAssignee = t.assignees.find(a =>
+      const myAssignee = safeAssignees.find(a =>
         (currentEmpId && (a.employeeId?.toLowerCase().trim() === currentEmpId || a.id?.toLowerCase().trim() === currentEmpId)) ||
         (currentUser.id && a.employeeId?.toLowerCase().trim() === currentUser.id.toLowerCase().trim()) ||
         (currentEmpName && a.employeeName && (
@@ -11006,7 +11033,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         ))
       );
 
-      if (t.assignees && t.assignees.length > 0) {
+      if (safeAssignees.length > 0) {
         if (!myAssignee) {
           console.warn('[HRMS] Task status change blocked: Only the assigned employee can change their status.');
           return t;
@@ -11030,11 +11057,11 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
       // Determine which assignee is targeted
       let targetId = targetAssigneeId || (myAssignee ? (myAssignee.id || myAssignee.employeeId) : undefined);
-      if (!targetId && t.assignees.length === 1) {
-        targetId = t.assignees[0].id || t.assignees[0].employeeId;
+      if (!targetId && safeAssignees.length === 1) {
+        targetId = safeAssignees[0].id || safeAssignees[0].employeeId;
       }
 
-      const updatedAssignees = t.assignees.map(a => {
+      const updatedAssignees = safeAssignees.map(a => {
         const isMatch = targetId
           ? (a.id === targetId || a.employeeId === targetId || a.employeeName.toLowerCase().trim() === targetId.toLowerCase().trim())
           : false;
@@ -11054,7 +11081,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
       const { overallStatus, overallProgress } = computeTaskOverallStatusAndProgress(updatedAssignees, t.overallStatus, t.dueDate);
 
-      const targetAssigneeObj = t.assignees.find(a =>
+      const targetAssigneeObj = safeAssignees.find(a =>
         targetId && (a.id === targetId || a.employeeId === targetId || a.employeeName.toLowerCase().trim() === targetId.toLowerCase().trim())
       );
       const actorOrTargetName = targetAssigneeObj ? targetAssigneeObj.employeeName : currentUser.name;
@@ -11089,8 +11116,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         overallStatus,
         overallProgress,
         assignees: updatedAssignees,
-        timeline: [newTimeline, ...t.timeline],
-        auditLogs: [newAudit, ...t.auditLogs],
+        timeline: [newTimeline, ...(Array.isArray(t.timeline) ? t.timeline : [])],
+        auditLogs: [newAudit, ...(Array.isArray(t.auditLogs) ? t.auditLogs : [])],
         updatedAt: today
       };
       supabaseDirect.saveTask(updated);
@@ -11154,8 +11181,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
       const updated = {
         ...t,
-        comments: [...t.comments, newComment],
-        auditLogs: [newAudit, ...t.auditLogs]
+        comments: [...(Array.isArray(t.comments) ? t.comments : []), newComment],
+        auditLogs: [newAudit, ...(Array.isArray(t.auditLogs) ? t.auditLogs : [])]
       };
       supabaseDirect.saveTask(updated);
       return updated;
@@ -11191,8 +11218,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
       const updated = {
         ...t,
-        attachments: [...(t.attachments || []), newAttachment],
-        auditLogs: [newAudit, ...t.auditLogs]
+        attachments: [...(Array.isArray(t.attachments) ? t.attachments : []), newAttachment],
+        auditLogs: [newAudit, ...(Array.isArray(t.auditLogs) ? t.auditLogs : [])]
       };
       supabaseDirect.saveTask(updated);
       return updated;
@@ -11382,7 +11409,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             performedByRole: currentUser.role,
             timestamp: `${today} ${nowTime}`
           },
-          ...t.auditLogs
+          ...(Array.isArray(t.auditLogs) ? t.auditLogs : [])
         ]
       };
     }));

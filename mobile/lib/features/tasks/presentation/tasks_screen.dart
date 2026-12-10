@@ -2714,6 +2714,13 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
           ..['assignees'] = assignees
           ..['assignedEmployees'] =
               assignees.map((e) => e['employeeId']).toList()
+          ..['updates'] = nested['updates'] is List ? nested['updates'] : const []
+          ..['dailyReports'] = nested['dailyReports'] is List ? nested['dailyReports'] : const []
+          ..['comments'] = nested['comments'] is List ? nested['comments'] : const []
+          ..['attachments'] = nested['attachments'] is List ? nested['attachments'] : const []
+          ..['links'] = nested['links'] is List ? nested['links'] : const []
+          ..['timeline'] = nested['timeline'] is List ? nested['timeline'] : const []
+          ..['auditLogs'] = nested['auditLogs'] is List ? nested['auditLogs'] : const []
           ..['updatedAt'] = DateTime.now().toUtc().toIso8601String();
 
         await ref.read(hrmsRepositoryProvider).updateTask(
@@ -2753,9 +2760,13 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
           'assignees': assignees,
           'assignedEmployees':
               assignees.map((employee) => employee['employeeId']).toList(),
+          'updates': const [],
           'dailyReports': const [],
           'comments': const [],
           'attachments': const [],
+          'links': const [],
+          'timeline': const [],
+          'auditLogs': const [],
           'createdAt': DateTime.now().toUtc().toIso8601String(),
         };
         await ref.read(hrmsRepositoryProvider).createTask({

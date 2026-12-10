@@ -946,19 +946,33 @@ export const supabaseDirect = {
       const rows = await res.json();
       if (!Array.isArray(rows)) return [];
       return rows.map((r: any) => {
-        const rawAssignedBy = r.task_data?.assignedBy || r.assigned_by || r.task_data?.createdBy || '';
+        const td = r.task_data && typeof r.task_data === 'object' ? r.task_data : {};
+        const rawAssignedBy = td.assignedBy || r.assigned_by || td.createdBy || '';
         const cleanAssignedByName =
-          r.task_data?.assignedByName ||
+          td.assignedByName ||
           String(rawAssignedBy).replace(/\s*\([^)]*\)/g, '').trim();
         return {
-          ...r.task_data,
-          id: r.id || r.task_data?.id,
-          taskNumber: r.task_number || r.task_data?.taskNumber,
-          title: r.title || r.task_data?.title,
+          ...td,
+          id: r.id || td.id,
+          taskNumber: r.task_number || td.taskNumber || '',
+          title: r.title || td.title || 'Untitled Task',
+          department: r.department || td.department || 'General',
+          priority: r.priority || td.priority || 'Medium',
+          dueDate: r.due_date || td.dueDate || '',
+          responsiblePersonId: r.responsible_person_id || td.responsiblePersonId || '',
+          responsiblePersonName: r.responsible_person_name || td.responsiblePersonName || '',
           assignedBy: rawAssignedBy,
           assignedByName: cleanAssignedByName,
-          overallStatus: r.overall_status || r.task_data?.overallStatus || 'OPEN',
-          overallProgress: r.overall_progress ?? r.task_data?.overallProgress ?? 0,
+          overallStatus: r.overall_status || td.overallStatus || 'OPEN',
+          overallProgress: r.overall_progress ?? td.overallProgress ?? 0,
+          assignees: Array.isArray(td.assignees) ? td.assignees : [],
+          updates: Array.isArray(td.updates) ? td.updates : [],
+          dailyReports: Array.isArray(td.dailyReports) ? td.dailyReports : [],
+          comments: Array.isArray(td.comments) ? td.comments : [],
+          attachments: Array.isArray(td.attachments) ? td.attachments : [],
+          links: Array.isArray(td.links) ? td.links : [],
+          timeline: Array.isArray(td.timeline) ? td.timeline : [],
+          auditLogs: Array.isArray(td.auditLogs) ? td.auditLogs : [],
         };
       });
     } catch (err) {
