@@ -1,9 +1,17 @@
 // VRM Enterprise HRMS - Request Petty Cash Fund Modal (Custodian)
-import React, { useState } from 'react';
-import { Send, Upload, X, FileText, CheckCircle2 } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Send, Upload, X, CheckCircle2 } from 'lucide-react';
 import { useHRMS } from '../../context/HRMSContext';
 import { pettyCashService } from '../../services/pettyCashService';
 import type { PettyCashRequest } from '../../types/pettyCash';
+
+const getTodayLocalDateStr = (): string => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
 
 interface RequestPettyCashModalProps {
   isOpen: boolean;
@@ -20,15 +28,24 @@ export const RequestPettyCashModal: React.FC<RequestPettyCashModalProps> = ({
 }) => {
   const { currentUser } = useHRMS();
   const [requestedAmount, setRequestedAmount] = useState<string>('');
+  const [requestDate, setRequestDate] = useState<string>(getTodayLocalDateStr);
   const [purpose, setPurpose] = useState<string>('');
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (isOpen) {
+      setRequestedAmount('');
+      setRequestDate(getTodayLocalDateStr());
+      setPurpose('');
+      setFile(null);
+      setError(null);
+    }
+  }, [isOpen]);
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  if (!isOpen) return null;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
@@ -53,6 +70,11 @@ export const RequestPettyCashModal: React.FC<RequestPettyCashModalProps> = ({
 
     if (isNaN(amount) || amount <= 0) {
       setError('Please enter a valid positive fund amount (minimum ₹1.00).');
+      return;
+    }
+
+    if (!requestDate) {
+      setError('Please select a valid request date.');
       return;
     }
 
@@ -81,7 +103,7 @@ export const RequestPettyCashModal: React.FC<RequestPettyCashModalProps> = ({
       const newRequest = await pettyCashService.requestPettyCash({
         requestedAmount: amount,
         purpose: purpose.trim(),
-        requestDate: todayStr,
+        requestDate,
         supportingDocumentUrl: attachmentUrl,
       });
 
@@ -173,13 +195,16 @@ export const RequestPettyCashModal: React.FC<RequestPettyCashModalProps> = ({
               </div>
 
               <div className="form-group">
-                <label>Request Date</label>
+                <label>
+                  Request Date <span className="required">*</span>
+                </label>
                 <input
                   type="date"
                   className="petty-cash-input"
                   style={{ width: '100%' }}
-                  defaultValue={todayStr}
-                  readOnly
+                  value={requestDate}
+                  onChange={(e) => setRequestDate(e.target.value)}
+                  required
                 />
               </div>
             </div>
@@ -239,7 +264,7 @@ export const RequestPettyCashModal: React.FC<RequestPettyCashModalProps> = ({
             <button
               type="submit"
               className="btn-primary"
-              disabled={loading || uploading || !requestedAmount || !purpose.trim()}
+              disabled={loading || uploading || !requestedAmount || !requestDate || !purpose.trim()}
             >
               {loading || uploading ? 'Submitting to CEO...' : 'Submit Request'}
             </button>

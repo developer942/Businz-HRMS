@@ -53,61 +53,91 @@ class _PettyCashScreenState extends ConsumerState<PettyCashScreen> {
   Future<void> _create() async {
     final amount = TextEditingController();
     final purpose = TextEditingController();
+    DateTime requestDate = DateTime.now();
     final payload = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      builder: (context) => Padding(
-        padding: EdgeInsets.fromLTRB(
-            20, 8, 20, MediaQuery.viewInsetsOf(context).bottom + 24),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Text('Request Petty Cash',
-                style: Theme.of(context)
-                    .textTheme
-                    .headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w800)),
-          ),
-          const SizedBox(height: 18),
-          TextField(
-            controller: amount,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(
-              labelText: 'Requested amount (\u20B9)',
-              prefixIcon: Icon(Icons.currency_rupee_rounded),
+      builder: (context) => StatefulBuilder(
+        builder: (context, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+              20, 8, 20, MediaQuery.viewInsetsOf(context).bottom + 24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text('Request Petty Cash',
+                  style: Theme.of(context)
+                      .textTheme
+                      .headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.w800)),
             ),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: purpose,
-            minLines: 3,
-            maxLines: 5,
-            decoration: const InputDecoration(labelText: 'Purpose'),
-          ),
-          const SizedBox(height: 18),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              onPressed: () {
-                final parsed = double.tryParse(amount.text.trim());
-                if (parsed == null ||
-                    parsed <= 0 ||
-                    purpose.text.trim().length < 3) {
-                  return;
+            const SizedBox(height: 18),
+            TextField(
+              controller: amount,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Requested amount (\u20B9)',
+                prefixIcon: Icon(Icons.currency_rupee_rounded),
+              ),
+            ),
+            const SizedBox(height: 12),
+            InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () async {
+                final picked = await showDatePicker(
+                  context: context,
+                  initialDate: requestDate,
+                  firstDate: DateTime(2020),
+                  lastDate: DateTime(2035),
+                );
+                if (picked != null) {
+                  setSheetState(() => requestDate = picked);
                 }
-                Navigator.pop(context, {
-                  'requestedAmount': parsed,
-                  'purpose': purpose.text.trim(),
-                  'requestDate':
-                      DateFormat('yyyy-MM-dd').format(DateTime.now()),
-                });
               },
-              child: const Text('Submit Request'),
+              child: InputDecorator(
+                decoration: const InputDecoration(
+                  labelText: 'Request Date',
+                  prefixIcon: Icon(Icons.calendar_today_rounded),
+                  suffixIcon: Icon(Icons.edit_calendar_rounded, size: 18),
+                ),
+                child: Text(
+                  DateFormat('dd MMM yyyy').format(requestDate),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
             ),
-          ),
-        ]),
+            const SizedBox(height: 12),
+            TextField(
+              controller: purpose,
+              minLines: 3,
+              maxLines: 5,
+              decoration: const InputDecoration(labelText: 'Purpose'),
+            ),
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: () {
+                  final parsed = double.tryParse(amount.text.trim());
+                  if (parsed == null ||
+                      parsed <= 0 ||
+                      purpose.text.trim().length < 3) {
+                    return;
+                  }
+                  Navigator.pop(context, {
+                    'requestedAmount': parsed,
+                    'purpose': purpose.text.trim(),
+                    'requestDate':
+                        DateFormat('yyyy-MM-dd').format(requestDate),
+                  });
+                },
+                child: const Text('Submit Request'),
+              ),
+            ),
+          ]),
+        ),
       ),
     );
     amount.dispose();
