@@ -520,9 +520,9 @@ describe('BUSINZ HRMS — Secure Forgot Password + OTP Authentication Suite', ()
   });
 
   // ==========================================================================
-  // 16. Unauthorized Access Attempts, Email OTP Login & Privileged Role Protection
+  // 16. Email OTP Login (All Active Roles: Employee, CEO, HR, Accounts) & Admin Protection
   // ==========================================================================
-  it('16. allows standard employee Email OTP login, blocks privileged roles (CEO, HR, Accounts) from passwordless OTP bypass, and protects admin SMS config endpoints', async () => {
+  it('16. allows Email OTP login for Employee, CEO, HR, and Accounts roles while protecting admin SMS config endpoints', async () => {
     // Standard employee requests Email OTP login
     const reqOtp = await request(app)
       .post('/api/v1/auth/otp-login/request')
@@ -539,7 +539,7 @@ describe('BUSINZ HRMS — Secure Forgot Password + OTP Authentication Suite', ()
     expect(verifyOtp.body.data.user.role).toBe('Employee');
     const employeeSessionToken = verifyOtp.body.data.accessToken;
 
-    // Register privileged accounts (CEO, HR Manager, Finance Manager / Accounts)
+    // Register executive/management accounts (CEO, HR Manager, Finance Manager / Accounts)
     for (const priv of [
       { id: 'priv-ceo', empId: 'VRM-CEO', email: 'ceo@businz.com', role: 'CEO', desig: 'Chief Executive Officer' },
       { id: 'priv-hr', empId: 'VRM-HR', email: 'hr.head@businz.com', role: 'HR Manager', desig: 'HR Manager' },
@@ -560,12 +560,20 @@ describe('BUSINZ HRMS — Secure Forgot Password + OTP Authentication Suite', ()
         accountStatus: 'ACTIVE',
       });
 
-      const privOtpRes = await request(app)
+      const privOtpReq = await request(app)
         .post('/api/v1/auth/otp-login/request')
         .send({ email: priv.email });
 
-      expect(privOtpRes.status).toBe(403);
-      expect(privOtpRes.body.error.code).toBe('PRIVILEGED_MFA_REQUIRED');
+      expect(privOtpReq.status).toBe(200);
+      const privCode = extractOtpFromLastEmail();
+
+      const privOtpVerify = await request(app)
+        .post('/api/v1/auth/otp-login/verify')
+        .send({ email: priv.email, otp: privCode });
+
+      expect(privOtpVerify.status).toBe(200);
+      expect(privOtpVerify.body.data.accessToken).toBeDefined();
+      expect(privOtpVerify.body.data.user.role).toBe(priv.role);
     }
 
     // Unauthorized access attempts to SMS provider admin configuration:

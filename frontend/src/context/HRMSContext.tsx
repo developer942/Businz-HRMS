@@ -10622,6 +10622,13 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return task;
       }
 
+      const taskStatusUpper = String(task.overallStatus || '').trim().toUpperCase();
+      const assigneeStatusLower = String(myAssignee.individualStatus || '').trim().toLowerCase();
+      if (taskStatusUpper === 'COMPLETED' || taskStatusUpper === 'CLOSED' || assigneeStatusLower === 'completed') {
+        console.warn('[HRMS] Task status update blocked: Once a task is marked Completed, it cannot be changed.');
+        return task;
+      }
+
       const targetAssignee = myAssignee;
       const oldStatus = targetAssignee.individualStatus;
       const oldProgress = targetAssignee.progressPercentage;
@@ -10744,9 +10751,12 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return updatedTask;
     }));
 
-    // Also mirror to legacy tasks array
+    // Also mirror to legacy tasks array (never downgrade a Completed task)
     setTasks(prev => prev.map(t => {
       if (t.id === taskId) {
+        if (String(t.status || '').trim().toLowerCase() === 'completed') {
+          return t;
+        }
         return {
           ...t,
           status: clampedProgress === 100 ? 'Completed' : clampedProgress > 0 ? 'In Progress' : 'To Do'
@@ -10924,6 +10934,12 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         'Blocked': 30
       };
 
+      const taskStatusUpper = String(t.overallStatus || '').trim().toUpperCase();
+      if (taskStatusUpper === 'COMPLETED' || taskStatusUpper === 'CLOSED') {
+        console.warn('[HRMS] Daily report status update blocked: Completed/Closed task cannot be changed.');
+        return t;
+      }
+
       const myKeys = getUserNotificationKeys();
       const updatedAssignees = (Array.isArray(t.assignees) ? t.assignees : []).map(a => {
         const empId = String(a.employeeId || '').trim().toLowerCase();
@@ -10933,6 +10949,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           (empName && myKeys.includes(empName)) ||
           (empEmail && myKeys.includes(empEmail));
         if (isTarget) {
+          if (String(a.individualStatus || '').trim().toLowerCase() === 'completed') {
+            return a;
+          }
           return {
             ...a,
             individualStatus: report.processStatus,
@@ -11053,6 +11072,16 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         if (!isResponsible) {
           return t;
         }
+      }
+
+      const taskStatusUpper = String(t.overallStatus || '').trim().toUpperCase();
+      if (
+        taskStatusUpper === 'COMPLETED' ||
+        taskStatusUpper === 'CLOSED' ||
+        String(myAssignee?.individualStatus || '').trim().toLowerCase() === 'completed'
+      ) {
+        console.warn('[HRMS] Task status change blocked: Once a task is marked Completed, it cannot be changed.');
+        return t;
       }
 
       // Determine which assignee is targeted

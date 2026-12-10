@@ -953,7 +953,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, sessionNot
                         <Mail size={16} style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
                       </div>
                       <p style={{ fontSize: '0.75rem', color: '#64748B', marginTop: '8px', marginBottom: 0 }}>
-                        Note: Privileged roles (CEO, HR, Accounts) require standard password authentication.
+                        We’ll send a single-use 6-digit verification code valid for 5 minutes to your registered email.
                       </p>
                     </div>
                   ) : (

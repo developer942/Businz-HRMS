@@ -767,8 +767,7 @@ export const resetPassword = async (req: Request, res: Response, next: NextFunct
 
 /**
  * REQUIREMENT 2: Optional Passwordless Email OTP Login — Request OTP
- * - Sends single-use 5-minute OTP to registered employee email
- * - Blocks privileged roles (CEO, Super Admin, HR, Accounts/Finance Manager) from bypassing password/MFA
+ * - Sends single-use 5-minute OTP to registered active user email (all roles including CEO, HR, Accounts)
  * - Uses generic response for unknown emails to prevent enumeration
  */
 export const requestEmailOtpLogin = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -777,7 +776,7 @@ export const requestEmailOtpLogin = async (req: Request, res: Response, next: Ne
     const email = validated.email.trim().toLowerCase();
 
     const genericMessage =
-      'If an eligible employee account matches this email, a one-time sign-in code has been sent.';
+      'If an active account matches this email, a one-time sign-in code has been sent.';
 
     const user = await authRepository.findByIdentifier(email);
     if (!user || !user.isActive || user.accountStatus === 'DEACTIVATED' || user.accountStatus === 'DISABLED') {
@@ -792,24 +791,6 @@ export const requestEmailOtpLogin = async (req: Request, res: Response, next: Ne
         data: {
           expiresInSeconds: OTP_EXPIRY_SECONDS,
           resendCooldownSeconds: RESEND_COOLDOWN_SECONDS,
-        },
-      });
-      return;
-    }
-
-    // Security Requirement: Do not allow email OTP login to bypass required password/MFA for privileged users
-    if (isPrivilegedRole(user)) {
-      await auditRepository.recordLog('EMAIL_OTP_PRIVILEGED_BLOCKED', user.employeeId, user.email, {
-        role: user.role,
-        ip: req.ip,
-      });
-
-      res.status(403).json({
-        success: false,
-        error: {
-          code: 'PRIVILEGED_MFA_REQUIRED',
-          message:
-            'Privileged accounts (CEO, HR, Accounts, Admin) require standard password authentication and cannot use passwordless OTP sign-in.',
         },
       });
       return;
@@ -902,23 +883,6 @@ export const verifyEmailOtpLogin = async (req: Request, res: Response, next: Nex
         error: {
           code: 'INVALID_OTP',
           message: 'Invalid or expired verification code.',
-        },
-      });
-      return;
-    }
-
-    if (isPrivilegedRole(user)) {
-      await auditRepository.recordLog('EMAIL_OTP_PRIVILEGED_BLOCKED', user.employeeId, user.email, {
-        role: user.role,
-        ip: req.ip,
-      });
-
-      res.status(403).json({
-        success: false,
-        error: {
-          code: 'PRIVILEGED_MFA_REQUIRED',
-          message:
-            'Privileged accounts (CEO, HR, Accounts, Admin) require standard password authentication and cannot use passwordless OTP sign-in.',
         },
       });
       return;

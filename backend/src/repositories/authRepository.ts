@@ -239,7 +239,7 @@ export class AuthRepository {
          FROM employees employee
          LEFT JOIN departments department ON department.id = employee.department_id
          LEFT JOIN roles role ON role.id = employee.role_id
-         WHERE ${clean.includes('@') ? 'LOWER(employee.email) = LOWER($1)' : '(LOWER(employee.employee_id) = LOWER($1) OR employee.id::text = $1)'}
+         WHERE ${clean.includes('@') ? 'LOWER(TRIM(employee.email)) = LOWER($1)' : '(LOWER(TRIM(employee.employee_id)) = LOWER($1) OR employee.id::text = $1)'}
          LIMIT 1`,
         [clean]
       );

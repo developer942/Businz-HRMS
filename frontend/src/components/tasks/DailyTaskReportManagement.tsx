@@ -129,12 +129,15 @@ export const DailyTaskReportManagement: React.FC<Props> = ({ onViewTask }) => {
     return false;
   };
 
-  // Strictly only tasks assigned to the logged-in employee can be selected when filling a Daily Report
+  // Strictly only non-completed tasks assigned to the logged-in employee can be selected when filling a Daily Report
   const myAssignedTasks = useMemo(() => {
     return enhancedTasks.filter(t => {
-      if (t.overallStatus === 'CLOSED') return false;
+      const overallUpper = String(t.overallStatus || '').trim().toUpperCase();
+      if (overallUpper === 'CLOSED' || overallUpper === 'COMPLETED') return false;
       if (t.assignees && t.assignees.length > 0) {
-        return t.assignees.some(a => matchesCurrentUser(a.employeeId, a.employeeName));
+        const myAsg = t.assignees.find(a => matchesCurrentUser(a.employeeId, a.employeeName));
+        if (!myAsg) return false;
+        return String(myAsg.individualStatus || '').trim().toLowerCase() !== 'completed';
       }
       return matchesCurrentUser(t.responsiblePersonId, t.responsiblePersonName);
     });
@@ -1333,26 +1336,33 @@ export const DailyTaskReportManagement: React.FC<Props> = ({ onViewTask }) => {
               onSubmit={e => {
                 e.preventDefault();
                 if (!newReportTaskId || !newReportWorkDone.trim()) return;
+                const targetTask = enhancedTasks.find(t => t.id === newReportTaskId);
+                if (!targetTask) return;
+                const targetOverallUpper = String(targetTask.overallStatus || '').trim().toUpperCase();
+                const myAsg = (targetTask.assignees || []).find(a => matchesCurrentUser(a.employeeId, a.employeeName));
+                if (
+                  targetOverallUpper === 'COMPLETED' ||
+                  targetOverallUpper === 'CLOSED' ||
+                  String(myAsg?.individualStatus || '').trim().toLowerCase() === 'completed'
+                ) {
+                  return;
+                }
                 addTaskDailyReport(newReportTaskId, {
                   reportDate: newReportDate,
                   workDoneToday: newReportWorkDone.trim(),
                   processStatus: newReportStatus,
                   hoursSpent: 8
                 });
-                const targetTask = enhancedTasks.find(t => t.id === newReportTaskId);
-                if (targetTask) {
-                  const progress =
-                    newReportStatus === 'Completed'
-                      ? 100
-                      : newReportStatus === 'Under Review'
-                      ? 85
-                      : newReportStatus === 'In Process'
-                      ? 50
-                      : 0;
-                  const myAsg = targetTask.assignees.find(a => matchesCurrentUser(a.employeeId, a.employeeName));
-                  if (myAsg) {
-                    updateAssigneeProgress(targetTask.id, myAsg.id || myAsg.employeeId, progress, newReportStatus);
-                  }
+                const progress =
+                  newReportStatus === 'Completed'
+                    ? 100
+                    : newReportStatus === 'Under Review'
+                    ? 85
+                    : newReportStatus === 'In Process'
+                    ? 50
+                    : 0;
+                if (myAsg) {
+                  updateAssigneeProgress(targetTask.id, myAsg.id || myAsg.employeeId, progress, newReportStatus);
                 }
                 setNewReportWorkDone('');
                 setShowAddReportModal(false);

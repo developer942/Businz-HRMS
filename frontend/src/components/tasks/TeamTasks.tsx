@@ -54,8 +54,11 @@ export const TeamTasks: React.FC<Props> = ({ onViewTask }) => {
     task: EnhancedTask,
     newStatus: 'Pending' | 'In Process' | 'Under Review' | 'Completed'
   ) => {
-    const myAsg = task.assignees.find(a => matchesMe(a.employeeId, a.employeeName));
+    const overallUpper = String(task.overallStatus || '').trim().toUpperCase();
+    if (overallUpper === 'COMPLETED' || overallUpper === 'CLOSED') return;
+    const myAsg = (task.assignees || []).find(a => matchesMe(a.employeeId, a.employeeName));
     if (!myAsg) return;
+    if (String(myAsg.individualStatus || '').trim().toLowerCase() === 'completed') return;
     const progress =
       newStatus === 'Completed'
         ? 100
@@ -828,13 +831,17 @@ export const TeamTasks: React.FC<Props> = ({ onViewTask }) => {
                               {task.assignees.map(a => {
                                 const isMe = matchesMe(a.employeeId, a.employeeName);
                                 const normStatus =
-                                  a.individualStatus === 'Completed'
+                                  String(a.individualStatus || '').trim().toLowerCase() === 'completed'
                                     ? 'Completed'
                                     : a.individualStatus === 'Under Review'
                                     ? 'Under Review'
                                     : a.individualStatus === 'In Progress' || a.individualStatus === 'In Process'
                                     ? 'In Process'
                                     : 'Pending';
+                                const isMemberCompleted =
+                                  normStatus === 'Completed' ||
+                                  String(task.overallStatus || '').trim().toUpperCase() === 'COMPLETED' ||
+                                  String(task.overallStatus || '').trim().toUpperCase() === 'CLOSED';
                                 return (
                                   <div
                                     key={a.id || a.employeeId}
@@ -862,7 +869,7 @@ export const TeamTasks: React.FC<Props> = ({ onViewTask }) => {
                                         {a.designation || a.department}
                                       </div>
                                     </div>
-                                    {isMe && task.overallStatus !== 'CLOSED' ? (
+                                    {isMe && !isMemberCompleted ? (
                                       <select
                                         value={normStatus}
                                         onClick={e => e.stopPropagation()}
@@ -880,17 +887,13 @@ export const TeamTasks: React.FC<Props> = ({ onViewTask }) => {
                                           borderRadius: '999px',
                                           border: '1px solid #0E7490',
                                           background:
-                                            normStatus === 'Completed'
-                                              ? '#DCFCE7'
-                                              : normStatus === 'Under Review'
+                                            normStatus === 'Under Review'
                                               ? '#FEF3C7'
                                               : normStatus === 'In Process'
                                               ? '#E0F2FE'
                                               : '#F1F5F9',
                                           color:
-                                            normStatus === 'Completed'
-                                              ? '#15803D'
-                                              : normStatus === 'Under Review'
+                                            normStatus === 'Under Review'
                                               ? '#D97706'
                                               : normStatus === 'In Process'
                                               ? '#0284C7'

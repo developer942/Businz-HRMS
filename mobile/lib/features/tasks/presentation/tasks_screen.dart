@@ -763,19 +763,24 @@ class _StandaloneDailyReportSheetState
     'COMPLETED',
   ];
 
+  List<Map<String, dynamic>> _eligibleTasks(AppUser? user) {
+    return widget.tasks.where((t) {
+      if (user == null) return !_isTaskDone(t);
+      return !_isTaskCompletedForUser(t, user);
+    }).toList(growable: false);
+  }
+
   @override
   void initState() {
     super.initState();
     final user = ref.read(authControllerProvider).value;
-    if (widget.tasks.isNotEmpty) {
+    final available = _eligibleTasks(user);
+    if (available.isNotEmpty) {
       final preferred = user == null
-          ? widget.tasks.first
-          : widget.tasks.firstWhere(
-              (t) => _isTaskAssignedToUser(t, user) && !_isTaskDone(t),
-              orElse: () => widget.tasks.firstWhere(
-                (t) => _isTaskAssignedToUser(t, user),
-                orElse: () => widget.tasks.first,
-              ),
+          ? available.first
+          : available.firstWhere(
+              (t) => _isTaskAssignedToUser(t, user),
+              orElse: () => available.first,
             );
       _selectTask(preferred);
     }
@@ -846,6 +851,10 @@ class _StandaloneDailyReportSheetState
     final task = _selectedTask;
     final user = ref.read(authControllerProvider).value;
     if (task == null || user == null) return;
+    if (_isTaskCompletedForUser(task, user)) {
+      setState(() => _error = 'Completed tasks cannot be changed.');
+      return;
+    }
     final taskId = _first(task, ['id'], '');
     if (taskId.isEmpty) return;
 
@@ -954,7 +963,7 @@ class _StandaloneDailyReportSheetState
                       : _first(_selectedTask!, ['id'], ''),
                   isExpanded: true,
                   decoration: const InputDecoration(labelText: 'Select Task'),
-                  items: widget.tasks
+                  items: _eligibleTasks(ref.watch(authControllerProvider).value)
                       .map((t) => DropdownMenuItem(
                             value: _first(t, ['id'], ''),
                             child: Text(
@@ -970,7 +979,8 @@ class _StandaloneDailyReportSheetState
                   onChanged: _saving
                       ? null
                       : (id) {
-                          final match = widget.tasks
+                          final match = _eligibleTasks(
+                                  ref.read(authControllerProvider).value)
                               .firstWhere((t) => _first(t, ['id'], '') == id);
                           setState(() => _selectTask(match));
                         },
@@ -1372,6 +1382,17 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
   }
 
   Future<void> _update({required bool dailyReport}) async {
+    final currentUser = ref.read(authControllerProvider).value;
+    if (currentUser != null && _isTaskCompletedForUser(task, currentUser)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Once a task is Completed, its status cannot be changed.'),
+          ),
+        );
+      }
+      return;
+    }
     final currentProgress = double.tryParse(
             '${task['overallProgress'] ?? task['overall_progress'] ?? 0}') ??
         0;
@@ -1488,6 +1509,7 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
     final attachments = _maps(task['attachments']);
     final isAssigner = _isTaskAssignedByUser(task, user);
     final isAssignee = _isTaskAssignedToUser(task, user);
+    final isCompletedLocked = _isTaskCompletedForUser(task, user);
     final canReopenOrReview = user.isManagement || isAssigner;
     final statusUpper = status.toUpperCase();
     final isReopenable = statusUpper == 'COMPLETED' ||
@@ -1709,7 +1731,7 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
               ),
             ],
           ),
-          if (isAssignee) ...[
+          if (isAssignee && !isCompletedLocked) ...[
             const SizedBox(height: 20),
             Row(
               children: [
@@ -1731,6 +1753,34 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
                   ),
                 ),
               ],
+            ),
+          ] else if (isAssignee && isCompletedLocked) ...[
+            const SizedBox(height: 20),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: AppTokens.success.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: AppTokens.success.withValues(alpha: 0.35),
+                ),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.lock_outline_rounded,
+                      size: 18, color: AppTokens.success),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Completed — Task status is locked and cannot be changed.',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: AppTokens.success,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ],
@@ -3358,8 +3408,24 @@ String _taskStatus(Map<String, dynamic> task) =>
     _first(task, ['overallStatus', 'overall_status', 'status'], 'OPEN');
 
 bool _isTaskDone(Map<String, dynamic> task) {
-  final st = _taskStatus(task).toLowerCase();
-  return st.contains('complete') || st == 'closed';
+  final st = _taskStatus(task).trim().toLowerCase();
+  return st == 'completed' || st == 'closed';
+}
+
+bool _isTaskCompletedForUser(Map<String, dynamic> task, AppUser user) {
+  if (_isTaskDone(task)) return true;
+  final assignees = _maps(task['assignees']);
+  for (final a in assignees) {
+    final isMe = _matchesUserIdentityOrName(user, a['employeeId']) ||
+        _matchesUserIdentityOrName(user, a['employee_id']) ||
+        _matchesUserIdentityOrName(user, a['employeeName']) ||
+        _matchesUserIdentityOrName(user, a['name']);
+    if (isMe) {
+      final st = _first(a, ['individualStatus', 'status'], '').toLowerCase();
+      if (st == 'completed') return true;
+    }
+  }
+  return false;
 }
 
 bool _isTaskDraft(Map<String, dynamic> task) =>
@@ -3387,7 +3453,7 @@ num _applyAssigneeProgress({
     if (_matchesUserIdentityOrName(user, copy['employeeId']) ||
         _matchesUserIdentityOrName(user, copy['employee_id']) ||
         _matchesUserIdentityOrName(user, copy['employeeName'])) {
-      copy['individualStatus'] = status;
+      copy['individualStatus'] = _mobileTaskStatus(status);
       copy['progressPercentage'] = progress;
       copy['lastUpdatedAt'] = nowIso;
       touched = true;

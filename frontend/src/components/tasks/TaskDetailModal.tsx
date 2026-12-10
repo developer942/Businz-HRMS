@@ -185,10 +185,14 @@ export const TaskDetailModal: React.FC<Props> = ({ taskId, onClose }) => {
   }, [myAssigneeObj?.individualStatus]);
 
   // Strictly ONLY the assigned employee can change their own status.
-  // The person who assigned the task (or HR/CEO who is not an assignee) CANNOT change the status, only Reopen!
+  // Once marked Completed (or task Completed/Closed), status is locked and cannot be changed.
   const isAssignedEmployee = task.assignees.length > 0 ? isAssigneeMember : isResponsiblePerson;
+  const isMyWorkCompleted =
+    String(myAssigneeObj?.individualStatus || '').trim().toLowerCase() === 'completed' ||
+    String(task.overallStatus || '').trim().toUpperCase() === 'COMPLETED' ||
+    isClosed;
   const canEditTaskDetails = !isClosed && (isAssignedByCurrentUser || isAdminOrHrOrCeo);
-  const canEditProcess = !isClosed && isAssignedEmployee;
+  const canEditProcess = !isClosed && !isMyWorkCompleted && isAssignedEmployee;
   const isTaskDoer = isAssignedEmployee;
   const canAddLink = !isClosed && isTaskDoer;
   const canDeleteLink = !isClosed && isTaskDoer;
@@ -935,8 +939,24 @@ export const TaskDetailModal: React.FC<Props> = ({ taskId, onClose }) => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               {/* Process Stage Buttons: Pending | In Process | Under Review | Completed */}
               <div>
-                <div style={{ fontSize: '0.76rem', fontWeight: 700, color: '#475569', marginBottom: '8px' }}>
-                  Update Task Status
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '8px' }}>
+                  <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#475569' }}>
+                    Update Task Status
+                  </span>
+                  {isMyWorkCompleted && (
+                    <span
+                      style={{
+                        fontSize: '0.7rem',
+                        fontWeight: 700,
+                        color: '#15803D',
+                        background: '#DCFCE7',
+                        padding: '2px 8px',
+                        borderRadius: '999px'
+                      }}
+                    >
+                      Completed · Locked
+                    </span>
+                  )}
                 </div>
                 <div
                   style={{
@@ -1071,17 +1091,21 @@ export const TaskDetailModal: React.FC<Props> = ({ taskId, onClose }) => {
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                   {task.assignees.map(a => {
-                    // Strictly ONLY the logged-in team member can change their own status!
-                    const canModifyThisAssignee =
-                      !isClosed && matchesCurrentUser(a.employeeId, a.employeeName);
                     const normalizedAssigneeStatus =
-                      a.individualStatus === 'Completed'
+                      String(a.individualStatus || '').trim().toLowerCase() === 'completed'
                         ? 'Completed'
                         : a.individualStatus === 'Under Review'
                         ? 'Under Review'
                         : a.individualStatus === 'In Process' || a.individualStatus === 'In Progress'
                         ? 'In Process'
                         : 'Pending';
+                    // Strictly ONLY the logged-in team member can change their own status, and never after Completed!
+                    const isThisAssigneeCompleted =
+                      normalizedAssigneeStatus === 'Completed' ||
+                      String(task.overallStatus || '').trim().toUpperCase() === 'COMPLETED' ||
+                      isClosed;
+                    const canModifyThisAssignee =
+                      !isThisAssigneeCompleted && matchesCurrentUser(a.employeeId, a.employeeName);
                     return (
                       <div
                         key={a.id || a.employeeId}
@@ -1130,17 +1154,13 @@ export const TaskDetailModal: React.FC<Props> = ({ taskId, onClose }) => {
                               borderRadius: '8px',
                               border: '1px solid #0E7490',
                               background:
-                                normalizedAssigneeStatus === 'Completed'
-                                  ? '#DCFCE7'
-                                  : normalizedAssigneeStatus === 'Under Review'
+                                normalizedAssigneeStatus === 'Under Review'
                                   ? '#FEF3C7'
                                   : normalizedAssigneeStatus === 'In Process'
                                   ? '#E0F2FE'
                                   : '#FFFFFF',
                               color:
-                                normalizedAssigneeStatus === 'Completed'
-                                  ? '#15803D'
-                                  : normalizedAssigneeStatus === 'Under Review'
+                                normalizedAssigneeStatus === 'Under Review'
                                   ? '#D97706'
                                   : normalizedAssigneeStatus === 'In Process'
                                   ? '#0284C7'

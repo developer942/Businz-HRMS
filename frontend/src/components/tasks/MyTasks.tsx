@@ -60,6 +60,12 @@ export const MyTasks: React.FC<Props> = ({ onViewTask }) => {
     task: EnhancedTask,
     newStatus: 'Pending' | 'In Process' | 'Under Review' | 'Completed'
   ) => {
+    const overallUpper = String(task.overallStatus || '').trim().toUpperCase();
+    if (overallUpper === 'COMPLETED' || overallUpper === 'CLOSED') return;
+    // Strictly ONLY the logged-in assigned employee can change their own status!
+    const targetAssignee = (task.assignees || []).find(a => matchesMe(a.employeeId, a.employeeName, a.employeeEmail));
+    if (!targetAssignee) return;
+    if (String(targetAssignee.individualStatus || '').trim().toLowerCase() === 'completed') return;
     const progress =
       newStatus === 'Completed'
         ? 100
@@ -68,11 +74,7 @@ export const MyTasks: React.FC<Props> = ({ onViewTask }) => {
         : newStatus === 'In Process'
         ? 50
         : 0;
-    // Strictly ONLY the logged-in assigned employee can change their own status!
-    const targetAssignee = task.assignees.find(a => matchesMe(a.employeeId, a.employeeName, a.employeeEmail));
-    if (targetAssignee) {
-      updateAssigneeProgress(task.id, targetAssignee.id || targetAssignee.employeeId, progress, newStatus);
-    }
+    updateAssigneeProgress(task.id, targetAssignee.id || targetAssignee.employeeId, progress, newStatus);
   };
 
   const [filterStatus, setFilterStatus] = useState<'ALL' | 'OPEN' | 'IN_PROGRESS' | 'UNDER_REVIEW' | 'COMPLETED'>('ALL');
@@ -687,8 +689,12 @@ export const MyTasks: React.FC<Props> = ({ onViewTask }) => {
                 {paginatedTasks.map(task => {
                   const myOwnAssignee = (task.assignees || []).find(a => matchesMe(a.employeeId, a.employeeName, a.employeeEmail));
                   const viewedAssignee = myOwnAssignee;
-                  const canChangeMyStatus = task.overallStatus !== 'CLOSED' && Boolean(myOwnAssignee);
                   const currentStatus = viewedAssignee ? viewedAssignee.individualStatus : task.overallStatus;
+                  const isCompletedLocked =
+                    String(viewedAssignee?.individualStatus || '').trim().toLowerCase() === 'completed' ||
+                    String(task.overallStatus || '').trim().toUpperCase() === 'COMPLETED' ||
+                    String(task.overallStatus || '').trim().toUpperCase() === 'CLOSED';
+                  const canChangeMyStatus = !isCompletedLocked && Boolean(myOwnAssignee);
                   const dueStatus = computeDueStatus(task.dueDate, task.overallStatus);
                   const isSelected = selectedTaskIds.includes(task.id);
                   const pStyle = getPriorityBadgeStyle(task.priority);
@@ -1037,8 +1043,12 @@ export const MyTasks: React.FC<Props> = ({ onViewTask }) => {
           filteredMyTasks.map((task: EnhancedTask) => {
             const myOwnAssignee = (task.assignees || []).find((a: any) => matchesMe(a.employeeId, a.employeeName, a.employeeEmail));
             const viewedAssignee = myOwnAssignee;
-            const canChangeMyStatus = task.overallStatus !== 'CLOSED' && Boolean(myOwnAssignee);
             const currentStatus = viewedAssignee ? viewedAssignee.individualStatus : task.overallStatus;
+            const isCompletedLocked =
+              String(viewedAssignee?.individualStatus || '').trim().toLowerCase() === 'completed' ||
+              String(task.overallStatus || '').trim().toUpperCase() === 'COMPLETED' ||
+              String(task.overallStatus || '').trim().toUpperCase() === 'CLOSED';
+            const canChangeMyStatus = !isCompletedLocked && Boolean(myOwnAssignee);
             const dueStatus = computeDueStatus(task.dueDate, task.overallStatus);
             const pStyle = getPriorityBadgeStyle(task.priority);
             const sStyle = getDisplayStatusBadge(currentStatus);
