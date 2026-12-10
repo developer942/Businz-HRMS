@@ -501,17 +501,6 @@ export const TaskManagement: React.FC = () => {
           >
             Task Management
           </h1>
-          <p
-            className="desktop-only-block"
-            style={{
-              fontSize: '0.8rem',
-              color: '#64748B',
-              margin: '3px 0 0 0',
-              fontWeight: 500
-            }}
-          >
-            Assign, track, and review individual &amp; team deliverables across departments
-          </p>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>

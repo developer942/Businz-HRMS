@@ -21,6 +21,11 @@ import '../../payroll/presentation/payroll_screen.dart';
 import '../../petty_cash/presentation/petty_cash_screen.dart';
 import '../../profile/presentation/profile_settings_screen.dart';
 import '../../recruitment/presentation/recruitment_screen.dart';
+import '../../settings/presentation/ceo_attendance_time_screen.dart';
+import '../../settings/presentation/ceo_integrations_screen.dart';
+import '../../settings/presentation/ceo_leave_settings_screen.dart';
+import '../../settings/presentation/ceo_ot_management_screen.dart';
+import '../../settings/presentation/ceo_payroll_settings_screen.dart';
 import '../../shared/presentation/async_content.dart';
 import '../../shifts/presentation/shifts_screen.dart';
 import '../../tasks/presentation/tasks_screen.dart';
@@ -84,6 +89,11 @@ class _ModuleListScreenState extends ConsumerState<ModuleListScreen> {
 
     final customBody = switch (widget.moduleKey) {
       'approvals' => const ApprovalsScreen(),
+      'ceo_ot_management' => const CeoOtManagementScreen(),
+      'ceo_integrations' => const CeoIntegrationsScreen(),
+      'ceo_leave_settings' => const CeoLeaveSettingsScreen(),
+      'ceo_payroll_settings' => const CeoPayrollSettingsScreen(),
+      'ceo_attendance_time' => const CeoAttendanceTimeScreen(),
       'accounts_payment' => const PaymentDisbursementScreen(),
       'advance_salary' => const AdvanceSalaryScreen(),
       'employees' => const EmployeesScreen(),
@@ -192,6 +202,11 @@ class _ModuleListScreenState extends ConsumerState<ModuleListScreen> {
 
 const _customModuleKeys = <String>{
   'approvals',
+  'ceo_ot_management',
+  'ceo_integrations',
+  'ceo_leave_settings',
+  'ceo_payroll_settings',
+  'ceo_attendance_time',
   'accounts_payment',
   'advance_salary',
   'attendance',

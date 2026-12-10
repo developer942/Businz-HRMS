@@ -11,6 +11,7 @@ import '../../../core/widgets/adaptive_components.dart';
 import '../../../core/widgets/businz_design_system.dart';
 import '../../attendance/presentation/face_capture_screen.dart';
 import '../../auth/application/auth_controller.dart';
+import '../../chatbot/presentation/chatbot_screen.dart';
 import '../../dashboard/presentation/dashboard_screen.dart';
 import '../../leave/presentation/leave_screen.dart';
 import '../../modules/presentation/auxiliary_screens.dart';
@@ -267,13 +268,14 @@ class _HomeShellState extends ConsumerState<HomeShell>
       tabs: tabs,
       selectedIndex: _index,
       onSelectTab: selectTabIndex,
+      hideBottomNavWhenKeyboardOpen: activeTab.key == 'chatbot',
       body: IndexedStack(index: _index, children: pages),
     );
   }
 
   /// Strict approved role-based bottom navigation specification (NO floating center button):
   /// - Employee / HR / Accounts: Home | Tasks | Attendance | Leave | More
-  /// - CEO: Home | Tasks | Reports | More (STRICTLY NO Attendance tab or Punch In/Out)
+  /// - CEO: Home | Tasks | Chat Bot | Reports | More (STRICTLY NO Attendance tab or Punch In/Out)
   List<BusinzNavItem> _tabsForUser(AppUser user) {
     if (user.isCeo) {
       return const [
@@ -290,6 +292,13 @@ class _HomeShellState extends ConsumerState<HomeShell>
           pageTitle: 'Task Management',
           icon: Icons.task_alt_outlined,
           selectedIcon: Icons.task_alt_rounded,
+        ),
+        BusinzNavItem(
+          key: 'chatbot',
+          label: 'Chat Bot',
+          pageTitle: 'BUSINZ Chat Bot',
+          icon: Icons.smart_toy_outlined,
+          selectedIcon: Icons.smart_toy_rounded,
         ),
         BusinzNavItem(
           key: 'reports',
@@ -359,6 +368,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
       switch (key) {
         'home' => DashboardScreen(onNavigateTab: onNavigateTab),
         'tasks' => const TasksScreen(),
+        'chatbot' => ChatBotScreen(onNavigateTab: onNavigateTab),
         'attendance' => const SizedBox.shrink(),
         'leave' => const LeaveScreen(),
         'reports' => const ReportsScreen(),

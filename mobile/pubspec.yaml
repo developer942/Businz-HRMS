@@ -1,7 +1,7 @@
 name: businz_hrms_mobile
 description: BUSINZ Enterprise HRMS mobile application for Android and iOS.
 publish_to: "none"
-version: 1.2.19+30
+version: 1.2.25+36
 
 environment:
   sdk: ">=3.3.0 <4.0.0"

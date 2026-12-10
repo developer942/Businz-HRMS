@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/config/app_config.dart';
@@ -147,6 +148,87 @@ class ProfileSettingsScreen extends ConsumerWidget {
           ),
         ),
         const SizedBox(height: 18),
+
+        // CEO Enterprise Settings & Policies (CEO Only)
+        if (user.isCeo) ...[
+          const AppSectionHeader(title: 'CEO Settings & Policies'),
+          const SizedBox(height: 10),
+          BusinzGlossCard(
+            borderRadius: AppTokens.radiusCard,
+            child: Material(
+              type: MaterialType.transparency,
+              borderRadius: BorderRadius.circular(AppTokens.radiusCard),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  for (final entry in const [
+                    (
+                      key: 'ceo_ot_management',
+                      title: 'OT Management',
+                      subtitle: 'Overtime policy, department rules & approvals',
+                      icon: Icons.more_time_rounded,
+                      pastel: AppTokens.pastelAmber,
+                    ),
+                    (
+                      key: 'ceo_integrations',
+                      title: 'Integrations',
+                      subtitle: 'WhatsApp, Gemini AI, SMTP, SMS, Meta, Tally & Biometrics',
+                      icon: Icons.hub_outlined,
+                      pastel: AppTokens.pastelBlue,
+                    ),
+                    (
+                      key: 'ceo_leave_settings',
+                      title: 'Leave Management Settings',
+                      subtitle: 'Leave policies, quotas & sandwich leave rule',
+                      icon: Icons.event_note_outlined,
+                      pastel: AppTokens.pastelLavender,
+                    ),
+                    (
+                      key: 'ceo_payroll_settings',
+                      title: 'Payroll Settings',
+                      subtitle: 'Salary components, formulas, PF/ESIC & pay cycle',
+                      icon: Icons.credit_card_outlined,
+                      pastel: AppTokens.pastelMint,
+                    ),
+                    (
+                      key: 'ceo_attendance_time',
+                      title: 'Attendance & Time',
+                      subtitle: 'Late policies, GPS geofence, week offs & shifts',
+                      icon: Icons.access_time_filled_rounded,
+                      pastel: AppTokens.pastelBlue,
+                    ),
+                  ]) ...[
+                    ListTile(
+                      leading: BusinzGlossIconBadge(
+                        icon: entry.icon,
+                        iconColor: AppTokens.brandPrimary,
+                        tintColor: AppTokens.pastelFor(context, entry.pastel),
+                        size: 38,
+                        iconSize: 19,
+                        radius: 11,
+                      ),
+                      title: Text(
+                        entry.title,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: Text(
+                        entry.subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => GoRouter.maybeOf(context)
+                          ?.push('/module/${entry.key}'),
+                    ),
+                    if (entry.key != 'ceo_attendance_time')
+                      const Divider(indent: 66, endIndent: 14),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+        ],
 
         // Security & Account (Server Environment removed)
         const AppSectionHeader(title: 'Security & Account'),

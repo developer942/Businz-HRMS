@@ -181,32 +181,117 @@ class HrmsRepository {
   /// Lazily fetches both `check_in_photo` and `check_out_photo` for a single
   /// attendance record so the Attendance Log list stays fast while detail view
   /// displays both Punch In & Punch Out Face Attendance photos.
+  ///
+  /// IMPORTANT: `employee_id` MUST be included in `select=` because the backend
+  /// Data Gateway verifies row ownership (`isRowOwnedByCaller`) using
+  /// `row.employee_id` for non-privileged Employee callers.
   Future<({String checkInPhoto, String checkOutPhoto})> attendanceRecordPhotos(
-    String recordId,
-  ) async {
-    final cleanId = recordId.trim();
-    if (cleanId.isEmpty) return (checkInPhoto: '', checkOutPhoto: '');
-    try {
-      final rows = await gatewayList(
-        'attendance_records',
-        query:
-            'select=id,check_in_photo,check_out_photo&id=eq.$cleanId&limit=1',
-      );
-      if (rows.isNotEmpty) {
-        final row = rows.first;
-        return (
-          checkInPhoto: (row['check_in_photo'] ?? row['checkInPhoto'] ?? '')
-              .toString()
-              .trim(),
-          checkOutPhoto: (row['check_out_photo'] ?? row['checkOutPhoto'] ?? '')
-              .toString()
-              .trim(),
-        );
+    String recordId, {
+    String? employeeId,
+    String? dateIso,
+  }) async {
+    String cleanPhoto(dynamic raw) {
+      final s = (raw ?? '').toString().trim();
+      if (s.isEmpty || s.toLowerCase() == 'null' || s.toLowerCase() == 'undefined') {
+        return '';
       }
-    } catch (_) {
-      // Gracefully fall back if record has no photos or gateway is stubbed.
+      return s;
     }
-    return (checkInPhoto: '', checkOutPhoto: '');
+
+    ({String checkInPhoto, String checkOutPhoto}) extract(
+      Map<String, dynamic> row,
+    ) =>
+        (
+          checkInPhoto:
+              cleanPhoto(row['check_in_photo'] ?? row['checkInPhoto']),
+          checkOutPhoto:
+              cleanPhoto(row['check_out_photo'] ?? row['checkOutPhoto']),
+        );
+
+    final cleanId = recordId.trim();
+    final cleanEmp = (employeeId ?? '').trim().toLowerCase();
+    final cleanDate = (dateIso ?? '').trim();
+
+    var foundIn = '';
+    var foundOut = '';
+
+    // 1. Primary lookup by exact record ID (including employee_id for ownership check)
+    if (cleanId.isNotEmpty) {
+      try {
+        final rows = await gatewayList(
+          'attendance_records',
+          query:
+              'select=id,employee_id,check_in_photo,check_out_photo&id=eq.$cleanId&limit=1',
+        );
+        if (rows.isNotEmpty) {
+          final pair = extract(rows.first);
+          foundIn = pair.checkInPhoto;
+          foundOut = pair.checkOutPhoto;
+          if (foundIn.isNotEmpty || foundOut.isNotEmpty) {
+            return (checkInPhoto: foundIn, checkOutPhoto: foundOut);
+          }
+        }
+      } catch (_) {
+        // Fall through to date / shift-status fallback below.
+      }
+    }
+
+    // 2. Fallback lookup by date (helps if record ID was normalized/re-created)
+    if (cleanDate.length == 10) {
+      try {
+        final rows = await gatewayList(
+          'attendance_records',
+          query:
+              'select=id,employee_id,date,shift_date,check_in_photo,check_out_photo&date=eq.$cleanDate&limit=200',
+        );
+        for (final row in rows) {
+          final rowId = (row['id'] ?? '').toString().trim();
+          final rowEmp =
+              (row['employee_id'] ?? row['employeeId'] ?? '').toString().trim().toLowerCase();
+          final matches = (cleanId.isNotEmpty && rowId == cleanId) ||
+              (cleanEmp.isNotEmpty && rowEmp == cleanEmp) ||
+              rows.length == 1;
+          if (!matches) continue;
+          final pair = extract(row);
+          if (foundIn.isEmpty) foundIn = pair.checkInPhoto;
+          if (foundOut.isEmpty) foundOut = pair.checkOutPhoto;
+          if (foundIn.isNotEmpty && foundOut.isNotEmpty) break;
+        }
+        if (foundIn.isNotEmpty || foundOut.isNotEmpty) {
+          return (checkInPhoto: foundIn, checkOutPhoto: foundOut);
+        }
+      } catch (_) {
+        // Fall through to shift-status fallback.
+      }
+    }
+
+    // 3. Today's record fallback via shift-status (returns checkInPhoto/checkOutPhoto directly)
+    if (cleanEmp.isNotEmpty) {
+      try {
+        final status = await shiftStatus(employeeId!.trim());
+        final data = status['data'] is Map
+            ? Map<String, dynamic>.from(status['data'] as Map)
+            : status;
+        for (final candidateKey in const ['todayRecord', 'activeAttendance']) {
+          final rec = data[candidateKey];
+          if (rec is! Map) continue;
+          final map = Map<String, dynamic>.from(rec);
+          final recId = (map['id'] ?? '').toString().trim();
+          final recDate = (map['shiftDate'] ?? map['date'] ?? '').toString().trim();
+          final recDateShort = recDate.length >= 10 ? recDate.substring(0, 10) : recDate;
+          if ((cleanId.isNotEmpty && recId == cleanId) ||
+              (cleanDate.length == 10 && recDateShort == cleanDate)) {
+            final pair = extract(map);
+            if (foundIn.isEmpty) foundIn = pair.checkInPhoto;
+            if (foundOut.isEmpty) foundOut = pair.checkOutPhoto;
+          }
+        }
+      } catch (_) {
+        // Gracefully fall back if shiftStatus is unavailable.
+      }
+    }
+
+    return (checkInPhoto: foundIn, checkOutPhoto: foundOut);
   }
 
   /// Fetches shift definitions and employee shift assignments for exact
@@ -3723,6 +3808,363 @@ class HrmsRepository {
 
   // ---------------------------------------------------------------------------
   // Compatibility Data Gateway & Helpers
+  // ---------------------------------------------------------------------------
+
+  // ---------------------------------------------------------------------------
+  // AI Chat Bot (BUSINZ Chat Bot — CEO Executive Assistant)
+  // ---------------------------------------------------------------------------
+
+  Future<Map<String, dynamic>> aiStatus() => _api.get('/ai/status');
+
+  Future<Map<String, dynamic>> aiQuery({
+    required String intent,
+    Map<String, dynamic> entities = const {},
+    String? search,
+    int page = 1,
+    int pageSize = 25,
+  }) =>
+      _api.post(
+        '/ai/query',
+        body: {
+          'intent': intent,
+          'entities': entities,
+          if (search != null && search.trim().isNotEmpty)
+            'search': search.trim(),
+          'page': page,
+          'pageSize': pageSize,
+        },
+        timeout: const Duration(seconds: 20),
+      );
+
+  Future<Map<String, dynamic>> aiGenerate({
+    required String prompt,
+    String? verifiedFacts,
+    String? language,
+    List<Map<String, String>> history = const [],
+  }) =>
+      _api.post(
+        '/ai/generate',
+        body: {
+          'prompt': prompt,
+          if (verifiedFacts != null && verifiedFacts.trim().isNotEmpty)
+            'verifiedFacts': verifiedFacts,
+          if (language != null && language.trim().isNotEmpty)
+            'language': language,
+          if (history.isNotEmpty) 'history': history.take(4).toList(),
+        },
+        timeout: const Duration(seconds: 20),
+      );
+
+  // ---------------------------------------------------------------------------
+  // CEO Settings, Policies & Integrations (100% Two-Way Web <-> Mobile Sync)
+  // ---------------------------------------------------------------------------
+
+  Future<dynamic> getCompanySetting(String key) async {
+    final rows = await gatewayList(
+      'company_settings',
+      query:
+          'select=setting_key,setting_val,updated_at&setting_key=eq.${Uri.encodeComponent(key)}&limit=1',
+    );
+    if (rows.isEmpty) return null;
+    return rows.first['setting_val'];
+  }
+
+  Future<Map<String, dynamic>> getCompanySettings(List<String> keys) async {
+    if (keys.isEmpty) return const <String, dynamic>{};
+    final joined = keys.map(Uri.encodeComponent).join(',');
+    final rows = await gatewayList(
+      'company_settings',
+      query:
+          'select=setting_key,setting_val,updated_at&setting_key=in.($joined)&limit=${keys.length + 5}',
+    ).catchError((_) => <Map<String, dynamic>>[]);
+    final result = <String, dynamic>{};
+    for (final row in rows) {
+      final k = (row['setting_key'] ?? '').toString().trim();
+      if (k.isNotEmpty && row.containsKey('setting_val')) {
+        result[k] = row['setting_val'];
+      }
+    }
+    return result;
+  }
+
+  Future<void> upsertCompanySetting(String key, dynamic value) async {
+    await _api.post('/data-gateway/proxy', body: {
+      'path': '/company_settings?on_conflict=setting_key',
+      'method': 'POST',
+      'prefer': 'resolution=merge-duplicates,return=representation',
+      'body': {
+        'setting_key': key,
+        'setting_val': value,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      },
+    });
+    invalidatePayrollCache();
+    if (key == 'holiday_policies_data' || key == 'weekly_schedules_data') {
+      _holidaysCache = null;
+      _holidaysCacheAt = null;
+    }
+  }
+
+  // --- OT Management ---
+
+  Future<Map<String, dynamic>> createOvertimeRecord(
+    Map<String, dynamic> payload,
+  ) async {
+    final res = await _api.post('/overtime', body: payload);
+    invalidatePayrollCache();
+    return res;
+  }
+
+  Future<Map<String, dynamic>> approveOvertimeRecord(String id) async {
+    final res = await _api.put('/overtime/${Uri.encodeComponent(id)}/approve');
+    invalidatePayrollCache();
+    return res;
+  }
+
+  Future<void> saveOvertimePolicies({
+    required Map<String, dynamic> policy,
+    required List<Map<String, dynamic>> departmentPolicies,
+    required List<Map<String, dynamic>> employeePolicies,
+  }) async {
+    await Future.wait<void>([
+      upsertCompanySetting('overtime_policy_data', policy),
+      upsertCompanySetting('department_ot_policies_data', departmentPolicies),
+      upsertCompanySetting('employee_ot_policies_data', employeePolicies),
+    ]);
+
+    // Mirror Web side-effect sync into payroll_settings_config
+    try {
+      final existing = await getCompanySetting('payroll_settings_config');
+      final cfg = existing is Map
+          ? Map<String, dynamic>.from(existing)
+          : <String, dynamic>{};
+      final divisorMode = (policy['divisorMode'] ?? 'CALENDAR_DAYS').toString();
+      if (divisorMode == 'FIXED_26') {
+        cfg['salaryDivisorMode'] = 'FIXED_DAYS';
+        cfg['standardWorkingDaysPerMonth'] = 26;
+      } else if (divisorMode == 'FIXED_30') {
+        cfg['salaryDivisorMode'] = 'FIXED_DAYS';
+        cfg['standardWorkingDaysPerMonth'] = 30;
+      } else if (divisorMode == 'WORKING_DAYS') {
+        cfg['salaryDivisorMode'] = 'WORKING_DAYS';
+      } else {
+        cfg['salaryDivisorMode'] = 'CALENDAR_DAYS';
+      }
+      if (policy['payslipVisibility'] is Map) {
+        cfg['payslipOvertimeVisibility'] =
+            Map<String, dynamic>.from(policy['payslipVisibility'] as Map);
+      }
+      cfg['updatedAt'] = DateTime.now().toUtc().toIso8601String();
+      await upsertCompanySetting('payroll_settings_config', cfg);
+    } catch (_) {
+      // Non-fatal if payroll_settings_config isn't initialized yet
+    }
+  }
+
+  // --- Payroll Settings ---
+
+  Future<List<Map<String, dynamic>>> payrollComponents() async {
+    try {
+      final res = await _api.get('/payroll/components');
+      final list = _extractList(res);
+      if (list.isNotEmpty) return list;
+    } catch (_) {
+      // Fallback to company_settings
+    }
+    final cfg = await getCompanySetting('payroll_settings_config');
+    if (cfg is Map && cfg['components'] is List) {
+      return (cfg['components'] as List)
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList(growable: false);
+    }
+    return const <Map<String, dynamic>>[];
+  }
+
+  Future<List<Map<String, dynamic>>> savePayrollComponents(
+    List<Map<String, dynamic>> components,
+  ) async {
+    final res = await _api.put(
+      '/payroll/components',
+      body: {'components': components},
+    );
+    invalidatePayrollCache();
+    final saved = _extractList(res);
+    return saved.isNotEmpty ? saved : components;
+  }
+
+  Future<Map<String, dynamic>> previewPayrollFormula({
+    required String formula,
+    required Map<String, num> context,
+    Map<String, dynamic>? component,
+  }) =>
+      _api.post('/payroll/preview-formula', body: {
+        'formula': formula,
+        'context': context,
+        if (component != null) 'component': component,
+      });
+
+  Future<Map<String, dynamic>> payrollStatutorySettings() async {
+    final res = await _api.get('/payroll/settings');
+    final data = res['data'];
+    return data is Map ? Map<String, dynamic>.from(data) : res;
+  }
+
+  Future<Map<String, dynamic>> savePayrollStatutorySettings(
+    Map<String, dynamic> payload,
+  ) async {
+    final res = await _api.put('/payroll/settings', body: payload);
+    invalidatePayrollCache();
+    final data = res['data'];
+    return data is Map ? Map<String, dynamic>.from(data) : res;
+  }
+
+  // --- Attendance, Geofence & Shifts ---
+
+  Future<Map<String, dynamic>> attendanceSettings() async {
+    final res = await _api.get('/settings/attendance');
+    final data = res['data'];
+    return data is Map ? Map<String, dynamic>.from(data) : res;
+  }
+
+  Future<Map<String, dynamic>> saveAttendanceSettings(
+    Map<String, dynamic> payload,
+  ) async {
+    final res = await _api.put('/settings/attendance', body: payload);
+    invalidatePayrollCache();
+    final data = res['data'];
+    return data is Map ? Map<String, dynamic>.from(data) : res;
+  }
+
+  Future<Map<String, dynamic>> geofenceSettings() async {
+    final res = await _api.get('/settings/geofence');
+    final data = res['data'];
+    return data is Map ? Map<String, dynamic>.from(data) : res;
+  }
+
+  Future<Map<String, dynamic>> saveGeofenceSettings(
+    Map<String, dynamic> payload,
+  ) async {
+    final res = await _api.put('/settings/geofence', body: payload);
+    invalidatePayrollCache();
+    final data = res['data'];
+    return data is Map ? Map<String, dynamic>.from(data) : res;
+  }
+
+  Future<Map<String, dynamic>> resolveMapLink(String url) =>
+      _api.post('/settings/resolve-map-link', body: {'url': url});
+
+  Future<Map<String, dynamic>> updateShift(
+    String shiftId,
+    Map<String, dynamic> payload,
+  ) async {
+    final res = await _gatewayMutation(
+      'shifts?id=eq.${Uri.encodeComponent(shiftId)}',
+      'PATCH',
+      payload,
+    );
+    invalidatePayrollCache();
+    return res;
+  }
+
+  Future<void> deleteShift(String shiftId) async {
+    await _gatewayMutation(
+      'shifts?id=eq.${Uri.encodeComponent(shiftId)}',
+      'DELETE',
+      null,
+    );
+    invalidatePayrollCache();
+  }
+
+  // --- Encrypted Third-Party Integrations (7 Services) ---
+
+  Future<Map<String, dynamic>> whatsappConfig() => _api.get('/whatsapp/config');
+
+  Future<Map<String, dynamic>> saveWhatsappConfig(
+    Map<String, dynamic> payload,
+  ) =>
+      _api.post('/whatsapp/config', body: payload);
+
+  Future<Map<String, dynamic>> testWhatsappConnection(
+    Map<String, dynamic> payload,
+  ) =>
+      _api.post('/whatsapp/test-connection', body: payload);
+
+  Future<Map<String, dynamic>> smtpConfig() =>
+      _api.get('/settings/smtp/config');
+
+  Future<Map<String, dynamic>> saveSmtpConfig(Map<String, dynamic> payload) =>
+      _api.post('/settings/smtp/config', body: payload);
+
+  Future<Map<String, dynamic>> testSmtpConnection(
+    Map<String, dynamic> payload,
+  ) =>
+      _api.post('/settings/smtp/test-connection', body: payload);
+
+  Future<Map<String, dynamic>> aiModels({String? apiKey}) => _api.post(
+        '/ai/models',
+        body: {
+          if (apiKey != null && apiKey.trim().isNotEmpty)
+            'apiKey': apiKey.trim(),
+        },
+        timeout: const Duration(seconds: 20),
+      );
+
+  Future<Map<String, dynamic>> saveAiConfig(Map<String, dynamic> payload) =>
+      _api.post('/ai/config', body: payload);
+
+  Future<Map<String, dynamic>> metaAdsConfig() =>
+      _api.get('/settings/meta-ads/config');
+
+  Future<Map<String, dynamic>> saveMetaAdsConfig(
+    Map<String, dynamic> payload,
+  ) =>
+      _api.post('/settings/meta-ads/config', body: payload);
+
+  Future<Map<String, dynamic>> testMetaAdsConnection(
+    Map<String, dynamic> payload,
+  ) =>
+      _api.post('/settings/meta-ads/test-connection', body: payload);
+
+  Future<Map<String, dynamic>> accountingConfig() =>
+      _api.get('/settings/accounting/config');
+
+  Future<Map<String, dynamic>> saveAccountingConfig(
+    Map<String, dynamic> payload,
+  ) =>
+      _api.post('/settings/accounting/config', body: payload);
+
+  Future<Map<String, dynamic>> testAccountingConnection(
+    Map<String, dynamic> payload,
+  ) =>
+      _api.post('/settings/accounting/test-connection', body: payload);
+
+  Future<Map<String, dynamic>> biometricsConfig() =>
+      _api.get('/settings/biometrics/config');
+
+  Future<Map<String, dynamic>> saveBiometricsConfig(
+    Map<String, dynamic> payload,
+  ) =>
+      _api.post('/settings/biometrics/config', body: payload);
+
+  Future<Map<String, dynamic>> testBiometricsConnection(
+    Map<String, dynamic> payload,
+  ) =>
+      _api.post('/settings/biometrics/test-connection', body: payload);
+
+  Future<Map<String, dynamic>> smsOtpConfig() =>
+      _api.get('/settings/sms-otp/config');
+
+  Future<Map<String, dynamic>> saveSmsOtpConfig(Map<String, dynamic> payload) =>
+      _api.post('/settings/sms-otp/config', body: payload);
+
+  Future<Map<String, dynamic>> testSmsOtpConnection(
+    Map<String, dynamic> payload,
+  ) =>
+      _api.post('/settings/sms-otp/test-connection', body: payload);
+
+  // ---------------------------------------------------------------------------
+  // Data Gateway Helpers
   // ---------------------------------------------------------------------------
 
   Future<List<Map<String, dynamic>>> gatewayList(

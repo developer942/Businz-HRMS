@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../../app/providers.dart';
+import '../../../core/config/app_config.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../auth/application/auth_controller.dart';
@@ -687,12 +688,18 @@ class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
 
   Future<void> _loadPhotos() async {
     final recordId = _text(widget.record, ['id'], '');
-    if (recordId.isEmpty) return;
+    final empId = _text(widget.record, ['employeeId', 'employee_id'], '');
+    final dateIso = _isoDate(widget.record);
+    if (recordId.isEmpty && empId.isEmpty) return;
     setState(() => _loadingPhotos = true);
     try {
       final fetched = await ref
           .read(hrmsRepositoryProvider)
-          .attendanceRecordPhotos(recordId);
+          .attendanceRecordPhotos(
+            recordId,
+            employeeId: empId.isEmpty ? null : empId,
+            dateIso: dateIso.isEmpty ? null : dateIso,
+          );
       if (!mounted) return;
       setState(() {
         if (_checkInPhoto.isEmpty && fetched.checkInPhoto.isNotEmpty) {
@@ -1323,7 +1330,8 @@ class _AttendancePhoto extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bytes = decodeAttendancePhotoBytes(value);
+    final trimmed = value.trim();
+    final bytes = decodeAttendancePhotoBytes(trimmed);
     if (bytes != null) {
       return Image.memory(
         bytes,
@@ -1336,9 +1344,10 @@ class _AttendancePhoto extends StatelessWidget {
         ),
       );
     }
-    if (value.startsWith('https://') || value.startsWith('http://')) {
+    final resolvedUrl = resolveAttendancePhotoUrl(trimmed);
+    if (resolvedUrl != null) {
       return Image.network(
-        value,
+        resolvedUrl,
         height: height,
         width: double.infinity,
         fit: fit,
@@ -1355,19 +1364,42 @@ class _AttendancePhoto extends StatelessWidget {
   }
 }
 
+/// Resolves absolute `http(s)://` URLs or server-relative upload paths
+/// (e.g. `/uploads/...`, `/api/...`) against [AppConfig.apiOrigin].
+/// NOTE: Raw JPEG base64 strings start with `/9j/`, so we must NOT match
+/// arbitrary strings starting with `/`.
+String? resolveAttendancePhotoUrl(String value) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) return null;
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('/9j/')) return null;
+  if (trimmed.startsWith('/uploads/') ||
+      trimmed.startsWith('/api/') ||
+      trimmed.startsWith('/static/') ||
+      trimmed.startsWith('/files/') ||
+      trimmed.startsWith('/images/')) {
+    return '${AppConfig.apiOrigin}$trimmed';
+  }
+  return null;
+}
+
 /// Decodes either a `data:image/...;base64,...` data URI or a legacy raw base64
 /// image payload into raw bytes for `Image.memory`.
 Uint8List? decodeAttendancePhotoBytes(String value) {
   try {
     final trimmed = value.trim();
-    if (trimmed.isEmpty) return null;
+    if (trimmed.isEmpty || resolveAttendancePhotoUrl(trimmed) != null) {
+      return null;
+    }
     final commaIdx = trimmed.indexOf(',');
     final encoded = (trimmed.startsWith('data:') && commaIdx != -1
             ? trimmed.substring(commaIdx + 1)
             : trimmed)
         .replaceAll(RegExp(r'\s+'), '');
     if (encoded.length < 40) return null;
-    return base64Decode(encoded);
+    return base64Decode(base64.normalize(encoded));
   } catch (_) {
     return null;
   }

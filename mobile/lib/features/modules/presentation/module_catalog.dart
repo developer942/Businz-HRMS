@@ -4,6 +4,7 @@ import '../../../core/models/app_user.dart';
 import '../../../core/models/permission_matrix.dart';
 
 enum ModuleSection {
+  ceoSettings('CEO Settings & Policies'),
   organization('Organization'),
   timeAndAttendance('Time & Attendance'),
   workflowAndOps('Workflow & Operations'),
@@ -46,6 +47,48 @@ class ModuleDefinition {
 }
 
 final moduleCatalog = <ModuleDefinition>[
+  // CEO Settings & Policies (CEO Only)
+  const ModuleDefinition(
+    key: 'ceo_ot_management',
+    title: 'OT Management',
+    subtitle: 'Overtime policy, department rules, exceptions & approvals',
+    icon: Icons.more_time_rounded,
+    permission: 'settings',
+    section: ModuleSection.ceoSettings,
+  ),
+  const ModuleDefinition(
+    key: 'ceo_integrations',
+    title: 'Integrations',
+    subtitle: 'WhatsApp, Gemini AI, SMTP, SMS OTP, Meta, Tally & Biometrics',
+    icon: Icons.hub_outlined,
+    permission: 'settings',
+    section: ModuleSection.ceoSettings,
+  ),
+  const ModuleDefinition(
+    key: 'ceo_leave_settings',
+    title: 'Leave Management Settings',
+    subtitle: 'Leave policies, quotas, sandwich rule & approvals',
+    icon: Icons.event_note_outlined,
+    permission: 'settings',
+    section: ModuleSection.ceoSettings,
+  ),
+  const ModuleDefinition(
+    key: 'ceo_payroll_settings',
+    title: 'Payroll Settings',
+    subtitle: 'Salary components, formulas, PF/ESIC/PT & pay cycle',
+    icon: Icons.credit_card_outlined,
+    permission: 'settings',
+    section: ModuleSection.ceoSettings,
+  ),
+  const ModuleDefinition(
+    key: 'ceo_attendance_time',
+    title: 'Attendance & Time',
+    subtitle: 'Late policies, GPS geofence, week offs, holidays & shifts',
+    icon: Icons.access_time_filled_rounded,
+    permission: 'settings',
+    section: ModuleSection.ceoSettings,
+  ),
+
   // Organization
   const ModuleDefinition(
     key: 'employees',
@@ -317,6 +360,7 @@ ModuleDefinition definitionFor(String key, {AppUser? user}) {
 
 List<ModuleDefinition> modulesForUser(AppUser user, PermissionMatrix matrix) {
   return moduleCatalog.where((item) {
+    if (item.section == ModuleSection.ceoSettings) return user.isCeo;
     if (item.key == 'approvals') return user.isManagement;
     return matrix.canAccessModule(item.key, user);
   }).toList(growable: false);

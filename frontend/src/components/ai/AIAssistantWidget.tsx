@@ -697,6 +697,10 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({ hideDeskto
                 <div className="vrm-ai-header-title-row">
                   <h3 className="vrm-ai-header-title">BUSINZ Chat Bot</h3>
                 </div>
+                <span className="vrm-ai-header-sub">
+                  <span className="vrm-ai-online-dot" aria-hidden="true" />
+                  <span>AI HR Assistant</span>
+                </span>
               </div>
             </div>
 
@@ -836,8 +840,8 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({ hideDeskto
                       <div className="vrm-ai-table-container">
                         <div className="vrm-ai-table-header-bar">
                           <span className="vrm-ai-table-title">
-                            📋 {msg.richPayload.title || 'Records'} {msg.richPayload.pagination
-                              ? `(Showing ${msg.richPayload.rows.length} of ${msg.richPayload.pagination.total})`
+                            {msg.richPayload.title || 'Records'} {msg.richPayload.pagination
+                              ? `(${msg.richPayload.rows.length} of ${msg.richPayload.pagination.total})`
                               : `(${msg.richPayload.rows.length})`}
                           </span>
                           <div className="vrm-ai-table-search-box">
@@ -1025,16 +1029,10 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({ hideDeskto
                 ref={inputRef}
                 type="text"
                 className="vrm-ai-input"
-                placeholder=""
+                placeholder="Ask about attendance, leaves, tasks, payroll..."
                 value={inputText}
                 onChange={e => setInputText(e.target.value)}
                 onKeyDown={handleKeyDown}
-                style={{
-                  border: 'none',
-                  outline: 'none',
-                  boxShadow: 'none',
-                  background: 'transparent'
-                }}
               />
 
               <button

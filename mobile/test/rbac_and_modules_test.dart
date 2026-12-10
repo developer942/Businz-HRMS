@@ -349,7 +349,7 @@ void main() {
     }
 
     testWidgets(
-        'CEO HomeShell shows Home, Tasks, Reports, More with NO Face Attendance button',
+        'CEO HomeShell shows Home, Tasks, Chat Bot, Reports, More with NO Face Attendance button',
         (tester) async {
       await usePhoneSize(tester);
       await tester.pumpWidget(
@@ -374,6 +374,7 @@ void main() {
       expect(find.text('Face Attendance'), findsNothing);
       expect(find.text('Home'), findsOneWidget);
       expect(find.text('Tasks'), findsOneWidget);
+      expect(find.text('Chat Bot'), findsOneWidget);
       expect(find.text('Reports'), findsOneWidget);
       expect(find.text('More'), findsOneWidget);
     });

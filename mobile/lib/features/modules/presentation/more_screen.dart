@@ -21,6 +21,7 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
 
   static (Color pastel, Color accent) _paletteForSection(ModuleSection section) =>
       switch (section) {
+        ModuleSection.ceoSettings => (AppTokens.pastelMint, AppTokens.brandPrimary),
         ModuleSection.organization => (AppTokens.pastelBlue, AppTokens.brandPrimary),
         ModuleSection.timeAndAttendance =>
           (AppTokens.pastelMint, AppTokens.brandPrimary),

@@ -300,6 +300,41 @@ QuickActionTileSpec quickActionTileFor(
         pastelColor: pastel,
         accentColor: AppTokens.brandPrimary,
       ),
+    'ceo_ot_management' => QuickActionTileSpec(
+        moduleKey: key,
+        label: 'OT Policy',
+        icon: Icons.more_time_rounded,
+        pastelColor: pastel,
+        accentColor: AppTokens.brandPrimary,
+      ),
+    'ceo_integrations' => QuickActionTileSpec(
+        moduleKey: key,
+        label: 'Integrations',
+        icon: Icons.hub_outlined,
+        pastelColor: pastel,
+        accentColor: AppTokens.brandPrimary,
+      ),
+    'ceo_leave_settings' => QuickActionTileSpec(
+        moduleKey: key,
+        label: 'Leave Rules',
+        icon: Icons.event_note_outlined,
+        pastelColor: pastel,
+        accentColor: AppTokens.brandPrimary,
+      ),
+    'ceo_payroll_settings' => QuickActionTileSpec(
+        moduleKey: key,
+        label: 'Payroll Set.',
+        icon: Icons.credit_card_outlined,
+        pastelColor: pastel,
+        accentColor: AppTokens.brandPrimary,
+      ),
+    'ceo_attendance_time' => QuickActionTileSpec(
+        moduleKey: key,
+        label: 'Time & GPS',
+        icon: Icons.access_time_filled_rounded,
+        pastelColor: pastel,
+        accentColor: AppTokens.brandPrimary,
+      ),
     _ => () {
         final def = definitionFor(key, user: user);
         return QuickActionTileSpec(

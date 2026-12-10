@@ -48,6 +48,7 @@ class BusinzAppShell extends StatelessWidget {
     this.showFaceAttendanceCenterButton = false,
     this.isPunchedIn = false,
     this.onFaceAttendanceTap,
+    this.hideBottomNavWhenKeyboardOpen = false,
   });
 
   final List<BusinzNavItem> tabs;
@@ -58,6 +59,7 @@ class BusinzAppShell extends StatelessWidget {
   final bool showFaceAttendanceCenterButton;
   final bool isPunchedIn;
   final VoidCallback? onFaceAttendanceTap;
+  final bool hideBottomNavWhenKeyboardOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -90,15 +92,20 @@ class BusinzAppShell extends StatelessWidget {
       );
     }
 
+    final hideNavForKeyboard = hideBottomNavWhenKeyboardOpen &&
+        MediaQuery.viewInsetsOf(context).bottom > 0;
+
     return Scaffold(
-      extendBody: true,
+      extendBody: !hideNavForKeyboard,
       appBar: appBar,
       body: BusinzGlassBackdrop(child: body),
-      bottomNavigationBar: BusinzFloatingNavigation(
-        tabs: tabs,
-        selectedIndex: selectedIndex,
-        onSelectTab: onSelectTab,
-      ),
+      bottomNavigationBar: hideNavForKeyboard
+          ? null
+          : BusinzFloatingNavigation(
+              tabs: tabs,
+              selectedIndex: selectedIndex,
+              onSelectTab: onSelectTab,
+            ),
     );
   }
 }

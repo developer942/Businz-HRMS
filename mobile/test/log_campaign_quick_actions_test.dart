@@ -82,8 +82,10 @@ class _FeatureStubRepo extends HrmsRepository {
 
   @override
   Future<({String checkInPhoto, String checkOutPhoto})> attendanceRecordPhotos(
-    String recordId,
-  ) async {
+    String recordId, {
+    String? employeeId,
+    String? dateIso,
+  }) async {
     fetchedPhotoIds.add(recordId);
     return photosById[recordId] ?? (checkInPhoto: '', checkOutPhoto: '');
   }

@@ -1,7 +1,6 @@
 // VRM Enterprise HRMS - Complete Petty Cash Management Module
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Wallet,
   UserCheck,
   CreditCard,
   FileSpreadsheet,
@@ -273,10 +272,8 @@ export const PettyCashManagement: React.FC = () => {
       <div className="petty-cash-header">
         <div className="petty-cash-title-group">
           <h1>
-            <Wallet size={28} color="var(--color-primary-blue)" />
             Petty Cash Management
           </h1>
-          
         </div>
 
         <div className="petty-cash-actions-group">

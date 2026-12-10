@@ -54,6 +54,17 @@ class PermissionMatrix {
   bool canAccessModule(String moduleKey, AppUser user) {
     if (moduleKey == 'notifications' || moduleKey == 'profile') return true;
 
+    // CEO-only Enterprise Settings & Policies modules
+    if (const {
+      'ceo_ot_management',
+      'ceo_integrations',
+      'ceo_leave_settings',
+      'ceo_payroll_settings',
+      'ceo_attendance_time',
+    }.contains(moduleKey)) {
+      return user.isCeo;
+    }
+
     // CEO / Super Admin: full executive access except employee face punch station
     // and the Accounts-only Payment Disbursement desk.
     if (user.isCeo) {

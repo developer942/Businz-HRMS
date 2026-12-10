@@ -5119,33 +5119,10 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       {/* Minimal Header */}
       <div className="page-header face-attendance-minimal-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: isMobileViewport ? '10px' : '14px' }}>
         <div className="page-title-group" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          {mode === 'log' && !isMobileViewport && (
-            <div
-              style={{
-                width: '38px',
-                height: '38px',
-                borderRadius: '10px',
-                backgroundColor: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#0e7490',
-                flexShrink: 0
-              }}
-            >
-              <Calendar size={18} />
-            </div>
-          )}
           <div>
             <h1 style={{ fontSize: isMobileViewport ? '1.1rem' : '1.25rem', fontWeight: 700, color: '#0f172a', margin: 0, letterSpacing: '-0.02em' }}>
               {mode === 'log' ? 'Attendance Log' : 'Face Attendance'}
             </h1>
-            {mode === 'log' && (
-              <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px' }}>
-                Employee check-in and check-out records
-              </div>
-            )}
           </div>
         </div>
       </div>

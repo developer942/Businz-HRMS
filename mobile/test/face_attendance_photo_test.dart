@@ -58,6 +58,21 @@ void main() {
       );
       expect(decodeAttendancePhotoBytes(''), isNull);
       expect(decodeAttendancePhotoBytes('not-valid-base64!!!'), isNull);
+      expect(decodeAttendancePhotoBytes('/uploads/face.jpg'), isNull);
+      expect(decodeAttendancePhotoBytes('https://hrms.businz.com/a.jpg'), isNull);
+    });
+
+    test('resolveAttendancePhotoUrl handles absolute and server-relative URLs', () {
+      expect(
+        resolveAttendancePhotoUrl('https://hrms.businz.com/uploads/in.jpg'),
+        'https://hrms.businz.com/uploads/in.jpg',
+      );
+      expect(
+        resolveAttendancePhotoUrl('/uploads/attendance/in.jpg'),
+        'https://hrms.businz.com/uploads/attendance/in.jpg',
+      );
+      expect(resolveAttendancePhotoUrl('data:image/jpeg;base64,/9j/'), isNull);
+      expect(resolveAttendancePhotoUrl(''), isNull);
     });
   });
 }
