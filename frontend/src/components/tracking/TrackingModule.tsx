@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   ClipboardList,
@@ -11,6 +11,7 @@ import {
   Plus
 } from 'lucide-react';
 import { useHRMS } from '../../context/HRMSContext';
+import { trackingApiService } from '../../services/trackingApiService';
 import { TrackingOverview } from './TrackingOverview';
 import { FieldAssignmentsTab } from './FieldAssignmentsTab';
 import { LiveTrackingTab } from './LiveTrackingTab';
@@ -25,7 +26,47 @@ export type CeoHrTab = 'overview' | 'assignments' | 'live' | 'history' | 'alerts
 export type EmployeeTab = 'duty' | 'trip' | 'history';
 
 export const TrackingModule: React.FC = () => {
-  const { currentUser, trackingAlerts } = useHRMS();
+  const { currentUser, trackingAlerts, refreshTrackingData, applyLiveTrackingEvent } = useHRMS();
+  const [liveConnected, setLiveConnected] = useState<boolean>(false);
+
+  // Real-time auto-refresh: subscribe to backend SSE stream + resilient 15s fallback poll + tab visibility sync.
+  // Ensures map pins, resolved street addresses, last-updated timestamps, and confirmed KM update without manual reload.
+  useEffect(() => {
+    void refreshTrackingData();
+
+    const unsubscribe = trackingApiService.subscribeToLiveStream(
+      (evt) => {
+        if (evt?.type === 'connected') {
+          setLiveConnected(true);
+          return;
+        }
+        setLiveConnected(true);
+        applyLiveTrackingEvent(evt);
+      },
+      () => {
+        setLiveConnected(false);
+      }
+    );
+
+    const pollInterval = window.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void refreshTrackingData();
+      }
+    }, 15000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshTrackingData();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      unsubscribe();
+      window.clearInterval(pollInterval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [refreshTrackingData, applyLiveTrackingEvent]);
 
   const isCeoOrHr =
     currentUser.role === 'Super Admin' ||
@@ -45,9 +86,35 @@ export const TrackingModule: React.FC = () => {
       {/* Page Header (H1 Title & Clearly Labeled Primary Action) */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
         <div>
-          <h1 style={{ fontSize: '1.65rem', fontWeight: 800, color: '#0F172A', margin: 0, letterSpacing: '-0.025em' }}>
-            Field Duty & GPS Tracking
-          </h1>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <h1 style={{ fontSize: '1.65rem', fontWeight: 800, color: '#0F172A', margin: 0, letterSpacing: '-0.025em' }}>
+              Field Duty & GPS Tracking
+            </h1>
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '3px 10px',
+                borderRadius: '9999px',
+                backgroundColor: liveConnected ? '#ECFDF5' : '#F0F9FF',
+                border: liveConnected ? '1px solid #A7F3D0' : '1px solid #BAE6FD',
+                color: liveConnected ? '#059669' : '#0369A1',
+                fontSize: '0.72rem',
+                fontWeight: 700,
+              }}
+            >
+              <span
+                style={{
+                  width: '6px',
+                  height: '6px',
+                  borderRadius: '50%',
+                  backgroundColor: liveConnected ? '#10B981' : '#0284C7',
+                }}
+              />
+              {liveConnected ? 'Live Auto-Sync' : 'Auto-Refreshing'}
+            </span>
+          </div>
           <p style={{ fontSize: '0.84rem', color: '#64748B', marginTop: '3px', marginBottom: 0 }}>
             {isCeoOrHr
               ? 'Real-time employee location, attendance-linked tracking, verified routes, and duty schedules.'

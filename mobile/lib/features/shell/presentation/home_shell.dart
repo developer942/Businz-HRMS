@@ -63,6 +63,12 @@ class _HomeShellState extends ConsumerState<HomeShell>
         ? user.employeeId.trim()
         : user.id.trim();
     if (empId.isEmpty) return;
+
+    final trackingCtrl = ref.read(dutyTrackingControllerProvider.notifier);
+    // 1. Immediately restore locally persisted session so screen lock / offline
+    //    app reopens keep the exact same session ID without waiting on network.
+    await trackingCtrl.restorePersistedSession(empId);
+
     try {
       final raw = await ref.read(hrmsRepositoryProvider).shiftStatus(empId);
       final status = raw['data'] is Map
@@ -75,16 +81,35 @@ class _HomeShellState extends ConsumerState<HomeShell>
           : '';
       if (trackingRequired && active is Map && activeStatus == 'active') {
         final tripId = (active['id'] ?? '').toString().trim();
-        final km = double.tryParse('${active['totalKm'] ?? 0}') ?? 0.0;
+        final km = double.tryParse(
+                '${active['confirmedKm'] ?? active['totalKm'] ?? 0}') ??
+            0.0;
+        final validFixes = active['validFixCount'] is num
+            ? (active['validFixCount'] as num).toInt()
+            : (active['acceptedPointsCount'] is num
+                ? (active['acceptedPointsCount'] as num).toInt()
+                : null);
+        final distancePending = active['distancePending'] is bool
+            ? active['distancePending'] as bool
+            : null;
+        final lastFixRaw = active['lastGpsUpdate']?.toString();
+        final lastFixAt = lastFixRaw != null && lastFixRaw.isNotEmpty
+            ? DateTime.tryParse(lastFixRaw)?.toLocal()
+            : null;
+        final lastAcc = active['latestAccuracyMeters'] is num
+            ? (active['latestAccuracyMeters'] as num).toDouble()
+            : null;
         if (tripId.isNotEmpty) {
-          await ref
-              .read(dutyTrackingControllerProvider.notifier)
-              .startForTrackingFieldDuty(
-                tripId: tripId,
-                employeeId: empId,
-                initialTotalKm: km,
-                isTrackingAuthorized: true,
-              );
+          await trackingCtrl.startForTrackingFieldDuty(
+            tripId: tripId,
+            employeeId: empId,
+            initialTotalKm: km,
+            initialValidFixCount: validFixes,
+            initialDistancePending: distancePending,
+            initialLastFixAt: lastFixAt,
+            initialLastAccuracyMeters: lastAcc,
+            isTrackingAuthorized: true,
+          );
         }
       } else {
         // Server confirms no active GPS session (e.g. punched out or expired at 05:00 AM cutoff)
@@ -92,13 +117,11 @@ class _HomeShellState extends ConsumerState<HomeShell>
         if (currentTracking.isActivelyCollecting ||
             (currentTracking.activeTripId != null &&
                 currentTracking.activeTripId!.isNotEmpty)) {
-          await ref
-              .read(dutyTrackingControllerProvider.notifier)
-              .stopForPunchOut();
+          await trackingCtrl.stopForPunchOut(flushPending: false);
         }
       }
     } catch (_) {
-      // Non-fatal on startup; FaceCaptureScreen / TrackingScreen will also re-check
+      // Offline / transient failure — keep locally restored session active until online
     }
   }
 

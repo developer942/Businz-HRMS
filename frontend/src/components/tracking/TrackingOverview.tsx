@@ -15,10 +15,12 @@ import { useHRMS } from '../../context/HRMSContext';
 import { FieldAssignment, FieldTripSession, TodayFieldEmployeeItem } from '../../types/tracking';
 import {
   formatKm,
-  calculateSequentialRouteMetrics,
+  formatDistanceDisplay,
   calculateHaversineMeters,
   deriveAccurateGpsStatus,
+  resolveTripTelemetry,
 } from '../../services/trackingEngine';
+import { getAttendanceDayDateStr } from '../../services/attendanceDayEngine';
 import {
   formatCompactAddress,
   getBestKnownAddress,
@@ -33,20 +35,24 @@ export interface TrackingOverviewProps {
 }
 
 export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
-  const { fieldAssignments, tripSessions, trackingAlerts, departments: orgDepartments, employees, attendanceRecords } = useHRMS();
+  const { fieldAssignments, tripSessions, trackingAlerts, departments: orgDepartments, employees, attendanceRecords, attendanceConfig } = useHRMS();
 
-  // Asia/Kolkata business date calculation
-  const todayStr = useMemo(() => {
-    try {
-      return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-    } catch {
-      return new Date().toISOString().split('T')[0];
-    }
-  }, []);
+  const dayStartTime = attendanceConfig?.attendanceDayStartTime || '05:00';
+  const attendanceTimeZone = attendanceConfig?.attendanceTimezone || 'Asia/Kolkata';
 
-  // Selected assignment for EmployeeFieldActivityModal
+  // Configured Attendance Day date calculation (e.g. 05:00 AM Asia/Kolkata cycle)
+  const todayStr = useMemo(
+    () => getAttendanceDayDateStr(new Date(), dayStartTime, attendanceTimeZone),
+    [dayStartTime, attendanceTimeZone]
+  );
+
+  // Selected assignment & live trip ID for EmployeeFieldActivityModal
   const [selectedAssignment, setSelectedAssignment] = useState<FieldAssignment | null>(null);
-  const [selectedTrip, setSelectedTrip] = useState<FieldTripSession | undefined>(undefined);
+  const [selectedTripId, setSelectedTripId] = useState<string | undefined>(undefined);
+  const selectedTrip = useMemo(
+    () => (selectedTripId ? tripSessions.find((t) => t.id === selectedTripId) : undefined),
+    [selectedTripId, tripSessions]
+  );
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [departmentFilter, setDepartmentFilter] = useState<string>('All');
   const [statusFilter, setStatusFilter] = useState<string>('All');
@@ -55,11 +61,7 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
 
   const getIstDate = (val?: string | null): string => {
     if (!val) return '';
-    try {
-      return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(val));
-    } catch {
-      return String(val).substring(0, 10);
-    }
+    return getAttendanceDayDateStr(new Date(val), dayStartTime, attendanceTimeZone);
   };
 
   const formatTimeClean = (val?: string | null): string | undefined => {
@@ -137,29 +139,20 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
       const checkOutFormatted =
         formatTimeClean(trip?.checkOutTime || todayAtt?.checkOut);
 
-      const lastUpdatedFormatted = trip?.lastGpsUpdate
-        ? calculateRelativeTime(trip.lastGpsUpdate)
-        : '—';
-
-      const acceptedPts = (trip?.locationPoints || []).filter(
-        (p) => !p.isRejected && isValidCoordinate(p.latitude, p.longitude)
-      );
-      const pointsCount = acceptedPts.length;
-      const metrics = trip
-        ? calculateSequentialRouteMetrics(
-          trip.locationPoints || [],
-          trip.segments,
-          trip.tripEndTime || trip.checkOutTime
-        )
-        : null;
-
-      const travelKm = (metrics && pointsCount >= 2) ? metrics.verifiedKm : (trip?.totalKm || 0);
+      const telemetry = resolveTripTelemetry(trip, todayAtt);
+      const travelKm = telemetry.confirmedKm;
       const isCheckedOut = Boolean(checkOutFormatted) || trip?.status === 'Completed';
+
+      const lastUpdatedFormatted = telemetry.latestFixAt
+        ? calculateRelativeTime(telemetry.latestFixAt)
+        : '—';
 
       const accurate = deriveAccurateGpsStatus({
         tripStatus: isCheckedOut ? 'Completed' : (trip?.status || (isPunchedInToday ? 'Active' : 'Stopped')),
         trackingStatus: trip?.trackingStatus || (isPunchedInToday ? 'Stationary' : 'Pending GPS Fix'),
-        lastGpsUpdate: trip?.lastGpsUpdate,
+        lastGpsUpdate: telemetry.latestFixAt,
+        speedKmh: telemetry.speedKmh,
+        accuracyMeters: telemetry.latestAccuracyMeters,
       });
 
       const customerSiteName = siteAssign?.customerSiteName ||
@@ -167,27 +160,8 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
           ? trip.customerSiteName
           : 'Regular Field Duty');
 
-      const lastLocPoint = acceptedPts.length > 0
-        ? acceptedPts[acceptedPts.length - 1]
-        : trip?.locationPoints && trip.locationPoints.length > 0
-          ? trip.locationPoints[trip.locationPoints.length - 1]
-          : null;
-
-      const currentLat =
-        (isCheckedOut && isValidCoordinate(trip?.endLat, trip?.endLng) ? trip!.endLat : undefined) ||
-        (isCheckedOut && isValidCoordinate(todayAtt?.checkOutLat, todayAtt?.checkOutLng) ? todayAtt!.checkOutLat : undefined) ||
-        (lastLocPoint && isValidCoordinate(lastLocPoint.latitude, lastLocPoint.longitude) ? lastLocPoint.latitude : undefined) ||
-        (isValidCoordinate(trip?.startLat, trip?.startLng) ? trip!.startLat : undefined) ||
-        (isValidCoordinate(todayAtt?.checkInLat, todayAtt?.checkInLng) ? todayAtt!.checkInLat : undefined) ||
-        siteAssign?.siteLat;
-
-      const currentLng =
-        (isCheckedOut && isValidCoordinate(trip?.endLat, trip?.endLng) ? trip!.endLng : undefined) ||
-        (isCheckedOut && isValidCoordinate(todayAtt?.checkOutLat, todayAtt?.checkOutLng) ? todayAtt!.checkOutLng : undefined) ||
-        (lastLocPoint && isValidCoordinate(lastLocPoint.latitude, lastLocPoint.longitude) ? lastLocPoint.longitude : undefined) ||
-        (isValidCoordinate(trip?.startLat, trip?.startLng) ? trip!.startLng : undefined) ||
-        (isValidCoordinate(todayAtt?.checkInLat, todayAtt?.checkInLng) ? todayAtt!.checkInLng : undefined) ||
-        siteAssign?.siteLng;
+      const currentLat = telemetry.latestLat ?? siteAssign?.siteLat;
+      const currentLng = telemetry.latestLng ?? siteAssign?.siteLng;
 
       const punchInAddress =
         getBestKnownAddress(trip?.startAddress, todayAtt?.checkInLocation, siteAssign?.siteAddress) ||
@@ -201,6 +175,10 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
         : undefined;
 
       const rowId = trip?.id || siteAssign?.id || `perm-${emp.id}-${todayStr}`;
+      const coordKey =
+        isValidCoordinate(currentLat, currentLng)
+          ? `${rowId}:${currentLat!.toFixed(4)},${currentLng!.toFixed(4)}`
+          : rowId;
       const isNearStart =
         isValidCoordinate(trip?.startLat, trip?.startLng) &&
         isValidCoordinate(currentLat, currentLng) &&
@@ -208,7 +186,7 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
 
       const lastLocation =
         (isCheckedOut ? punchOutAddress : undefined) ||
-        resolvedAddressByKey[rowId] ||
+        resolvedAddressByKey[coordKey] ||
         getCachedLocationAddress(currentLat, currentLng) ||
         (isNearStart ? punchInAddress : undefined) ||
         punchInAddress ||
@@ -229,6 +207,13 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
         punchOutAddress,
         lastLocation,
         travelKm,
+        validFixCount: telemetry.validFixCount,
+        distancePending: telemetry.distancePending,
+        isPunchInOnly: telemetry.isPunchInOnly,
+        isStale: telemetry.isStale,
+        locationBadgeLabel: telemetry.locationBadgeLabel,
+        latestFixAt: telemetry.latestFixAt,
+        latestAccuracyMeters: telemetry.latestAccuracyMeters,
         gpsStatus: accurate.gpsStatus,
         trackingStatus: accurate.trackingStatus,
         lastUpdated: lastUpdatedFormatted,
@@ -262,26 +247,32 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
         ? new Date(trip.checkInTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
         : undefined;
 
-      const lastUpdatedFormatted = trip?.lastGpsUpdate
-        ? calculateRelativeTime(trip.lastGpsUpdate)
-        : 'Just now';
-
-      const pointsCount = trip?.locationPoints?.length || 0;
-      const metrics = trip
-        ? calculateSequentialRouteMetrics(
-          trip.locationPoints || [],
-          trip.segments,
-          trip.tripEndTime || trip.checkOutTime
-        )
-        : null;
-
-      const travelKm = (metrics && pointsCount >= 2) ? metrics.verifiedKm : (trip?.totalKm || 0);
+      const telemetry = resolveTripTelemetry(trip, null);
+      const travelKm = telemetry.confirmedKm;
+      const lastUpdatedFormatted = telemetry.latestFixAt
+        ? calculateRelativeTime(telemetry.latestFixAt)
+        : '—';
 
       const accurate = deriveAccurateGpsStatus({
         tripStatus: trip?.status || (assignment.status === 'Active' ? 'Active' : 'Stopped'),
         trackingStatus: trip?.trackingStatus || (assignment.status === 'Active' ? 'Travelling' : 'Idle'),
-        lastGpsUpdate: trip?.lastGpsUpdate,
+        lastGpsUpdate: telemetry.latestFixAt,
+        speedKmh: telemetry.speedKmh,
+        accuracyMeters: telemetry.latestAccuracyMeters,
       });
+
+      const currentLat = telemetry.latestLat ?? assignment.siteLat;
+      const currentLng = telemetry.latestLng ?? assignment.siteLng;
+      const coordKey =
+        isValidCoordinate(currentLat, currentLng)
+          ? `${assignment.id}:${currentLat!.toFixed(4)},${currentLng!.toFixed(4)}`
+          : assignment.id;
+      const punchInAddr = getBestKnownAddress(trip?.startAddress, assignment.siteAddress) || undefined;
+      const lastLocation =
+        resolvedAddressByKey[coordKey] ||
+        getCachedLocationAddress(currentLat, currentLng) ||
+        getBestKnownAddress(trip?.endAddress, trip?.startAddress, assignment.siteAddress) ||
+        undefined;
 
       employeeMap.set(empUuidOrCode, {
         id: assignment.id,
@@ -294,32 +285,41 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
         customerSiteName: assignment.customerSiteName,
         checkInTime: checkInFormatted,
         checkOutTime: formatTimeClean(trip?.checkOutTime),
-        punchInAddress: getBestKnownAddress(trip?.startAddress, assignment.siteAddress) || undefined,
+        punchInAddress: punchInAddr,
         punchOutAddress: getBestKnownAddress(trip?.endAddress) || undefined,
-        lastLocation: getBestKnownAddress(trip?.endAddress, trip?.startAddress, assignment.siteAddress) || undefined,
+        lastLocation,
         travelKm,
+        validFixCount: telemetry.validFixCount,
+        distancePending: telemetry.distancePending,
+        isPunchInOnly: telemetry.isPunchInOnly,
+        isStale: telemetry.isStale,
+        locationBadgeLabel: telemetry.locationBadgeLabel,
+        latestFixAt: telemetry.latestFixAt,
+        latestAccuracyMeters: telemetry.latestAccuracyMeters,
         gpsStatus: accurate.gpsStatus,
         trackingStatus: accurate.trackingStatus,
         lastUpdated: lastUpdatedFormatted,
-        currentLat: trip?.startLat || assignment.siteLat,
-        currentLng: trip?.startLng || assignment.siteLng,
+        currentLat,
+        currentLng,
         activeTripId: trip?.id,
         isPermanentField: false
       });
     });
 
     return Array.from(employeeMap.values());
-  }, [todayAssignments, tripSessions, employees, attendanceRecords, todayStr, resolvedAddressByKey]);
+  }, [todayAssignments, tripSessions, employees, attendanceRecords, todayStr, resolvedAddressByKey, dayStartTime, attendanceTimeZone]);
 
-  // Background reverse-geocode any today row that has coordinates but no resolved street address yet
+  // Background reverse-geocode any today row whose latest coordinates don't have a resolved address yet
   useEffect(() => {
     let cancelled = false;
     tableData.forEach((row) => {
-      if (row.lastLocation || resolvedAddressByKey[row.id]) return;
       if (!isValidCoordinate(row.currentLat, row.currentLng)) return;
+      const coordKey = `${row.id}:${row.currentLat!.toFixed(4)},${row.currentLng!.toFixed(4)}`;
+      if (resolvedAddressByKey[coordKey]) return;
+      if (getCachedLocationAddress(row.currentLat, row.currentLng)) return;
       resolveLocationAddress(row.currentLat, row.currentLng).then((addr) => {
         if (!cancelled && addr) {
-          setResolvedAddressByKey((prev) => (prev[row.id] === addr ? prev : { ...prev, [row.id]: addr }));
+          setResolvedAddressByKey((prev) => (prev[coordKey] === addr ? prev : { ...prev, [coordKey]: addr }));
         }
       });
     });
@@ -366,11 +366,23 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [orgDepartments, tableData]);
 
-  // Compute 5 KPI values from actual data (Strict Unique Employee Count)
+  // Compute 5 KPI values from actual data (Strict Unique Employee & Single-Count Session Total)
   const fieldEmployeesToday = new Set(tableData.map(r => r.employeeId)).size;
   const currentlyTravelling = tableData.filter(r => r.trackingStatus === 'Travelling' || r.gpsStatus === 'Travelling').length;
   const atSiteOrStationary = tableData.filter(r => r.trackingStatus === 'Stationary' || r.trackingStatus === 'On Site' || r.gpsStatus === 'Stationary' || r.trackingStatus === 'Idle').length;
-  const totalKmToday = tableData.reduce((acc, curr) => acc + (curr.travelKm || 0), 0);
+  const totalKmToday = useMemo(() => {
+    const countedSessions = new Set<string>();
+    let total = 0;
+    tableData.forEach((row) => {
+      const sessionKey = row.activeTripId || row.id;
+      if (countedSessions.has(sessionKey)) return;
+      countedSessions.add(sessionKey);
+      if (!row.distancePending) {
+        total += row.travelKm || 0;
+      }
+    });
+    return Math.round(total * 100) / 100;
+  }, [tableData]);
   const openGpsAlertsCount = trackingAlerts.filter(a => a.status === 'Open').length;
   const gpsIssuesEmployees = tableData.filter(r =>
     r.gpsStatus === 'GPS Weak' || r.gpsStatus === 'GPS Disabled' || r.gpsStatus === 'Permission Denied' || r.gpsStatus === 'Offline' || r.gpsStatus === 'GPS Lost' || r.gpsStatus === 'Stale Location'
@@ -401,7 +413,7 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
             (t.status === 'Active' || (t.tripStartTime && getIstDate(t.tripStartTime) === todayStr))
         );
       setSelectedAssignment(assignment);
-      setSelectedTrip(trip);
+      setSelectedTripId(trip?.id);
       return;
     }
 
@@ -442,7 +454,7 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
       updatedAt: trip?.updatedAt || new Date().toISOString(),
     };
     setSelectedAssignment(syntheticAssignment);
-    setSelectedTrip(trip);
+    setSelectedTripId(trip?.id);
   };
 
   return (
@@ -947,7 +959,7 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
                                   lineHeight: 1.35,
                                 }}
                               >
-                                <MapPin size={13} color="#0E7490" style={{ flexShrink: 0, marginTop: '2px' }} />
+                                <MapPin size={13} color={row.isStale ? '#D97706' : '#0E7490'} style={{ flexShrink: 0, marginTop: '2px' }} />
                                 <span
                                   style={{
                                     display: '-webkit-box',
@@ -960,6 +972,23 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
                                   {compactAddr || fullAddr || row.customerSiteName}
                                 </span>
                               </div>
+                              {(row.isPunchInOnly || row.isStale) && (
+                                <div style={{ paddingLeft: '18px', display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                                  <span
+                                    style={{
+                                      fontSize: '0.67rem',
+                                      fontWeight: 700,
+                                      padding: '1px 7px',
+                                      borderRadius: '9999px',
+                                      backgroundColor: row.isStale ? '#FEF3C7' : '#F0F9FF',
+                                      color: row.isStale ? '#B45309' : '#0369A1',
+                                      border: row.isStale ? '1px solid #FDE68A' : '1px solid #BAE6FD',
+                                    }}
+                                  >
+                                    {row.isPunchInOnly ? 'Punch-in location' : 'Last known'}
+                                  </span>
+                                </div>
+                              )}
                               {hasCustomSite && compactAddr && (
                                 <div style={{ fontSize: '0.7rem', color: '#64748B', paddingLeft: '18px' }}>
                                   {row.customerSiteName}
@@ -987,11 +1016,11 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
                       </td>
 
                       {/* Travel KM */}
-                      <td style={{ padding: '14px 16px', fontWeight: 800, color: '#0E7490' }}>
-                        <div>{formatKm(row.travelKm || 0)}</div>
-                        {(row.travelKm || 0) === 0 && (
-                          <div style={{ fontSize: '0.68rem', color: '#94A3B8', fontWeight: 600 }}>
-                            Insufficient Fixes
+                      <td style={{ padding: '14px 16px', fontWeight: 800, color: row.distancePending ? '#64748B' : '#0E7490' }}>
+                        <div>{formatDistanceDisplay(row.travelKm || 0, row.distancePending)}</div>
+                        {!row.distancePending && (row.travelKm || 0) === 0 && (
+                          <div style={{ fontSize: '0.68rem', color: '#0D9488', fontWeight: 600 }}>
+                            Verified stationary
                           </div>
                         )}
                       </td>
@@ -1025,8 +1054,13 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
                       </td>
 
                       {/* Last Updated */}
-                      <td style={{ padding: '14px 16px', fontSize: '0.78rem', color: '#64748B' }}>
-                        {row.lastUpdated}
+                      <td style={{ padding: '14px 16px', fontSize: '0.78rem', color: row.isStale ? '#B45309' : '#64748B', fontWeight: row.isStale ? 650 : 500 }}>
+                        <div>{row.lastUpdated}</div>
+                        {row.isStale && (
+                          <div style={{ fontSize: '0.67rem', color: '#B45309', fontWeight: 700 }}>
+                            Last known
+                          </div>
+                        )}
                       </td>
 
                       {/* Action View */}
@@ -1127,8 +1161,8 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
                 </div>
 
                 <div style={{ fontSize: '0.78rem', color: '#334155', marginBottom: '8px', lineHeight: 1.35 }}>
-                  <MapPin size={12} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'middle' }} color="#0E7490" />
-                  <strong>Location:</strong>{' '}
+                  <MapPin size={12} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'middle' }} color={row.isStale ? '#D97706' : '#0E7490'} />
+                  <strong>{row.locationBadgeLabel || 'Location'}:</strong>{' '}
                   {formatCompactAddress(row.lastLocation || row.punchInAddress, 3) ||
                     row.lastLocation ||
                     row.punchInAddress ||
@@ -1143,7 +1177,10 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
                     <span style={{ color: '#64748B' }}>Punch Out:</span> <strong>{row.checkOutTime || 'Active'}</strong>
                   </div>
                   <div>
-                    <span style={{ color: '#64748B' }}>Travel KM:</span> <strong style={{ color: '#0E7490' }}>{formatKm(row.travelKm || 0)}</strong>
+                    <span style={{ color: '#64748B' }}>Travel KM:</span>{' '}
+                    <strong style={{ color: row.distancePending ? '#64748B' : '#0E7490' }}>
+                      {formatDistanceDisplay(row.travelKm || 0, row.distancePending)}
+                    </strong>
                   </div>
                   <div>
                     <span style={{ color: '#64748B' }}>Status:</span> <strong>{row.trackingStatus}</strong>
@@ -1185,7 +1222,7 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
           trip={selectedTrip}
           onClose={() => {
             setSelectedAssignment(null);
-            setSelectedTrip(undefined);
+            setSelectedTripId(undefined);
           }}
         />
       )}

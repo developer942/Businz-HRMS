@@ -491,6 +491,282 @@ export function calculateBackendRouteMetrics(
   };
 }
 
+export interface EvaluatedSessionPoint {
+  point: LocationPoint;
+  isRejected: boolean;
+  rejectionReason?: string;
+  distanceFromPrevMeters: number;
+  isStationary: boolean;
+  isGap: boolean;
+  gapDurationSeconds: number;
+  calculatedSpeedKmh: number;
+}
+
+export interface RecomputedSessionMetrics {
+  rawCount: number;
+  validFixCount: number;
+  rejectedCount: number;
+  recordedDistanceMeters: number;
+  unverifiedDistanceMeters: number;
+  confirmedKm: number;
+  distancePending: boolean;
+  isPunchInOnly: boolean;
+  latestValidFix: LocationPoint | null;
+  lastSpeedKmh: number;
+  gpsQuality: 'No GPS Data' | 'Insufficient GPS Data' | 'GPS Gaps Detected' | 'Good GPS Data' | 'Partial GPS Data';
+  evaluatedById: Map<string, EvaluatedSessionPoint>;
+  validPoints: LocationPoint[];
+}
+
+const PUNCH_IN_ONLY_SOURCES = new Set(['face_punch_in', 'start_point']);
+
+/**
+ * Authoritative deterministic session metrics calculator.
+ * Re-evaluates ALL captured points for a single session strictly in capture-time order (`recordedAt ASC`),
+ * deduplicating by ID, filtering invalid coords/accuracy (>100m)/duplicates/unrealistic jumps,
+ * and suppressing stationary drift using a movement anchor so offline out-of-order replays
+ * produce exact, reproducible travel KM.
+ */
+export function recomputeSessionMetricsFromPoints(
+  points: LocationPoint[]
+): RecomputedSessionMetrics {
+  const dedupedById = new Map<string, LocationPoint>();
+  for (let i = 0; i < (points || []).length; i++) {
+    const pt = points[i];
+    if (!pt) continue;
+    const key = String(pt.id || `idx-${i}`);
+    if (!dedupedById.has(key)) {
+      dedupedById.set(key, pt);
+    }
+  }
+
+  const ordered = Array.from(dedupedById.values()).sort((a, b) => {
+    const ta = new Date(a.recordedAt || 0).getTime();
+    const tb = new Date(b.recordedAt || 0).getTime();
+    const safeA = Number.isFinite(ta) ? ta : 0;
+    const safeB = Number.isFinite(tb) ? tb : 0;
+    if (safeA !== safeB) return safeA - safeB;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+
+  const evaluatedById = new Map<string, EvaluatedSessionPoint>();
+  const validPoints: LocationPoint[] = [];
+
+  let prevAccepted: LocationPoint | null = null;
+  let movementAnchor: LocationPoint | null = null;
+  let recordedDistanceMeters = 0;
+  let unverifiedDistanceMeters = 0;
+  let rejectedCount = 0;
+  let lastSpeedKmh = 0;
+
+  for (const pt of ordered) {
+    const ptId = String(pt.id || '');
+    const lat = Number(pt.latitude);
+    const lng = Number(pt.longitude);
+    const accuracy = typeof pt.accuracy === 'number' && Number.isFinite(pt.accuracy) ? pt.accuracy : 15;
+
+    // 1. Coordinate bounds + Null Island
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180 ||
+      (Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001)
+    ) {
+      rejectedCount++;
+      evaluatedById.set(ptId, {
+        point: pt,
+        isRejected: true,
+        rejectionReason: 'Invalid coordinate bounds',
+        distanceFromPrevMeters: 0,
+        isStationary: false,
+        isGap: false,
+        gapDurationSeconds: 0,
+        calculatedSpeedKmh: 0,
+      });
+      continue;
+    }
+
+    // 2. Accuracy gate (> 100m rejected)
+    if (accuracy > 100) {
+      rejectedCount++;
+      evaluatedById.set(ptId, {
+        point: pt,
+        isRejected: true,
+        rejectionReason: `Low GPS accuracy (${Math.round(accuracy)}m > 100m threshold)`,
+        distanceFromPrevMeters: 0,
+        isStationary: false,
+        isGap: false,
+        gapDurationSeconds: 0,
+        calculatedSpeedKmh: 0,
+      });
+      continue;
+    }
+
+    if (!prevAccepted || !movementAnchor) {
+      prevAccepted = pt;
+      movementAnchor = pt;
+      validPoints.push(pt);
+      evaluatedById.set(ptId, {
+        point: pt,
+        isRejected: false,
+        distanceFromPrevMeters: 0,
+        isStationary: false,
+        isGap: false,
+        gapDurationSeconds: 0,
+        calculatedSpeedKmh: 0,
+      });
+      continue;
+    }
+
+    const currMs = new Date(pt.recordedAt || 0).getTime();
+    const prevMs = new Date(prevAccepted.recordedAt || 0).getTime();
+    const timeDeltaSeconds = Math.max(0, (currMs - prevMs) / 1000);
+
+    const distFromPrev = calculateHaversineMeters(
+      prevAccepted.latitude,
+      prevAccepted.longitude,
+      lat,
+      lng
+    );
+
+    // 3. Duplicate GPS fix suppression
+    // Reject rapid duplicate bursts from the same source (<= 3s & < 1.5m) or identical-timestamp replays (< 1s & < 1.5m).
+    // Allow a genuinely newer live tracker fix (>= 1s after face_punch_in) to confirm initial stationary lock.
+    const prevSource = String(prevAccepted.source || '').trim().toLowerCase();
+    const currSource = String(pt.source || '').trim().toLowerCase();
+    const isSameSourceOrSubSecond = prevSource === currSource || timeDeltaSeconds < 1;
+    if (distFromPrev < 1.5 && timeDeltaSeconds <= 3 && isSameSourceOrSubSecond) {
+      rejectedCount++;
+      evaluatedById.set(ptId, {
+        point: pt,
+        isRejected: true,
+        rejectionReason: 'Duplicate GPS fix',
+        distanceFromPrevMeters: 0,
+        isStationary: true,
+        isGap: false,
+        gapDurationSeconds: 0,
+        calculatedSpeedKmh: 0,
+      });
+      continue;
+    }
+
+    const distFromAnchor = calculateHaversineMeters(
+      movementAnchor.latitude,
+      movementAnchor.longitude,
+      lat,
+      lng
+    );
+    const anchorMs = new Date(movementAnchor.recordedAt || 0).getTime();
+    const anchorDeltaSeconds = Math.max(0, (currMs - anchorMs) / 1000);
+    const speedFromPrevKmh = timeDeltaSeconds > 0 ? (distFromPrev / timeDeltaSeconds) * 3.6 : 0;
+    const speedFromAnchorKmh = anchorDeltaSeconds > 0 ? (distFromAnchor / anchorDeltaSeconds) * 3.6 : 0;
+
+    // 4. Unrealistic GPS jump / impossible speed (> 140 km/h over short interval or > 50 km jump)
+    if (
+      distFromPrev > 50000 ||
+      distFromAnchor > 50000 ||
+      (timeDeltaSeconds > 0 && timeDeltaSeconds < 120 && speedFromPrevKmh > 140)
+    ) {
+      rejectedCount++;
+      evaluatedById.set(ptId, {
+        point: pt,
+        isRejected: true,
+        rejectionReason: `Impossible GPS jump (${Math.round(speedFromPrevKmh)} km/h > 140 km/h)`,
+        distanceFromPrevMeters: distFromPrev,
+        isStationary: false,
+        isGap: false,
+        gapDurationSeconds: 0,
+        calculatedSpeedKmh: Math.round(speedFromPrevKmh * 10) / 10,
+      });
+      continue;
+    }
+
+    // 5. Stationary drift suppression relative to movement anchor
+    // Keeps anchor fixed while stationary so tiny ±4m indoor oscillations never accumulate false KM,
+    // while genuine walking (>= 8m, or >= 14m when accuracy > 35m) advances the anchor and records every leg.
+    const minMovementMeters = accuracy > 35 ? Math.max(14, Math.min(25, accuracy * 0.35)) : 8;
+    if (distFromAnchor < minMovementMeters) {
+      prevAccepted = pt;
+      lastSpeedKmh = 0;
+      validPoints.push(pt);
+      evaluatedById.set(ptId, {
+        point: pt,
+        isRejected: false,
+        distanceFromPrevMeters: 0,
+        isStationary: true,
+        isGap: false,
+        gapDurationSeconds: 0,
+        calculatedSpeedKmh: 0,
+      });
+      continue;
+    }
+
+    // 6. Real movement leg (check whether it crossed an unrecorded tracking gap)
+    const gapDetected = isTrackingGap(timeDeltaSeconds, distFromAnchor);
+    if (gapDetected) {
+      unverifiedDistanceMeters += distFromAnchor;
+    } else {
+      recordedDistanceMeters += distFromAnchor;
+    }
+
+    const effectiveSpeed = Math.round(
+      (timeDeltaSeconds > 0 ? speedFromPrevKmh : speedFromAnchorKmh) * 10
+    ) / 10;
+    lastSpeedKmh = gapDetected ? 0 : effectiveSpeed;
+    prevAccepted = pt;
+    movementAnchor = pt;
+    validPoints.push(pt);
+    evaluatedById.set(ptId, {
+      point: pt,
+      isRejected: false,
+      distanceFromPrevMeters: distFromAnchor,
+      isStationary: false,
+      isGap: gapDetected,
+      gapDurationSeconds: gapDetected ? Math.round(timeDeltaSeconds) : 0,
+      calculatedSpeedKmh: effectiveSpeed,
+    });
+  }
+
+  const validFixCount = validPoints.length;
+  const confirmedKm = metersToKm(recordedDistanceMeters);
+  const latestValidFix = validFixCount > 0 ? validPoints[validFixCount - 1] : null;
+  const isPunchInOnly =
+    validFixCount <= 1 ||
+    validPoints.every((p) => PUNCH_IN_ONLY_SOURCES.has(String(p.source || '').trim().toLowerCase()));
+
+  let gpsQuality: RecomputedSessionMetrics['gpsQuality'] = 'No GPS Data';
+  if (ordered.length === 0) {
+    gpsQuality = 'No GPS Data';
+  } else if (validFixCount <= 1) {
+    gpsQuality = 'Insufficient GPS Data';
+  } else if (unverifiedDistanceMeters > 0) {
+    gpsQuality = 'GPS Gaps Detected';
+  } else if (validFixCount >= 5) {
+    gpsQuality = 'Good GPS Data';
+  } else {
+    gpsQuality = 'Partial GPS Data';
+  }
+
+  return {
+    rawCount: ordered.length,
+    validFixCount,
+    rejectedCount,
+    recordedDistanceMeters: Math.round(recordedDistanceMeters * 10) / 10,
+    unverifiedDistanceMeters: Math.round(unverifiedDistanceMeters * 10) / 10,
+    confirmedKm,
+    distancePending: validFixCount < 2,
+    isPunchInOnly,
+    latestValidFix,
+    lastSpeedKmh,
+    gpsQuality,
+    evaluatedById,
+    validPoints,
+  };
+}
+
 export type AccurateGpsStatus = GpsStatus;
 
 /**

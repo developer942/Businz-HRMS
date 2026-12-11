@@ -11,7 +11,10 @@ import '../features/shared/data/hrms_repository.dart';
 final secureStoreProvider = Provider<SecureSessionStore>(
   (_) => const SecureSessionStore(
     FlutterSecureStorage(
-      aOptions: AndroidOptions(encryptedSharedPreferences: true),
+      aOptions: AndroidOptions(
+        encryptedSharedPreferences: true,
+        resetOnError: true,
+      ),
     ),
   ),
 );

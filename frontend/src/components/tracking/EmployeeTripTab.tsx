@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { useHRMS } from '../../context/HRMSContext';
 import { TrackingMap, MapMarkerItem } from './TrackingMap';
-import { formatKm, calculateHaversineMeters } from '../../services/trackingEngine';
+import { formatDistanceDisplay, calculateHaversineMeters } from '../../services/trackingEngine';
 import { defaultLocationProvider, OfflineTrackingStorage } from '../../services/trackingLocationProvider';
 import { getBestKnownAddress, isValidCoordinate } from '../../services/trackingGeocodeService';
 
@@ -122,7 +122,7 @@ export const EmployeeTripTab: React.FC<EmployeeTripTabProps> = ({ onTripEnded, o
 
   const handleEndTrip = async () => {
     if (!activeTrip) return;
-    if (window.confirm(`Are you sure you want to end your trip? Current verified distance: ${formatKm(activeTrip.totalKm)}`)) {
+    if (window.confirm(`Are you sure you want to end your trip? Current verified distance: ${formatDistanceDisplay(activeTrip.confirmedKm ?? activeTrip.totalKm, activeTrip.distancePending)}`)) {
       if (watchId !== null) defaultLocationProvider.clearWatch(watchId);
 
       try {
@@ -218,7 +218,7 @@ export const EmployeeTripTab: React.FC<EmployeeTripTabProps> = ({ onTripEnded, o
     accuracy: Math.round(lastPoint?.accuracy || 15),
     pulse: true,
     details: [
-      { label: 'Travelled Distance', value: formatKm(activeTrip.totalKm), color: '#0E7490' },
+      { label: 'Travelled Distance', value: formatDistanceDisplay(activeTrip.confirmedKm ?? activeTrip.totalKm, activeTrip.distancePending), color: '#0E7490' },
       { label: 'Speed', value: `${speedKmh} km/h` },
     ],
   });
@@ -349,8 +349,8 @@ export const EmployeeTripTab: React.FC<EmployeeTripTabProps> = ({ onTripEnded, o
             <div style={{ fontSize: '0.7rem', color: '#64748B', fontWeight: 700, textTransform: 'uppercase' }}>
               Travelled Distance
             </div>
-            <div style={{ fontSize: '1.3rem', fontWeight: 800, color: '#0E7490', marginTop: '2px' }}>
-              {formatKm(activeTrip.totalKm)}
+            <div style={{ fontSize: '1.3rem', fontWeight: 800, color: activeTrip.distancePending ? '#64748B' : '#0E7490', marginTop: '2px' }}>
+              {formatDistanceDisplay(activeTrip.confirmedKm ?? activeTrip.totalKm, activeTrip.distancePending)}
             </div>
           </div>
 

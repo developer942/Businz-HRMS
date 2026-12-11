@@ -23,10 +23,12 @@ import { useHRMS } from '../../context/HRMSContext';
 import { FieldAssignment, FieldTripSession } from '../../types/tracking';
 import { TrackingMap, MapMarkerItem } from './TrackingMap';
 import {
-  formatKm,
   calculateSequentialRouteMetrics,
   calculateHaversineMeters,
+  resolveTripTelemetry,
+  ResolvedTripTelemetry,
 } from '../../services/trackingEngine';
+import { getAttendanceDayDateStr } from '../../services/attendanceDayEngine';
 import {
   formatCompactAddress,
   getBestKnownAddress,
@@ -37,7 +39,7 @@ import {
 import { EmployeeFieldActivityModal } from './EmployeeFieldActivityModal';
 
 export const LiveTrackingTab: React.FC = () => {
-  const { fieldAssignments, tripSessions, departments, attendanceRecords } = useHRMS();
+  const { fieldAssignments, tripSessions, departments, attendanceRecords, attendanceConfig } = useHRMS();
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedDept, setSelectedDept] = useState<string>('All');
@@ -59,18 +61,18 @@ export const LiveTrackingTab: React.FC = () => {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  // Extract unique active trips (strictly 1 active trip session per employee, Asia/Kolkata date)
+  // Extract unique active trips (strictly 1 active trip session per employee, configured Attendance Day)
   const activeTripsWithAssignments = useMemo(() => {
-    let today: string;
-    try {
-      today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
-    } catch {
-      today = new Date().toISOString().split('T')[0];
-    }
+    const dayStartTime = attendanceConfig?.attendanceDayStartTime || '05:00';
+    const timeZone = attendanceConfig?.attendanceTimezone || 'Asia/Kolkata';
+    const today = getAttendanceDayDateStr(new Date(), dayStartTime, timeZone);
+
     const seenEmpIds = new Set<string>();
     const result: Array<{
       trip: FieldTripSession;
       assignment: FieldAssignment;
+      telemetry: ResolvedTripTelemetry;
+      coordKey: string;
       lastPoint: any;
       currentLat: number;
       currentLng: number;
@@ -85,14 +87,9 @@ export const LiveTrackingTab: React.FC = () => {
     tripSessions
       .filter((trip) => {
         if (trip.status !== 'Active') return false;
-        let tripDay = '';
-        if (trip.tripStartTime) {
-          try {
-            tripDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(trip.tripStartTime));
-          } catch {
-            tripDay = trip.tripStartTime.substring(0, 10);
-          }
-        }
+        const tripDay = trip.tripStartTime
+          ? getAttendanceDayDateStr(new Date(trip.tripStartTime), dayStartTime, timeZone)
+          : '';
         return tripDay === today;
       })
       .forEach((trip) => {
@@ -126,28 +123,14 @@ export const LiveTrackingTab: React.FC = () => {
           return aEmp === empKey && recDate === today;
         });
 
-        const acceptedPts = (trip.locationPoints || []).filter(
-          (p) => !p.isRejected && isValidCoordinate(p.latitude, p.longitude)
-        );
-        const lastPoint =
-          acceptedPts.length > 0
-            ? acceptedPts[acceptedPts.length - 1]
-            : trip.locationPoints && trip.locationPoints.length > 0
-              ? trip.locationPoints[trip.locationPoints.length - 1]
-              : null;
+        const telemetry = resolveTripTelemetry(trip, linkedAtt);
+        const lastPoint = telemetry.latestValidFix;
+        const currentLat = telemetry.latestLat ?? 13.0827;
+        const currentLng = telemetry.latestLng ?? 80.2707;
+        const coordKey = `${trip.id}:${currentLat.toFixed(4)},${currentLng.toFixed(4)}`;
 
-        const currentLat =
-          (lastPoint && isValidCoordinate(lastPoint.latitude, lastPoint.longitude) ? lastPoint.latitude : undefined) ||
-          (isValidCoordinate(trip.startLat, trip.startLng) ? trip.startLat : undefined) ||
-          (isValidCoordinate(linkedAtt?.checkInLat, linkedAtt?.checkInLng) ? linkedAtt!.checkInLat! : undefined) ||
-          13.0827;
-        const currentLng =
-          (lastPoint && isValidCoordinate(lastPoint.latitude, lastPoint.longitude) ? lastPoint.longitude : undefined) ||
-          (isValidCoordinate(trip.startLat, trip.startLng) ? trip.startLng : undefined) ||
-          (isValidCoordinate(linkedAtt?.checkInLat, linkedAtt?.checkInLng) ? linkedAtt!.checkInLng! : undefined) ||
-          80.2707;
-        const speedKmh = Math.round(lastPoint?.speed || 0);
-        const accuracy = Math.round(lastPoint?.accuracy || 15);
+        const speedKmh = telemetry.speedKmh;
+        const accuracy = telemetry.latestAccuracyMeters ?? 15;
         const isStationary = speedKmh < 3;
         const heading =
           !isStationary && typeof lastPoint?.heading === 'number' && Number.isFinite(lastPoint.heading) && lastPoint.heading > 0
@@ -163,7 +146,7 @@ export const LiveTrackingTab: React.FC = () => {
           isValidCoordinate(trip.startLat, trip.startLng) &&
           calculateHaversineMeters(trip.startLat, trip.startLng, currentLat, currentLng) < 35;
         const currentAddress =
-          resolvedAddressMap[trip.id] ||
+          resolvedAddressMap[coordKey] ||
           getCachedLocationAddress(currentLat, currentLng) ||
           (nearStart ? punchInAddress : null) ||
           punchInAddress;
@@ -171,6 +154,8 @@ export const LiveTrackingTab: React.FC = () => {
         result.push({
           trip,
           assignment,
+          telemetry,
+          coordKey,
           lastPoint,
           currentLat,
           currentLng,
@@ -184,22 +169,22 @@ export const LiveTrackingTab: React.FC = () => {
       });
 
     return result;
-  }, [tripSessions, fieldAssignments, attendanceRecords, resolvedAddressMap]);
+  }, [tripSessions, fieldAssignments, attendanceRecords, resolvedAddressMap, attendanceConfig]);
 
-  // Background reverse-geocode any active employee whose latest position lacks a resolved street address
+  // Background reverse-geocode any active employee whose latest coordinate key lacks a resolved street address
   useEffect(() => {
     let cancelled = false;
-    activeTripsWithAssignments.forEach(({ trip, currentLat, currentLng, punchInAddress }) => {
+    activeTripsWithAssignments.forEach(({ trip, coordKey, currentLat, currentLng, punchInAddress }) => {
       if (!isValidCoordinate(currentLat, currentLng)) return;
       const nearStart =
         isValidCoordinate(trip.startLat, trip.startLng) &&
         calculateHaversineMeters(trip.startLat, trip.startLng, currentLat, currentLng) < 35;
       if (nearStart && punchInAddress) return;
-      if (resolvedAddressMap[trip.id]) return;
+      if (resolvedAddressMap[coordKey]) return;
 
       resolveLocationAddress(currentLat, currentLng).then((addr) => {
         if (!cancelled && addr) {
-          setResolvedAddressMap((prev) => (prev[trip.id] === addr ? prev : { ...prev, [trip.id]: addr }));
+          setResolvedAddressMap((prev) => (prev[coordKey] === addr ? prev : { ...prev, [coordKey]: addr }));
         }
       });
     });
@@ -262,6 +247,7 @@ export const LiveTrackingTab: React.FC = () => {
       const {
         trip,
         assignment,
+        telemetry,
         currentLat,
         currentLng,
         punchInAddress,
@@ -279,9 +265,9 @@ export const LiveTrackingTab: React.FC = () => {
           })
         : 'Recorded';
 
-      const lastGpsFormatted = trip.lastGpsUpdate
-        ? new Date(trip.lastGpsUpdate).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
-        : 'Just now';
+      const lastGpsFormatted = telemetry.latestFixAt
+        ? new Date(telemetry.latestFixAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+        : 'Pending';
 
       const hasDistinctStart =
         isValidCoordinate(trip.startLat, trip.startLng) &&
@@ -294,7 +280,7 @@ export const LiveTrackingTab: React.FC = () => {
           lat: trip.startLat,
           lng: trip.startLng,
           title: `${assignment.employeeName} · Punch In`,
-          locationLabel: 'Punch In (A)',
+          locationLabel: 'Punch-in location (A)',
           badge: assignment.department,
           address: punchInAddress || undefined,
           recordedAt: `Punch In: ${punchInFormatted}`,
@@ -303,31 +289,39 @@ export const LiveTrackingTab: React.FC = () => {
         });
       }
 
+      const locLabel = telemetry.isPunchInOnly
+        ? 'Punch-in location'
+        : telemetry.isStale
+          ? 'Last known'
+          : hasDistinctStart
+            ? 'Live location'
+            : 'Punch-in & Live location';
+
       list.push({
         id: trip.employeeId,
         lat: currentLat,
         lng: currentLng,
         title: assignment.employeeName,
-        locationLabel: hasDistinctStart ? 'Current Location' : 'Punch In & Live Location',
+        locationLabel: locLabel,
         badge: assignment.department,
         address: currentAddress || punchInAddress || undefined,
         punchInTime: punchInFormatted,
         punchInAddress: punchInAddress || undefined,
-        recordedAt: `Last Update: ${lastGpsFormatted}`,
+        recordedAt: telemetry.isStale ? `Last known: ${lastGpsFormatted}` : `Last Fix: ${lastGpsFormatted}`,
         avatar: assignment.employeeAvatar,
-        iconType: 'employee',
+        iconType: telemetry.isStale ? 'stale' : 'employee',
         heading,
         speed: speedKmh,
         accuracy,
-        pulse: true,
+        pulse: !telemetry.isStale && !telemetry.isPunchInOnly,
         details: [
           { label: 'Duty Type', value: assignment.dutyType },
-          { label: 'Travel KM', value: formatKm(selectedTripMetrics?.verifiedKm || trip.totalKm), color: '#0E7490' },
+          { label: 'Travel KM', value: telemetry.distanceLabel, color: '#0E7490' },
           { label: 'Speed · Accuracy', value: `${speedKmh} km/h · ±${accuracy}m` },
           {
             label: 'GPS Status',
             value: `${trip.gpsStatus} (${trip.trackingStatus})`,
-            color: trip.gpsStatus === 'GPS Active' ? '#16A34A' : '#EF4444',
+            color: !telemetry.isStale && !telemetry.isPunchInOnly ? '#16A34A' : '#D97706',
           },
         ],
       });
@@ -337,50 +331,50 @@ export const LiveTrackingTab: React.FC = () => {
 
     // Default: show all active employees across the fleet (one crisp clickable pin per employee)
     return activeTripsWithAssignments.map(
-      ({ trip, assignment, currentLat, currentLng, punchInAddress, currentAddress, speedKmh, accuracy, heading }) => {
+      ({ trip, assignment, telemetry, currentLat, currentLng, punchInAddress, currentAddress, speedKmh, accuracy, heading }) => {
         const tripStartFormatted = new Date(trip.checkInTime || trip.tripStartTime).toLocaleTimeString('en-US', {
           hour: '2-digit',
           minute: '2-digit',
           hour12: true,
         });
-        const lastGpsFormatted = trip.lastGpsUpdate
-          ? new Date(trip.lastGpsUpdate).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
-          : 'Just now';
+        const lastGpsFormatted = telemetry.latestFixAt
+          ? new Date(telemetry.latestFixAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+          : 'Pending';
 
         return {
           id: trip.employeeId,
           lat: currentLat,
           lng: currentLng,
           title: assignment.employeeName,
-          locationLabel: 'Live Location',
+          locationLabel: telemetry.locationBadgeLabel,
           badge: assignment.department,
           address: currentAddress || punchInAddress || undefined,
           punchInTime: tripStartFormatted,
           punchInAddress: punchInAddress || undefined,
-          recordedAt: `Last Fix: ${lastGpsFormatted}`,
+          recordedAt: telemetry.isStale ? `Last known: ${lastGpsFormatted}` : `Last Fix: ${lastGpsFormatted}`,
           avatar: assignment.employeeAvatar,
-          iconType: 'employee',
+          iconType: telemetry.isStale ? 'stale' : 'employee',
           heading,
           speed: speedKmh,
           accuracy,
-          pulse: true,
+          pulse: !telemetry.isStale && !telemetry.isPunchInOnly,
           details: [
             { label: 'Duty Type', value: assignment.dutyType },
-            { label: 'Travel KM', value: formatKm(trip.totalKm), color: '#0E7490' },
+            { label: 'Travel KM', value: telemetry.distanceLabel, color: '#0E7490' },
             {
               label: 'GPS Status',
               value: `${trip.gpsStatus} (${trip.trackingStatus})`,
-              color: trip.gpsStatus === 'GPS Active' ? '#16A34A' : '#EF4444',
+              color: !telemetry.isStale && !telemetry.isPunchInOnly ? '#16A34A' : '#D97706',
             },
           ],
         };
       }
     );
-  }, [activeTripsWithAssignments, selectedEmpId, activeFocus, selectedTripMetrics]);
+  }, [activeTripsWithAssignments, selectedEmpId, activeFocus]);
 
   const handleMapMarkerClick = (marker: MapMarkerItem) => {
     setIsDesktopCardCollapsed(true);
-    if (marker.iconType === 'employee') {
+    if (marker.iconType === 'employee' || marker.iconType === 'stale') {
       const matched = activeTripsWithAssignments.find((x) => x.trip.employeeId === marker.id);
       if (matched) {
         setSelectedEmpId(matched.trip.employeeId);
@@ -506,9 +500,9 @@ export const LiveTrackingTab: React.FC = () => {
                   width: '100%',
                 }}
               >
-                {activeTripsWithAssignments.map(({ trip, assignment }) => (
+                {activeTripsWithAssignments.map(({ trip, assignment, telemetry }) => (
                   <option key={trip.id} value={trip.employeeId}>
-                    {assignment.employeeName} ({trip.trackingStatus} · {formatKm(trip.totalKm)})
+                    {assignment.employeeName} ({trip.trackingStatus} · {telemetry.distanceLabel})
                   </option>
                 ))}
               </select>
@@ -625,7 +619,7 @@ export const LiveTrackingTab: React.FC = () => {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <div style={{ textAlign: 'right' }}>
                     <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#0E7490' }}>
-                      {formatKm(selectedTripMetrics?.verifiedKm || activeFocus.trip.totalKm)}
+                      {activeFocus.telemetry.distanceLabel}
                     </div>
                     <div style={{ fontSize: '0.68rem', fontWeight: 700, color: activeFocus.speedKmh > 2 ? '#16A34A' : '#64748B' }}>
                       {activeFocus.speedKmh > 2 ? `Moving · ${activeFocus.speedKmh} km/h` : 'Stationary'}
@@ -665,7 +659,7 @@ export const LiveTrackingTab: React.FC = () => {
                     <div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', marginBottom: '4px' }}>
                       <MapPin size={13} color="#0E7490" style={{ flexShrink: 0, marginTop: '2px' }} />
                       <span style={{ lineHeight: 1.35 }}>
-                        <strong>Location:</strong>{' '}
+                        <strong>{activeFocus.telemetry.locationBadgeLabel}:</strong>{' '}
                         {activeFocus.currentAddress || activeFocus.punchInAddress || activeFocus.assignment.customerSiteName}
                       </span>
                     </div>
@@ -696,8 +690,11 @@ export const LiveTrackingTab: React.FC = () => {
                   {bottomSheetState === 'expanded' && (
                     <div style={{ marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                       <div style={{ fontSize: '0.74rem', color: '#64748B' }}>
-                        <div><strong>Total Recorded Fixes:</strong> {activeFocus.trip.locationPoints?.length || 0} GPS points</div>
-                        <div><strong>Last Signal:</strong> {activeFocus.trip.lastGpsUpdate ? new Date(activeFocus.trip.lastGpsUpdate).toLocaleTimeString() : 'Just now'}</div>
+                        <div><strong>Total Valid Fixes:</strong> {activeFocus.telemetry.validFixCount} GPS fixes</div>
+                        <div>
+                          <strong>{activeFocus.telemetry.isStale ? 'Last known:' : 'Last Fix:'}</strong>{' '}
+                          {activeFocus.telemetry.latestFixAt ? new Date(activeFocus.telemetry.latestFixAt).toLocaleTimeString() : 'Pending'}
+                        </div>
                       </div>
 
                       <button
@@ -851,7 +848,7 @@ export const LiveTrackingTab: React.FC = () => {
                   No active field personnel found matching filters.
                 </div>
               ) : (
-                filteredActiveList.map(({ trip, assignment, isStationary, speedKmh, currentAddress, punchInAddress }) => {
+                filteredActiveList.map(({ trip, assignment, telemetry, isStationary, speedKmh, currentAddress, punchInAddress }) => {
                   const isSelected = selectedEmpId === trip.employeeId;
                   const isPermanent = assignment.dutyType === 'Permanent Field' || (assignment as any).isPermanentField;
                   const shortLoc = formatCompactAddress(currentAddress || punchInAddress, 3);
@@ -936,20 +933,25 @@ export const LiveTrackingTab: React.FC = () => {
                             lineHeight: 1.32,
                           }}
                         >
-                          <MapPin size={12} color="#0E7490" style={{ flexShrink: 0, marginTop: '2px' }} />
+                          <MapPin size={12} color={telemetry.isStale ? '#D97706' : '#0E7490'} style={{ flexShrink: 0, marginTop: '2px' }} />
                           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }}>
+                            {(telemetry.isPunchInOnly || telemetry.isStale) && (
+                              <strong style={{ color: telemetry.isStale ? '#B45309' : '#0369A1', marginRight: '4px' }}>
+                                [{telemetry.locationBadgeLabel}]
+                              </strong>
+                            )}
                             {shortLoc}
                           </span>
                         </div>
                       )}
 
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.74rem', marginTop: '6px', paddingTop: '6px', borderTop: '1px dashed #E2E8F0' }}>
-                        <span style={{ color: isStationary ? '#64748B' : '#0E7490', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                          <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: isStationary ? '#94A3B8' : '#0E7490' }} />
-                          {isStationary ? 'Stationary' : `Travelling · ${speedKmh} km/h`}
+                        <span style={{ color: telemetry.isStale ? '#B45309' : isStationary ? '#64748B' : '#0E7490', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                          <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: telemetry.isStale ? '#F59E0B' : isStationary ? '#94A3B8' : '#0E7490' }} />
+                          {telemetry.isStale ? 'Last known' : isStationary ? 'Stationary' : `Travelling · ${speedKmh} km/h`}
                         </span>
-                        <strong style={{ color: '#0E7490', fontSize: '0.82rem' }}>
-                          {formatKm(trip.totalKm)}
+                        <strong style={{ color: telemetry.distancePending ? '#64748B' : '#0E7490', fontSize: '0.8rem' }}>
+                          {telemetry.distanceLabel}
                         </strong>
                       </div>
                     </div>
@@ -1014,7 +1016,7 @@ export const LiveTrackingTab: React.FC = () => {
                     </span>
                     {isDesktopCardCollapsed && (
                       <span style={{ fontSize: '0.74rem', color: '#0E7490', fontWeight: 750 }}>
-                        · {formatKm(selectedTripMetrics?.verifiedKm || activeFocus.trip.totalKm)}
+                        · {activeFocus.telemetry.distanceLabel}
                       </span>
                     )}
                   </div>
@@ -1069,7 +1071,7 @@ export const LiveTrackingTab: React.FC = () => {
                       <div>
                         <div style={{ color: '#64748B', fontWeight: 600 }}>Travelled KM</div>
                         <strong style={{ color: '#0E7490', fontSize: '0.85rem' }}>
-                          {formatKm(selectedTripMetrics?.verifiedKm || activeFocus.trip.totalKm)}
+                          {activeFocus.telemetry.distanceLabel}
                         </strong>
                       </div>
                       <div>
@@ -1099,9 +1101,11 @@ export const LiveTrackingTab: React.FC = () => {
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', lineHeight: 1.35 }}>
-                        <MapPin size={13} color="#0E7490" style={{ flexShrink: 0, marginTop: '1px' }} />
+                        <MapPin size={13} color={activeFocus.telemetry.isStale ? '#D97706' : '#0E7490'} style={{ flexShrink: 0, marginTop: '1px' }} />
                         <span title={activeFocus.currentAddress || activeFocus.punchInAddress || ''}>
-                          <strong style={{ color: '#64748B' }}>Location:</strong>{' '}
+                          <strong style={{ color: activeFocus.telemetry.isStale ? '#B45309' : '#64748B' }}>
+                            {activeFocus.telemetry.locationBadgeLabel}:
+                          </strong>{' '}
                           <strong style={{ color: '#0F172A' }}>
                             {formatCompactAddress(activeFocus.currentAddress || activeFocus.punchInAddress, 4) ||
                               activeFocus.assignment.customerSiteName}
@@ -1109,8 +1113,14 @@ export const LiveTrackingTab: React.FC = () => {
                         </span>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.69rem', color: '#64748B' }}>
-                        <span>Duty: <strong>{activeFocus.assignment.dutyType}</strong></span>
-                        <span>Click map pin for full address</span>
+                        <span>
+                          Duty: <strong>{activeFocus.assignment.dutyType}</strong>
+                        </span>
+                        <span>
+                          {activeFocus.telemetry.latestFixAt
+                            ? `${activeFocus.telemetry.isStale ? 'Last known' : 'Fix'} ${new Date(activeFocus.telemetry.latestFixAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}`
+                            : 'Click map pin for details'}
+                        </span>
                       </div>
                     </div>
                   </>

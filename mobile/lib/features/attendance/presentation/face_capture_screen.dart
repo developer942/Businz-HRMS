@@ -430,6 +430,12 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
             tripId: tripId,
             employeeId: user.employeeId,
             initialTotalKm: travelKm ?? 0.0,
+            initialValidFixCount: 1,
+            initialDistancePending: true,
+            initialLastFixAt: gps.timestamp.toLocal(),
+            initialLastAccuracyMeters: gps.accuracy,
+            initialLastLatitude: gps.latitude,
+            initialLastLongitude: gps.longitude,
             isTrackingAuthorized: true,
           );
         } else if (canOut) {

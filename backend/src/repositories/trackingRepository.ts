@@ -19,6 +19,7 @@ import {
   calculateHaversineMeters,
   metersToKm,
   deriveAccurateGpsStatus,
+  recomputeSessionMetricsFromPoints,
 } from '../services/gpsAccuracyEngine.js';
 import {
   isGenericLocationLabel,
@@ -518,13 +519,39 @@ export class TrackingRepository {
 
   async recordLocationPoints(points: LocationPoint[]): Promise<{
     added: number;
+    batchAccepted: number;
     accepted: number;
+    validFixCount: number;
+    distancePending: boolean;
     totalKm: number;
+    confirmedKm: number;
     recordedKm: number;
     roadMatchedKm: number;
+    acknowledgedIds: string[];
+    latestFixAt: string | null;
+    latestLat: number | null;
+    latestLng: number | null;
+    latestAccuracyMeters: number | null;
+    gpsStatus?: string;
+    trackingStatus?: string;
   }> {
     if (points.length === 0) {
-      return { added: 0, accepted: 0, totalKm: 0, recordedKm: 0, roadMatchedKm: 0 };
+      return {
+        added: 0,
+        batchAccepted: 0,
+        accepted: 0,
+        validFixCount: 0,
+        distancePending: true,
+        totalKm: 0,
+        confirmedKm: 0,
+        recordedKm: 0,
+        roadMatchedKm: 0,
+        acknowledgedIds: [],
+        latestFixAt: null,
+        latestLat: null,
+        latestLng: null,
+        latestAccuracyMeters: null,
+      };
     }
 
     const tripId = toDeterministicUuid(points[0].tripId);
@@ -533,13 +560,28 @@ export class TrackingRepository {
       .sort((a, b) => new Date(a.recordedAt || 0).getTime() - new Date(b.recordedAt || 0).getTime());
 
     return withTransaction(async (client) => {
-      // 1. Fetch trip and last accepted point
+      // 1. Fetch trip row (locked)
       const tripRes = await client.query(
         `SELECT * FROM public.field_trip_sessions WHERE id = $1 AND status = 'Active' FOR UPDATE`,
         [tripId]
       );
       if (tripRes.rows.length === 0) {
-        return { added: 0, accepted: 0, totalKm: 0, recordedKm: 0, roadMatchedKm: 0 };
+        return {
+          added: 0,
+          batchAccepted: 0,
+          accepted: 0,
+          validFixCount: 0,
+          distancePending: true,
+          totalKm: 0,
+          confirmedKm: 0,
+          recordedKm: 0,
+          roadMatchedKm: 0,
+          acknowledgedIds: [],
+          latestFixAt: null,
+          latestLat: null,
+          latestLng: null,
+          latestAccuracyMeters: null,
+        };
       }
       const trip = tripRes.rows[0];
 
@@ -636,160 +678,106 @@ export class TrackingRepository {
         // Non-blocking guard if optional tables unavailable
       }
 
-      const lastPtRes = await client.query(
-        `SELECT * FROM public.field_location_points 
-         WHERE trip_id = $1 AND is_rejected = FALSE 
-         ORDER BY recorded_at DESC LIMIT 1`,
-        [tripId]
-      );
-      let prevAccepted: LocationPoint | null = lastPtRes.rows.length > 0
-        ? this.mapLocationPointRow(lastPtRes.rows[0])
-        : null;
-
-      let recordedMeters = Number(trip.recorded_distance_meters || 0);
-      let roadMatchedMeters = Number(trip.road_matched_distance_meters || recordedMeters);
-      let unverifiedMeters = Number(trip.unverified_distance_meters || 0);
-      let rawCount = Number(trip.raw_points_count || 0);
-      let acceptedCount = Number(trip.accepted_points_count || 0);
-      let rejectedCount = Number(trip.rejected_points_count || 0);
-      let lastSpeed = 0;
-      let lastRecordedAt = trip.last_gps_update || new Date().toISOString();
+      // 2. Insert incoming points idempotently by deterministic UUID so offline retries NEVER double-count
+      const newlyInsertedIds = new Set<string>();
+      const acknowledgedIds: string[] = [];
 
       for (const pt of sortedPoints) {
-        const pointUuid = pt.id ? toDeterministicUuid(pt.id) : crypto.randomUUID();
+        const rawPointId = pt.id ? String(pt.id) : crypto.randomUUID();
+        const pointUuid = toDeterministicUuid(rawPointId);
+        const capturedAt = pt.recordedAt || new Date().toISOString();
 
-        // Idempotency check: skip if this exact point ID was already recorded
-        const existingPt = await client.query(
-          `SELECT id FROM public.field_location_points WHERE id = $1 LIMIT 1`,
-          [pointUuid]
-        );
-        if (existingPt.rows.length > 0) {
-          continue;
-        }
-
-        rawCount++;
-        const validation = validateLocationPoint(pt, prevAccepted);
-
-        if (!validation.accepted) {
-          rejectedCount++;
-          // Insert rejected point for audit trail
-          await client.query(
-            `INSERT INTO public.field_location_points (
-              id, trip_id, assignment_id, employee_id, recorded_at, latitude, longitude,
-              accuracy, speed, heading, altitude, battery_level, synced_offline,
-              distance_from_prev_meters, is_rejected, rejection_reason, source
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, TRUE, $15, $16)
-            ON CONFLICT (id) DO NOTHING`,
-            [
-              pointUuid,
-              tripId,
-              trip.assignment_id,
-              trip.employee_id,
-              pt.recordedAt || new Date().toISOString(),
-              pt.latitude,
-              pt.longitude,
-              pt.accuracy ?? null,
-              pt.speed ?? 0,
-              pt.heading ?? null,
-              pt.altitude ?? null,
-              pt.batteryLevel ?? null,
-              pt.syncedOffline ?? false,
-              validation.distanceFromPrevMeters,
-              validation.rejectionReason,
-              pt.source || 'browser_watch',
-            ]
-          );
-          continue;
-        }
-
-        // Accepted point
-        acceptedCount++;
-        lastSpeed = validation.calculatedSpeedKmh;
-        lastRecordedAt = pt.recordedAt || new Date().toISOString();
-
-        if (validation.isGap) {
-          // Missing / background gap — NEVER add into recordedMeters, roadMatchedMeters, or totalKm!
-          unverifiedMeters += validation.distanceFromPrevMeters;
-
-          // Record gap segment
-          if (prevAccepted) {
-            await client.query(
-              `INSERT INTO public.field_visit_distance_segments (
-                trip_id, segment_type, start_lat, start_lng, end_lat, end_lng,
-                distance_meters, duration_seconds
-              ) VALUES ($1, 'unverified_gap', $2, $3, $4, $5, $6, $7)`,
-              [
-                tripId,
-                prevAccepted.latitude,
-                prevAccepted.longitude,
-                pt.latitude,
-                pt.longitude,
-                validation.distanceFromPrevMeters,
-                validation.gapDurationSeconds,
-              ]
-            );
-          }
-        } else {
-          // Continuous verified movement
-          recordedMeters += validation.distanceFromPrevMeters;
-          roadMatchedMeters += validation.distanceFromPrevMeters;
-
-          if (prevAccepted && validation.distanceFromPrevMeters >= 5) {
-            await client.query(
-              `INSERT INTO public.field_visit_distance_segments (
-                trip_id, segment_type, start_lat, start_lng, end_lat, end_lng,
-                distance_meters, duration_seconds
-              ) VALUES ($1, 'recorded', $2, $3, $4, $5, $6, $7)`,
-              [
-                tripId,
-                prevAccepted.latitude,
-                prevAccepted.longitude,
-                pt.latitude,
-                pt.longitude,
-                validation.distanceFromPrevMeters,
-                Math.round(validation.timeDeltaSeconds),
-              ]
-            );
-          }
-        }
-
-        const ptRes = await client.query(
+        const insertRes = await client.query(
           `INSERT INTO public.field_location_points (
             id, trip_id, assignment_id, employee_id, recorded_at, latitude, longitude,
             accuracy, speed, heading, altitude, battery_level, synced_offline,
-            distance_from_prev_meters, is_rejected, source
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, FALSE, $15)
+            distance_from_prev_meters, is_rejected, rejection_reason, source
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, FALSE, NULL, $14)
           ON CONFLICT (id) DO NOTHING
-          RETURNING *`,
+          RETURNING id`,
           [
             pointUuid,
             tripId,
             trip.assignment_id,
             trip.employee_id,
-            lastRecordedAt,
+            capturedAt,
             pt.latitude,
             pt.longitude,
             pt.accuracy ?? null,
-            pt.speed ?? validation.calculatedSpeedKmh,
+            pt.speed ?? 0,
             pt.heading ?? null,
             pt.altitude ?? null,
             pt.batteryLevel ?? null,
             pt.syncedOffline ?? false,
-            validation.distanceFromPrevMeters,
             pt.source || 'browser_watch',
           ]
         );
+        if (insertRes.rows.length > 0) {
+          newlyInsertedIds.add(pointUuid);
+        }
+        acknowledgedIds.push(rawPointId);
+      }
 
-        if (ptRes.rows.length > 0) {
-          prevAccepted = this.mapLocationPointRow(ptRes.rows[0]);
+      // 3. Recompute session deterministically from ALL stored points in capture-time order (`recorded_at ASC`)
+      //    so delayed offline batches & out-of-order replays produce exact, deduplicated confirmed KM.
+      const allPtsRes = await client.query(
+        `SELECT * FROM public.field_location_points
+         WHERE trip_id = $1
+         ORDER BY recorded_at ASC, id ASC`,
+        [tripId]
+      );
+      const allSessionPoints = allPtsRes.rows.map((r) => this.mapLocationPointRow(r));
+      const metrics = recomputeSessionMetricsFromPoints(allSessionPoints);
+
+      // Persist updated rejection flags & per-leg distances for any point whose evaluation changed
+      let batchAccepted = 0;
+      for (const existingRow of allPtsRes.rows) {
+        const ptId = String(existingRow.id);
+        const evalPt = metrics.evaluatedById.get(ptId);
+        if (!evalPt) continue;
+        if (newlyInsertedIds.has(ptId) && !evalPt.isRejected) {
+          batchAccepted++;
+        }
+        const prevRejected = Boolean(existingRow.is_rejected);
+        const prevReason = existingRow.rejection_reason || null;
+        const prevDist = Number(existingRow.distance_from_prev_meters || 0);
+        const nextReason = evalPt.rejectionReason || null;
+        if (
+          newlyInsertedIds.has(ptId) ||
+          prevRejected !== evalPt.isRejected ||
+          prevReason !== nextReason ||
+          Math.abs(prevDist - evalPt.distanceFromPrevMeters) >= 0.5
+        ) {
+          await client.query(
+            `UPDATE public.field_location_points
+                SET is_rejected = $2,
+                    rejection_reason = $3,
+                    distance_from_prev_meters = $4
+              WHERE id = $1`,
+            [ptId, evalPt.isRejected, nextReason, evalPt.distanceFromPrevMeters]
+          );
         }
       }
 
-      // 3. Compute final Verified KM (strictly excluding unverified gaps)
-      const finalKm = metersToKm(roadMatchedMeters > 0 ? roadMatchedMeters : recordedMeters);
+      const prevAccepted = metrics.latestValidFix;
+      const recordedMeters = metrics.recordedDistanceMeters;
+      const roadMatchedMeters = metrics.recordedDistanceMeters;
+      const unverifiedMeters = metrics.unverifiedDistanceMeters;
+      const rawCount = metrics.rawCount;
+      const acceptedCount = metrics.validFixCount;
+      const rejectedCount = metrics.rejectedCount;
+      const lastSpeed = metrics.lastSpeedKmh;
+      const lastRecordedAt =
+        metrics.latestValidFix?.recordedAt ||
+        (trip.last_gps_update instanceof Date
+          ? trip.last_gps_update.toISOString()
+          : trip.last_gps_update || new Date().toISOString());
+
+      // 4. Compute final Confirmed KM (strictly excluding unverified gaps, drift, duplicates, and jumps)
+      const finalKm = metrics.confirmedKm;
       let trackingStatus = lastSpeed > 3 ? 'Travelling' : 'Stationary';
 
-      // 4. Geofence arrival detection against assigned client destination
+      // 5. Geofence arrival detection against assigned client destination
       if (trip.assignment_id && prevAccepted) {
         try {
           const assignRes = await client.query(
@@ -846,20 +834,10 @@ export class TrackingRepository {
         trackingStatus,
         lastGpsUpdate: lastRecordedAt,
         speedKmh: lastSpeed,
+        accuracyMeters: metrics.latestValidFix?.accuracy,
       });
 
-      let gpsQuality = 'No GPS Data';
-      if (rawCount === 0) {
-        gpsQuality = 'No GPS Data';
-      } else if (acceptedCount <= 1) {
-        gpsQuality = 'Insufficient GPS Data';
-      } else if (unverifiedMeters > 0) {
-        gpsQuality = 'GPS Gaps Detected';
-      } else if (acceptedCount >= 5) {
-        gpsQuality = 'Good GPS Data';
-      } else {
-        gpsQuality = 'Partial GPS Data';
-      }
+      const gpsQuality = metrics.gpsQuality;
 
       await client.query(
         `UPDATE public.field_trip_sessions SET
@@ -893,11 +871,22 @@ export class TrackingRepository {
       );
 
       return {
-        added: points.length,
+        added: newlyInsertedIds.size,
+        batchAccepted,
         accepted: acceptedCount,
+        validFixCount: acceptedCount,
+        distancePending: metrics.distancePending,
         totalKm: finalKm,
+        confirmedKm: finalKm,
         recordedKm: metersToKm(recordedMeters),
         roadMatchedKm: metersToKm(roadMatchedMeters),
+        acknowledgedIds,
+        latestFixAt: metrics.latestValidFix?.recordedAt || null,
+        latestLat: metrics.latestValidFix ? metrics.latestValidFix.latitude : null,
+        latestLng: metrics.latestValidFix ? metrics.latestValidFix.longitude : null,
+        latestAccuracyMeters: metrics.latestValidFix?.accuracy ?? null,
+        gpsStatus: accurate.gpsStatus,
+        trackingStatus: accurate.trackingStatus,
       };
     });
   }
@@ -934,7 +923,6 @@ export class TrackingRepository {
         Number.isFinite(endLng) &&
         !(Math.abs(endLat) < 0.0001 && Math.abs(endLng) < 0.0001);
 
-      let calculatedFinalKm = Number(trip.total_km || 0);
       if (hasValidEndCoords) {
         const lastPtRes = await client.query(
           `SELECT * FROM public.field_location_points
@@ -969,13 +957,20 @@ export class TrackingRepository {
             validation.rejectionReason || null,
           ]
         );
-        if (validation.accepted && !validation.isGap && validation.distanceFromPrevMeters > 0) {
-          const nextMeters = Number(trip.recorded_distance_meters || 0) + validation.distanceFromPrevMeters;
-          calculatedFinalKm = metersToKm(nextMeters);
-        }
       }
 
+      const endPtsRes = await client.query(
+        `SELECT * FROM public.field_location_points
+         WHERE trip_id = $1
+         ORDER BY recorded_at ASC, id ASC`,
+        [resolvedTripId]
+      );
+      const endMetrics = recomputeSessionMetricsFromPoints(
+        endPtsRes.rows.map((r) => this.mapLocationPointRow(r))
+      );
+      const calculatedFinalKm = endMetrics.confirmedKm;
       const finalKm = totalKmOverride !== undefined ? totalKmOverride : calculatedFinalKm;
+      const finalLastGps = endMetrics.latestValidFix?.recordedAt || trip.last_gps_update || new Date().toISOString();
 
       const updateSql = `
         UPDATE public.field_trip_sessions SET
@@ -984,11 +979,19 @@ export class TrackingRepository {
           end_address = $3,
           trip_end_time = NOW(),
           total_km = $4,
+          recorded_distance_meters = $5,
+          road_matched_distance_meters = $5,
+          unverified_distance_meters = $6,
+          raw_points_count = $7,
+          accepted_points_count = $8,
+          rejected_points_count = $9,
+          gps_quality = $10,
+          last_gps_update = $11,
           status = 'Completed',
           tracking_status = 'Completed',
           gps_status = 'GPS Off',
           updated_at = NOW()
-        WHERE id = $5
+        WHERE id = $12
         RETURNING *
       `;
       const completedRes = await client.query(updateSql, [
@@ -996,6 +999,13 @@ export class TrackingRepository {
         hasValidEndCoords ? endLng : null,
         resolvedEndAddress,
         finalKm,
+        Math.round(endMetrics.recordedDistanceMeters),
+        Math.round(endMetrics.unverifiedDistanceMeters),
+        endMetrics.rawCount,
+        endMetrics.validFixCount,
+        endMetrics.rejectedCount,
+        endMetrics.gpsQuality,
+        finalLastGps,
         resolvedTripId,
       ]);
 
@@ -1194,21 +1204,91 @@ export class TrackingRepository {
         }
       }
 
+      const tripsAttCfg = await settingsRepository.getAttendanceConfig().catch(() => ({
+        attendanceDayStartTime: DEFAULT_ATTENDANCE_DAY_START_TIME,
+        attendanceTimezone: DEFAULT_ATTENDANCE_TIMEZONE,
+      }));
       const trips: FieldTripSession[] = [];
       const permanentDateMap = new Map<string, FieldTripSession>();
 
-      for (const row of validRows) {
-        const trip = this.mapTripRow(row, {
-          uuid: row.employee_id,
-          code: row.employee_code,
-          name: row.employee_name,
-          dept: row.department,
+      const applyRecomputedMetricsToTrip = (target: FieldTripSession) => {
+        if (!target.locationPoints || target.locationPoints.length === 0) {
+          const storedAccepted = Number(target.acceptedPointsCount || 0);
+          target.validFixCount = storedAccepted;
+          target.distancePending = storedAccepted < 2;
+          target.confirmedKm = target.distancePending ? 0 : Number(target.totalKm || 0);
+          target.totalKm = target.confirmedKm;
+          target.isPunchInOnly = storedAccepted <= 1;
+          const elapsedMin = target.lastGpsUpdate
+            ? (Date.now() - new Date(target.lastGpsUpdate).getTime()) / 60000
+            : Infinity;
+          target.isStale = target.status === 'Active' && (elapsedMin >= 15 || target.gpsStatus === 'Stale Location' || target.gpsStatus === 'Offline' || target.gpsStatus === 'GPS Interrupted');
+          return;
+        }
+        const m = recomputeSessionMetricsFromPoints(target.locationPoints);
+        target.rawPointsCount = m.rawCount;
+        target.acceptedPointsCount = m.validFixCount;
+        target.rejectedPointsCount = m.rejectedCount;
+        target.validFixCount = m.validFixCount;
+        target.distancePending = m.distancePending;
+        target.recordedDistanceMeters = Math.round(m.recordedDistanceMeters);
+        target.roadMatchedDistanceMeters = Math.round(m.recordedDistanceMeters);
+        target.unverifiedDistanceMeters = Math.round(m.unverifiedDistanceMeters);
+        target.confirmedKm = m.confirmedKm;
+        target.totalKm = m.confirmedKm;
+        target.gpsQuality = m.gpsQuality;
+        target.isPunchInOnly = m.isPunchInOnly;
+        if (m.latestValidFix) {
+          target.latestFixAt = m.latestValidFix.recordedAt;
+          target.latestLat = m.latestValidFix.latitude;
+          target.latestLng = m.latestValidFix.longitude;
+          target.latestAccuracyMeters = m.latestValidFix.accuracy;
+          target.lastGpsUpdate = m.latestValidFix.recordedAt;
+        }
+        const accurate = deriveAccurateGpsStatus({
+          tripStatus: target.status,
+          trackingStatus: target.trackingStatus,
+          lastGpsUpdate: target.lastGpsUpdate,
+          speedKmh: m.lastSpeedKmh,
+          accuracyMeters: m.latestValidFix?.accuracy,
         });
+        if (target.gpsStatus !== 'GPS Interrupted') {
+          target.gpsStatus = accurate.gpsStatus;
+        }
+        if (target.trackingStatus !== 'Signal Interrupted') {
+          target.trackingStatus = accurate.trackingStatus;
+        }
+        const elapsedMin = target.lastGpsUpdate
+          ? (Date.now() - new Date(target.lastGpsUpdate).getTime()) / 60000
+          : Infinity;
+        target.isStale =
+          target.status === 'Active' &&
+          (elapsedMin >= 15 ||
+            target.gpsStatus === 'Stale Location' ||
+            target.gpsStatus === 'Offline' ||
+            target.gpsStatus === 'GPS Interrupted');
+      };
+
+      for (const row of validRows) {
+        const trip = this.mapTripRow(
+          row,
+          {
+            uuid: row.employee_id,
+            code: row.employee_code,
+            name: row.employee_name,
+            dept: row.department,
+          },
+          tripsAttCfg
+        );
 
         trip.locationPoints = pointsByTripId.get(String(row.id)) || [];
 
         const tripDate = trip.tripStartTime
-          ? resolveAttendanceDayWindow(new Date(trip.tripStartTime)).attendanceDate
+          ? resolveAttendanceDayWindow(
+              new Date(trip.tripStartTime),
+              tripsAttCfg.attendanceDayStartTime,
+              tripsAttCfg.attendanceTimezone
+            ).attendanceDate
           : '';
         const empKey = String(trip.employeeId || '').trim().toLowerCase();
 
@@ -1236,8 +1316,6 @@ export class TrackingRepository {
                 }
               });
               existing.locationPoints.sort((a, b) => new Date(a.recordedAt).getTime() - new Date(b.recordedAt).getTime());
-              existing.rawPointsCount = existing.locationPoints.length;
-              existing.acceptedPointsCount = existing.locationPoints.filter((p: any) => !p.isRejected).length;
             }
             // Adopt better start/end addresses & checkout details if existing is missing or generic
             if (isGenericLocationLabel(existing.startAddress) && !isGenericLocationLabel(trip.startAddress)) {
@@ -1259,6 +1337,10 @@ export class TrackingRepository {
         } else {
           trips.push(trip);
         }
+      }
+
+      for (const t of trips) {
+        applyRecomputedMetricsToTrip(t);
       }
 
       return trips;
@@ -1382,13 +1464,33 @@ export class TrackingRepository {
       }));
       const ovDay = resolveAttendanceDayWindow(new Date(), ovCfg.attendanceDayStartTime, ovCfg.attendanceTimezone);
       const activeRes = await query(
-        `SELECT COUNT(DISTINCT employee_id) FROM public.field_trip_sessions WHERE status = 'Active'`
+        `SELECT COUNT(DISTINCT employee_id) FROM public.field_trip_sessions
+         WHERE status = 'Active'
+           AND trip_start_time >= $1::timestamptz
+           AND COALESCE(tracking_status, '') != 'Merged into canonical session'`,
+        [ovDay.dayStartInstant.toISOString()]
       );
       const alertsRes = await query(
         `SELECT COUNT(*) FROM public.field_tracking_alerts WHERE status = 'Open'`
       );
+      // Count each canonical session strictly ONCE in the daily total (never double-count merged/duplicate rows)
       const totalKmRes = await query(
-        `SELECT COALESCE(SUM(total_km), 0) AS total_km FROM public.field_trip_sessions WHERE trip_start_time >= $1::timestamptz AND status != 'Cancelled'`,
+        `WITH canonical_today AS (
+           SELECT DISTINCT ON (
+             CASE WHEN is_permanent_field THEN employee_id::text ELSE id::text END
+           )
+             id,
+             COALESCE(total_km, 0) AS total_km
+           FROM public.field_trip_sessions
+           WHERE trip_start_time >= $1::timestamptz
+             AND status NOT IN ('Cancelled')
+             AND COALESCE(tracking_status, '') != 'Merged into canonical session'
+           ORDER BY
+             CASE WHEN is_permanent_field THEN employee_id::text ELSE id::text END,
+             accepted_points_count DESC NULLS LAST,
+             updated_at DESC NULLS LAST
+         )
+         SELECT COALESCE(SUM(total_km), 0) AS total_km FROM canonical_today`,
         [ovDay.dayStartInstant.toISOString()]
       );
       // Unique field employees today: count distinct employees across active sessions or scheduled assignments (no duplicate counts for site visits)
@@ -1421,11 +1523,16 @@ export class TrackingRepository {
   // --------------------------------------------------------------------------
   // Row Mappers
   // --------------------------------------------------------------------------
-  private mapTripRow(row: any, empInfo?: { uuid?: string; code: string; name: string; dept: string }): FieldTripSession {
-    // Use Asia/Kolkata 05:00 AM Attendance Day Cycle (NEVER OS local midnight!) so active extended trips
-    // between 12:00 AM and 04:59 AM stay Active instead of being falsely coerced to Auto Closed.
-    const nowDay = resolveAttendanceDayWindow(new Date());
-    const tripDay = row.trip_start_time ? resolveAttendanceDayWindow(new Date(row.trip_start_time)) : null;
+  private mapTripRow(
+    row: any,
+    empInfo?: { uuid?: string; code: string; name: string; dept: string },
+    attCfg?: { attendanceDayStartTime: string; attendanceTimezone: string }
+  ): FieldTripSession {
+    // Use configured Attendance Day Cycle (default 05:00 AM Asia/Kolkata, NEVER OS local midnight)
+    const dayStart = attCfg?.attendanceDayStartTime || DEFAULT_ATTENDANCE_DAY_START_TIME;
+    const tz = attCfg?.attendanceTimezone || DEFAULT_ATTENDANCE_TIMEZONE;
+    const nowDay = resolveAttendanceDayWindow(new Date(), dayStart, tz);
+    const tripDay = row.trip_start_time ? resolveAttendanceDayWindow(new Date(row.trip_start_time), dayStart, tz) : null;
     const isPastDay = Boolean(tripDay && tripDay.attendanceDate < nowDay.attendanceDate);
     // For past attendance days with missing punch-out, status is 'Auto Closed' (never falsely claim Completed!)
     const effectiveStatus = (isPastDay && row.status === 'Active') ? 'Auto Closed' : row.status;

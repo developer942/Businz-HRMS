@@ -544,7 +544,10 @@ export const EmployeeDutyTab: React.FC<EmployeeDutyTabProps> = ({ onGoToTripTab 
                     Trip In Progress
                   </div>
                   <div style={{ fontSize: '0.78rem', color: '#155E75', marginTop: '2px' }}>
-                    Distance: <strong>{activeTrip.totalKm.toFixed(2)} KM</strong>
+                    Distance:{' '}
+                    <strong>
+                      {activeTrip.distancePending ? 'Distance pending' : `${(activeTrip.confirmedKm ?? activeTrip.totalKm).toFixed(2)} km`}
+                    </strong>
                   </div>
                 </div>
 

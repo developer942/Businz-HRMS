@@ -5,7 +5,12 @@ import { AttendanceLogRecord, AttendanceTodaySummary, ShiftWindowEvaluation, Shi
 import { employeeRepository } from './employeeRepository.js';
 import { shiftRepository } from './shiftRepository.js';
 import { toDeterministicUuid } from './trackingRepository.js';
-import { calculateHaversineMeters, validateLocationPoint, metersToKm } from '../services/gpsAccuracyEngine.js';
+import {
+  calculateHaversineMeters,
+  validateLocationPoint,
+  metersToKm,
+  recomputeSessionMetricsFromPoints,
+} from '../services/gpsAccuracyEngine.js';
 import { isValidCoordinate } from '../services/geofenceService.js';
 import {
   resolveAttendanceMethodPolicy,
@@ -896,31 +901,54 @@ export class AttendanceRepository {
           gps_status: string | null;
           gps_quality: string | null;
           total_km: number | null;
+          accepted_points_count: number | null;
+          last_gps_update: string | Date | null;
           trip_start_time: string | Date | null;
           start_address: string | null;
           attendance_record_id: string | null;
+          latest_accuracy: number | null;
         }>(
-          `SELECT id, status, tracking_status, gps_status, gps_quality, total_km,
-                  trip_start_time, start_address, attendance_record_id
-           FROM public.field_trip_sessions
-           WHERE employee_id = $1 AND status = 'Active'
+          `SELECT ts.id, ts.status, ts.tracking_status, ts.gps_status, ts.gps_quality, ts.total_km,
+                  ts.accepted_points_count, ts.last_gps_update,
+                  ts.trip_start_time, ts.start_address, ts.attendance_record_id,
+                  (
+                    SELECT fp.accuracy FROM public.field_location_points fp
+                    WHERE fp.trip_id = ts.id AND fp.is_rejected = FALSE
+                    ORDER BY fp.recorded_at DESC LIMIT 1
+                  ) AS latest_accuracy
+           FROM public.field_trip_sessions ts
+           WHERE ts.employee_id = $1 AND ts.status = 'Active'
              AND (
-               ($2::uuid IS NOT NULL AND attendance_record_id = $2::uuid)
-               OR trip_start_time >= $3::timestamptz
+               ($2::uuid IS NOT NULL AND ts.attendance_record_id = $2::uuid)
+               OR ts.trip_start_time >= $3::timestamptz
              )
-           ORDER BY trip_start_time DESC
+           ORDER BY ts.trip_start_time DESC
            LIMIT 1`,
           [emp.id, activeAttId, dayWindow.dayStartInstant.toISOString()]
         );
         const row = tripRes.rows[0];
         if (row) {
+          const validFixCount = Number(row.accepted_points_count) || 0;
+          const confirmedKm = Number(row.total_km) || 0;
           activeTrackingSession = {
             id: row.id,
             status: row.status,
             trackingStatus: row.tracking_status || 'Travelling',
             gpsStatus: row.gps_status || 'GPS Active',
             gpsQuality: row.gps_quality || 'Partial GPS Data',
-            totalKm: Number(row.total_km) || 0,
+            totalKm: confirmedKm,
+            confirmedKm,
+            validFixCount,
+            acceptedPointsCount: validFixCount,
+            distancePending: validFixCount < 2,
+            lastGpsUpdate:
+              row.last_gps_update instanceof Date
+                ? row.last_gps_update.toISOString()
+                : row.last_gps_update || undefined,
+            latestAccuracyMeters:
+              row.latest_accuracy !== null && row.latest_accuracy !== undefined
+                ? Number(row.latest_accuracy)
+                : undefined,
             tripStartTime:
               row.trip_start_time instanceof Date
                 ? row.trip_start_time.toISOString()
@@ -1841,67 +1869,42 @@ export class AttendanceRepository {
                 }
               }
 
-              // Recompute verified travel KM sequentially using validateLocationPoint (excludes gaps & jumps!)
+              // Recompute confirmed travel KM deterministically in capture-time order (excludes gaps, drift, duplicates & jumps)
               const ptsRes = await client.query(
-                `SELECT id, trip_id, assignment_id, employee_id, latitude, longitude, accuracy, speed, recorded_at, is_rejected
+                `SELECT id, trip_id, assignment_id, employee_id, latitude, longitude, accuracy, speed, recorded_at, is_rejected, source
                  FROM public.field_location_points
                  WHERE trip_id = $1
-                 ORDER BY recorded_at ASC`,
+                 ORDER BY recorded_at ASC, id ASC`,
                 [activeTrip.id]
               );
-              const allPts = ptsRes.rows;
-              const acceptedPts = allPts.filter((p) => !p.is_rejected);
-              let verifiedMeters = 0;
-              let unverifiedMeters = Number(activeTrip.unverified_distance_meters || 0);
-              let prevForCalc: any = null;
-
-              for (const rowPt of acceptedPts) {
-                const candidate = {
-                  id: rowPt.id,
-                  tripId: rowPt.trip_id,
-                  assignmentId: rowPt.assignment_id || '',
-                  employeeId: rowPt.employee_id,
-                  latitude: Number(rowPt.latitude),
-                  longitude: Number(rowPt.longitude),
-                  accuracy: rowPt.accuracy ? Number(rowPt.accuracy) : 15,
-                  speed: rowPt.speed ? Number(rowPt.speed) : 0,
-                  recordedAt:
-                    rowPt.recorded_at instanceof Date
-                      ? rowPt.recorded_at.toISOString()
-                      : String(rowPt.recorded_at),
-                };
-                if (!prevForCalc) {
-                  prevForCalc = candidate;
-                  continue;
-                }
-                const step = validateLocationPoint(candidate, prevForCalc);
-                if (!step.accepted) {
-                  continue;
-                }
-                if (step.isGap) {
-                  unverifiedMeters += step.distanceFromPrevMeters;
-                } else {
-                  verifiedMeters += step.distanceFromPrevMeters;
-                }
-                prevForCalc = candidate;
-              }
-
-              const calculatedKm = metersToKm(verifiedMeters);
+              const mappedPts = ptsRes.rows.map((rowPt) => ({
+                id: String(rowPt.id),
+                tripId: String(rowPt.trip_id),
+                assignmentId: String(rowPt.assignment_id || ''),
+                employeeId: String(rowPt.employee_id),
+                latitude: Number(rowPt.latitude),
+                longitude: Number(rowPt.longitude),
+                accuracy: rowPt.accuracy !== null && rowPt.accuracy !== undefined ? Number(rowPt.accuracy) : 15,
+                speed: rowPt.speed !== null && rowPt.speed !== undefined ? Number(rowPt.speed) : 0,
+                source: rowPt.source || undefined,
+                recordedAt:
+                  rowPt.recorded_at instanceof Date
+                    ? rowPt.recorded_at.toISOString()
+                    : String(rowPt.recorded_at),
+              }));
+              const outMetrics = recomputeSessionMetricsFromPoints(mappedPts);
+              const verifiedMeters = outMetrics.recordedDistanceMeters;
+              const unverifiedMeters = Math.max(
+                outMetrics.unverifiedDistanceMeters,
+                Number(activeTrip.unverified_distance_meters || 0)
+              );
+              const calculatedKm = outMetrics.confirmedKm;
               const hadPriorGaps =
                 unverifiedMeters > 0 ||
                 String(activeTrip.gps_quality || '').toLowerCase().includes('gap');
-              let quality = 'No GPS Data';
-              if (allPts.length === 0) {
-                quality = 'No GPS Data';
-              } else if (acceptedPts.length <= 1) {
-                quality = 'Insufficient GPS Data';
-              } else if (hadPriorGaps) {
-                quality = 'GPS Gaps Detected';
-              } else if (acceptedPts.length >= 5) {
-                quality = 'Good GPS Data';
-              } else {
-                quality = 'Partial GPS Data';
-              }
+              const quality =
+                hadPriorGaps && outMetrics.validFixCount >= 2 ? 'GPS Gaps Detected' : outMetrics.gpsQuality;
+              const finalLastGps = outMetrics.latestValidFix?.recordedAt || serverInstant.toISOString();
 
               await client.query(
                 `UPDATE public.field_trip_sessions
@@ -1918,11 +1921,12 @@ export class AttendanceRepository {
                      raw_points_count = $9,
                      accepted_points_count = $10,
                      rejected_points_count = $11,
+                     last_gps_update = $12,
                      status = 'Completed',
                      tracking_status = 'Completed',
                      gps_status = 'GPS Off',
                      updated_at = NOW()
-                 WHERE id = $12`,
+                 WHERE id = $13`,
                 [
                   endLat,
                   endLng,
@@ -1932,9 +1936,10 @@ export class AttendanceRepository {
                   Math.round(verifiedMeters),
                   Math.round(unverifiedMeters),
                   quality,
-                  allPts.length,
-                  acceptedPts.length,
-                  allPts.length - acceptedPts.length,
+                  outMetrics.rawCount,
+                  outMetrics.validFixCount,
+                  outMetrics.rejectedCount,
+                  finalLastGps,
                   activeTrip.id,
                 ]
               );

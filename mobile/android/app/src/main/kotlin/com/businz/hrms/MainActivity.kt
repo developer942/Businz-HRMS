@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -14,6 +15,7 @@ import android.provider.OpenableColumns
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.it_nomads.fluttersecurestorage.FlutterSecureStoragePlugin
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -24,6 +26,8 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val DOCUMENT_PICKER_CHANNEL = "com.businz.hrms/document_picker"
         private const val PERMISSIONS_CHANNEL = "com.businz.hrms/permissions"
+        private const val SESSION_STORAGE_CHANNEL = "com.businz.hrms/session_storage"
+        private const val SESSION_STORAGE_PREFS = "businz_hrms_session_fallback"
         private const val REQUEST_CODE_PICK_DOCUMENT = 9421
         private const val REQUEST_CODE_CAMERA_PERMISSION = 9422
     }
@@ -33,6 +37,54 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        try {
+            if (!flutterEngine.plugins.has(FlutterSecureStoragePlugin::class.java)) {
+                flutterEngine.plugins.add(FlutterSecureStoragePlugin())
+            }
+        } catch (_: Exception) {
+            // Fallback session storage channel below still guarantees persistence.
+        }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            SESSION_STORAGE_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            val prefs = applicationContext.getSharedPreferences(
+                SESSION_STORAGE_PREFS,
+                Context.MODE_PRIVATE
+            )
+            when (call.method) {
+                "read" -> {
+                    val key = call.argument<String>("key")
+                    if (key.isNullOrEmpty()) {
+                        result.success(null)
+                    } else {
+                        result.success(prefs.getString(key, null))
+                    }
+                }
+                "write" -> {
+                    val key = call.argument<String>("key")
+                    val value = call.argument<String>("value")
+                    if (key.isNullOrEmpty() || value == null) {
+                        result.success(null)
+                    } else {
+                        prefs.edit().putString(key, value).apply()
+                        result.success(null)
+                    }
+                }
+                "delete" -> {
+                    val key = call.argument<String>("key")
+                    if (!key.isNullOrEmpty()) {
+                        prefs.edit().remove(key).apply()
+                    }
+                    result.success(null)
+                }
+                "deleteAll" -> {
+                    prefs.edit().clear().apply()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             PERMISSIONS_CHANNEL

@@ -8,8 +8,10 @@ import {
   formatTimeAmPm,
   calculateSequentialRouteMetrics,
   matchTripSegmentsToRoads,
+  resolveTripTelemetry,
   RouteMetricsSummary,
 } from '../../services/trackingEngine';
+import { getAttendanceDayDateStr } from '../../services/attendanceDayEngine';
 import { calculateHaversineMeters } from '../../services/gpsAcquisitionService';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import {
@@ -18,16 +20,6 @@ import {
   isValidCoordinate,
   resolveLocationAddress,
 } from '../../services/trackingGeocodeService';
-
-function getIstDateString(dateInput?: string | Date | null): string {
-  try {
-    const d = dateInput ? new Date(dateInput) : new Date();
-    if (Number.isNaN(d.getTime())) return '';
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
-  } catch {
-    return dateInput ? String(dateInput).substring(0, 10) : new Date().toISOString().substring(0, 10);
-  }
-}
 
 export interface EmployeeFieldActivityModalProps {
   assignment: FieldAssignment;
@@ -49,7 +41,9 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
   trip,
   onClose,
 }) => {
-  const { attendanceRecords } = useHRMS();
+  const { attendanceRecords, attendanceConfig } = useHRMS();
+  const dayStartTime = attendanceConfig?.attendanceDayStartTime || '05:00';
+  const attendanceTimeZone = attendanceConfig?.attendanceTimezone || 'Asia/Kolkata';
   const [matchedMetrics, setMatchedMetrics] = useState<RouteMetricsSummary | null>(null);
   const [showTechnicalDetails, setShowTechnicalDetails] = useState<boolean>(false);
   const [focusMarkerId, setFocusMarkerId] = useState<string | null>(null);
@@ -87,34 +81,8 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
     };
   }, [trip?.id, trip?.locationPoints?.length, trip?.tripEndTime, trip?.checkOutTime]);
 
+  // Keep OSRM road-snapped segments for visual map rendering while locking headline KM strictly to canonical confirmedKm
   const metrics = matchedMetrics || baseMetrics;
-
-  // Authoritative accepted GPS coordinates (never pick rejected drift fixes as live/start/end points)
-  const acceptedPoints = useMemo(
-    () => (trip?.locationPoints || []).filter((p) => !p.isRejected && isValidCoordinate(p.latitude, p.longitude)),
-    [trip?.locationPoints]
-  );
-
-  const routePoints: [number, number][] = useMemo(
-    () => acceptedPoints.map((pt) => [pt.latitude, pt.longitude]),
-    [acceptedPoints]
-  );
-
-  const pointCount = routePoints.length;
-
-  const firstPoint =
-    acceptedPoints.length > 0
-      ? acceptedPoints[0]
-      : trip?.locationPoints && trip.locationPoints.length > 0
-        ? trip.locationPoints[0]
-        : null;
-
-  const lastPoint =
-    acceptedPoints.length > 0
-      ? acceptedPoints[acceptedPoints.length - 1]
-      : trip?.locationPoints && trip.locationPoints.length > 0
-        ? trip.locationPoints[trip.locationPoints.length - 1]
-        : null;
 
   const isPermanent = Boolean(
     assignment.isPermanentField ||
@@ -123,11 +91,11 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
   );
 
   const tripDate = trip?.tripStartTime
-    ? getIstDateString(trip.tripStartTime)
+    ? getAttendanceDayDateStr(new Date(trip.tripStartTime), dayStartTime, attendanceTimeZone)
     : trip?.createdAt
-      ? getIstDateString(trip.createdAt)
+      ? getAttendanceDayDateStr(new Date(trip.createdAt), dayStartTime, attendanceTimeZone)
       : (assignment.startDate || '').substring(0, 10);
-  const todayStr = getIstDateString();
+  const todayStr = getAttendanceDayDateStr(new Date(), dayStartTime, attendanceTimeZone);
   const isPastDate = tripDate !== '' && tripDate < todayStr;
   const isToday = tripDate === todayStr;
 
@@ -142,6 +110,23 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
       return Boolean(empKey && aEmp === empKey && tripDate && recDate === tripDate);
     });
   }, [attendanceRecords, trip?.attendanceRecordId, trip?.id, trip?.employeeId, assignment.employeeId, tripDate]);
+
+  const telemetry = useMemo(
+    () => resolveTripTelemetry(trip, linkedAttendance),
+    [trip, linkedAttendance]
+  );
+
+  // Authoritative capture-time-sorted accepted GPS coordinates
+  const acceptedPoints = telemetry.validPoints;
+
+  const routePoints: [number, number][] = useMemo(
+    () => acceptedPoints.map((pt) => [pt.latitude, pt.longitude]),
+    [acceptedPoints]
+  );
+
+  const pointCount = telemetry.validFixCount;
+  const firstPoint = acceptedPoints.length > 0 ? acceptedPoints[0] : null;
+  const lastPoint = telemetry.latestValidFix;
 
   // Accurate Status & Punch Out detection
   const effectiveCheckOutRaw = trip?.checkOutTime || (linkedAttendance?.checkOut && linkedAttendance.checkOut !== '--:--' ? linkedAttendance.checkOut : undefined);
@@ -364,35 +349,37 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
         punchOutAddress: resolvedEndAddr || resolvedStartAddr || undefined,
         iconType: 'start_end',
         details: [
-          { label: 'Travel KM', value: pointCount >= 2 ? formatKm(metrics.verifiedKm) : '0.00 KM', color: '#0E7490' },
+          { label: 'Travel KM', value: telemetry.distanceLabel, color: '#0E7490' },
           { label: 'Duty Duration', value: dutyDuration },
         ],
       });
     } else if (isLiveAtStart && hasLive) {
-      // Active duty still at Punch In point -> ONE single blue live pin with Punch In + Live address combined
+      // Active duty still at Punch In point -> ONE single pin with Punch In + Live/Punch-in-only label
       resolvedPunchInId = 'marker-live-employee';
       resolvedPunchOutId = 'marker-live-employee';
-      const speedKmh = Math.round(lastPoint?.speed || 0);
+      const speedKmh = telemetry.speedKmh;
       list.push({
         id: 'marker-live-employee',
         lat: liveLat!,
         lng: liveLng!,
         title: assignment.employeeName,
-        locationLabel: 'Punch In & Live Location',
+        locationLabel: telemetry.isPunchInOnly ? 'Punch-in location' : telemetry.isStale ? 'Last known' : 'Punch-in & Live location',
         badge: isPermanent ? 'Permanent Field' : assignment.dutyType,
         address: resolvedLastAddr || resolvedStartAddr || undefined,
         punchInTime,
         punchInAddress: resolvedStartAddr || undefined,
-        recordedAt: `Punch In: ${punchInTime}`,
+        recordedAt: telemetry.latestFixAt
+          ? `${telemetry.isStale ? 'Last known' : 'Last Fix'}: ${new Date(telemetry.latestFixAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}`
+          : `Punch In: ${punchInTime}`,
         avatar: assignment.employeeAvatar,
-        iconType: 'employee',
+        iconType: telemetry.isStale ? 'stale' : 'employee',
         speed: speedKmh,
         heading: speedKmh >= 3 ? lastPoint?.heading : undefined,
-        accuracy: Math.round(lastPoint?.accuracy || 15),
-        pulse: true,
+        accuracy: telemetry.latestAccuracyMeters ?? 15,
+        pulse: !telemetry.isStale && !telemetry.isPunchInOnly,
         details: [
-          { label: 'Status', value: 'Active Now (At Punch In)', color: '#0E7490' },
-          { label: 'Travel KM', value: pointCount >= 2 ? formatKm(metrics.verifiedKm) : '0.00 KM', color: '#0E7490' },
+          { label: 'Status', value: telemetry.isPunchInOnly ? 'Punch-in location' : telemetry.isStale ? 'Last known' : 'Active Now (At Punch In)', color: telemetry.isStale ? '#B45309' : '#0E7490' },
+          { label: 'Travel KM', value: telemetry.distanceLabel, color: '#0E7490' },
           { label: 'Duty Duration', value: dutyDuration },
         ],
       });
@@ -405,7 +392,7 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
           lat: startLat!,
           lng: startLng!,
           title: `${assignment.employeeName} · Punch In`,
-          locationLabel: 'Punch In (A)',
+          locationLabel: 'Punch-in location (A)',
           badge: isPermanent ? 'Permanent Field' : assignment.dutyType,
           address: resolvedStartAddr || undefined,
           recordedAt: `Punch In Time: ${punchInTime}`,
@@ -430,33 +417,33 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
           recordedAt: `Punch Out Time: ${punchOutTimeDisplay}`,
           iconType: 'end',
           details: [
-            { label: 'Travel KM', value: pointCount >= 2 ? formatKm(metrics.verifiedKm) : '0.00 KM', color: '#0E7490' },
+            { label: 'Travel KM', value: telemetry.distanceLabel, color: '#0E7490' },
             { label: 'Duty Duration', value: dutyDuration },
           ],
         });
       } else if (hasLive) {
         resolvedPunchOutId = 'marker-live-employee';
-        const speedKmh = Math.round(lastPoint?.speed || 0);
-        const lastUpdatedLabel = trip?.lastGpsUpdate
-          ? new Date(trip.lastGpsUpdate).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+        const speedKmh = telemetry.speedKmh;
+        const lastUpdatedLabel = telemetry.latestFixAt
+          ? new Date(telemetry.latestFixAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
           : undefined;
         list.push({
           id: 'marker-live-employee',
           lat: liveLat!,
           lng: liveLng!,
           title: assignment.employeeName,
-          locationLabel: 'Current Location',
+          locationLabel: telemetry.isStale ? 'Last known' : 'Live location',
           badge: isPermanent ? 'Permanent Field' : assignment.dutyType,
           address: resolvedLastAddr || undefined,
-          recordedAt: lastUpdatedLabel ? `Last GPS Fix: ${lastUpdatedLabel}` : undefined,
+          recordedAt: lastUpdatedLabel ? `${telemetry.isStale ? 'Last known' : 'Last GPS Fix'}: ${lastUpdatedLabel}` : undefined,
           avatar: assignment.employeeAvatar,
-          iconType: 'employee',
+          iconType: telemetry.isStale ? 'stale' : 'employee',
           speed: speedKmh,
           heading: speedKmh >= 3 ? lastPoint?.heading : undefined,
-          accuracy: Math.round(lastPoint?.accuracy || 15),
-          pulse: true,
+          accuracy: telemetry.latestAccuracyMeters ?? 15,
+          pulse: !telemetry.isStale,
           details: [
-            { label: 'Travel KM', value: pointCount >= 2 ? formatKm(metrics.verifiedKm) : '0.00 KM', color: '#0E7490' },
+            { label: 'Travel KM', value: telemetry.distanceLabel, color: '#0E7490' },
             { label: 'Speed', value: `${speedKmh} km/h` },
             { label: 'Duty Duration', value: dutyDuration },
           ],
@@ -475,14 +462,14 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
             id: 'marker-miss-punch-out',
             lat: lastPoint.latitude,
             lng: lastPoint.longitude,
-            title: `${assignment.employeeName} · Last Known Location`,
-            locationLabel: 'Miss Punch Out',
+            title: `${assignment.employeeName} · Last known`,
+            locationLabel: 'Last known',
             address: resolvedLastAddr || undefined,
             recordedAt: lastFixTime ? `Last GPS Fix: ${lastFixTime}` : 'No punch out logged after shift ended',
             iconType: 'stale',
             details: [
               { label: 'Status', value: 'Miss Punch Out', color: '#B45309' },
-              { label: 'Travel KM', value: pointCount >= 2 ? formatKm(metrics.verifiedKm) : '0.00 KM', color: '#0E7490' },
+              { label: 'Travel KM', value: telemetry.distanceLabel, color: '#0E7490' },
             ],
           });
         } else {
@@ -552,7 +539,7 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
     resolvedLastAddr,
     punchInTime,
     punchOutTimeDisplay,
-    metrics.verifiedKm,
+    telemetry,
     dutyDuration,
     tripDate,
   ]);
@@ -715,13 +702,13 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
             alignItems: 'center',
           }}
         >
-          {/* Metric 1: Travel KM */}
+          {/* Metric 1: Travel KM (authoritative confirmed KM matching Mobile, Overview, Live Tracking & Travel History) */}
           <div>
             <div style={{ fontSize: '0.68rem', color: '#64748B', fontWeight: 750, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
               Travel KM
             </div>
-            <div style={{ fontSize: '1.20rem', fontWeight: 800, color: '#0E7490', marginTop: '2px' }}>
-              {pointCount >= 2 ? formatKm(metrics.verifiedKm) : '0.00 KM'}
+            <div style={{ fontSize: '1.15rem', fontWeight: 800, color: telemetry.distancePending ? '#64748B' : '#0E7490', marginTop: '2px' }}>
+              {telemetry.distanceLabel}
             </div>
           </div>
 
@@ -923,9 +910,13 @@ export const EmployeeFieldActivityModal: React.FC<EmployeeFieldActivityModalProp
                   />
                   {hasActualPunchOut
                     ? 'Punch Out Location (B)'
-                    : isToday && trip?.status === 'Active'
-                      ? 'Current Live Location'
-                      : 'Last Recorded Location'}
+                    : telemetry.isPunchInOnly
+                      ? 'Punch-in location'
+                      : telemetry.isStale
+                        ? 'Last known'
+                        : isToday && trip?.status === 'Active'
+                          ? 'Live location'
+                          : 'Last known'}
                 </span>
                 <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#475569' }}>
                   {hasActualPunchOut ? punchOutTimeDisplay : isToday && trip?.status === 'Active' ? 'Active Now' : 'No Punch Out'}

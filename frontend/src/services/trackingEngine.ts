@@ -42,10 +42,20 @@ export function metersToKm(meters: number): number {
 }
 
 /**
- * Formats a KM number to string with 2 decimal places and 'KM' suffix (e.g. "4.28 KM").
+ * Formats a KM number to string with 2 decimal places and 'km' suffix (e.g. "4.28 km").
  */
 export function formatKm(km: number): string {
-  return `${(Number(km) || 0).toFixed(2)} KM`;
+  return `${(Number(km) || 0).toFixed(2)} km`;
+}
+
+/**
+ * Formats session travel distance consistently across Mobile, Overview, Live Tracking, and Travel History:
+ * - Shows "Distance pending" when fewer than 2 valid GPS fixes exist.
+ * - Shows "0.00 km" for verified stationary travel (>= 2 valid fixes with 0m net movement).
+ */
+export function formatDistanceDisplay(km: number, distancePending?: boolean): string {
+  if (distancePending) return 'Distance pending';
+  return `${(Number(km) || 0).toFixed(2)} km`;
 }
 
 export interface ClientPointValidationResult {
@@ -312,23 +322,60 @@ export function calculateSequentialRouteMetrics(
   let missingDurationSeconds = 0;
   const segments: FieldVisitDistanceSegment[] = [];
 
-  for (let i = 1; i < validPoints.length; i++) {
-    const prev = validPoints[i - 1];
-    const curr = validPoints[i];
+  // Movement-anchor stationary drift & unrealistic jump filter mirroring backend recomputeSessionMetricsFromPoints
+  let prevAccepted = validPoints[0];
+  let movementAnchor = validPoints[0];
 
-    const dist = calculateHaversineMeters(
-      prev.latitude,
-      prev.longitude,
-      curr.latitude,
-      curr.longitude
-    );
-    const prevTime = new Date(prev.recordedAt).getTime();
+  for (let i = 1; i < validPoints.length; i++) {
+    const curr = validPoints[i];
+    const acc = typeof curr.accuracy === 'number' && !isNaN(curr.accuracy) ? curr.accuracy : 15;
+    if (acc > 100) continue;
+    if (Math.abs(curr.latitude) < 0.0001 && Math.abs(curr.longitude) < 0.0001) continue;
+
+    const prevTime = new Date(prevAccepted.recordedAt).getTime();
     const currTime = new Date(curr.recordedAt).getTime();
     const timeDelta = Math.max(0, (currTime - prevTime) / 1000);
 
-    // Ignore extreme impossible jumps > 50km
-    if (dist > 50000) continue;
+    const distFromPrev = calculateHaversineMeters(
+      prevAccepted.latitude,
+      prevAccepted.longitude,
+      curr.latitude,
+      curr.longitude
+    );
 
+    // Duplicate suppression
+    const prevSource = String(prevAccepted.source || '').trim().toLowerCase();
+    const currSource = String(curr.source || '').trim().toLowerCase();
+    if (distFromPrev < 1.5 && timeDelta <= 3 && (prevSource === currSource || timeDelta < 1)) {
+      continue;
+    }
+
+    const distFromAnchor = calculateHaversineMeters(
+      movementAnchor.latitude,
+      movementAnchor.longitude,
+      curr.latitude,
+      curr.longitude
+    );
+    const speedFromPrevKmh = timeDelta > 0 ? (distFromPrev / timeDelta) * 3.6 : 0;
+
+    // Ignore impossible jumps (> 140 km/h over short intervals or > 50 km jump)
+    if (
+      distFromPrev > 50000 ||
+      distFromAnchor > 50000 ||
+      (timeDelta > 0 && timeDelta < 120 && speedFromPrevKmh > 140)
+    ) {
+      continue;
+    }
+
+    // Stationary drift suppression relative to movement anchor
+    const minMovementMeters = acc > 35 ? Math.max(14, Math.min(25, acc * 0.35)) : 8;
+    if (distFromAnchor < minMovementMeters) {
+      prevAccepted = curr;
+      continue;
+    }
+
+    const prev = movementAnchor;
+    const dist = distFromAnchor;
     const segId = `seg-${i}`;
     const isGap = isTrackingGap(timeDelta, dist);
 
@@ -371,7 +418,7 @@ export function calculateSequentialRouteMetrics(
           s.coordinates.length >= 2
       );
 
-      const segDist = priorSeg ? priorSeg.distanceMeters : dist;
+      const segDist = dist;
       roadMatchedMeters += segDist;
 
       segments.push({
@@ -393,6 +440,9 @@ export function calculateSequentialRouteMetrics(
         createdAt: curr.recordedAt,
       });
     }
+
+    prevAccepted = curr;
+    movementAnchor = curr;
   }
 
   // Also check if GPS updates stopped early before tripEndTime (>= 5 minutes gap at end of trip)
@@ -436,36 +486,268 @@ export function calculateSequentialRouteMetrics(
   };
 }
 
+const PUNCH_IN_ONLY_SOURCES = new Set([
+  'face_punch_in',
+  'punch_in',
+  'start_point',
+  'checkin',
+  'check_in',
+]);
+
+export interface ResolvedTripTelemetry {
+  validPoints: LocationPoint[];
+  validFixCount: number;
+  confirmedKm: number;
+  distancePending: boolean;
+  distanceLabel: string;
+  latestValidFix: LocationPoint | null;
+  latestFixAt?: string;
+  latestLat?: number;
+  latestLng?: number;
+  latestAccuracyMeters?: number;
+  speedKmh: number;
+  isPunchInOnly: boolean;
+  isStale: boolean;
+  locationBadgeLabel: 'Punch-in location' | 'Last known' | 'Live location' | 'Completed';
+  unverifiedGapKm: number;
+  missingIntervalsCount: number;
+  gpsQuality: string;
+  metrics: RouteMetricsSummary;
+}
+
+/**
+ * Canonical single source of truth for trip distance, latest valid fix by capture time,
+ * staleness ("Last known"), and punch-in-only labeling ("Punch-in location") across
+ * Overview, Live Tracking, Travel History, and Activity Modal.
+ */
+export function resolveTripTelemetry(
+  trip?: FieldTripSession | null,
+  linkedAtt?: {
+    checkInLat?: number | null;
+    checkInLng?: number | null;
+    checkOutLat?: number | null;
+    checkOutLng?: number | null;
+    checkOut?: string | null;
+  } | null
+): ResolvedTripTelemetry {
+  const rawPoints = Array.isArray(trip?.locationPoints) ? trip!.locationPoints : [];
+
+  // Deduplicate by ID and sort strictly by capture time (recordedAt ASC)
+  const dedupedById = new Map<string, LocationPoint>();
+  for (const pt of rawPoints) {
+    if (!pt) continue;
+    if (pt.isRejected) continue;
+    const lat = Number(pt.latitude);
+    const lng = Number(pt.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) continue;
+    if (Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001) continue;
+    const acc = typeof pt.accuracy === 'number' && Number.isFinite(pt.accuracy) ? pt.accuracy : 15;
+    if (acc > 100) continue;
+    const key = pt.id || `${pt.recordedAt}:${lat.toFixed(6)},${lng.toFixed(6)}`;
+    if (!dedupedById.has(key)) {
+      dedupedById.set(key, pt);
+    }
+  }
+
+  const validPoints = Array.from(dedupedById.values()).sort((a, b) => {
+    const ta = new Date(a.recordedAt || 0).getTime();
+    const tb = new Date(b.recordedAt || 0).getTime();
+    return ta - tb;
+  });
+
+  const metrics = calculateSequentialRouteMetrics(
+    validPoints,
+    trip?.segments,
+    trip?.tripEndTime || trip?.checkOutTime
+  );
+
+  const serverValidCount =
+    typeof trip?.validFixCount === 'number' && Number.isFinite(trip.validFixCount)
+      ? trip.validFixCount
+      : typeof trip?.acceptedPointsCount === 'number' && Number.isFinite(trip.acceptedPointsCount)
+        ? trip.acceptedPointsCount
+        : 0;
+  const validFixCount = Math.max(validPoints.length, serverValidCount);
+
+  const distancePending =
+    typeof trip?.distancePending === 'boolean' && validPoints.length <= serverValidCount
+      ? trip.distancePending
+      : validFixCount < 2;
+
+  // Prefer server-confirmed KM when available and up to date; otherwise exact sequential verified KM
+  const hasServerConfirmed =
+    typeof trip?.confirmedKm === 'number' &&
+    Number.isFinite(trip.confirmedKm) &&
+    validPoints.length <= serverValidCount;
+  const confirmedKm = distancePending
+    ? 0
+    : hasServerConfirmed
+      ? Math.round((trip!.confirmedKm as number) * 100) / 100
+      : validPoints.length >= 2
+        ? metrics.verifiedKm
+        : Math.round((Number(trip?.totalKm) || 0) * 100) / 100;
+
+  const latestValidFix = validPoints.length > 0 ? validPoints[validPoints.length - 1] : null;
+  const latestFixAt =
+    latestValidFix?.recordedAt || trip?.latestFixAt || trip?.lastGpsUpdate || trip?.tripStartTime;
+
+  const isValidCoord = (lat?: number | null, lng?: number | null): boolean =>
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    !(Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001);
+
+  const isCompleted =
+    trip?.status === 'Completed' ||
+    Boolean(trip?.checkOutTime || (linkedAtt?.checkOut && linkedAtt.checkOut !== '--:--'));
+
+  const latestLat =
+    (isCompleted && isValidCoord(trip?.endLat, trip?.endLng) ? trip!.endLat : undefined) ??
+    (isCompleted && isValidCoord(linkedAtt?.checkOutLat, linkedAtt?.checkOutLng)
+      ? (linkedAtt!.checkOutLat as number)
+      : undefined) ??
+    (latestValidFix ? latestValidFix.latitude : undefined) ??
+    (isValidCoord(trip?.latestLat, trip?.latestLng) ? trip!.latestLat : undefined) ??
+    (isValidCoord(trip?.startLat, trip?.startLng) ? trip!.startLat : undefined) ??
+    (isValidCoord(linkedAtt?.checkInLat, linkedAtt?.checkInLng)
+      ? (linkedAtt!.checkInLat as number)
+      : undefined);
+
+  const latestLng =
+    (isCompleted && isValidCoord(trip?.endLat, trip?.endLng) ? trip!.endLng : undefined) ??
+    (isCompleted && isValidCoord(linkedAtt?.checkOutLat, linkedAtt?.checkOutLng)
+      ? (linkedAtt!.checkOutLng as number)
+      : undefined) ??
+    (latestValidFix ? latestValidFix.longitude : undefined) ??
+    (isValidCoord(trip?.latestLat, trip?.latestLng) ? trip!.latestLng : undefined) ??
+    (isValidCoord(trip?.startLat, trip?.startLng) ? trip!.startLng : undefined) ??
+    (isValidCoord(linkedAtt?.checkInLat, linkedAtt?.checkInLng)
+      ? (linkedAtt!.checkInLng as number)
+      : undefined);
+
+  const latestAccuracyMeters =
+    typeof latestValidFix?.accuracy === 'number' && Number.isFinite(latestValidFix.accuracy)
+      ? Math.round(latestValidFix.accuracy)
+      : typeof trip?.latestAccuracyMeters === 'number' && Number.isFinite(trip.latestAccuracyMeters)
+        ? Math.round(trip.latestAccuracyMeters)
+        : undefined;
+
+  const isPunchInOnly =
+    typeof trip?.isPunchInOnly === 'boolean' && validPoints.length <= serverValidCount
+      ? trip.isPunchInOnly
+      : validFixCount <= 1 ||
+        (validPoints.length > 0 &&
+          validPoints.every((p) => PUNCH_IN_ONLY_SOURCES.has(String(p.source || '').trim().toLowerCase())));
+
+  const elapsedMinutes = latestFixAt
+    ? (Date.now() - new Date(latestFixAt).getTime()) / 60000
+    : Infinity;
+
+  const isStale =
+    !isCompleted &&
+    (trip?.isStale === true ||
+      elapsedMinutes >= 15 ||
+      trip?.gpsStatus === 'Stale Location' ||
+      trip?.gpsStatus === 'Offline' ||
+      trip?.gpsStatus === 'GPS Disabled' ||
+      trip?.gpsStatus === 'Permission Denied' ||
+      trip?.gpsStatus === 'GPS Lost' ||
+      trip?.gpsStatus === 'GPS Off');
+
+  const locationBadgeLabel: ResolvedTripTelemetry['locationBadgeLabel'] = isCompleted
+    ? 'Completed'
+    : isPunchInOnly
+      ? 'Punch-in location'
+      : isStale
+        ? 'Last known'
+        : 'Live location';
+
+  const speedKmh =
+    isStale || isCompleted || isPunchInOnly
+      ? 0
+      : Math.round(Number(latestValidFix?.speed) || 0);
+
+  let gpsQuality: string = trip?.gpsQuality || 'No GPS Data';
+  if (validFixCount === 0) {
+    gpsQuality = 'No GPS Data';
+  } else if (validFixCount === 1) {
+    gpsQuality = 'Insufficient GPS Data';
+  } else if (metrics.missingIntervalsCount > 0 || (trip?.unverifiedDistanceMeters || 0) > 0) {
+    gpsQuality = 'GPS Gaps Detected';
+  } else if (validFixCount >= 5) {
+    gpsQuality = 'Good GPS Data';
+  } else {
+    gpsQuality = 'Partial GPS Data';
+  }
+
+  return {
+    validPoints,
+    validFixCount,
+    confirmedKm,
+    distancePending,
+    distanceLabel: formatDistanceDisplay(confirmedKm, distancePending),
+    latestValidFix,
+    latestFixAt,
+    latestLat,
+    latestLng,
+    latestAccuracyMeters,
+    speedKmh,
+    isPunchInOnly,
+    isStale,
+    locationBadgeLabel,
+    unverifiedGapKm:
+      metrics.unverifiedGapKm > 0
+        ? metrics.unverifiedGapKm
+        : metersToKm(Number(trip?.unverifiedDistanceMeters) || 0),
+    missingIntervalsCount: metrics.missingIntervalsCount,
+    gpsQuality,
+    metrics,
+  };
+}
+
 /**
  * Normalizes a FieldTripSession so legacy or cloud-loaded trips always have
- * accurate Verified KM, Unverified Gap KM, GPS Data Quality, and preserved legacyStoredKm.
+ * accurate Confirmed KM, Valid Fix Count, Distance Pending, Latest Fix, and Unverified Gap KM.
  */
 export function normalizeTripSessionMetrics(trip: FieldTripSession): FieldTripSession {
   if (!trip) return trip;
-  const metrics = calculateSequentialRouteMetrics(
-    trip.locationPoints || [],
-    trip.segments,
-    trip.tripEndTime || trip.checkOutTime
-  );
+  const telemetry = resolveTripTelemetry(trip);
+  const metrics = telemetry.metrics;
 
-  // Preserve original stored KM if it differed from recalculated verified KM (e.g. legacy 5.28 KM)
   const legacyStoredKm =
     trip.legacyStoredKm !== undefined
       ? trip.legacyStoredKm
-      : trip.totalKm > 0 && Math.abs(trip.totalKm - metrics.verifiedKm) >= 0.05
+      : trip.totalKm > 0 && Math.abs(trip.totalKm - telemetry.confirmedKm) >= 0.05
       ? trip.totalKm
       : undefined;
 
   return {
     ...trip,
-    totalKm: metrics.verifiedKm,
+    totalKm: telemetry.confirmedKm,
+    confirmedKm: telemetry.confirmedKm,
+    validFixCount: telemetry.validFixCount,
+    acceptedPointsCount: telemetry.validFixCount,
+    distancePending: telemetry.distancePending,
+    latestFixAt: telemetry.latestFixAt,
+    latestLat: telemetry.latestLat,
+    latestLng: telemetry.latestLng,
+    latestAccuracyMeters: telemetry.latestAccuracyMeters,
+    isPunchInOnly: telemetry.isPunchInOnly,
+    isStale: telemetry.isStale,
+    lastGpsUpdate: telemetry.latestFixAt || trip.lastGpsUpdate,
     legacyStoredKm,
     verifiedDistanceMeters: metrics.verifiedDistanceMeters,
     estimatedDistanceMeters: metrics.estimatedDistanceMeters,
     recordedDistanceMeters: metrics.recordedDistanceMeters,
     roadMatchedDistanceMeters: metrics.roadMatchedDistanceMeters,
-    unverifiedDistanceMeters: metrics.unverifiedDistanceMeters,
+    unverifiedDistanceMeters:
+      metrics.unverifiedDistanceMeters > 0
+        ? metrics.unverifiedDistanceMeters
+        : trip.unverifiedDistanceMeters || 0,
     gpsDataQuality: metrics.gpsDataQuality,
+    gpsQuality: telemetry.gpsQuality,
     missingIntervalsCount: metrics.missingIntervalsCount,
     missingDurationSeconds: metrics.missingDurationSeconds,
     segments: metrics.segments,

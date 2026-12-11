@@ -1359,6 +1359,8 @@ interface HRMSContextType {
   fieldCheckOut: (assignmentId: string) => void;
   resolveTrackingAlert: (alertId: string) => void;
   getTodayFieldAssignment: (employeeId: string) => FieldAssignment | undefined;
+  refreshTrackingData: () => Promise<void>;
+  applyLiveTrackingEvent: (event: any) => void;
 }
 
 const HRMSContext = createContext<HRMSContextType | undefined>(undefined);
@@ -12116,8 +12118,6 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                       id: `LOG-${Date.now()}-${loan.id}`,
                       loanId: loan.id,
                       action: isClosed ? 'Loan Closed (Payroll Repaid)' : 'Payroll Salary Deduction',
-                      performedBy: 'Payroll Engine',
-                      performedByRole: 'System',
                       timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
                       previousValue: `Outstanding: ${formatCurrency(currentBal)}`,
                       newValue: `Outstanding: ${formatCurrency(newBal)} (Deducted ${formatCurrency(actualDeduct)} in ${batchPeriod} Batch)`
@@ -13461,10 +13461,30 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     // Send point to PostgreSQL backend for persistence & validation, or queue offline on failure
     if (typeof navigator === 'undefined' || navigator.onLine) {
-      trackingApiService.recordLocationPoints(candidatePoint).then(res => {
+      trackingApiService.recordLocationPoints(candidatePoint).then((res: any) => {
         if (!res) {
           OfflineTrackingStorage.saveOfflinePoint({ ...candidatePoint, uploadStatus: 'pending' });
+          return;
         }
+        const confirmed = typeof res.confirmedKm === 'number' ? res.confirmedKm : res.totalKm;
+        setTripSessions(prev => prev.map(t => {
+          if (t.id !== tripId) return t;
+          return {
+            ...t,
+            totalKm: typeof confirmed === 'number' ? confirmed : t.totalKm,
+            confirmedKm: typeof confirmed === 'number' ? confirmed : t.confirmedKm,
+            validFixCount: typeof res.validFixCount === 'number' ? res.validFixCount : t.validFixCount,
+            acceptedPointsCount: typeof res.validFixCount === 'number' ? res.validFixCount : t.acceptedPointsCount,
+            distancePending: typeof res.distancePending === 'boolean' ? res.distancePending : t.distancePending,
+            lastGpsUpdate: res.latestFixAt || t.lastGpsUpdate,
+            latestFixAt: res.latestFixAt || t.latestFixAt,
+            latestLat: typeof res.latestLat === 'number' ? res.latestLat : t.latestLat,
+            latestLng: typeof res.latestLng === 'number' ? res.latestLng : t.latestLng,
+            latestAccuracyMeters: typeof res.latestAccuracyMeters === 'number' ? res.latestAccuracyMeters : t.latestAccuracyMeters,
+            gpsStatus: res.gpsStatus || t.gpsStatus,
+            trackingStatus: res.trackingStatus || t.trackingStatus,
+          };
+        }));
       }).catch(() => {
         OfflineTrackingStorage.saveOfflinePoint({ ...candidatePoint, uploadStatus: 'pending' });
       });
@@ -13537,23 +13557,17 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       };
     }));
 
-    // Asynchronously snap contiguous verified segments to OpenStreetMap roads via OSRM
+    // Asynchronously snap contiguous verified segments to OpenStreetMap roads via OSRM for map visualization
+    // (never overwrite server-confirmed KM so Mobile, Overview, Live Tracking, and Travel History always match)
     if (acceptedPointsForRoadMatch && (acceptedPointsForRoadMatch as LocationPoint[]).length >= 2) {
       const ptsToMatch = acceptedPointsForRoadMatch as LocationPoint[];
       matchTripSegmentsToRoads(ptsToMatch).then(matchedMetrics => {
         setTripSessions(prev => prev.map(t => {
           if (t.id !== tripId) return t;
-          // Only apply if point count hasn't regressed
           if (t.locationPoints.length < ptsToMatch.length) return t;
           return {
             ...t,
-            totalKm: matchedMetrics.totalKm,
-            verifiedDistanceMeters: matchedMetrics.verifiedDistanceMeters,
             roadMatchedDistanceMeters: matchedMetrics.roadMatchedDistanceMeters,
-            unverifiedDistanceMeters: matchedMetrics.unverifiedDistanceMeters,
-            gpsDataQuality: matchedMetrics.gpsDataQuality,
-            missingIntervalsCount: matchedMetrics.missingIntervalsCount,
-            missingDurationSeconds: matchedMetrics.missingDurationSeconds,
             segments: matchedMetrics.segments,
           };
         }));
@@ -13625,13 +13639,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       matchTripSegmentsToRoads(finalPtsForRoadMatch as LocationPoint[], now).then(matched => {
         setTripSessions(prev => prev.map(t => t.id === tripId ? {
           ...t,
-          totalKm: matched.totalKm,
-          verifiedDistanceMeters: matched.verifiedDistanceMeters,
           roadMatchedDistanceMeters: matched.roadMatchedDistanceMeters,
-          unverifiedDistanceMeters: matched.unverifiedDistanceMeters,
-          gpsDataQuality: matched.gpsDataQuality,
-          missingIntervalsCount: matched.missingIntervalsCount,
-          missingDurationSeconds: matched.missingDurationSeconds,
           segments: matched.segments,
         } : t));
       }).catch(() => { });
@@ -14031,6 +14039,151 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return todayStr >= a.startDate && todayStr <= a.endDate;
     });
   };
+
+  const trackingRefreshInFlightRef = useRef<boolean>(false);
+
+  const refreshTrackingData = useCallback(async () => {
+    if (trackingRefreshInFlightRef.current) return;
+    trackingRefreshInFlightRef.current = true;
+    try {
+      const [dbTrips, dbAssignments, dbAlerts] = await Promise.all([
+        trackingApiService.getTrips().catch(() => null),
+        trackingApiService.getAssignments().catch(() => null),
+        trackingApiService.getAlerts().catch(() => null),
+      ]);
+
+      isTier2SyncingRef.current = true;
+      if (Array.isArray(dbTrips)) {
+        setTripSessions(prev => {
+          const prevById = new Map(prev.map(p => [p.id, p]));
+          const normalized = dbTrips.map(inc => {
+            const existing = prevById.get(inc.id);
+            // Preserve snapped visual segments if point count didn't change, while always taking authoritative server telemetry
+            const mergedInc = existing?.segments?.length && (inc.locationPoints?.length || 0) === (existing.locationPoints?.length || 0)
+              ? { ...inc, segments: existing.segments }
+              : inc;
+            return normalizeTripSessionMetrics(mergedInc);
+          });
+          return normalized;
+        });
+      }
+      if (Array.isArray(dbAssignments) && dbAssignments.length > 0) {
+        setFieldAssignments(dbAssignments);
+      }
+      if (Array.isArray(dbAlerts)) {
+        setTrackingAlerts(dbAlerts);
+      }
+    } catch (err) {
+      console.warn('[HRMSContext] refreshTrackingData warning:', err);
+    } finally {
+      setTimeout(() => {
+        isTier2SyncingRef.current = false;
+      }, 0);
+      trackingRefreshInFlightRef.current = false;
+    }
+  }, []);
+
+  const applyLiveTrackingEvent = useCallback((event: any) => {
+    if (!event || typeof event !== 'object') return;
+    const type = String(event.type || '').trim();
+
+    if (type === 'location_update' && event.tripId) {
+      let matchedTrip = false;
+      isTier2SyncingRef.current = true;
+      setTripSessions(prev => prev.map(trip => {
+        if (trip.id !== event.tripId) return trip;
+        matchedTrip = true;
+
+        const incomingPoints: LocationPoint[] = Array.isArray(event.points) ? event.points : [];
+        const existingMap = new Map<string, LocationPoint>();
+        (trip.locationPoints || []).forEach(p => {
+          const k = p.id || `${p.recordedAt}:${p.latitude},${p.longitude}`;
+          existingMap.set(k, p);
+        });
+        incomingPoints.forEach((raw: any) => {
+          if (!raw) return;
+          const pt: LocationPoint = {
+            id: raw.id || `${raw.recordedAt || Date.now()}:${raw.latitude},${raw.longitude}`,
+            tripId: raw.tripId || event.tripId,
+            assignmentId: raw.assignmentId || trip.assignmentId,
+            employeeId: raw.employeeId || trip.employeeId,
+            recordedAt: raw.recordedAt || new Date().toISOString(),
+            latitude: Number(raw.latitude),
+            longitude: Number(raw.longitude),
+            accuracy: raw.accuracy !== undefined ? Number(raw.accuracy) : undefined,
+            speed: raw.speed !== undefined ? Number(raw.speed) : undefined,
+            heading: raw.heading !== undefined ? Number(raw.heading) : undefined,
+            altitude: raw.altitude !== undefined ? Number(raw.altitude) : undefined,
+            source: raw.source,
+            syncedOffline: Boolean(raw.syncedOffline),
+            isRejected: Boolean(raw.isRejected),
+          };
+          existingMap.set(pt.id, pt);
+        });
+
+        const sortedPoints = Array.from(existingMap.values()).sort(
+          (a, b) => new Date(a.recordedAt || 0).getTime() - new Date(b.recordedAt || 0).getTime()
+        );
+
+        const nextConfirmedKm =
+          typeof event.confirmedKm === 'number'
+            ? event.confirmedKm
+            : typeof event.totalKm === 'number'
+              ? event.totalKm
+              : trip.confirmedKm ?? trip.totalKm;
+
+        const nextValidFixCount =
+          typeof event.validFixCount === 'number'
+            ? event.validFixCount
+            : sortedPoints.filter(p => !p.isRejected).length;
+
+        const nextDistancePending =
+          typeof event.distancePending === 'boolean'
+            ? event.distancePending
+            : nextValidFixCount < 2;
+
+        const latestFixAt =
+          event.latestFixAt ||
+          sortedPoints.filter(p => !p.isRejected).slice(-1)[0]?.recordedAt ||
+          trip.lastGpsUpdate;
+
+        return normalizeTripSessionMetrics({
+          ...trip,
+          locationPoints: sortedPoints,
+          totalKm: nextConfirmedKm,
+          confirmedKm: nextConfirmedKm,
+          validFixCount: nextValidFixCount,
+          acceptedPointsCount: nextValidFixCount,
+          distancePending: nextDistancePending,
+          latestFixAt,
+          lastGpsUpdate: latestFixAt,
+          latestLat: typeof event.latestLat === 'number' ? event.latestLat : trip.latestLat,
+          latestLng: typeof event.latestLng === 'number' ? event.latestLng : trip.latestLng,
+          latestAccuracyMeters:
+            typeof event.latestAccuracyMeters === 'number'
+              ? event.latestAccuracyMeters
+              : trip.latestAccuracyMeters,
+          isPunchInOnly: nextValidFixCount <= 1,
+          isStale: false,
+          gpsStatus: event.gpsStatus || trip.gpsStatus,
+          trackingStatus: event.trackingStatus || trip.trackingStatus,
+          updatedAt: new Date().toISOString(),
+        });
+      }));
+      setTimeout(() => {
+        isTier2SyncingRef.current = false;
+      }, 0);
+
+      if (!matchedTrip) {
+        void refreshTrackingData();
+      }
+      return;
+    }
+
+    if (type === 'trip_started' || type === 'trip_ended' || type === 'tracking_gap') {
+      void refreshTrackingData();
+    }
+  }, [refreshTrackingData]);
 
 
   // ============================================================================
@@ -16251,7 +16404,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       fieldCheckIn,
       fieldCheckOut,
       resolveTrackingAlert,
-      getTodayFieldAssignment
+      getTodayFieldAssignment,
+      refreshTrackingData,
+      applyLiveTrackingEvent
     }}>
       {children}
     </HRMSContext.Provider>

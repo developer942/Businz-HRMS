@@ -202,6 +202,15 @@ export interface FieldTripSession {
   endLng?: number;
   endAddress?: string;
   totalKm: number;
+  confirmedKm?: number;
+  validFixCount?: number;
+  distancePending?: boolean;
+  latestFixAt?: string;
+  latestLat?: number;
+  latestLng?: number;
+  latestAccuracyMeters?: number;
+  isPunchInOnly?: boolean;
+  isStale?: boolean;
   legacyStoredKm?: number;
   verifiedDistanceMeters?: number;
   estimatedDistanceMeters?: number;

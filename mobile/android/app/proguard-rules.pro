@@ -1,0 +1,11 @@
+# Keep Flutter embedding & generated plugin registration intact under R8 / AGP 9+
+-keep class io.flutter.plugins.** { *; }
+-keep class io.flutter.embedding.engine.FlutterEngine { *; }
+-keep class io.flutter.embedding.engine.plugins.** { *; }
+-keep class * implements io.flutter.embedding.engine.plugins.FlutterPlugin { *; }
+
+# Keep flutter_secure_storage + AndroidX EncryptedSharedPreferences / Tink crypto intact
+-keep class com.it_nomads.fluttersecurestorage.** { *; }
+-keep class androidx.security.crypto.** { *; }
+-keep class com.google.crypto.tink.** { *; }
+-dontwarn com.google.crypto.tink.**

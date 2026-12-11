@@ -4,7 +4,8 @@ import { useHRMS } from '../../context/HRMSContext';
 import { FieldAssignment, FieldTripSession, TripStatus } from '../../types/tracking';
 import { StandardTablePagination } from '../common/StandardTablePagination';
 import { EmployeeFieldActivityModal } from './EmployeeFieldActivityModal';
-import { formatKm, formatTimeAmPm, calculateSequentialRouteMetrics } from '../../services/trackingEngine';
+import { formatKm, formatDistanceDisplay, formatTimeAmPm, resolveTripTelemetry } from '../../services/trackingEngine';
+import { getAttendanceDayDateStr } from '../../services/attendanceDayEngine';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { DateInput } from '../common/DateInput';
 import {
@@ -15,18 +16,11 @@ import {
   resolveLocationAddress,
 } from '../../services/trackingGeocodeService';
 
-function getIstDateKey(input?: string | Date | null): string {
-  try {
-    const d = input ? new Date(input) : new Date();
-    if (Number.isNaN(d.getTime())) return '';
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
-  } catch {
-    return input ? String(input).substring(0, 10) : new Date().toISOString().split('T')[0];
-  }
-}
-
 export const TravelHistoryTab: React.FC = () => {
-  const { fieldAssignments, tripSessions, employees, attendanceRecords, trackingAlerts, departments: orgDepartments } = useHRMS();
+  const { fieldAssignments, tripSessions, employees, attendanceRecords, trackingAlerts, departments: orgDepartments, attendanceConfig } = useHRMS();
+
+  const dayStartTime = attendanceConfig?.attendanceDayStartTime || '05:00';
+  const attendanceTimeZone = attendanceConfig?.attendanceTimezone || 'Asia/Kolkata';
 
   // Filters
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -62,7 +56,7 @@ export const TravelHistoryTab: React.FC = () => {
 
   // Canonical Tracking Architecture: Exactly 1 row per official tracking session
   const historyRecords = useMemo(() => {
-    const todayStr = getIstDateKey();
+    const todayStr = getAttendanceDayDateStr(new Date(), dayStartTime, attendanceTimeZone);
     const canonicalMap = new Map<string, any>();
     const processedAssignmentIds = new Set<string>();
 
@@ -111,8 +105,8 @@ export const TravelHistoryTab: React.FC = () => {
       );
 
       const tripDate = trip.tripStartTime
-        ? getIstDateKey(trip.tripStartTime)
-        : (trip.createdAt ? getIstDateKey(trip.createdAt) : todayStr);
+        ? getAttendanceDayDateStr(new Date(trip.tripStartTime), dayStartTime, attendanceTimeZone)
+        : (trip.createdAt ? getAttendanceDayDateStr(new Date(trip.createdAt), dayStartTime, attendanceTimeZone) : todayStr);
 
       const linkedAtt = (attendanceRecords || []).find((a) => {
         if (trip.attendanceRecordId && a.id === trip.attendanceRecordId) return true;
@@ -140,9 +134,8 @@ export const TravelHistoryTab: React.FC = () => {
         ? 'Auto Closed (No Punch Out)'
         : '—';
 
-      const acceptedPts = (trip.locationPoints || []).filter(
-        (p) => !p.isRejected && isValidCoordinate(p.latitude, p.longitude)
-      );
+      const telemetry = resolveTripTelemetry(trip, linkedAtt);
+      const acceptedPts = telemetry.validPoints;
       const startLat = isValidCoordinate(trip.startLat, trip.startLng)
         ? trip.startLat
         : linkedAtt?.checkInLat || acceptedPts[0]?.latitude;
@@ -174,38 +167,10 @@ export const TravelHistoryTab: React.FC = () => {
           undefined
         : undefined;
 
-      const pointsCount = acceptedPts.length || trip.rawPointsCount || 0;
-      const metrics = (trip.locationPoints && trip.locationPoints.length >= 2)
-        ? calculateSequentialRouteMetrics(
-            trip.locationPoints,
-            trip.segments,
-            trip.tripEndTime || trip.checkOutTime
-          )
-        : null;
-
-      // Authoritative Distance (KM)
-      let km = 0;
-      if (metrics && pointsCount >= 2) {
-        km = metrics.verifiedKm;
-      } else if (trip.totalKm && trip.totalKm > 0 && pointsCount >= 2) {
-        km = trip.totalKm;
-      } else {
-        km = 0;
-      }
-
-      // GPS Quality: Strict adherence to Section 4.B
-      let derivedGpsQuality: string = trip.gpsQuality || 'No GPS Data';
-      if (pointsCount === 0) {
-        derivedGpsQuality = 'No GPS Data';
-      } else if (pointsCount === 1) {
-        derivedGpsQuality = 'Insufficient GPS Data';
-      } else if (metrics && metrics.missingIntervalsCount > 0) {
-        derivedGpsQuality = 'GPS Gaps Detected';
-      } else if (pointsCount >= 5) {
-        derivedGpsQuality = 'Good GPS Data';
-      } else {
-        derivedGpsQuality = 'Partial GPS Data';
-      }
+      // Authoritative Distance (KM) — identical to Mobile, Overview, and Live Tracking
+      const km = telemetry.confirmedKm;
+      const distancePending = telemetry.distancePending;
+      const derivedGpsQuality: string = telemetry.gpsQuality;
 
       // Session Status: Strict adherence
       let effectiveStatus: TripStatus = trip.status;
@@ -253,6 +218,7 @@ export const TravelHistoryTab: React.FC = () => {
         if ((trip.locationPoints?.length || 0) > (existing.trip.locationPoints?.length || 0) || km > existing.kmTravelled) {
           existing.trip.locationPoints = trip.locationPoints;
           existing.kmTravelled = km;
+          existing.distancePending = distancePending;
           existing.gpsDataQuality = derivedGpsQuality;
           existing.trip.gpsQuality = derivedGpsQuality;
         }
@@ -340,8 +306,9 @@ export const TravelHistoryTab: React.FC = () => {
         tripStart: checkInFormatted,
         tripEnd: checkOutFormatted,
         kmTravelled: km,
-        unverifiedGapKm: metrics ? metrics.unverifiedGapKm : 0,
-        missingIntervalsCount: metrics ? metrics.missingIntervalsCount : 0,
+        distancePending,
+        unverifiedGapKm: telemetry.unverifiedGapKm,
+        missingIntervalsCount: telemetry.missingIntervalsCount,
         gpsDataQuality: derivedGpsQuality,
         gpsIssues: trackingAlerts.filter((alt) => alt.employeeId === trip.employeeId).length,
         status: effectiveStatus,
@@ -414,6 +381,7 @@ export const TravelHistoryTab: React.FC = () => {
         tripStart: formatTimeAmPm(assignment.startTime),
         tripEnd: assignment.status === 'Completed' ? formatTimeAmPm(assignment.endTime) : '—',
         kmTravelled: 0,
+        distancePending: true,
         unverifiedGapKm: 0,
         missingIntervalsCount: 0,
         gpsDataQuality: 'No GPS Data',
@@ -424,7 +392,7 @@ export const TravelHistoryTab: React.FC = () => {
     });
 
     return Array.from(canonicalMap.values()).sort((a, b) => b.date.localeCompare(a.date));
-  }, [fieldAssignments, tripSessions, employees, attendanceRecords, trackingAlerts, resolvedAddressByKey]);
+  }, [fieldAssignments, tripSessions, employees, attendanceRecords, trackingAlerts, resolvedAddressByKey, dayStartTime, attendanceTimeZone]);
 
   // Filtered
   const filtered = useMemo(() => {
@@ -854,10 +822,10 @@ export const TravelHistoryTab: React.FC = () => {
                       </div>
                     </td>
 
-                    {/* KM Travelled (Verified Road KM) */}
+                    {/* KM Travelled (Confirmed GPS KM) */}
                     <td style={{ padding: '14px 14px' }}>
-                      <div style={{ fontWeight: 800, color: '#0E7490' }}>
-                        {formatKm(rec.kmTravelled)}
+                      <div style={{ fontWeight: 800, color: rec.distancePending ? '#64748B' : '#0E7490' }}>
+                        {formatDistanceDisplay(rec.kmTravelled, rec.distancePending)}
                       </div>
                       {rec.unverifiedGapKm > 0 && (
                         <div style={{ fontSize: '0.68rem', color: '#B45309', fontWeight: 600 }}>
@@ -1055,7 +1023,12 @@ export const TravelHistoryTab: React.FC = () => {
                   </div>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', fontSize: '0.74rem', borderTop: '1px solid #F1F5F9', paddingTop: '8px', marginBottom: '10px' }}>
-                  <div><span style={{ color: '#64748B' }}>KM:</span> <strong style={{ color: '#0E7490' }}>{formatKm(rec.kmTravelled)}</strong></div>
+                  <div>
+                    <span style={{ color: '#64748B' }}>KM:</span>{' '}
+                    <strong style={{ color: rec.distancePending ? '#64748B' : '#0E7490' }}>
+                      {formatDistanceDisplay(rec.kmTravelled, rec.distancePending)}
+                    </strong>
+                  </div>
                   <div><span style={{ color: '#64748B' }}>Quality:</span> <strong>{rec.gpsDataQuality}</strong></div>
                 </div>
                 <button
@@ -1096,11 +1069,15 @@ export const TravelHistoryTab: React.FC = () => {
         />
       </div>
 
-      {/* Route & Telemetry Modal */}
+      {/* Route & Telemetry Modal (resolves live trip from context so updates appear without reload) */}
       {selectedInspection && (
         <EmployeeFieldActivityModal
           assignment={selectedInspection.assignment}
-          trip={selectedInspection.trip}
+          trip={
+            (selectedInspection.trip?.id
+              ? tripSessions.find((t) => t.id === selectedInspection.trip!.id)
+              : undefined) || selectedInspection.trip
+          }
           onClose={() => setSelectedInspection(null)}
         />
       )}

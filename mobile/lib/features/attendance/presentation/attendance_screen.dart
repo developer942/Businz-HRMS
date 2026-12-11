@@ -50,15 +50,34 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
       final tripId = (session['id'] ?? '').toString().trim();
       final tripStatus = (session['status'] ?? '').toString().toLowerCase();
       if (tripId.isNotEmpty && tripStatus == 'active') {
-        final km = session['totalKm'] is num
-            ? (session['totalKm'] as num).toDouble()
-            : 0.0;
+        final km = double.tryParse(
+                '${session['confirmedKm'] ?? session['totalKm'] ?? 0}') ??
+            0.0;
+        final validFixes = session['validFixCount'] is num
+            ? (session['validFixCount'] as num).toInt()
+            : (session['acceptedPointsCount'] is num
+                ? (session['acceptedPointsCount'] as num).toInt()
+                : null);
+        final distancePending = session['distancePending'] is bool
+            ? session['distancePending'] as bool
+            : null;
+        final lastFixRaw = session['lastGpsUpdate']?.toString();
+        final lastFixAt = lastFixRaw != null && lastFixRaw.isNotEmpty
+            ? DateTime.tryParse(lastFixRaw)?.toLocal()
+            : null;
+        final lastAcc = session['latestAccuracyMeters'] is num
+            ? (session['latestAccuracyMeters'] as num).toDouble()
+            : null;
         ref
             .read(dutyTrackingControllerProvider.notifier)
             .startForTrackingFieldDuty(
               tripId: tripId,
               employeeId: user.employeeId,
               initialTotalKm: km,
+              initialValidFixCount: validFixes,
+              initialDistancePending: distancePending,
+              initialLastFixAt: lastFixAt,
+              initialLastAccuracyMeters: lastAcc,
               isTrackingAuthorized: true,
             );
       }
@@ -145,6 +164,12 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
             tripId: tripId,
             employeeId: user.employeeId,
             initialTotalKm: travelKm ?? 0.0,
+            initialValidFixCount: 1,
+            initialDistancePending: true,
+            initialLastFixAt: location.timestamp.toLocal(),
+            initialLastAccuracyMeters: location.accuracy,
+            initialLastLatitude: location.latitude,
+            initialLastLongitude: location.longitude,
             isTrackingAuthorized: true,
           );
         } else if (canOut) {
@@ -422,53 +447,105 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                           decoration: BoxDecoration(
                             color: dutyState.isInterrupted
                                 ? AppTokens.dangerBg
-                                : dutyState.isActivelyCollecting
-                                    ? const Color(0xFFECFEFF)
-                                    : AppTokens.warningBg,
+                                : dutyState.isOffline
+                                    ? AppTokens.warningBg
+                                    : dutyState.isActivelyCollecting
+                                        ? const Color(0xFFECFEFF)
+                                        : AppTokens.warningBg,
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(
                               color: dutyState.isInterrupted
                                   ? AppTokens.danger.withValues(alpha: 0.4)
-                                  : dutyState.isActivelyCollecting
-                                      ? AppTokens.brandPrimary
-                                          .withValues(alpha: 0.35)
-                                      : AppTokens.warning.withValues(alpha: 0.4),
+                                  : dutyState.isOffline
+                                      ? AppTokens.warning.withValues(alpha: 0.45)
+                                      : dutyState.isActivelyCollecting
+                                          ? AppTokens.brandPrimary
+                                              .withValues(alpha: 0.35)
+                                          : AppTokens.warning
+                                              .withValues(alpha: 0.4),
                             ),
                           ),
-                          child: Row(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(
-                                dutyState.isInterrupted
-                                    ? Icons.gps_off_rounded
-                                    : dutyState.isActivelyCollecting
-                                        ? Icons.gps_fixed_rounded
-                                        : Icons.gps_not_fixed_rounded,
-                                size: 18,
-                                color: dutyState.isInterrupted
-                                    ? AppTokens.danger
-                                    : dutyState.isActivelyCollecting
-                                        ? AppTokens.brandPrimary
-                                        : AppTokens.warning,
+                              Row(
+                                children: [
+                                  Icon(
+                                    dutyState.isInterrupted
+                                        ? Icons.gps_off_rounded
+                                        : dutyState.isOffline
+                                            ? Icons.cloud_off_rounded
+                                            : dutyState.isActivelyCollecting
+                                                ? Icons.gps_fixed_rounded
+                                                : Icons.gps_not_fixed_rounded,
+                                    size: 18,
+                                    color: dutyState.isInterrupted
+                                        ? AppTokens.danger
+                                        : dutyState.isOffline
+                                            ? AppTokens.warning
+                                            : dutyState.isActivelyCollecting
+                                                ? AppTokens.brandPrimary
+                                                : AppTokens.warning,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      dutyState.isInterrupted
+                                          ? dutyState.statusMessage
+                                          : dutyState.isOffline
+                                              ? 'Offline (${dutyState.queuedOfflineCount} queued) · ${dutyState.accuracyDisplayLabel} · ${dutyState.distanceDisplayLabel}'
+                                              : dutyState.isActivelyCollecting
+                                                  ? 'Duty Tracking Active · ${dutyState.distanceDisplayLabel} · ${dutyState.accuracyDisplayLabel}'
+                                                  : 'Acquiring GPS fix…',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w700,
+                                            color: dutyState.isInterrupted
+                                                ? AppTokens.danger
+                                                : dutyState.isOffline
+                                                    ? AppTokens.warning
+                                                    : AppTokens.brandPrimary,
+                                          ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  dutyState.isInterrupted
-                                      ? dutyState.statusMessage
-                                      : dutyState.isActivelyCollecting
-                                          ? 'Duty Tracking Active · ${dutyState.totalKm.toStringAsFixed(2)} km recorded'
-                                          : 'Tracking paused — awaiting GPS fix',
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .bodySmall
-                                      ?.copyWith(
-                                        fontWeight: FontWeight.w700,
-                                        color: dutyState.isInterrupted
-                                            ? AppTokens.danger
-                                            : AppTokens.brandPrimary,
-                                      ),
+                              if (dutyState.lastFixAt != null) ...[
+                                const SizedBox(height: 4),
+                                Padding(
+                                  padding: const EdgeInsets.only(left: 28),
+                                  child: Text(
+                                    'Last fix ${DateFormat('hh:mm:ss a').format(dutyState.lastFixAt!)} · ${dutyState.pointsUploaded} synced',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall
+                                        ?.copyWith(
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                  ),
                                 ),
-                              ),
+                              ],
+                              if (dutyState.recoveryAction !=
+                                  TrackingRecoveryAction.none) ...[
+                                const SizedBox(height: 8),
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: FilledButton.tonalIcon(
+                                    onPressed: () => ref
+                                        .read(dutyTrackingControllerProvider
+                                            .notifier)
+                                        .performRecoveryAction(),
+                                    icon: const Icon(
+                                        Icons.build_circle_outlined,
+                                        size: 16),
+                                    label: Text(
+                                      dutyState.recoveryAction.buttonLabel,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                         ),

@@ -172,6 +172,12 @@ export interface ShiftWindowEvaluation {
     gpsStatus: string;
     gpsQuality: string;
     totalKm: number;
+    confirmedKm?: number;
+    validFixCount?: number;
+    acceptedPointsCount?: number;
+    distancePending?: boolean;
+    lastGpsUpdate?: string;
+    latestAccuracyMeters?: number;
     startLat?: number;
     startLng?: number;
     startAddress?: string;

@@ -4,7 +4,7 @@ import { useHRMS } from '../../context/HRMSContext';
 import { FieldAssignment, FieldTripSession } from '../../types/tracking';
 import { StandardTablePagination } from '../common/StandardTablePagination';
 import { EmployeeFieldActivityModal } from './EmployeeFieldActivityModal';
-import { formatKm, formatTimeAmPm, calculateSequentialRouteMetrics } from '../../services/trackingEngine';
+import { formatDistanceDisplay, formatTimeAmPm, resolveTripTelemetry } from '../../services/trackingEngine';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { formatCompactAddress, getBestKnownAddress } from '../../services/trackingGeocodeService';
 
@@ -46,13 +46,7 @@ export const EmployeeHistoryTab: React.FC = () => {
           ? new Date(trip.tripEndTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
           : (assignment.status === 'Completed' ? formatTimeAmPm(assignment.endTime) : '—');
 
-        const metrics = trip
-          ? calculateSequentialRouteMetrics(
-              trip.locationPoints || [],
-              trip.segments,
-              trip.tripEndTime || trip.checkOutTime
-            )
-          : null;
+        const telemetry = resolveTripTelemetry(trip, null);
 
         return {
           id: assignment.id,
@@ -66,8 +60,9 @@ export const EmployeeHistoryTab: React.FC = () => {
           punchOutAddress: getBestKnownAddress(trip?.endAddress) || undefined,
           startTime,
           endTime,
-          kmTravelled: metrics ? metrics.verifiedKm : trip?.totalKm || 0,
-          unverifiedGapKm: metrics ? metrics.unverifiedGapKm : 0,
+          kmTravelled: telemetry.confirmedKm,
+          distancePending: telemetry.distancePending,
+          unverifiedGapKm: telemetry.unverifiedGapKm,
           status: trip?.status || assignment.status
         };
       });
@@ -82,11 +77,7 @@ export const EmployeeHistoryTab: React.FC = () => {
         const endTime = trip.checkOutTime || trip.tripEndTime
           ? new Date(trip.checkOutTime || trip.tripEndTime || '').toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
           : '—';
-        const metrics = calculateSequentialRouteMetrics(
-          trip.locationPoints || [],
-          trip.segments,
-          trip.tripEndTime || trip.checkOutTime
-        );
+        const telemetry = resolveTripTelemetry(trip, null);
         const punchInAddress = getBestKnownAddress(trip.startAddress) || undefined;
         const punchOutAddress = getBestKnownAddress(trip.endAddress) || undefined;
         const syntheticAssignment: FieldAssignment = {
@@ -124,8 +115,9 @@ export const EmployeeHistoryTab: React.FC = () => {
           punchOutAddress,
           startTime,
           endTime,
-          kmTravelled: metrics.verifiedKm || trip.totalKm || 0,
-          unverifiedGapKm: metrics.unverifiedGapKm || 0,
+          kmTravelled: telemetry.confirmedKm,
+          distancePending: telemetry.distancePending,
+          unverifiedGapKm: telemetry.unverifiedGapKm,
           status: trip.status || 'Active'
         };
       });
@@ -241,8 +233,8 @@ export const EmployeeHistoryTab: React.FC = () => {
                       )}
                     </td>
 
-                    <td style={{ padding: '14px 16px', fontWeight: 800, color: '#0E7490' }}>
-                      {formatKm(rec.kmTravelled)}
+                    <td style={{ padding: '14px 16px', fontWeight: 800, color: rec.distancePending ? '#64748B' : '#0E7490' }}>
+                      {formatDistanceDisplay(rec.kmTravelled, rec.distancePending)}
                     </td>
 
                     <td style={{ padding: '14px 16px' }}>

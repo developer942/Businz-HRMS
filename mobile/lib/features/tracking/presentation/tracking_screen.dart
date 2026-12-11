@@ -1,14 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:uuid/uuid.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/models/app_user.dart';
@@ -53,29 +51,42 @@ class TrackingScreen extends ConsumerStatefulWidget {
 }
 
 class _TrackingScreenState extends ConsumerState<TrackingScreen> {
-  static const _queueKeyPrefix = 'businz_pending_tracking_points';
+  static const _legacyQueueKeyPrefix = 'businz_pending_tracking_points';
   late Future<_TrackingBundle> _future;
   _TrackingTab _tab = _TrackingTab.duties;
-  StreamSubscription<Position>? _subscription;
   String? _tripId;
-  String? _assignmentId;
-  Position? _lastPosition;
   Map<String, dynamic>? _activeTrip;
-  int _pointsSent = 0;
   bool _working = false;
   String? _error;
 
-  String get _queueKey {
+  String get _legacyQueueKey {
     final employeeId = ref.read(authControllerProvider).value?.employeeId;
-    return '${_queueKeyPrefix}_${employeeId ?? 'unknown'}';
+    return '${_legacyQueueKeyPrefix}_${employeeId ?? 'unknown'}';
   }
 
   @override
   void initState() {
     super.initState();
     _future = _load();
-    _flushSavedQueue();
-    _restoreActiveSession();
+    unawaited(_flushLegacyQueue());
+    unawaited(_restoreActiveSession());
+  }
+
+  Future<void> _flushLegacyQueue() async {
+    try {
+      final store = ref.read(secureStoreProvider);
+      final raw = await store.readProtectedValue(_legacyQueueKey);
+      if (raw == null || raw.isEmpty) return;
+      final stored = List<String>.from(jsonDecode(raw) as List);
+      if (stored.isEmpty) return;
+      final points = stored
+          .map((item) => Map<String, dynamic>.from(jsonDecode(item) as Map))
+          .toList();
+      await ref.read(hrmsRepositoryProvider).sendTrackingPoints(points);
+      await store.deleteProtectedValue(_legacyQueueKey);
+    } catch (_) {
+      // Keep legacy queue until online
+    }
   }
 
   Future<_TrackingBundle> _load() async {
@@ -106,10 +117,62 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
 
   void _reload() => setState(() => _future = _load());
 
+  int _parseValidFixCount(Map<String, dynamic> trip) {
+    final explicit = trip['validFixCount'] ?? trip['acceptedPointsCount'];
+    if (explicit is num) return explicit.toInt();
+    final pts = trip['locationPoints'] ?? trip['location_points'];
+    if (pts is List) {
+      return pts
+          .whereType<Map>()
+          .where((p) => p['isRejected'] != true && p['is_rejected'] != true)
+          .length;
+    }
+    return 0;
+  }
+
+  DateTime? _parseLastFixAt(Map<String, dynamic> trip) {
+    final raw = (trip['latestFixAt'] ??
+            trip['lastGpsUpdate'] ??
+            trip['last_gps_update'])
+        ?.toString();
+    if (raw == null || raw.isEmpty) return null;
+    return DateTime.tryParse(raw)?.toLocal();
+  }
+
+  double? _parseLastAccuracy(Map<String, dynamic> trip) {
+    final raw = trip['latestAccuracyMeters'] ?? trip['latest_accuracy_meters'];
+    if (raw is num) return raw.toDouble();
+    final pts = trip['locationPoints'] ?? trip['location_points'];
+    if (pts is List && pts.isNotEmpty) {
+      for (var i = pts.length - 1; i >= 0; i--) {
+        final item = pts[i];
+        if (item is Map &&
+            item['isRejected'] != true &&
+            item['is_rejected'] != true &&
+            item['accuracy'] is num) {
+          return (item['accuracy'] as num).toDouble();
+        }
+      }
+    }
+    return null;
+  }
+
   Future<void> _restoreActiveSession() async {
     try {
       final user = ref.read(authControllerProvider).value;
       if (user == null || user.isCeo) return;
+      final ctrl = ref.read(dutyTrackingControllerProvider.notifier);
+
+      // 1. Immediately restore locally persisted session (works even offline).
+      await ctrl.restorePersistedSession(user.employeeId);
+      final localState = ref.read(dutyTrackingControllerProvider);
+      if (mounted && localState.hasSession) {
+        setState(() {
+          _tripId = localState.activeTripId;
+        });
+      }
+
+      // 2. Reconcile with authoritative server active session when online.
       final bundle = await _future;
       Map<String, dynamic>? active;
       for (final trip in bundle.trips) {
@@ -122,50 +185,70 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
           break;
         }
       }
-      if (active == null || !mounted) return;
+      if (!mounted) return;
+      if (active == null) {
+        // Server shows no active session for this employee — stop local collector.
+        if (ref.read(dutyTrackingControllerProvider).hasSession) {
+          await ctrl.stopForPunchOut(flushPending: false);
+        }
+        if (mounted) {
+          setState(() {
+            _activeTrip = null;
+            _tripId = null;
+          });
+        }
+        return;
+      }
+
+      final activeId = (active['id'] ?? '').toString().trim();
+      final validCount = _parseValidFixCount(active);
+      final confirmedKm = double.tryParse(
+              '${active['confirmedKm'] ?? active['totalKm'] ?? active['total_km'] ?? 0}') ??
+          0.0;
+      final distancePending = active['distancePending'] is bool
+          ? active['distancePending'] as bool
+          : validCount < 2;
+
       setState(() {
         _activeTrip = active;
-        _tripId = (active!['id'] ?? '').toString();
-        _assignmentId =
-            (active['assignmentId'] ?? active['assignment_id'] ?? '')
-                .toString();
+        _tripId = activeId;
       });
-      final permission = await Geolocator.checkPermission();
-      if (await Geolocator.isLocationServiceEnabled() &&
-          permission != LocationPermission.denied &&
-          permission != LocationPermission.deniedForever) {
-        await ref
-            .read(dutyTrackingControllerProvider.notifier)
-            .startForTrackingFieldDuty(
-              tripId: (active['id'] ?? '').toString(),
-              employeeId: user.employeeId,
-              assignmentId:
-                  (active['assignmentId'] ?? active['assignment_id'] ?? '')
-                      .toString(),
-              initialTotalKm: active['totalKm'] is num
-                  ? (active['totalKm'] as num).toDouble()
-                  : 0.0,
-              isTrackingAuthorized: true,
-            );
-      }
+
+      // Always delegate to DutyTrackingController so permission/GPS errors surface
+      // truthfully with recovery actions instead of silently stalling on "Waiting…".
+      await ctrl.startForTrackingFieldDuty(
+        tripId: activeId,
+        employeeId: user.employeeId,
+        assignmentId:
+            (active['assignmentId'] ?? active['assignment_id'] ?? '').toString(),
+        initialTotalKm: confirmedKm,
+        initialValidFixCount: validCount,
+        initialDistancePending: distancePending,
+        initialLastFixAt: _parseLastFixAt(active),
+        initialLastAccuracyMeters: _parseLastAccuracy(active),
+        isTrackingAuthorized: true,
+      );
     } catch (_) {
-      // Do not create another session when server restoration is unavailable.
+      // Offline or transient network error — keep persisted local session running.
     }
   }
 
   Future<Position> _getPosition() async {
     if (!await Geolocator.isLocationServiceEnabled()) {
       throw Exception(
-          'Turn on location services before starting field tracking.');
+          'GPS is turned off. Turn on Location Services before starting field tracking.');
     }
     var permission = await Geolocator.checkPermission();
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
     }
-    if (permission == LocationPermission.denied ||
-        permission == LocationPermission.deniedForever) {
+    if (permission == LocationPermission.denied) {
       throw Exception(
           'Location permission is required for an authorized tracking session.');
+    }
+    if (permission == LocationPermission.deniedForever) {
+      throw Exception(
+          'Location permission is permanently denied. Enable Location in App Settings.');
     }
     return Geolocator.getCurrentPosition(
       locationSettings: const LocationSettings(
@@ -178,7 +261,8 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
   Future<void> _start(Map<String, dynamic> assignment) async {
     final user = ref.read(authControllerProvider).value!;
     if (!canStartTrackingAssignment(assignment, user)) return;
-    if (_working || _tripId != null) return;
+    final currentDuty = ref.read(dutyTrackingControllerProvider);
+    if (_working || _tripId != null || currentDuty.hasSession) return;
     final id = (assignment['id'] ?? assignment['assignmentId']).toString();
     setState(() {
       _working = true;
@@ -195,14 +279,12 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
       });
       final raw = response['data'];
       final trip = raw is Map ? Map<String, dynamic>.from(raw) : response;
-      final tripId = (trip['id'] ?? trip['tripId'] ?? '').toString();
+      final tripId = (trip['id'] ?? trip['tripId'] ?? '').toString().trim();
       if (tripId.isEmpty) {
         throw Exception('The server did not return a tracking session ID.');
       }
       setState(() {
         _tripId = tripId;
-        _assignmentId = id;
-        _lastPosition = position;
         _activeTrip = trip;
       });
       await ref
@@ -211,145 +293,50 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
             tripId: tripId,
             employeeId: user.employeeId,
             assignmentId: id,
+            initialPosition: position,
             isTrackingAuthorized: true,
           );
-      await _recordPoint(position);
     } catch (error) {
       if (mounted) {
-        setState(() => _error = error.toString());
+        final msg = error.toString().replaceFirst('Exception: ', '');
+        setState(() => _error = msg);
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+            .showSnackBar(SnackBar(content: Text(msg)));
       }
     } finally {
       if (mounted) setState(() => _working = false);
     }
   }
 
-  LocationSettings _trackingSettings() {
-    if (defaultTargetPlatform == TargetPlatform.android) {
-      return AndroidSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 20,
-        intervalDuration: const Duration(seconds: 15),
-        foregroundNotificationConfig: const ForegroundNotificationConfig(
-          notificationTitle: 'BUSINZ field tracking',
-          notificationText: 'An authorized field tracking session is active.',
-          enableWakeLock: true,
-        ),
-      );
-    }
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
-      return AppleSettings(
-        accuracy: LocationAccuracy.high,
-        activityType: ActivityType.automotiveNavigation,
-        distanceFilter: 20,
-        pauseLocationUpdatesAutomatically: false,
-        showBackgroundLocationIndicator: true,
-      );
-    }
-    return const LocationSettings(
-      accuracy: LocationAccuracy.high,
-      distanceFilter: 20,
-    );
-  }
-
-  void _listenForPositions() {
-    if (_subscription != null || _tripId == null) return;
-    _subscription = Geolocator.getPositionStream(
-      locationSettings: _trackingSettings(),
-    ).listen(_recordPoint, onError: (Object error) {
-      if (mounted) setState(() => _error = error.toString());
-    });
-  }
-
-  Future<void> _recordPoint(Position position) async {
-    final tripId = _tripId;
-    final assignmentId = _assignmentId;
-    if (tripId == null || assignmentId == null) return;
-    _lastPosition = position;
-    final user = ref.read(authControllerProvider).value!;
-    final point = <String, dynamic>{
-      'id': const Uuid().v4(),
-      'tripId': tripId,
-      'assignmentId': assignmentId,
-      'employeeId': user.employeeId,
-      'recordedAt': position.timestamp.toUtc().toIso8601String(),
-      'latitude': position.latitude,
-      'longitude': position.longitude,
-      'accuracy': position.accuracy,
-      'speed': position.speed < 0 ? 0 : position.speed,
-      'heading': position.heading,
-      'altitude': position.altitude,
-      'source': 'flutter_mobile',
-      'syncedOffline': false,
-      'uploadStatus': 'pending',
-    };
-    try {
-      await ref.read(hrmsRepositoryProvider).sendTrackingPoints([point]);
-      if (mounted) setState(() => _pointsSent++);
-    } catch (_) {
-      await _savePoint(point);
-      if (mounted) {
-        setState(() => _error =
-            'Network interrupted. Location queued securely for retry.');
-      }
-    }
-  }
-
-  Future<void> _savePoint(Map<String, dynamic> point) async {
-    final store = ref.read(secureStoreProvider);
-    final raw = await store.readProtectedValue(_queueKey);
-    final current = raw == null || raw.isEmpty
-        ? <String>[]
-        : List<String>.from(jsonDecode(raw) as List);
-    current.add(jsonEncode(point));
-    if (current.length > 500) current.removeRange(0, current.length - 500);
-    await store.writeProtectedValue(_queueKey, jsonEncode(current));
-  }
-
-  Future<void> _flushSavedQueue() async {
-    final store = ref.read(secureStoreProvider);
-    final raw = await store.readProtectedValue(_queueKey);
-    final stored = raw == null || raw.isEmpty
-        ? const <String>[]
-        : List<String>.from(jsonDecode(raw) as List);
-    if (stored.isEmpty) return;
-    final points = stored
-        .map((raw) => Map<String, dynamic>.from(jsonDecode(raw) as Map))
-        .toList();
-    try {
-      await ref.read(hrmsRepositoryProvider).sendTrackingPoints(points);
-      await store.deleteProtectedValue(_queueKey);
-      if (mounted) setState(() => _pointsSent += points.length);
-    } catch (_) {
-      // Retain queue until network returns.
-    }
-  }
-
   Future<void> _end() async {
-    final tripId = _tripId;
-    if (tripId == null || _working) return;
+    final dutyState = ref.read(dutyTrackingControllerProvider);
+    final tripId = _tripId ?? dutyState.activeTripId;
+    if (tripId == null || tripId.isEmpty || _working) return;
     setState(() {
       _working = true;
       _error = null;
     });
     try {
-      await _subscription?.cancel();
-      _subscription = null;
-      await ref.read(dutyTrackingControllerProvider.notifier).stopForPunchOut();
-      final position = await _getPosition();
-      await _recordPoint(position);
-      await _flushSavedQueue();
+      final ctrl = ref.read(dutyTrackingControllerProvider.notifier);
+      // Flush any offline queued points before closing session on server.
+      await ctrl.flushOfflineQueue(employeeId: dutyState.employeeId);
+      Position? endPos;
+      try {
+        endPos = await _getPosition();
+      } catch (_) {
+        endPos = null;
+      }
+      final endLat = endPos?.latitude ?? dutyState.lastLatitude;
+      final endLng = endPos?.longitude ?? dutyState.lastLongitude;
       await ref.read(hrmsRepositoryProvider).endTrip(tripId, {
-        'endLat': position.latitude,
-        'endLng': position.longitude,
+        if (endLat != null) 'endLat': endLat,
+        if (endLng != null) 'endLng': endLng,
         'endAddress': '',
       });
+      await ctrl.stopForPunchOut(flushPending: false);
       if (mounted) {
         setState(() {
           _tripId = null;
-          _assignmentId = null;
-          _lastPosition = null;
           _activeTrip = null;
         });
         ScaffoldMessenger.of(context).showSnackBar(
@@ -360,8 +347,10 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
       }
     } catch (error) {
       if (mounted) {
-        setState(() => _error = error.toString());
-        _listenForPositions();
+        final msg = error.toString().replaceFirst('Exception: ', '');
+        setState(() => _error = msg);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(msg)));
       }
     } finally {
       if (mounted) setState(() => _working = false);
@@ -651,14 +640,11 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
   }
 
   @override
-  void dispose() {
-    _subscription?.cancel();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    if (_tripId != null) return _activeSession(context);
+    final dutyState = ref.watch(dutyTrackingControllerProvider);
+    if (_tripId != null || dutyState.hasSession) {
+      return _activeSession(context, dutyState);
+    }
     final user = ref.watch(authControllerProvider).value!;
 
     return FutureBuilder<_TrackingBundle>(
@@ -679,7 +665,9 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
           0,
           (sum, t) =>
               sum +
-              (double.tryParse('${t['totalKm'] ?? t['total_km'] ?? 0}') ?? 0),
+              (double.tryParse(
+                      '${t['confirmedKm'] ?? t['totalKm'] ?? t['total_km'] ?? 0}') ??
+                  0),
         );
         final openAlerts = bundle.alerts
             .where((a) => a['resolved'] != true && a['is_resolved'] != true)
@@ -831,74 +819,168 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
     );
   }
 
-  Widget _activeSession(BuildContext context) => ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                children: [
-                  Container(
-                    width: 58,
-                    height: 58,
-                    decoration: BoxDecoration(
-                      color: AppTokens.success.withValues(alpha: 0.12),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.my_location_rounded,
-                        size: 32, color: AppTokens.success),
+  Widget _activeSession(BuildContext context, DutyTrackingState dutyState) {
+    final isInterrupted = dutyState.isInterrupted;
+    final isOffline = dutyState.isOffline;
+    final accentColor = isInterrupted
+        ? AppTokens.danger
+        : isOffline
+            ? AppTokens.warning
+            : AppTokens.success;
+    final statusIcon = isInterrupted
+        ? Icons.gps_off_rounded
+        : isOffline
+            ? Icons.cloud_off_rounded
+            : Icons.my_location_rounded;
+    final headline = isInterrupted
+        ? 'Field Tracking Paused'
+        : isOffline
+            ? 'Tracking Active (Offline)'
+            : 'Live Field Tracking Active';
+    final fixTimeLabel = dutyState.lastFixAt != null
+        ? DateFormat('hh:mm:ss a').format(dutyState.lastFixAt!)
+        : isInterrupted
+            ? 'No fix yet'
+            : 'Acquiring…';
+
+    final siteLabel = (_activeTrip?['customerSiteName'] ??
+            _activeTrip?['customer_site_name'] ??
+            '')
+        .toString()
+        .trim();
+
+    return ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              children: [
+                Container(
+                  width: 58,
+                  height: 58,
+                  decoration: BoxDecoration(
+                    color: accentColor.withValues(alpha: 0.12),
+                    shape: BoxShape.circle,
                   ),
-                  const SizedBox(height: 14),
-                  Text('Live Field Tracking Active',
-                      style: Theme.of(context).textTheme.titleLarge),
-                  const SizedBox(height: 6),
+                  child: Icon(statusIcon, size: 32, color: accentColor),
+                ),
+                const SizedBox(height: 14),
+                Text(headline, style: Theme.of(context).textTheme.titleLarge),
+                if (siteLabel.isNotEmpty) ...[
+                  const SizedBox(height: 4),
                   Text(
-                    'GPS coordinates are recorded only for this authorized duty.',
+                    siteLabel,
                     textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodySmall,
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodyMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
                   ),
-                  const SizedBox(height: 18),
+                ],
+                const SizedBox(height: 6),
+                Text(
+                  dutyState.statusMessage,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: isInterrupted
+                            ? Theme.of(context).colorScheme.error
+                            : null,
+                        fontWeight:
+                            isInterrupted ? FontWeight.w600 : FontWeight.normal,
+                      ),
+                ),
+                const SizedBox(height: 18),
+                DetailKeyValueRow(
+                  label: 'GPS Accuracy',
+                  value: dutyState.accuracyDisplayLabel,
+                ),
+                DetailKeyValueRow(
+                  label: 'Last Fix Time',
+                  value: fixTimeLabel,
+                ),
+                DetailKeyValueRow(
+                  label: 'Points Synced',
+                  value: '${dutyState.pointsUploaded}',
+                ),
+                if (dutyState.queuedOfflineCount > 0)
                   DetailKeyValueRow(
-                      label: 'Points Synced', value: '$_pointsSent'),
-                  DetailKeyValueRow(
-                    label: 'Server Distance',
-                    value:
-                        '${(double.tryParse('${_activeTrip?['totalKm'] ?? _activeTrip?['total_km'] ?? 0}') ?? 0).toStringAsFixed(2)} km',
+                    label: 'Queued Offline',
+                    value: '${dutyState.queuedOfflineCount} pending sync',
                   ),
-                  DetailKeyValueRow(
-                    label: 'GPS Accuracy',
-                    value: _lastPosition == null
-                        ? 'Waiting…'
-                        : '${_lastPosition!.accuracy.toStringAsFixed(0)} m',
+                DetailKeyValueRow(
+                  label: 'Server Distance',
+                  value: dutyState.distanceDisplayLabel,
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    _error!,
+                    textAlign: TextAlign.center,
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error),
                   ),
-                  if (_error != null) ...[
-                    const SizedBox(height: 10),
-                    Text(_error!,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                            color: Theme.of(context).colorScheme.error)),
-                  ],
-                  const SizedBox(height: 20),
+                ],
+                if (dutyState.recoveryAction !=
+                    TrackingRecoveryAction.none) ...[
+                  const SizedBox(height: 16),
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AppTokens.danger,
+                      onPressed: _working
+                          ? null
+                          : () => ref
+                              .read(dutyTrackingControllerProvider.notifier)
+                              .performRecoveryAction(),
+                      icon: const Icon(Icons.build_circle_outlined),
+                      label: Text(dutyState.recoveryAction.buttonLabel),
+                    ),
+                  ),
+                ] else ...[
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: _working
+                          ? null
+                          : () async {
+                              final ctrl = ref.read(
+                                  dutyTrackingControllerProvider.notifier);
+                              await ctrl.flushOfflineQueue(
+                                  employeeId: dutyState.employeeId);
+                              await ctrl.captureFreshFixNow();
+                            },
+                      icon: const Icon(Icons.gps_fixed_rounded, size: 18),
+                      label: Text(
+                        dutyState.queuedOfflineCount > 0
+                            ? 'Sync Offline Points & Refresh GPS'
+                            : 'Refresh GPS Fix Now',
                       ),
-                      onPressed: _working ? null : _end,
-                      icon: const Icon(Icons.stop_rounded),
-                      label: Text(_working
-                          ? 'Ending Session…'
-                          : 'End Tracking Session'),
                     ),
                   ),
                 ],
-              ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppTokens.danger,
+                    ),
+                    onPressed: _working ? null : _end,
+                    icon: const Icon(Icons.stop_rounded),
+                    label: Text(_working
+                        ? 'Ending Session…'
+                        : 'End Tracking Session'),
+                  ),
+                ),
+              ],
             ),
           ),
-        ],
-      );
+        ),
+      ],
+    );
+  }
 
   Future<void> _showTrip(Map<String, dynamic> trip) =>
       showModalBottomSheet<void>(
@@ -1009,8 +1091,24 @@ class _TripCard extends StatelessWidget {
         .toString();
     final emp =
         (trip['employeeName'] ?? trip['employee_name'] ?? '').toString();
-    final km =
-        double.tryParse('${trip['totalKm'] ?? trip['total_km'] ?? 0}') ?? 0;
+    final km = double.tryParse(
+            '${trip['confirmedKm'] ?? trip['totalKm'] ?? trip['total_km'] ?? 0}') ??
+        0;
+    final rawPoints = trip['locationPoints'] ?? trip['location_points'];
+    final validCount = trip['validFixCount'] is num
+        ? (trip['validFixCount'] as num).toInt()
+        : (rawPoints is List
+            ? rawPoints
+                .whereType<Map>()
+                .where((p) =>
+                    p['isRejected'] != true && p['is_rejected'] != true)
+                .length
+            : 0);
+    final distancePending = trip['distancePending'] is bool
+        ? trip['distancePending'] as bool
+        : validCount < 2;
+    final kmLabel =
+        distancePending ? 'Distance pending' : '${km.toStringAsFixed(2)} km';
     final status = (trip['status'] ?? 'Completed').toString();
     final started = formatDisplayDateTime(
         (trip['tripStartTime'] ?? trip['trip_start_time'])?.toString());
@@ -1030,7 +1128,7 @@ class _TripCard extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontWeight: FontWeight.w700),
         ),
-        subtitle: Text('$started · ${km.toStringAsFixed(2)} km'),
+        subtitle: Text('$started · $kmLabel'),
         trailing: StatusPill(status),
         onTap: onTap,
       ),
@@ -1053,32 +1151,56 @@ class _TripDetailsState extends State<_TripDetails> {
   Widget build(BuildContext context) {
     final trip = widget.trip;
     final rawPoints = trip['locationPoints'] ?? trip['location_points'];
-    final points = rawPoints is List
+    final sortedRaw = rawPoints is List
         ? rawPoints
             .whereType<Map>()
-            .map((point) {
-              final data = Map<String, dynamic>.from(point);
-              final lat = double.tryParse('${data['latitude'] ?? data['lat']}');
-              final lng =
-                  double.tryParse('${data['longitude'] ?? data['lng']}');
-              return lat == null || lng == null ? null : LatLng(lat, lng);
-            })
-            .whereType<LatLng>()
-            .toList(growable: false)
-        : const <LatLng>[];
-    final km =
-        double.tryParse('${trip['totalKm'] ?? trip['total_km'] ?? 0}') ?? 0;
+            .map((p) => Map<String, dynamic>.from(p))
+            .where((p) => p['isRejected'] != true && p['is_rejected'] != true)
+            .toList()
+        : <Map<String, dynamic>>[];
+    sortedRaw.sort((a, b) {
+      final ta = DateTime.tryParse(
+                  '${a['recordedAt'] ?? a['recorded_at'] ?? ''}')
+              ?.millisecondsSinceEpoch ??
+          0;
+      final tb = DateTime.tryParse(
+                  '${b['recordedAt'] ?? b['recorded_at'] ?? ''}')
+              ?.millisecondsSinceEpoch ??
+          0;
+      return ta.compareTo(tb);
+    });
+    final points = sortedRaw
+        .map((data) {
+          final lat = double.tryParse('${data['latitude'] ?? data['lat']}');
+          final lng = double.tryParse('${data['longitude'] ?? data['lng']}');
+          return lat == null || lng == null ? null : LatLng(lat, lng);
+        })
+        .whereType<LatLng>()
+        .toList(growable: false);
+    final km = double.tryParse(
+            '${trip['confirmedKm'] ?? trip['totalKm'] ?? trip['total_km'] ?? 0}') ??
+        0;
+    final validCount = trip['validFixCount'] is num
+        ? (trip['validFixCount'] as num).toInt()
+        : points.length;
+    final distancePending = trip['distancePending'] is bool
+        ? trip['distancePending'] as bool
+        : validCount < 2;
+    final kmLabel =
+        distancePending ? 'Distance pending' : '${km.toStringAsFixed(2)} km';
     final status = (trip['status'] ?? 'Completed').toString();
     final site = (trip['customerSiteName'] ??
             trip['customer_site_name'] ??
             trip['endAddress'] ??
             'Route Details')
         .toString();
-    final quality = points.length >= 4
+    final quality = validCount >= 4
         ? 'Verified GPS'
-        : points.isNotEmpty
-            ? 'Low GPS Sample'
-            : 'No GPS';
+        : validCount >= 2
+            ? 'Verified Stationary / Short'
+            : validCount == 1
+                ? 'Punch-in location'
+                : 'No GPS';
 
     // Deduplicate overlapping start/end markers when only 1 point or <25m apart.
     final sameStartEnd = points.length >= 2 &&
@@ -1100,7 +1222,7 @@ class _TripDetailsState extends State<_TripDetails> {
           ),
           const SizedBox(height: 6),
           Text(
-            '${km.toStringAsFixed(2)} km · ${points.length} GPS points · $quality',
+            '$kmLabel · $validCount valid fixes · $quality',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 14),

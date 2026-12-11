@@ -317,6 +317,16 @@ export const recordLocationPoints = async (req: Request, res: Response, next: Ne
       employeeId: points[0]?.employeeId,
       points,
       result,
+      totalKm: result.confirmedKm,
+      confirmedKm: result.confirmedKm,
+      validFixCount: result.validFixCount,
+      distancePending: result.distancePending,
+      latestFixAt: result.latestFixAt,
+      latestLat: result.latestLat,
+      latestLng: result.latestLng,
+      latestAccuracyMeters: result.latestAccuracyMeters,
+      gpsStatus: result.gpsStatus,
+      trackingStatus: result.trackingStatus,
     });
 
     res.status(200).json({
