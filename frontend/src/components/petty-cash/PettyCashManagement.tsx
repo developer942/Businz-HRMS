@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useHRMS } from '../../context/HRMSContext';
 import { pettyCashService } from '../../services/pettyCashService';
+import { isAccountsRole, isCeoRole } from '../../utils/roleAccess';
 import type {
   PettyCashAccount,
   PettyCashRequest,
@@ -42,24 +43,9 @@ import { ProofViewerModal } from './ProofViewerModal';
 export const PettyCashManagement: React.FC = () => {
   const { currentUser } = useHRMS();
 
-  // Role detection
-  const isCEO =
-    currentUser.role === 'Super Admin' ||
-    currentUser.role === 'CEO' ||
-    currentUser.role === 'Admin' ||
-    currentUser.designation === 'CEO' ||
-    (currentUser.designation && currentUser.designation.toLowerCase().includes('ceo')) ||
-    currentUser.employeeId === 'EMP-000';
-
-  const isAccounts =
-    currentUser.role === 'Finance Manager' ||
-    currentUser.role === 'Finance' ||
-    (currentUser.department &&
-      (currentUser.department.toLowerCase().includes('finance') ||
-        currentUser.department.toLowerCase().includes('accounts'))) ||
-    (currentUser.designation &&
-      (currentUser.designation.toLowerCase().includes('accounts') ||
-        currentUser.designation.toLowerCase().includes('finance')));
+  // Strict role-based detection (CEO / Accounts / Custodian)
+  const isCEO = isCeoRole(currentUser);
+  const isAccounts = isAccountsRole(currentUser);
 
   // State
   const [activeAccount, setActiveAccount] = useState<PettyCashAccount | null>(null);

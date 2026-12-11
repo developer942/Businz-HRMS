@@ -14,6 +14,7 @@ import { EmployeeMonthlyAttendanceCard } from './EmployeeMonthlyAttendanceCard';
 import { CeoDashboardView } from './CeoDashboardView';
 import { Employee, AttendanceRecord, LeaveRequest, TaskItem, HolidayItem } from '../../types/hrms';
 import { formatDateDDMMYYYY, formatTimeDisplay } from '../../utils/dateUtils';
+import { isAccountsRole, isCeoRole, isHrRole } from '../../utils/roleAccess';
 import { getMonthInfo, getLocalDateStr, isDateInMonth, countLeaveDaysInMonth } from '../../utils/monthUtils';
 import { isAttendanceExemptEmployee } from '../../data/hrmsInitialData';
 import { getEmployeeTotalLeaveSummary } from '../../services/leaveQuotaService';
@@ -107,30 +108,11 @@ export const Dashboard: React.FC = React.memo(() => {
     />
   );
 
-  const isCEO = 
-    currentUser.role === 'CEO' || 
-    currentUser.role === 'Super Admin' || 
-    currentUser.designation === 'CEO' || 
-    (currentUser.designation && currentUser.designation.toLowerCase().includes('ceo')) || 
-    currentUser.employeeId === 'EMP-000';
-  const isAccountsStaff = 
-    currentUser.role === 'Finance Manager' ||
-    (currentUser.department && (
-      currentUser.department.toLowerCase().includes('account') ||
-      currentUser.department.toLowerCase().includes('finance')
-    ));
-  const isHR =
-    !isCEO &&
-    !isAccountsStaff &&
-    (
-      currentUser.role === 'HR Admin' ||
-      currentUser.role === 'HR Manager' ||
-      currentUser.role === 'HR' ||
-      (Boolean(currentUser.department) && /\bhr\b|human\s*resource/i.test(currentUser.department)) ||
-      (Boolean(currentUser.designation) && /\bhr\b|human\s*resource/i.test(currentUser.designation))
-    );
+  const isCEO = isCeoRole(currentUser);
+  const isHR = isHrRole(currentUser);
+  const isAccountsStaff = isAccountsRole(currentUser);
   const canApproveLeave = isCEO || isHR;
-  const isEmployee = (currentUser.role === 'Employee' || isAccountsStaff) && !isCEO && !isHR;
+  const isEmployee = !isCEO && !isHR;
   const [profileModalEmployee, setProfileModalEmployee] = useState<Employee | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<AttendanceCategoryType | null>(null);
   const [isOtDetailsModalOpen, setIsOtDetailsModalOpen] = useState<boolean>(false);

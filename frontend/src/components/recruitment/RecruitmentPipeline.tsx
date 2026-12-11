@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { Candidate, JobOpening } from '../../types/hrms';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
+import { isCeoOrHrRole } from '../../utils/roleAccess';
 import './RecruitmentPipeline.css';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -70,20 +71,7 @@ export const RecruitmentPipeline: React.FC = () => {
   } = useHRMS();
 
   // Strict Role Scoping: HR & CEO manage recruitment pipeline and post jobs
-  const isHrOrCeo =
-    currentUser.role === 'Super Admin' ||
-    currentUser.role === 'CEO' ||
-    currentUser.role === 'HR Admin' ||
-    currentUser.role === 'HR Manager' ||
-    currentUser.role === 'HR' ||
-    (currentUser.department &&
-      (currentUser.department.toLowerCase() === 'hr' ||
-        currentUser.department.toLowerCase() === 'human resources')) ||
-    (currentUser.designation &&
-      currentUser.designation.toLowerCase().includes('hr')) ||
-    currentUser.designation === 'CEO' ||
-    (currentUser.designation &&
-      currentUser.designation.toLowerCase().includes('ceo'));
+  const isHrOrCeo = isCeoOrHrRole(currentUser);
 
   const isEmployeeRole = !isHrOrCeo;
   const canReferCandidate = true;

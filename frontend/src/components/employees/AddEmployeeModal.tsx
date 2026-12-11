@@ -3,6 +3,13 @@ import { useHRMS } from '../../context/HRMSContext';
 import { Employee, Role } from '../../types/hrms';
 import { SalaryComponentConfig } from '../../types/settings';
 import { API_BASE_URL } from '../../config/api';
+import {
+  ASSIGNABLE_ROLE_OPTIONS,
+  canonicalizeRoleValue,
+  getCanonicalRoleId,
+  getPermissionsForRole,
+  getRoleDisplayLabel,
+} from '../../utils/roleAccess';
 import { authService } from '../../services/authService';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { DateInput } from '../common/DateInput';
@@ -482,10 +489,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
     return d.toISOString().split('T')[0];
   }, []);
 
-  const isCEO =
-    formData.department?.trim().toUpperCase() === 'CEO' ||
-    formData.role === 'CEO' ||
-    formData.designation?.trim().toUpperCase() === 'CEO';
+  const isCEO = formData.role === 'CEO';
 
   const salaryInputValue = (key: string, value: number) => (
     Object.prototype.hasOwnProperty.call(salaryInputDrafts, key) ? salaryInputDrafts[key] : value
@@ -531,47 +535,6 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
     }
   });
 
-  const getDepartmentAccessProfile = (deptName: string) => {
-    const normalizedDept = deptName.trim().toLowerCase();
-    const isCeoDept = normalizedDept === 'ceo' || normalizedDept.includes('ceo');
-    const isHrDept = normalizedDept === 'hr' || normalizedDept.includes('human resource');
-    const isAccountsDept = normalizedDept === 'accounts' || normalizedDept.includes('account') || normalizedDept.includes('finance');
-
-    if (isCeoDept) {
-      return {
-        department: 'CEO',
-        role: 'CEO' as Role,
-        designation: 'CEO',
-        permissions: ['Dashboard', 'Employees', 'Attendance', 'Leaves', 'Payroll', 'Finance', 'Tasks', 'Settings']
-      };
-    }
-
-    if (isHrDept) {
-      return {
-        department: deptName,
-        role: 'HR Manager' as Role,
-        designation: '',
-        permissions: ['Dashboard', 'Employees', 'Attendance', 'Leaves', 'Payroll', 'Finance', 'Tasks']
-      };
-    }
-
-    if (isAccountsDept) {
-      return {
-        department: deptName,
-        role: 'Employee' as Role,
-        designation: '',
-        permissions: ['Dashboard', 'Attendance', 'Leaves', 'Payroll', 'Finance', 'Advance Salary', 'Tasks']
-      };
-    }
-
-    return {
-      department: deptName,
-      role: 'Employee' as Role,
-      designation: '',
-      permissions: ['Dashboard', 'Attendance', 'Leaves', 'Tasks']
-    };
-  };
-
   // Sync official username when names change
   useEffect(() => {
     if (formData.firstName && formData.lastName) {
@@ -583,123 +546,49 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
   }, [formData.firstName, formData.lastName]);
 
   const handleRoleSelectionChange = (selectedRole: Role) => {
-    if (selectedRole === 'CEO') {
-      setFormData(prev => ({
-        ...prev,
-        role: 'CEO',
-        department: 'CEO',
-        designation: 'CEO',
-        reportingManagerName: 'Self / Board of Directors',
-        reportingManagerId: 'OWNER-001',
-        attendanceMethod: 'Exempt',
-        gpsAllowed: false,
-        monthlyCtc: 0,
-        basicSalary: 0,
-        permissions: ['Dashboard', 'Employees', 'Attendance', 'Leaves', 'Payroll', 'Finance', 'Tasks', 'Settings']
-      }));
-    } else if (selectedRole === 'HR Manager' || selectedRole === 'HR Admin') {
-      const manager = getCreatorReportingManager();
-      setFormData(prev => ({
-        ...prev,
-        role: selectedRole,
-        department: prev.department === 'CEO' ? 'HR' : prev.department,
-        designation: 'HR Manager',
-        reportingManagerName: manager.name,
-        reportingManagerId: manager.id,
-        attendanceMethod: 'Face Scan',
-        gpsAllowed: true,
-        permissions: ['Dashboard', 'Employees', 'Attendance', 'Leaves', 'Payroll', 'Finance', 'Tasks']
-      }));
-    } else if (selectedRole === 'Finance Manager') {
-      const manager = getCreatorReportingManager();
-      setFormData(prev => ({
-        ...prev,
-        role: 'Finance Manager',
-        department: prev.department === 'CEO' ? 'Accounts' : prev.department,
-        designation: 'Finance Manager',
-        reportingManagerName: manager.name,
-        reportingManagerId: manager.id,
-        attendanceMethod: 'Face Scan',
-        gpsAllowed: true,
-        permissions: ['Dashboard', 'Payroll', 'Finance', 'Tasks']
-      }));
-    } else {
-      const manager = getCreatorReportingManager();
-      setFormData(prev => ({
-        ...prev,
-        role: 'Employee',
-        department: prev.department === 'CEO' ? 'Operations' : prev.department,
-        designation: prev.designation === 'CEO' ? (designations[0]?.title || 'Staff Employee') : prev.designation,
-        reportingManagerName: manager.name,
-        reportingManagerId: manager.id,
-        attendanceMethod: prev.attendanceMethod === 'Exempt' ? 'Face Scan' : prev.attendanceMethod,
-        gpsAllowed: true,
-        permissions: ['Dashboard', 'Attendance', 'Leaves', 'Tasks']
-      }));
-    }
-  };
+    const canonical = canonicalizeRoleValue(selectedRole);
+    const rolePerms = getPermissionsForRole(canonical);
 
-  const handleDepartmentSelectionChange = (deptName: string) => {
-    const accessProfile = getDepartmentAccessProfile(deptName);
-    const isAccountsDept = deptName.toLowerCase().includes('account') || deptName.toLowerCase().includes('finance');
-
-    if (accessProfile.role === 'CEO') {
+    if (canonical === 'CEO') {
       if ([5, 6, 7, 8].includes(step)) {
         setStep(2);
       }
       setFormData(prev => ({
         ...prev,
-        department: accessProfile.department,
-        role: accessProfile.role,
-        designation: accessProfile.designation,
+        role: 'CEO',
+        designation: prev.designation || 'CEO',
         reportingManagerName: 'Self / Board of Directors',
         reportingManagerId: 'OWNER-001',
         attendanceMethod: 'Exempt',
         gpsAllowed: false,
         monthlyCtc: 0,
         basicSalary: 0,
-        permissions: accessProfile.permissions
-      }));
-    } else if (accessProfile.role === 'HR Manager') {
-      const manager = getCreatorReportingManager();
-      setFormData(prev => ({
-        ...prev,
-        department: accessProfile.department,
-        role: accessProfile.role,
-        designation: prev.designation === 'CEO' ? (dynamicDesignations[0] || '') : prev.designation,
-        reportingManagerName: manager.name,
-        reportingManagerId: manager.id,
-        attendanceMethod: 'Face Scan',
-        gpsAllowed: true,
-        permissions: accessProfile.permissions
-      }));
-    } else if (accessProfile.role === 'Finance Manager' || isAccountsDept) {
-      const manager = getCreatorReportingManager();
-      setFormData(prev => ({
-        ...prev,
-        department: accessProfile.department,
-        role: accessProfile.role,
-        designation: prev.designation === 'CEO' ? (dynamicDesignations[0] || '') : prev.designation,
-        reportingManagerName: manager.name,
-        reportingManagerId: manager.id,
-        attendanceMethod: 'Face Scan',
-        gpsAllowed: true,
-        permissions: accessProfile.permissions
+        permissions: rolePerms
       }));
     } else {
       const manager = getCreatorReportingManager();
       setFormData(prev => ({
         ...prev,
-        department: accessProfile.department,
-        role: accessProfile.role,
+        role: canonical,
         designation: prev.designation === 'CEO' ? (dynamicDesignations[0] || '') : prev.designation,
-        reportingManagerName: manager.name,
-        reportingManagerId: manager.id,
+        reportingManagerName: prev.reportingManagerId === 'OWNER-001' ? manager.name : (prev.reportingManagerName || manager.name),
+        reportingManagerId: prev.reportingManagerId === 'OWNER-001' ? manager.id : (prev.reportingManagerId || manager.id),
         attendanceMethod: prev.attendanceMethod === 'Exempt' ? 'Face Scan' : prev.attendanceMethod,
-        gpsAllowed: true,
-        permissions: accessProfile.permissions
+        gpsAllowed: prev.attendanceMethod === 'Exempt' ? true : prev.gpsAllowed,
+        monthlyCtc: prev.monthlyCtc === 0 ? 15000 : prev.monthlyCtc,
+        basicSalary: prev.basicSalary === 0 ? 15000 : prev.basicSalary,
+        permissions: rolePerms
       }));
     }
+    if (validationError) setValidationError(null);
+  };
+
+  const handleDepartmentSelectionChange = (deptName: string) => {
+    // Keep Role independent of Department so Role-Based Access is strictly controlled by Role selection
+    setFormData(prev => ({
+      ...prev,
+      department: deptName,
+    }));
     if (validationError) setValidationError(null);
   };
 
@@ -731,7 +620,6 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       );
       const manager = getCreatorReportingManager();
       const initialDept = departments.find(d => !['ceo'].includes(d.name?.trim().toLowerCase()))?.name || 'Accounts';
-      const initialProfile = getDepartmentAccessProfile(initialDept);
 
       setFormData({
         ...defaultFormData,
@@ -755,7 +643,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
         emergencyMobile: '',
         emergencyAltMobile: '',
         department: initialDept,
-        role: (initialProfile.role === 'CEO' ? 'Employee' : initialProfile.role) as Role,
+        role: 'Employee' as Role,
         designation: dynamicDesignations[0] || '',
         reportingManagerId: manager.id,
         reportingManagerName: manager.name,
@@ -765,7 +653,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
         gpsAllowed: true,
         monthlyCtc: 15000,
         basicSalary: 15000,
-        permissions: initialProfile.permissions
+        permissions: getPermissionsForRole('Employee')
       });
       setDocuments([]);
       setIsSuccess(false);
@@ -1005,12 +893,12 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       if (formData.password.trim().length < 6) return 'Password must be at least 6 characters.';
     }
 
-    const accessProfile = getDepartmentAccessProfile(formData.department);
-    const isCEOEmp = accessProfile.role === 'CEO' || formData.designation?.toUpperCase() === 'CEO';
+    const isCEOEmp = formData.role === 'CEO';
 
     if (currStep === 2) {
       if (!formData.joiningDate) return 'Date of Joining is mandatory.';
       if (!formData.department.trim()) return 'Department selection is mandatory.';
+      if (!formData.role) return 'Role selection is mandatory.';
       if (!formData.designation.trim()) return 'Designation is mandatory.';
       if (/[0-9]/.test(formData.designation)) {
         return 'Designation must only contain alphabetic characters (no numbers allowed).';
@@ -1412,14 +1300,13 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
     const targetPassword = formData.password.trim() || 'Password@123';
     const targetEmail = primaryEmail;
 
-    const accessProfile = getDepartmentAccessProfile(formData.department);
-    const resolvedRole = accessProfile.role;
-    const resolvedPermissions = accessProfile.permissions;
-    const isCEOEmp = accessProfile.role === 'CEO' || formData.designation?.toUpperCase() === 'CEO';
+    const resolvedRole = canonicalizeRoleValue(formData.role);
+    const resolvedPermissions = getPermissionsForRole(resolvedRole);
+    const isCEOEmp = resolvedRole === 'CEO';
     const isFresher = formData.experienceType === 'Fresher';
 
     const cleanDesignation = isCEOEmp
-      ? 'CEO'
+      ? (formData.designation?.trim() || 'CEO')
       : (formData.designation.replace(/[0-9]/g, '').trim() || dynamicDesignations[0] || '');
 
     // Auto-save custom designation to Company Details -> Organization Structure -> Designations
@@ -1450,9 +1337,9 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       dob: formData.dob,
       gender: formData.gender,
       address: `${formData.currentLine1}, ${formData.currentCity}, ${formData.currentState} - ${formData.currentPincode}`,
-      department: isCEOEmp ? 'CEO' : (formData.department || accessProfile.department),
+      department: formData.department || (isCEOEmp ? 'CEO' : 'General'),
       designation: cleanDesignation,
-      role: isCEOEmp ? 'CEO' : resolvedRole,
+      role: resolvedRole,
       reportingManagerId: isCEOEmp ? 'OWNER-001' : formData.reportingManagerId,
       reportingManagerName: isCEOEmp ? 'Self / Board of Directors' : formData.reportingManagerName,
       joiningDate: formData.joiningDate,
@@ -1572,11 +1459,12 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
         leavePolicy: formData.leavePolicy
       },
       systemAccess: {
-        role: isCEOEmp ? 'CEO' : resolvedRole,
+        role: resolvedRole,
+        roleExplicitlySet: true,
         status: formData.accountStatus,
         permissions: resolvedPermissions,
         sendInvite: formData.sendInvite
-      }
+      } as any
     };
 
     // STEP 5: Persist atomically via authenticated backend API (hashes password with bcrypt,
@@ -1585,10 +1473,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
     let dbSaved = false;
     let dbErrorMessage = '';
 
-    const assignedRoleId =
-      newEmp.role === 'CEO'
-        ? '42a8b0c3-22e5-40a0-bf78-2dd14475c6d6'
-        : (newEmp.role === 'Super Admin' ? 'c4f29eb9-d1ae-4d1e-a7ff-15908b2afd59' : undefined);
+    const assignedRoleId = getCanonicalRoleId(resolvedRole);
 
     const { password: _omittedPwd, portalPassword: _omittedPortalPwd, ...safeProfileData } = newEmp as any;
     const fullEmployeePayload: Record<string, any> = {
@@ -2512,6 +2397,41 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                         <option key={type} value={type}>{type}</option>
                       ))}
                     </select>
+                  </div>
+                </div>
+
+                <div className="form-row">
+                  <div className="form-group">
+                    <label className="form-label">Role <span style={{ color: '#EF4444' }}>*</span></label>
+                    <select
+                      className="form-control"
+                      value={canonicalizeRoleValue(formData.role)}
+                      onChange={e => handleRoleSelectionChange(e.target.value as Role)}
+                      required
+                    >
+                      {ASSIGNABLE_ROLE_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Role-Based Portal Access</label>
+                    <div
+                      style={{
+                        minHeight: '42px',
+                        padding: '9px 12px',
+                        borderRadius: '10px',
+                        border: '1px solid #CFFAFE',
+                        backgroundColor: '#ECFEFF',
+                        color: '#0E7490',
+                        fontSize: '0.8rem',
+                        fontWeight: 600,
+                        display: 'flex',
+                        alignItems: 'center',
+                      }}
+                    >
+                      {ASSIGNABLE_ROLE_OPTIONS.find(o => o.value === canonicalizeRoleValue(formData.role))?.description}
+                    </div>
                   </div>
                 </div>
 
@@ -3894,8 +3814,8 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                   </div>
                   <div className="review-item-grid">
                     <div className="review-field-box">
-                      <div className="review-field-label">System Role & Privilege</div>
-                      <div className="review-field-val" style={{ fontWeight: 800, color: '#0E7490' }}>{getDepartmentAccessProfile(formData.department).role}</div>
+                      <div className="review-field-label">Role (Portal Access)</div>
+                      <div className="review-field-val" style={{ fontWeight: 800, color: '#0E7490' }}>{getRoleDisplayLabel(formData.role)}</div>
                     </div>
                     <div className="review-field-box">
                       <div className="review-field-label">Department</div>

@@ -54,6 +54,68 @@ describe('dataGatewayController — Asset permissions & Advance Salary persisten
       expect(roles.isFinanceAdmin).toBe(false);
       expect(roles.isPrivileged).toBe(false);
     });
+
+    it('strictly honors explicit Employee role even when department is Accounts or HR', () => {
+      const accDeptEmp = resolveEffectiveGatewayRoles({
+        userRole: 'Employee',
+        callerEmpCode: 'vrm-091',
+        callerDepartment: 'Accounts',
+        callerDesignation: 'Senior Accountant',
+        roleExplicitlySet: true,
+      });
+      expect(accDeptEmp.isCeoUser).toBe(false);
+      expect(accDeptEmp.isHrAdmin).toBe(false);
+      expect(accDeptEmp.isFinanceAdmin).toBe(false);
+      expect(accDeptEmp.isPrivileged).toBe(false);
+
+      const hrDeptEmp = resolveEffectiveGatewayRoles({
+        userRole: 'Employee',
+        callerEmpCode: 'vrm-092',
+        callerDepartment: 'HR',
+        callerDesignation: 'HR Executive',
+        roleExplicitlySet: true,
+      });
+      expect(hrDeptEmp.isCeoUser).toBe(false);
+      expect(hrDeptEmp.isHrAdmin).toBe(false);
+      expect(hrDeptEmp.isFinanceAdmin).toBe(false);
+      expect(hrDeptEmp.isPrivileged).toBe(false);
+    });
+
+    it('grants exact portal role privileges for explicit CEO, HR, and Accounts assignments regardless of department', () => {
+      const hrRole = resolveEffectiveGatewayRoles({
+        userRole: 'HR Manager',
+        callerEmpCode: 'vrm-093',
+        callerDepartment: 'Operations',
+        callerDesignation: 'Executive',
+        roleExplicitlySet: true,
+      });
+      expect(hrRole.isHrAdmin).toBe(true);
+      expect(hrRole.isCeoUser).toBe(false);
+      expect(hrRole.isFinanceAdmin).toBe(true);
+      expect(hrRole.isPrivileged).toBe(true);
+
+      const accountsRole = resolveEffectiveGatewayRoles({
+        userRole: 'Finance Manager',
+        callerEmpCode: 'vrm-094',
+        callerDepartment: 'Operations',
+        callerDesignation: 'Executive',
+        roleExplicitlySet: true,
+      });
+      expect(accountsRole.isFinanceAdmin).toBe(true);
+      expect(accountsRole.isHrAdmin).toBe(false);
+      expect(accountsRole.isCeoUser).toBe(false);
+      expect(accountsRole.isPrivileged).toBe(true);
+
+      const ceoRole = resolveEffectiveGatewayRoles({
+        userRole: 'CEO',
+        callerEmpCode: 'vrm-095',
+        callerDepartment: 'Operations',
+        callerDesignation: 'Founder',
+        roleExplicitlySet: true,
+      });
+      expect(ceoRole.isCeoUser).toBe(true);
+      expect(ceoRole.isPrivileged).toBe(true);
+    });
   });
 
   describe('mergeLoanRecordsSetting', () => {

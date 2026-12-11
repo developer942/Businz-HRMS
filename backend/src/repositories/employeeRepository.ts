@@ -20,6 +20,10 @@ export interface EmployeeRecord {
   department: string;
   departmentId?: string;
   designation: string;
+  role?: string;
+  roleId?: string;
+  role_id?: string;
+  systemAccess?: any;
   basicSalary: number;
   grossSalary: number;
   da?: number;
@@ -250,6 +254,24 @@ export function mapDbRowToEmployee(data: any): EmployeeRecord {
   delete slimProfileData.avatar_url;
   delete slimProfileData.documents;
 
+  const ROLE_UUID_TO_CANONICAL: Record<string, string> = {
+    '42a8b0c3-22e5-40a0-bf78-2dd14475c6d6': 'CEO',
+    'c4f29eb9-d1ae-4d1e-a7ff-15908b2afd59': 'Super Admin',
+    '778f15fb-584e-4452-9768-eb305fd09966': 'HR Manager',
+    'd89d1984-d3ff-4d30-9f0e-3cda85b32e0a': 'Finance Manager',
+    'eba38dd1-c2c8-4ca9-9cb4-e64292100d09': 'Department Manager',
+    '965e3410-4ab8-4930-9740-89aa34216ac3': 'Employee',
+  };
+  const roleIdStr = String(data.role_id || profile.roleId || '').trim().toLowerCase();
+  const explicitRoleFromProfile = String(profile.systemAccess?.role || profile.role || '').trim();
+  const resolvedRole =
+    (roleIdStr && ROLE_UUID_TO_CANONICAL[roleIdStr] && ROLE_UUID_TO_CANONICAL[roleIdStr] !== 'Employee'
+      ? ROLE_UUID_TO_CANONICAL[roleIdStr]
+      : undefined) ||
+    explicitRoleFromProfile ||
+    (roleIdStr && ROLE_UUID_TO_CANONICAL[roleIdStr]) ||
+    'Employee';
+
   const mapped: EmployeeRecord = {
     ...profile,
     id: data.id,
@@ -261,6 +283,9 @@ export function mapDbRowToEmployee(data: any): EmployeeRecord {
     department: data.department_name || data.department?.name || data.departments?.name || profile.department || (typeof data.department === 'string' ? data.department : '') || 'General',
     departmentId: data.department_id || profile.departmentId || undefined,
     designation: data.designation || profile.designation || 'Staff',
+    role: resolvedRole,
+    roleId: data.role_id || undefined,
+    role_id: data.role_id || undefined,
     reportingManagerId: data.reporting_manager_id || profile.reportingManagerId || undefined,
     reportingManagerName: data.reporting_manager_name || profile.reportingManagerName || undefined,
     employmentType: profile.employmentType || data.employment_type || 'Full-Time',
@@ -947,6 +972,7 @@ export class EmployeeRepository {
         true;
       const avatarVal = String((data as any).avatar || (data as any).avatar_url || pd.avatar || '').trim() || null;
       const resolvedRoleLabel = String(data.role || (data as any).systemAccess?.role || pd.systemAccess?.role || 'Employee').trim();
+      const roleExplicitlySet = Boolean((data as any).systemAccess?.roleExplicitlySet || data.role);
 
       // Build strictly password-free structured profile_data JSONB
       const structuredProfile = stripAllSecretsDeep({
@@ -962,6 +988,7 @@ export class EmployeeRepository {
         department: resolvedDeptName,
         departmentId: deptId,
         designation: data.designation || pd.designation || 'Staff',
+        role: resolvedRoleLabel,
         reportingManagerId: reportingManagerUuid || rawMgrId || '',
         reportingManagerName: reportingManagerNameVal || '',
         joiningDate: joiningDateVal,
@@ -977,6 +1004,7 @@ export class EmployeeRepository {
           ...(pd.systemAccess || {}),
           ...((data as any).systemAccess || {}),
           role: resolvedRoleLabel,
+          roleExplicitlySet,
           status: 'Active',
         },
         currentAddress: {

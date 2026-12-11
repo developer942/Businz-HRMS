@@ -87,6 +87,7 @@ export interface AuthenticatedUser {
   authMethod?: 'password' | 'email_otp' | 'mobile_otp';
   attendanceMethod?: string;
   canonicalAttendanceMethod?: string;
+  roleExplicitlySet?: boolean;
 }
 
 declare global {

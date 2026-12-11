@@ -32,6 +32,7 @@ import { downloadCSV, downloadExcel, downloadPDF } from '../../utils/exportUtils
 import { formatCurrency } from '../../utils/numbers';
 import { isOwnerOrCEO } from '../../data/hrmsInitialData';
 import { calculateEnterpriseOvertimeRateAndAmount, formatHoursAndMinutes } from '../../services/attendanceCalculationEngine';
+import { isCeoRole, isHrRole } from '../../utils/roleAccess';
 
 interface OvertimeManagementModuleProps {
   openRequestModal?: boolean;
@@ -115,12 +116,12 @@ export const OvertimeManagementModule: React.FC<OvertimeManagementModuleProps> =
     };
   };
 
-  // Role detection
-  const isEmployee = currentUser.role === 'Employee';
-  const isCeo = currentUser.role === 'CEO';
-  const isHrAdmin = currentUser.role === 'HR' || currentUser.role === 'HR Admin' || currentUser.role === 'HR Manager' || currentUser.role === 'Super Admin';
+  // Strict role-based detection (Accounts & Employee use self-service OT view)
+  const isCeo = isCeoRole(currentUser);
+  const isHrAdmin = isHrRole(currentUser);
   const isDepartmentManager = currentUser.role === 'Department Manager' || currentUser.role === 'Department Head';
-  const canApprove = isCeo || isHrAdmin || isDepartmentManager || currentUser.role === 'Management' || currentUser.role === 'ERP Administrator';
+  const canApprove = isCeo || isHrAdmin || isDepartmentManager;
+  const isEmployee = !canApprove;
 
   const currentEmpId = currentUser.employeeId || currentUser.id;
 

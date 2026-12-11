@@ -8,6 +8,7 @@ import { PerformanceDashboardView } from './PerformanceDashboardView';
 import { EmployeeDetailPerformanceView } from './EmployeeDetailPerformanceView';
 import { getMonthInfo } from '../../utils/monthUtils';
 import { Employee } from '../../types/hrms';
+import { isCeoRole } from '../../utils/roleAccess';
 
 export const PerformanceTracking: React.FC = () => {
   const { currentUser, employees, attendanceRecords, enhancedTasks, orgStructure } = useHRMS();
@@ -24,31 +25,7 @@ export const PerformanceTracking: React.FC = () => {
   // Strict Role Rule: ONLY CEO (and Super Admin) can view full company-wide / all-employee performance.
   // All other roles (Employee, HR Manager, HR Admin, Finance Manager / Accounts, Department Manager, etc.)
   // must see ONLY their own personal performance.
-  const isCeoFullAccess = useMemo(() => {
-    const role = (currentUser?.role || '').trim();
-    const desig = (currentUser?.designation || '').trim().toLowerCase();
-
-    if (
-      role === 'HR Manager' ||
-      role === 'HR Admin' ||
-      role === 'HR' ||
-      role === 'Finance Manager' ||
-      role === 'Department Manager' ||
-      role === 'Department Head' ||
-      role === 'Manager' ||
-      role === 'Employee'
-    ) {
-      return false;
-    }
-
-    return (
-      role === 'CEO' ||
-      role === 'Super Admin' ||
-      desig === 'ceo' ||
-      desig.includes('chief executive') ||
-      desig.includes('managing director')
-    );
-  }, [currentUser]);
+  const isCeoFullAccess = useMemo(() => isCeoRole(currentUser), [currentUser]);
 
   // Compute real data profiles scoped by active period and department
   const { employeeProfiles, companySummary } = useMemo(() => {

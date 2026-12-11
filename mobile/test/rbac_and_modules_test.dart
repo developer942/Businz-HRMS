@@ -169,7 +169,7 @@ void main() {
     employeeId: 'VRM-002',
     name: 'Pavithra R',
     email: 'hr@businz.com',
-    role: 'Employee',
+    role: 'HR Manager',
     department: 'HR',
     designation: 'HR Manager',
   );
@@ -179,7 +179,7 @@ void main() {
     employeeId: 'VRM-032',
     name: 'Vaishnavi V',
     email: 'accounts@businz.com',
-    role: 'Employee',
+    role: 'Finance Manager',
     department: 'Accounts',
     designation: 'SENIOR',
   );
@@ -218,6 +218,33 @@ void main() {
       expect(employeeUser.canPunchAttendance, isTrue);
       expect(employeeUser.canRequestShiftChange, isTrue);
       expect(employeeUser.canManageAssets, isFalse);
+
+      // Strict role-based isolation: Employee role in Accounts/HR department stays Employee
+      const employeeInAccountsDept = AppUser(
+        id: 'u-emp-acc',
+        employeeId: 'VRM-091',
+        name: 'Accounts Staff',
+        email: 'acc.emp@businz.com',
+        role: 'Employee',
+        department: 'Accounts',
+        designation: 'Accounts Executive',
+      );
+      expect(employeeInAccountsDept.roleFamily, UserRoleFamily.employee);
+      expect(employeeInAccountsDept.isAccounts, isFalse);
+      expect(employeeInAccountsDept.canDisbursePayments, isFalse);
+
+      const employeeInHrDept = AppUser(
+        id: 'u-emp-hr',
+        employeeId: 'VRM-092',
+        name: 'HR Coordinator',
+        email: 'hr.emp@businz.com',
+        role: 'Employee',
+        department: 'HR',
+        designation: 'HR Executive',
+      );
+      expect(employeeInHrDept.roleFamily, UserRoleFamily.employee);
+      expect(employeeInHrDept.isHr, isFalse);
+      expect(employeeInHrDept.canManageEmployees, isFalse);
     });
 
     test('enforces strict module visibility per role', () {

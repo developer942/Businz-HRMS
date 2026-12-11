@@ -1042,10 +1042,61 @@ export class EmployeeProfileSyncService {
           : oldProfile.allowances;
         const mergedSystemAccess = sanitizedInput.systemAccess
           ? { ...(oldProfile.systemAccess || {}), ...sanitizedInput.systemAccess }
-          : oldProfile.systemAccess;
+          : (oldProfile.systemAccess ? { ...oldProfile.systemAccess } : undefined);
         if (mergedSystemAccess && typeof mergedSystemAccess === 'object') {
           delete mergedSystemAccess.password;
         }
+
+        // Resolve explicit role & role_id updates cleanly (CEO, HR, Accounts, Employee)
+        const PROFILE_ROLE_KEY_MAP: Record<string, { key: string; canonical: string; fallbackUuid: string }> = {
+          'super admin': { key: 'super_admin', canonical: 'Super Admin', fallbackUuid: 'c4f29eb9-d1ae-4d1e-a7ff-15908b2afd59' },
+          'super_admin': { key: 'super_admin', canonical: 'Super Admin', fallbackUuid: 'c4f29eb9-d1ae-4d1e-a7ff-15908b2afd59' },
+          'erp administrator': { key: 'super_admin', canonical: 'Super Admin', fallbackUuid: 'c4f29eb9-d1ae-4d1e-a7ff-15908b2afd59' },
+          'ceo': { key: 'ceo', canonical: 'CEO', fallbackUuid: '42a8b0c3-22e5-40a0-bf78-2dd14475c6d6' },
+          'management': { key: 'ceo', canonical: 'CEO', fallbackUuid: '42a8b0c3-22e5-40a0-bf78-2dd14475c6d6' },
+          'hr': { key: 'hr_admin', canonical: 'HR Manager', fallbackUuid: '778f15fb-584e-4452-9768-eb305fd09966' },
+          'hr manager': { key: 'hr_admin', canonical: 'HR Manager', fallbackUuid: '778f15fb-584e-4452-9768-eb305fd09966' },
+          'hr admin': { key: 'hr_admin', canonical: 'HR Manager', fallbackUuid: '778f15fb-584e-4452-9768-eb305fd09966' },
+          'hr_admin': { key: 'hr_admin', canonical: 'HR Manager', fallbackUuid: '778f15fb-584e-4452-9768-eb305fd09966' },
+          'admin': { key: 'hr_admin', canonical: 'HR Manager', fallbackUuid: '778f15fb-584e-4452-9768-eb305fd09966' },
+          'accounts': { key: 'finance_manager', canonical: 'Finance Manager', fallbackUuid: 'd89d1984-d3ff-4d30-9f0e-3cda85b32e0a' },
+          'accountant': { key: 'finance_manager', canonical: 'Finance Manager', fallbackUuid: 'd89d1984-d3ff-4d30-9f0e-3cda85b32e0a' },
+          'finance': { key: 'finance_manager', canonical: 'Finance Manager', fallbackUuid: 'd89d1984-d3ff-4d30-9f0e-3cda85b32e0a' },
+          'finance manager': { key: 'finance_manager', canonical: 'Finance Manager', fallbackUuid: 'd89d1984-d3ff-4d30-9f0e-3cda85b32e0a' },
+          'finance_manager': { key: 'finance_manager', canonical: 'Finance Manager', fallbackUuid: 'd89d1984-d3ff-4d30-9f0e-3cda85b32e0a' },
+          'department manager': { key: 'dept_manager', canonical: 'Department Manager', fallbackUuid: 'eba38dd1-c2c8-4ca9-9cb4-e64292100d09' },
+          'dept manager': { key: 'dept_manager', canonical: 'Department Manager', fallbackUuid: 'eba38dd1-c2c8-4ca9-9cb4-e64292100d09' },
+          'dept_manager': { key: 'dept_manager', canonical: 'Department Manager', fallbackUuid: 'eba38dd1-c2c8-4ca9-9cb4-e64292100d09' },
+          'department head': { key: 'dept_manager', canonical: 'Department Manager', fallbackUuid: 'eba38dd1-c2c8-4ca9-9cb4-e64292100d09' },
+          'employee': { key: 'employee', canonical: 'Employee', fallbackUuid: '965e3410-4ab8-4930-9740-89aa34216ac3' },
+        };
+        const rawIncomingRole =
+          input.role !== undefined
+            ? String(input.role || '').trim()
+            : (input.systemAccess?.role !== undefined ? String(input.systemAccess.role || '').trim() : '');
+        const hasExplicitRoleUpdate = rawIncomingRole.length > 0;
+        let resolvedRoleIdVal = oldEmployee.role_id || null;
+        let resolvedCanonicalRole = oldProfile.systemAccess?.role || oldProfile.role || undefined;
+        if (hasExplicitRoleUpdate) {
+          const mappedRole = PROFILE_ROLE_KEY_MAP[rawIncomingRole.toLowerCase()] || {
+            key: 'employee',
+            canonical: 'Employee',
+            fallbackUuid: '965e3410-4ab8-4930-9740-89aa34216ac3',
+          };
+          resolvedCanonicalRole = mappedRole.canonical;
+          const roleLookup = await client.query(
+            `SELECT id FROM public.roles WHERE LOWER(key) = LOWER($1) OR LOWER(key) = 'employee' ORDER BY CASE WHEN LOWER(key) = LOWER($1) THEN 0 ELSE 1 END LIMIT 1`,
+            [mappedRole.key]
+          );
+          resolvedRoleIdVal = roleLookup.rows[0]?.id || mappedRole.fallbackUuid;
+        }
+        const effectiveSystemAccess = hasExplicitRoleUpdate
+          ? {
+              ...(mergedSystemAccess || {}),
+              role: resolvedCanonicalRole,
+              roleExplicitlySet: true,
+            }
+          : mergedSystemAccess;
 
         const recordedChangedFields = Array.from(explicitChangedSet);
         const prevVersionHistory = Array.isArray(oldProfile._versionHistory)
@@ -1085,7 +1136,8 @@ export class EmployeeProfileSyncService {
           bankDetails: mergedBankDetails,
           salaryDetails: mergedSalaryDetails,
           allowances: mergedAllowances,
-          systemAccess: mergedSystemAccess,
+          ...(resolvedCanonicalRole ? { role: resolvedCanonicalRole } : {}),
+          systemAccess: effectiveSystemAccess,
           _versionHistory: [
             ...prevVersionHistory,
             {
@@ -1283,9 +1335,9 @@ export class EmployeeProfileSyncService {
             total_experience=$44, previous_company=$45, previous_designation=$46,
             previous_department=$47, employment_start_date=$48, employment_end_date=$49,
             last_drawn_salary=$50, previous_company_location=$51,
-            profile_data=$52::jsonb, account_status=$53, payroll_eligible=$54,
+            profile_data=$52::jsonb, account_status=$53, payroll_eligible=$54, role_id=$55,
             row_version=COALESCE(row_version, 1) + 1, updated_at=NOW()
-          WHERE id=$1 AND COALESCE(row_version, 1)=$55 RETURNING *`,
+          WHERE id=$1 AND COALESCE(row_version, 1)=$56 RETURNING *`,
           [
             oldEmployee.id, firstNameVal, lastNameVal, emailVal, phoneVal, dobVal, genderVal,
             addressVal, departmentId, designationVal, managerId, resolvedManagerName, joiningDateVal,
@@ -1299,7 +1351,7 @@ export class EmployeeProfileSyncService {
             totalExpVal, prevCompVal, prevDesigVal,
             prevDeptVal, empStartVal, empEndVal,
             lastSalaryVal, prevLocVal,
-            JSON.stringify(profileData), accountStatusVal, payrollEligibleVal, dbColumnRowVersion,
+            JSON.stringify(profileData), accountStatusVal, payrollEligibleVal, resolvedRoleIdVal, dbColumnRowVersion,
           ]
         );
 
@@ -1740,10 +1792,11 @@ export class EmployeeProfileSyncService {
       throw err;
     }
 
-    // Invalidate ALL employee & auth caches immediately after transaction commit
+    // Invalidate ALL employee, gateway & auth caches immediately after transaction commit
     memoryCache.invalidatePattern('emp_');
     memoryCache.invalidatePattern('ss_');
     memoryCache.invalidatePattern('employees_');
+    memoryCache.invalidatePattern('dg_caller_');
     memoryCache.invalidate('employees_all_active');
     authRepository.invalidateUserCache({
       id: txResult?.employee?.id,

@@ -39,6 +39,7 @@ import {
 } from '../../services/attendanceCalculationEngine';
 import type { XlsxColumnFormat, XlsxHorizontalAlign } from '../../utils/exportUtils';
 import { Clock } from 'lucide-react';
+import { isCeoRole, isAccountsRole, isCeoOrHrRole } from '../../utils/roleAccess';
 
 export const PayrollManagement: React.FC = () => {
   const {
@@ -95,26 +96,12 @@ export const PayrollManagement: React.FC = () => {
     [companyInfo, businessSettings, companyBranches]
   );
 
-  // Define strict approval authority: CEO, Super Admin, HR Manager, HR Admin
-  const isApprovalAuthority =
-    ['CEO', 'Super Admin', 'HR Manager', 'HR Admin'].includes(currentUser.role) ||
-    (currentUser as any).designation?.toLowerCase().includes('ceo') ||
-    (currentUser as any).designation?.toLowerCase().includes('managing director');
+  // Strict role-based payroll authority: CEO, HR, Accounts, or Employee
+  const isCEOUser = isCeoRole(currentUser);
+  const isApprovalAuthority = isCeoOrHrRole(currentUser);
+  const isAccountsUser = isAccountsRole(currentUser);
 
-  // Define Accounts Department users: Finance Manager or Accounts/Finance department/designation
-  const isAccountsUser =
-    currentUser.role === 'Finance Manager' ||
-    (currentUser.department && (currentUser.department.toLowerCase().includes('accounts') || currentUser.department.toLowerCase().includes('finance'))) ||
-    (currentUser.designation && (currentUser.designation.toLowerCase().includes('account') || currentUser.designation.toLowerCase().includes('finance')));
-
-  // CEO / Managing Director (CEO login uses 'Super Admin')
-  const isCEOUser =
-    currentUser.role === 'CEO' ||
-    currentUser.role === 'Super Admin' ||
-    (currentUser as any).designation?.toLowerCase().includes('ceo') ||
-    (currentUser as any).designation?.toLowerCase().includes('managing director');
-
-  const isEmployeeRole = currentUser.role === 'Employee' && !isAccountsUser && !isCEOUser && !isApprovalAuthority;
+  const isEmployeeRole = !isAccountsUser && !isCEOUser && !isApprovalAuthority;
   const isPrivilegedViewer = isApprovalAuthority && !isAccountsUser;
   const canProcessPayroll = isApprovalAuthority && !isAccountsUser;
 

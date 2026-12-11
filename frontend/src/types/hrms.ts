@@ -164,6 +164,8 @@ export interface Employee {
   lastLoginAt?: string;
   skills?: string[];
   role?: Role | string;
+  roleId?: string;
+  role_id?: string;
   maritalStatus?: 'Single' | 'Married' | 'Divorced' | 'Widowed';
   bloodGroup?: 'A+' | 'A-' | 'B+' | 'B-' | 'AB+' | 'AB-' | 'O+' | 'O-' | '';
   workLocation?: string;
@@ -254,6 +256,7 @@ export interface Employee {
   };
   systemAccess?: {
     role?: Role;
+    roleExplicitlySet?: boolean;
     status?: 'Active' | 'Inactive';
     permissions?: string[];
     sendInvite?: boolean;

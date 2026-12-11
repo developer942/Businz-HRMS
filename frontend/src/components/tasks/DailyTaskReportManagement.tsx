@@ -15,6 +15,7 @@ import { formatDateDDMMYYYY, formatDateDayMonthYear } from '../../utils/dateUtil
 import { exportToExcel, exportToPDF } from '../../utils/exportUtils';
 import { preventSpaceEnterPropagation } from '../../utils/keyboardUtils';
 import type { TaskAssigneeStatus } from '../../types/tasks';
+import { isCeoOrHrRole } from '../../utils/roleAccess';
 
 interface Props {
   onViewTask: (taskId: string) => void;
@@ -58,21 +59,7 @@ export const DailyTaskReportManagement: React.FC<Props> = ({ onViewTask }) => {
     );
   }, [employees, currentUser]);
 
-  const isManagerOrAdmin = useMemo(() => {
-    const role = (currentUser.role || '').trim();
-    if (
-      role === 'Super Admin' ||
-      role === 'CEO' ||
-      role === 'HR' ||
-      role === 'HR Manager' ||
-      role === 'HR Admin'
-    ) {
-      return true;
-    }
-    const desig = (currentEmpRecord?.designation || currentUser.designation || '').toLowerCase();
-    const dept = (currentEmpRecord?.department || currentUser.department || '').toLowerCase();
-    return desig === 'ceo' || desig.includes('managing director') || dept === 'hr' || dept.includes('human resource');
-  }, [currentUser, currentEmpRecord]);
+  const isManagerOrAdmin = useMemo(() => isCeoOrHrRole(currentUser), [currentUser]);
 
   const [reportScope, setReportScope] = useState<'all' | 'my_reports' | 'team_reports'>(
     isManagerOrAdmin ? 'all' : 'my_reports'

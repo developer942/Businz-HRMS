@@ -50,6 +50,7 @@ async function resolveActor(req: Request): Promise<AdvanceActorContext> {
     department: department || 'General',
     designation: designation || String(u.role || 'Staff'),
     companyId: resolvedCompany,
+    roleExplicitlySet: Boolean(u.roleExplicitlySet),
   };
 }
 

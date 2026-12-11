@@ -236,16 +236,43 @@ export const createEmployee = async (req: Request, res: Response, next: NextFunc
     // Generate or accept provided temporary password (hashed once inside the atomic DB transaction)
     const temporaryPassword = ((req.body.password || (validated as any).password) as string)?.trim() || generateTemporaryPassword();
 
-    // Determine role dynamically
-    const userRole = (req.body.role as any) || (
-      (validated.designation || '').toLowerCase().includes('ceo') || (validated.department || '').toLowerCase() === 'management'
-        ? 'CEO'
-        : (validated.designation || '').toLowerCase().includes('hr') || (validated.department || '').toLowerCase() === 'hr'
-        ? 'HR Manager'
-        : (validated.designation || '').toLowerCase().includes('account') || (validated.designation || '').toLowerCase().includes('finance') || (validated.department || '').toLowerCase() === 'accounts' || (validated.department || '').toLowerCase() === 'finance'
-        ? 'Finance Manager'
-        : 'Employee'
-    );
+    // Determine role strictly from explicit role selection when provided (CEO, HR, Accounts, Employee)
+    const rawExplicitRole = String(req.body.role || req.body.systemAccess?.role || '').trim();
+    const hasExplicitRole = rawExplicitRole.length > 0;
+    const normalizeExplicitRole = (raw: string): string => {
+      const lower = raw.trim().toLowerCase();
+      if (lower === 'ceo') return 'CEO';
+      if (lower === 'super admin' || lower === 'super_admin') return 'Super Admin';
+      if (lower === 'hr' || lower === 'hr manager' || lower === 'hr admin' || lower === 'hr_admin' || lower === 'admin') {
+        return 'HR Manager';
+      }
+      if (lower === 'accounts' || lower === 'accountant' || lower === 'finance' || lower === 'finance manager' || lower === 'finance_manager') {
+        return 'Finance Manager';
+      }
+      if (lower === 'department manager' || lower === 'dept manager' || lower === 'dept_manager' || lower === 'department head') {
+        return 'Department Manager';
+      }
+      if (lower === 'employee') return 'Employee';
+      return raw.trim();
+    };
+
+    const userRole = hasExplicitRole
+      ? normalizeExplicitRole(rawExplicitRole)
+      : (
+          (validated.designation || '').toLowerCase().includes('ceo') || (validated.department || '').toLowerCase() === 'management'
+            ? 'CEO'
+            : (validated.designation || '').toLowerCase().includes('hr') || (validated.department || '').toLowerCase() === 'hr'
+            ? 'HR Manager'
+            : (validated.designation || '').toLowerCase().includes('account') || (validated.designation || '').toLowerCase().includes('finance') || (validated.department || '').toLowerCase() === 'accounts' || (validated.department || '').toLowerCase() === 'finance'
+            ? 'Finance Manager'
+            : 'Employee'
+        );
+
+    const incomingSystemAccess =
+      req.body.systemAccess && typeof req.body.systemAccess === 'object' ? { ...req.body.systemAccess } : {};
+    delete incomingSystemAccess.password;
+    delete incomingSystemAccess.portalPassword;
+    delete incomingSystemAccess.plainPassword;
 
     // ATOMIC CREATE: employee master row + bcrypt login + role + shift + salary structure + CREATE audit log
     const newEmp = await employeeRepository.createEmployee(
@@ -255,6 +282,11 @@ export const createEmployee = async (req: Request, res: Response, next: NextFunc
         email: cleanEmail,
         companyId,
         role: userRole,
+        systemAccess: {
+          ...incomingSystemAccess,
+          role: userRole,
+          roleExplicitlySet: hasExplicitRole || Boolean(incomingSystemAccess.roleExplicitlySet),
+        },
         mustChangePassword: true,
         accountStatus: 'ACTIVE',
         status: 'Active',

@@ -52,6 +52,7 @@ import {
   DUPLICATE_REQUEST_ERROR_MESSAGE 
 } from '../../utils/requestValidation';
 import { handleFormKeyDown, preventSpaceEnterPropagation } from '../../utils/keyboardUtils';
+import { isCeoRole, isHrRole, isAccountsRole } from '../../utils/roleAccess';
 
 interface AdvanceSalaryManagementProps {
   openAddModal?: boolean;
@@ -85,31 +86,16 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
     void refreshLoanRecords();
   }, [activeCompanyId, currentUser.id, currentUser.employeeId]);
 
-  // Define Accounts Department users: Finance Manager or Accounts/Finance department/designation
-  const isAccountsUser = 
-    currentUser.role === 'Finance Manager' ||
-    (currentUser.department && (currentUser.department.toLowerCase().includes('accounts') || currentUser.department.toLowerCase().includes('finance'))) ||
-    (currentUser.designation && (currentUser.designation.toLowerCase().includes('account') || currentUser.designation.toLowerCase().includes('finance')));
-
-  // CEO / Managing Director and HR approval authority per Advance Salary Policy
-  const isCEOUser =
-    currentUser.role === 'CEO' ||
-    currentUser.role === 'Super Admin' ||
-    (currentUser as any).designation?.toLowerCase().includes('ceo') ||
-    (currentUser as any).designation?.toLowerCase().includes('managing director');
-
-  const isHRUser =
-    currentUser.role === 'HR' ||
-    currentUser.role === 'HR Manager' ||
-    currentUser.role === 'Admin' ||
-    (currentUser.department && (currentUser.department.toLowerCase().includes('hr') || currentUser.department.toLowerCase().includes('human resource'))) ||
-    (currentUser.designation && currentUser.designation.toLowerCase().includes('hr'));
+  // Strict role-based authority: CEO, HR, Accounts, or Employee
+  const isAccountsUser = isAccountsRole(currentUser);
+  const isCEOUser = isCeoRole(currentUser);
+  const isHRUser = isHrRole(currentUser);
 
   const approvalByPolicy = activeLoanPolicy?.approvalBy || 'HR_OR_CEO';
   const isApprovalAuthority = approvalByPolicy === 'CEO' ? isCEOUser : (isCEOUser || isHRUser);
 
   // Accounts staff and regular employees view/apply for their own advances
-  const isEmployeeRole = (currentUser.role === 'Employee' || isAccountsUser) && !isCEOUser && !isHRUser;
+  const isEmployeeRole = !isCEOUser && !isHRUser;
   const isViewingAsEmployee = isEmployeeRole;
 
   const isHrEmployeeRecord = (employeeId?: string, employeeName?: string) => {

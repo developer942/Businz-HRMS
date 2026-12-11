@@ -12,6 +12,7 @@ import {
   fetchAttendanceSettings,
   updateAttendanceSettingsApi,
 } from '../../services/attendanceApi';
+import { isCeoRole, isHrRole, isCeoOrHrRole } from '../../utils/roleAccess';
 import {
   Clock,
   CalendarCheck,
@@ -134,20 +135,9 @@ export const AttendanceTimeSettings: React.FC = () => {
     }
   };
 
-  const userRole = (currentUser?.role as string) || '';
-  const isCEO = userRole === 'CEO' ||
-    userRole === 'Super Admin' ||
-    currentUser?.designation === 'CEO' ||
-    currentUser?.employeeId === 'EMP-000' ||
-    userRole.toLowerCase().includes('ceo');
-
-  const isHR = userRole === 'HR Admin' ||
-    userRole === 'HR Manager' ||
-    userRole === 'HR' ||
-    userRole.toLowerCase().includes('hr') ||
-    currentUser?.department?.toLowerCase().includes('hr');
-
-  const isPrivileged = isCEO || isHR || userRole === 'Management' || userRole === 'Super Admin' || userRole !== 'Employee';
+  const isCEO = isCeoRole(currentUser);
+  const isHR = isHrRole(currentUser);
+  const isPrivileged = isCeoOrHrRole(currentUser);
   const [activeSubTab, setActiveSubTab] = useState<'policies' | 'week_off' | 'ot_policies' | 'gps'>('policies');
 
   // Policy Modal State

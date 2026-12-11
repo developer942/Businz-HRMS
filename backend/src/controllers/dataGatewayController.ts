@@ -240,6 +240,7 @@ async function resolveCallerIdentifiers(req: Request): Promise<{
   callerName: string;
   callerDepartment: string;
   callerDesignation: string;
+  roleExplicitlySet: boolean;
 }> {
   let callerEmpCode = String(req.user?.employeeId || '').trim().toLowerCase();
   let callerUuid = String(req.user?.id || '').trim().toLowerCase();
@@ -247,6 +248,7 @@ async function resolveCallerIdentifiers(req: Request): Promise<{
   let callerName = String(req.user?.name || '').trim().toLowerCase();
   let callerDepartment = String((req.user as any)?.department || '').trim().toLowerCase();
   let callerDesignation = String((req.user as any)?.designation || '').trim().toLowerCase();
+  let roleExplicitlySet = false;
 
   const cacheKey = `dg_caller_${callerUuid}_${callerEmpCode}_${callerEmail}`;
   const cached = memoryCache.get<{
@@ -255,12 +257,14 @@ async function resolveCallerIdentifiers(req: Request): Promise<{
     callerName: string;
     callerDepartment: string;
     callerDesignation: string;
+    roleExplicitlySet: boolean;
   }>(cacheKey);
   if (cached) return cached;
 
   try {
     const res = await query(
-      `SELECT e.id, e.employee_id, e.first_name, e.last_name, e.designation, d.name AS department_name
+      `SELECT e.id, e.employee_id, e.first_name, e.last_name, e.designation, d.name AS department_name,
+              COALESCE((e.profile_data->'systemAccess'->>'roleExplicitlySet')::boolean, FALSE) AS role_explicitly_set
        FROM public.employees e
        LEFT JOIN public.departments d ON d.id = e.department_id
        WHERE (LOWER(e.employee_id) = $1 AND $1 <> '') OR (LOWER(e.email) = $2 AND $2 <> '') OR e.id::text = $3
@@ -282,11 +286,14 @@ async function resolveCallerIdentifiers(req: Request): Promise<{
       if (res.rows[0].designation) {
         callerDesignation = String(res.rows[0].designation).trim().toLowerCase();
       }
+      if (res.rows[0].role_explicitly_set === true) {
+        roleExplicitlySet = true;
+      }
     }
   } catch {
     // Ignore lookup fallback errors in mock/test environments
   }
-  const resolved = { callerEmpCode, callerUuid, callerName, callerDepartment, callerDesignation };
+  const resolved = { callerEmpCode, callerUuid, callerName, callerDepartment, callerDesignation, roleExplicitlySet };
   memoryCache.set(cacheKey, resolved, 120);
   return resolved;
 }
@@ -296,6 +303,7 @@ export function resolveEffectiveGatewayRoles(params: {
   callerEmpCode: string;
   callerDepartment: string;
   callerDesignation: string;
+  roleExplicitlySet?: boolean;
 }): {
   isCeoUser: boolean;
   isHrAdmin: boolean;
@@ -307,6 +315,19 @@ export function resolveEffectiveGatewayRoles(params: {
   const empUpper = String(params.callerEmpCode || '').trim().toUpperCase();
   const deptLower = String(params.callerDepartment || '').trim().toLowerCase();
   const desigLower = String(params.callerDesignation || '').trim().toLowerCase();
+
+  if (params.roleExplicitlySet) {
+    const isCeoUser =
+      roleLower === 'ceo' ||
+      roleLower === 'super admin' ||
+      roleLower === 'management' ||
+      roleLower === 'erp administrator' ||
+      empUpper === 'EMP-000';
+    const isHrAdmin = isCeoUser || HR_ADMIN_ROLES.has(roleTrim) || roleLower === 'hr';
+    const isFinanceAdmin = isHrAdmin || FINANCE_ADMIN_ROLES.has(roleTrim) || roleLower === 'accounts';
+    const isPrivileged = isCompanyWideGatewayRole(roleTrim) || isCeoUser || isHrAdmin;
+    return { isCeoUser, isHrAdmin, isFinanceAdmin, isPrivileged };
+  }
 
   const isCeoUser =
     roleLower === 'ceo' ||
@@ -679,6 +700,7 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
       callerName,
       callerDepartment,
       callerDesignation,
+      roleExplicitlySet,
     } = await resolveCallerIdentifiers(req);
     const { isCeoUser, isHrAdmin, isFinanceAdmin, isPrivileged } =
       resolveEffectiveGatewayRoles({
@@ -686,6 +708,7 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
         callerEmpCode,
         callerDepartment,
         callerDesignation,
+        roleExplicitlySet,
       });
     const rolePermissions = rbacRepository.getRolePermissions(userRole);
 

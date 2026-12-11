@@ -47,6 +47,7 @@ import { StandardTablePagination } from '../common/StandardTablePagination';
 import { ExportDropdown } from '../common/ExportDropdown';
 import { downloadCSV, downloadExcel, downloadPDF } from '../../utils/exportUtils';
 import { handleFormKeyDown, preventSpaceEnterPropagation } from '../../utils/keyboardUtils';
+import { isCeoRole, isHrRole, isAccountsRole, isCeoOrHrRole } from '../../utils/roleAccess';
 
 interface LeaveManagementProps {
   openApplyModal?: boolean;
@@ -92,18 +93,15 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
     setReminderSentSet(prev => new Set(prev).add(l.id));
   };
 
-  const isCEO = currentUser.role === 'CEO' || currentUser.role === 'Super Admin' || (currentUser as any).designation?.toLowerCase().includes('ceo') || currentUser.employeeId === 'EMP-000';
-  const isHRApprover = currentUser.role === 'HR Admin' || currentUser.role === 'HR Manager' || currentUser.role === 'HR' || (currentUser as any).department?.toLowerCase().includes('hr');
-  const isAccountsStaff =
-    currentUser.role === 'Finance Manager' ||
-    Boolean(currentUser.department && (currentUser.department.toLowerCase().includes('account') || currentUser.department.toLowerCase().includes('finance'))) ||
-    Boolean((currentUser as any).designation && ((currentUser as any).designation.toLowerCase().includes('account') || (currentUser as any).designation.toLowerCase().includes('finance')));
+  const isCEO = isCeoRole(currentUser);
+  const isHRApprover = isHrRole(currentUser);
+  const isAccountsStaff = isAccountsRole(currentUser);
   const isEmployeeRole =
     (currentUser.role === 'Employee' || currentUser.role === 'Staff' || currentUser.role === 'Assignee' || isAccountsStaff) &&
     !isCEO &&
     !isHRApprover;
   const isManagerRole = currentUser.role === 'Department Manager' && !isAccountsStaff;
-  const isPrivileged = currentUser.role === 'Super Admin' || currentUser.role === 'HR Admin' || currentUser.role === 'HR Manager' || currentUser.role === 'CEO' || currentUser.role === 'Management';
+  const isPrivileged = isCeoOrHrRole(currentUser);
   const canApprove = isCEO || isHRApprover;
   const employeeByKeyMap = useMemo(() => {
     const map = new Map<string, (typeof employees)[number]>();

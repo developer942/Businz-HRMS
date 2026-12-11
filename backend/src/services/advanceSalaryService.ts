@@ -32,6 +32,7 @@ export interface AdvanceActorContext {
   department: string;
   designation: string;
   companyId: string;
+  roleExplicitlySet?: boolean;
 }
 
 export class AdvanceSalaryError extends Error {
@@ -46,37 +47,33 @@ export class AdvanceSalaryError extends Error {
 
 export function classifyAdvanceActor(actor: AdvanceActorContext) {
   const role = String(actor.role || '').trim().toLowerCase();
-  const dept = String(actor.department || '').trim().toLowerCase();
-  const desig = String(actor.designation || '').trim().toLowerCase();
+  const explicit = Boolean(actor.roleExplicitlySet);
+  const dept = explicit ? '' : String(actor.department || '').trim().toLowerCase();
+  const desig = explicit ? '' : String(actor.designation || '').trim().toLowerCase();
   const empId = String(actor.employeeId || '').trim().toUpperCase();
 
   const isCeo =
     role === 'ceo' ||
     role === 'super admin' ||
     role === 'super_admin' ||
-    desig.includes('ceo') ||
-    desig.includes('managing director') ||
-    empId === 'VRM-001' ||
+    (!explicit && (desig.includes('ceo') || desig.includes('managing director') || empId === 'VRM-001')) ||
     empId === 'EMP-000';
 
   const isHr =
     role === 'hr' ||
     role === 'hr manager' ||
     role === 'hr_manager' ||
+    role === 'hr admin' ||
     role === 'admin' ||
-    dept === 'hr' ||
-    dept.includes('human resource') ||
-    desig.includes('hr');
+    (!explicit && (dept === 'hr' || dept.includes('human resource') || desig.includes('hr')));
 
   const isAccounts =
     role === 'accounts' ||
     role === 'finance manager' ||
     role === 'finance_manager' ||
     role === 'finance' ||
-    dept.includes('accounts') ||
-    dept.includes('finance') ||
-    desig.includes('account') ||
-    desig.includes('finance');
+    role === 'accountant' ||
+    (!explicit && (dept.includes('accounts') || dept.includes('finance') || desig.includes('account') || desig.includes('finance')));
 
   return {
     isCeo,

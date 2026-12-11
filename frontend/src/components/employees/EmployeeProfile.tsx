@@ -4,6 +4,15 @@ import { useHRMS } from '../../context/HRMSContext';
 import { Employee, Role } from '../../types/hrms';
 import { SalaryComponentConfig } from '../../types/settings';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY, normalizeToYYYYMMDD } from '../../utils/dateUtils';
+import {
+  ASSIGNABLE_ROLE_OPTIONS,
+  canonicalizeRoleValue,
+  getCanonicalRoleId,
+  getPermissionsForRole,
+  getRoleDisplayLabel,
+  isCeoRole,
+  isHrRole,
+} from '../../utils/roleAccess';
 import { DateInput } from '../common/DateInput';
 import {
   X,
@@ -321,50 +330,23 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
-  // Permission strictly restricted to CEO and HR administrators only (no other roles allowed)
+  // Permission strictly restricted to CEO and HR roles only
   const canActivateOrDeactivate = Boolean(
-    currentUser?.role === 'CEO' ||
-    currentUser?.designation === 'CEO' ||
-    (currentUser?.designation && currentUser.designation.toLowerCase().includes('ceo')) ||
-    currentUser?.role === 'Super Admin' ||
-    currentUser?.role === 'Admin' ||
-    currentUser?.role === 'ERP Administrator' ||
-    (currentUser?.role && currentUser.role.toLowerCase().includes('admin')) ||
-    (currentUser?.role && currentUser.role.toLowerCase().includes('ceo')) ||
-    currentUser?.employeeId === 'EMP-000' ||
+    isCeoRole(currentUser) ||
+    isHrRole(currentUser) ||
     currentUser?.employeeId === 'OWNER-001' ||
-    currentUser?.role === 'HR Admin' ||
-    currentUser?.role === 'HR Manager' ||
-    (currentUser?.role && currentUser.role.toLowerCase().includes('hr')) ||
     (currentUser?.email && currentUser.email.toLowerCase().trim() === 'developer@businz.com')
   );
 
   // Check if current user is CEO or authorized HR administrator
   const isCEOorHR = Boolean(
     canActivateOrDeactivate ||
-    currentUser?.role === 'ERP Administrator' ||
-    currentUser?.role === 'Admin' ||
-    currentUser?.role === 'Super Admin' ||
-    (currentUser?.role && currentUser.role.toLowerCase().includes('admin')) ||
-    (currentUser?.role && currentUser.role.toLowerCase().includes('hr')) ||
-    (currentUser?.role && currentUser.role.toLowerCase().includes('ceo')) ||
     hasPermission('employees', 'edit')
   );
 
-  const isSuperAdminOrCEO = Boolean(
-    currentUser?.role === 'CEO' ||
-    currentUser?.designation === 'CEO' ||
-    currentUser?.role === 'Super Admin' ||
-    currentUser?.role === 'ERP Administrator'
-  );
+  const isSuperAdminOrCEO = isCeoRole(currentUser);
 
-  const isHR = Boolean(
-    currentUser?.role === 'HR Admin' ||
-    currentUser?.role === 'HR Manager' ||
-    currentUser?.designation?.toLowerCase().includes('hr') ||
-    currentUser?.department?.toLowerCase() === 'hr' ||
-    currentUser?.department?.toLowerCase() === 'human resources'
-  );
+  const isHR = isHrRole(currentUser);
 
   const canViewAuditHistory = Boolean(isSuperAdminOrCEO || isHR || canActivateOrDeactivate);
 
@@ -637,7 +619,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
 
       // 9. System Access & Security (passwords are strictly decoupled from profile forms)
       officialUsername: (emp as any).officialUsername || emp.employeeId || emp.id,
-      role: (isEmpCEO ? 'CEO' : (emp.systemAccess?.role || emp.role || 'Employee')) as Role,
+      role: canonicalizeRoleValue(emp.systemAccess?.role || emp.role || (isEmpCEO ? 'CEO' : 'Employee')) as Role,
       accountStatus: ((emp.accountStatus as any) || (emp.status === 'Terminated' || emp.status === 'Inactive' ? 'DEACTIVATED' : 'ACTIVE')) as 'ACTIVE' | 'DEACTIVATED' | 'DISABLED',
       mustChangePassword: Boolean(emp.mustChangePassword ?? false),
       credentialEmailStatus: emp.credentialEmailStatus || 'NOT_SENT',
@@ -1264,14 +1246,14 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
 
       documents: formData.documents,
       accountStatus: formData.accountStatus,
+      role: canonicalizeRoleValue(formData.role),
       systemAccess: {
-        role: formData.role,
+        role: canonicalizeRoleValue(formData.role),
+        roleExplicitlySet: true,
         status: (formData.accountStatus === 'ACTIVE' ? 'Active' : 'Inactive') as 'Active' | 'Inactive',
-        permissions: (formData.role === 'CEO' || formData.department === 'CEO' || formData.designation === 'CEO')
-          ? ['Dashboard', 'Employees', 'Attendance', 'Leaves', 'Payroll', 'Projects', 'Recruitment', 'Performance', 'Reports', 'Settings', 'CEO', 'All']
-          : (currentEmp.systemAccess?.permissions || ['Dashboard', 'Attendance', 'Leaves', 'Tasks']),
+        permissions: getPermissionsForRole(formData.role),
         sendInvite: false
-      }
+      } as any
     };
 
     const baseForm = baselineFormRef.current || getInitialFormData(currentEmp);
@@ -1583,7 +1565,12 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       scopedPayload.shiftDetails = updatedData.shiftDetails;
     }
     if (isFieldChanged('documents')) scopedPayload.documents = updatedData.documents;
-    if (isFieldChanged('systemAccess')) scopedPayload.systemAccess = updatedData.systemAccess;
+    if (isFieldChanged('systemAccess')) {
+      const canonicalRole = canonicalizeRoleValue(formData.role);
+      scopedPayload.role = canonicalRole;
+      scopedPayload.roleId = getCanonicalRoleId(canonicalRole);
+      scopedPayload.systemAccess = updatedData.systemAccess;
+    }
 
     const baseValuesSnapshot: Record<string, any> = {
       firstName: (baseForm.firstName || '').trim(),
@@ -2259,7 +2246,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
 
         {/* Designation */}
         <div>
-          <label style={labelStyle}>Designation / Role</label>
+          <label style={labelStyle}>Designation</label>
           {isEditing ? (
             <select
               value={formData.designation}
@@ -2275,6 +2262,42 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             </select>
           ) : (
             <div style={viewValueStyle}>{currentEmp.designation || formData.designation || '—'}</div>
+          )}
+        </div>
+
+        {/* Role (Role-Based Access) */}
+        <div>
+          <label style={labelStyle}>Role (Portal Access)</label>
+          {isEditing ? (
+            <select
+              value={canonicalizeRoleValue(formData.role)}
+              onChange={(e) => handleChange('role', e.target.value as Role)}
+              style={selectStyle}
+            >
+              {ASSIGNABLE_ROLE_OPTIONS.map(opt => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
+              {!ASSIGNABLE_ROLE_OPTIONS.some(o => o.value === canonicalizeRoleValue(formData.role)) && (
+                <option value={formData.role}>{getRoleDisplayLabel(formData.role)}</option>
+              )}
+            </select>
+          ) : (
+            <div style={viewValueStyle}>
+              <span style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                backgroundColor: '#ECFEFF',
+                color: '#0E7490',
+                border: '1px solid #A5F3FC',
+                padding: '2px 10px',
+                borderRadius: '999px',
+                fontWeight: 700,
+                fontSize: '0.78rem'
+              }}>
+                {getRoleDisplayLabel(currentEmp.systemAccess?.role || currentEmp.role || formData.role)}
+              </span>
+            </div>
           )}
         </div>
 
@@ -4215,20 +4238,16 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                 <label style={labelStyle}>Role {isEditing && <span style={{ color: '#EF4444' }}>*</span>}</label>
                 {isEditing ? (
                   <select
-                    value={formData.role}
+                    value={canonicalizeRoleValue(formData.role)}
                     onChange={(e) => handleChange('role', e.target.value as Role)}
                     style={selectStyle}
                   >
-                    <option value="CEO">CEO</option>
-                    <option value="HR">HR</option>
-                    <option value="Admin">Admin</option>
-                    <option value="Manager">Manager</option>
-                    <option value="Team Leader">Team Leader</option>
-                    <option value="Employee">Employee</option>
-                    <option value="Super Admin">Super Admin</option>
-                    <option value="HR Admin">HR Admin</option>
-                    <option value="HR Manager">HR Manager</option>
-                    <option value="Department Manager">Department Manager</option>
+                    {ASSIGNABLE_ROLE_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                    {!ASSIGNABLE_ROLE_OPTIONS.some(o => o.value === canonicalizeRoleValue(formData.role)) && (
+                      <option value={formData.role}>{getRoleDisplayLabel(formData.role)}</option>
+                    )}
                   </select>
                 ) : (
                   <div style={viewValueStyle}>
@@ -4244,7 +4263,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
                       fontWeight: 600,
                       fontSize: '0.8rem'
                     }}>
-                      <ShieldCheck size={13} color="#64748B" /> {formData.role || 'Employee'}
+                      <ShieldCheck size={13} color="#64748B" /> {getRoleDisplayLabel(formData.role)}
                     </span>
                   </div>
                 )}

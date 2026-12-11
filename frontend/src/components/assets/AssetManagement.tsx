@@ -28,6 +28,7 @@ import { StandardFloatingActionBar } from '../common/StandardFloatingActionBar';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { ExportDropdown } from '../common/ExportDropdown';
 import { downloadCSV, downloadExcel, downloadPDF, ExportColumn } from '../../utils/exportUtils';
+import { isCeoOrHrRole } from '../../utils/roleAccess';
 
 export const AssetManagement: React.FC = () => {
   const { assets, addAsset, updateAsset, assignAsset, deleteAsset, employees, currentUser, hasPermission } = useHRMS();
@@ -40,23 +41,12 @@ export const AssetManagement: React.FC = () => {
     return baseDate.toISOString().split('T')[0];
   };
 
-  const isHRorAdmin = 
-    currentUser.role === 'Super Admin' || 
-    currentUser.role === 'Admin' || 
-    currentUser.role === 'CEO' || 
-    currentUser.role === 'HR Admin' || 
-    currentUser.role === 'HR Manager' || 
-    currentUser.role === 'HR' || 
-    currentUser.role === 'Management' || 
-    currentUser.role === 'ERP Administrator' ||
-    (currentUser.department && (currentUser.department.toLowerCase() === 'hr' || currentUser.department.toLowerCase() === 'human resources')) || 
-    (currentUser.designation && currentUser.designation.toLowerCase().includes('hr')) ||
-    currentUser.designation === 'CEO' ||
-    (currentUser.designation && currentUser.designation.toLowerCase().includes('ceo')) ||
+  const isHRorAdmin =
+    isCeoOrHrRole(currentUser) ||
     (typeof hasPermission === 'function' && (hasPermission('assets', 'create') || hasPermission('assets', 'edit')));
 
   const canManageAssets = isHRorAdmin;
-  const isEmployeeRole = (currentUser.role === 'Employee' || currentUser.role === 'Assignee') && !isHRorAdmin;
+  const isEmployeeRole = !isHRorAdmin;
 
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [categoryFilter, setCategoryFilter] = useState<string>('All');

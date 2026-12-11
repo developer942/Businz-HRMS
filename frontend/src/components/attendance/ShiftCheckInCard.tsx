@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { ShiftWindowEvaluation, formatShiftCountdown } from '../../services/shiftAttendanceEngine';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
+import { isCeoRole } from '../../utils/roleAccess';
 
 interface ShiftCheckInCardProps {
   employeeId?: string;
@@ -139,7 +140,7 @@ export const ShiftCheckInCard: React.FC<ShiftCheckInCardProps> = ({
     return formatShiftCountdown(diffSecs);
   }, [shiftEval]);
 
-  const isExecutiveCEO = currentUser.role === 'CEO' || currentUser.designation?.toLowerCase().includes('ceo');
+  const isExecutiveCEO = isCeoRole(currentUser);
   if (isExecutiveCEO) {
     return (
       <div 

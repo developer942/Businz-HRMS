@@ -23,6 +23,7 @@ import { DailyTaskReportManagement } from './DailyTaskReportManagement';
 import { NewTaskForm } from './NewTaskForm';
 import { TaskDetailModal } from './TaskDetailModal';
 import { computeDueStatus } from '../../types/tasks';
+import { isCeoOrHrRole } from '../../utils/roleAccess';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { downloadCSV, downloadExcel, downloadPDF } from '../../utils/exportUtils';
 import { ExportDropdown } from '../common/ExportDropdown';
@@ -54,26 +55,8 @@ export const TaskManagement: React.FC = () => {
   }, [employees, currentUser]);
 
   // Strictly HR / CEO / Super Admin can view company-wide Register, Reports, and Total Tasks KPI row.
-  // Regular Employees (including Developers, BDEs, Team Leads, Department Managers) see ONLY:
-  // My Tasks, Assigned, Team, and Daily.
-  const isManagerOrAdmin = useMemo(() => {
-    const role = (currentUser.role || '').trim();
-    if (
-      role === 'Super Admin' ||
-      role === 'CEO' ||
-      role === 'HR' ||
-      role === 'HR Manager' ||
-      role === 'HR Admin'
-    ) {
-      return true;
-    }
-    const desig = (currentEmpRecord?.designation || currentUser.designation || '').toLowerCase();
-    const dept = (currentEmpRecord?.department || currentUser.department || '').toLowerCase();
-    if (desig === 'ceo' || desig.includes('managing director') || dept === 'hr' || dept.includes('human resource')) {
-      return true;
-    }
-    return false;
-  }, [currentUser, currentEmpRecord]);
+  // Regular Employees & Accounts see ONLY: My Tasks, Assigned, Team, and Daily.
+  const isManagerOrAdmin = useMemo(() => isCeoOrHrRole(currentUser), [currentUser]);
 
   const myReadKey = useMemo(() => {
     return String(currentUser.employeeId || currentUser.id || currentUser.email || currentUser.name || '')

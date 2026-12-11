@@ -9,6 +9,7 @@ import {
 } from '../../utils/customerExport';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { SendWhatsAppModal } from './SendWhatsAppModal';
+import { isCeoOrHrRole, isAccountsRole } from '../../utils/roleAccess';
 import {
   Search,
   Download,
@@ -525,42 +526,13 @@ export const CustomerRecordsView: React.FC<CustomerRecordsViewProps> = ({
     }
   };
 
-  // Delete authorization (matches backend RBAC + collector ownership rules)
+  // Delete authorization (strict role-based check matching backend RBAC + collector ownership rules)
   const canDeleteAnyContact = (() => {
     const role = (currentUser?.role || '').trim();
-    const designation = (currentUser?.designation || '').trim().toLowerCase();
-    const department = (currentUser?.department || '').trim().toLowerCase();
-    if (
-      [
-        'Super Admin',
-        'CEO',
-        'Admin',
-        'HR',
-        'HR Manager',
-        'HR Admin',
-        'Manager',
-        'Department Manager',
-        'Department Head',
-        'Team Leader',
-        'Accounts',
-        'Finance Manager',
-        'Management',
-        'ERP Administrator'
-      ].includes(role)
-    ) {
+    if (isCeoOrHrRole(currentUser) || isAccountsRole(currentUser)) {
       return true;
     }
-    if (
-      designation.includes('ceo') ||
-      designation.includes('managing director') ||
-      designation.includes('accounts') ||
-      designation.includes('finance') ||
-      department.includes('accounts') ||
-      department.includes('finance')
-    ) {
-      return true;
-    }
-    return false;
+    return ['Manager', 'Department Manager', 'Department Head', 'Team Leader'].includes(role);
   })();
 
   const canDeleteContact = (contact: CustomerContact): boolean => {

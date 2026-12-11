@@ -116,6 +116,7 @@ export interface UserAccount {
   isSystemAccount?: boolean;
   attendanceMethod?: string;
   canonicalAttendanceMethod?: string;
+  roleExplicitlySet?: boolean;
 }
 
 const inMemoryTestOverrides = new Map<string, UserAccount>();
@@ -260,19 +261,23 @@ export class AuthRepository {
 
   private async mapDbRowToUserAccount(data: any): Promise<UserAccount> {
     let userRole: UserRole = 'Employee';
-    const roleKey = (data.role_key || '').toLowerCase();
-    const roleName = data.role_name || '';
+    const roleKey = (data.role_key || '').trim().toLowerCase();
+    const roleName = (data.role_name || '').trim();
     const profileData = typeof data.profile_data === 'object' && data.profile_data !== null ? data.profile_data : {};
-    const sysAccessRole = String(profileData?.systemAccess?.role || profileData?.role || '').toLowerCase();
-    const deptName = String(data.department || profileData?.department || '').toLowerCase();
-    const dLower = String(data.designation || '').toLowerCase();
+    const sysAccessRole = String(profileData?.systemAccess?.role || profileData?.role || '').trim().toLowerCase();
+    const roleExplicitlySet = Boolean(profileData?.systemAccess?.roleExplicitlySet);
+    const deptName = String(data.department || profileData?.department || '').trim().toLowerCase();
+    const dLower = String(data.designation || '').trim().toLowerCase();
 
     if (roleKey === 'ceo' || roleName === 'CEO' || sysAccessRole === 'ceo') userRole = 'CEO';
     else if (roleKey === 'super_admin' || roleName === 'Super Admin' || sysAccessRole === 'super admin') userRole = 'Super Admin';
     else if (roleKey === 'hr_admin' || roleName === 'HR Admin' || roleName === 'HR Manager' || sysAccessRole === 'hr manager' || sysAccessRole === 'hr admin' || sysAccessRole === 'hr') userRole = 'HR Manager';
-    else if (roleKey === 'finance_manager' || roleName === 'Finance Manager' || sysAccessRole === 'finance manager' || sysAccessRole === 'accounts') userRole = 'Finance Manager';
+    else if (roleKey === 'finance_manager' || roleName === 'Finance Manager' || sysAccessRole === 'finance manager' || sysAccessRole === 'accounts' || sysAccessRole === 'accountant' || sysAccessRole === 'finance') userRole = 'Finance Manager';
     else if (roleKey === 'dept_manager' || roleName === 'Dept Manager' || roleName === 'Department Manager' || sysAccessRole === 'department manager') userRole = 'Department Manager';
-    else {
+    else if (roleExplicitlySet) {
+      // Strictly honor explicit 'Employee' assignment regardless of department or designation
+      userRole = 'Employee';
+    } else {
       if (dLower.includes('ceo') || dLower.includes('director') || deptName === 'ceo') userRole = 'CEO';
       else if (dLower.includes('super admin')) userRole = 'Super Admin';
       else if (dLower.includes('hr manager') || dLower.includes('hr admin') || /\bhr\b/.test(dLower) || dLower.includes('human resource') || deptName === 'hr' || deptName.includes('human resource')) userRole = 'HR Manager';
@@ -313,6 +318,7 @@ export class AuthRepository {
       lastLoginAt: data.last_login_at || undefined,
       tokenVersion,
       passwordChangedAt,
+      roleExplicitlySet,
       attendanceMethod: methodPolicy.label,
       canonicalAttendanceMethod: methodPolicy.canonical,
     };

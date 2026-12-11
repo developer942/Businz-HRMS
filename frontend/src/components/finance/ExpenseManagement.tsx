@@ -41,6 +41,7 @@ import {
 } from '../../utils/requestValidation';
 import { handleFormKeyDown, preventSpaceEnterPropagation } from '../../utils/keyboardUtils';
 import { fetchExpenseReceipt } from '../../services/expenseService';
+import { isCeoRole, isHrRole, isAccountsRole } from '../../utils/roleAccess';
 
 interface ExpenseManagementProps {
   openAddModal?: boolean;
@@ -76,30 +77,14 @@ export const ExpenseManagement: React.FC<ExpenseManagementProps> = ({ openAddMod
   const [zoom, setZoom] = useState<number>(1);
   const [rotation, setRotation] = useState<number>(0);
 
-  // Approval authority: CEO and HR
-  const isCEOUser =
-    currentUser.role === 'CEO' ||
-    currentUser.role === 'Super Admin' ||
-    (currentUser as any).designation?.toLowerCase().includes('ceo') ||
-    (currentUser as any).designation?.toLowerCase().includes('managing director');
-
-  const isHrUser =
-    currentUser.role === 'HR Manager' ||
-    currentUser.role === 'HR Admin' ||
-    currentUser.role === 'HR' ||
-    Boolean(currentUser.department && currentUser.department.toLowerCase().includes('hr')) ||
-    Boolean(currentUser.designation && currentUser.designation.toLowerCase().includes('hr'));
-
+  // Strict role-based authority: CEO, HR, Accounts, or Employee
+  const isCEOUser = isCeoRole(currentUser);
+  const isHrUser = isHrRole(currentUser);
   const isApprovalAuthority = isCEOUser || isHrUser;
-
-  // Accounts Department users: Finance Manager or Accounts/Finance department/designation
-  const isAccountsUser =
-    currentUser.role === 'Finance Manager' ||
-    (currentUser.department && (currentUser.department.toLowerCase().includes('accounts') || currentUser.department.toLowerCase().includes('finance'))) ||
-    (currentUser.designation && (currentUser.designation.toLowerCase().includes('account') || currentUser.designation.toLowerCase().includes('finance')));
+  const isAccountsUser = isAccountsRole(currentUser);
 
   // Accounts staff have normal employee access in ExpenseManagement (viewing and submitting only their own claims)
-  const isEmployeeRole = (currentUser.role === 'Employee' || isAccountsUser) && !isApprovalAuthority;
+  const isEmployeeRole = !isApprovalAuthority;
   const canSubmitClaim = isEmployeeRole || isHrUser;
   const canApprove = isApprovalAuthority;
   // Accounts disburse CEO/HR-approved claims in the Accounts Payment Dashboard

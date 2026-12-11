@@ -35,6 +35,7 @@ import { handleFormKeyDown, preventSpaceEnterPropagation } from '../../utils/key
 import { getShiftAssignmentSummary, bulkAssignEmployeesToShift, ShiftAssignmentSummary } from '../../services/shiftService';
 import { supabaseDirect } from '../../services/supabaseDirectService';
 import { DateInput } from '../common/DateInput';
+import { isCeoRole, isHrRole, isAccountsRole } from '../../utils/roleAccess';
 
 interface ShiftManagementProps {
   openAddModal?: boolean;
@@ -59,32 +60,11 @@ export const ShiftManagement: React.FC<ShiftManagementProps> = ({
     currentUser
   } = useHRMS();
 
-  // Role permissions: CEO and HR are managers
-  const userRole = (currentUser?.role as string) || '';
-  const isCEO = userRole === 'CEO' ||
-    userRole === 'Super Admin' ||
-    userRole === 'Management' ||
-    currentUser?.designation === 'CEO' ||
-    currentUser?.employeeId === 'EMP-000' ||
-    (currentUser?.designation && currentUser.designation.toLowerCase().includes('ceo')) ||
-    (currentUser?.designation && currentUser.designation.toLowerCase().includes('director')) ||
-    userRole === 'ERP Administrator' ||
-    userRole.toLowerCase().includes('ceo');
-
-  const isHR = userRole === 'HR Admin' ||
-    userRole === 'HR Manager' ||
-    userRole === 'HR' ||
-    userRole.toLowerCase().includes('hr') ||
-    (currentUser?.department && currentUser.department.toLowerCase().includes('hr')) ||
-    (currentUser?.department && currentUser.department.toLowerCase().includes('human resource')) ||
-    (currentUser?.designation && currentUser.designation.toLowerCase().includes('hr'));
-
-  const isAccountsStaff =
-    userRole === 'Finance Manager' ||
-    Boolean(currentUser?.department && (currentUser.department.toLowerCase().includes('account') || currentUser.department.toLowerCase().includes('finance'))) ||
-    Boolean(currentUser?.designation && (currentUser.designation.toLowerCase().includes('account') || currentUser.designation.toLowerCase().includes('finance')));
-
-  const canManageShifts = (isCEO || isHR || userRole === 'Management' || userRole === 'Super Admin' || userRole === 'Admin') && !isAccountsStaff;
+  // Strict role-based permissions: CEO and HR manage shifts; Accounts & Employee use employee self-service
+  const isCEO = isCeoRole(currentUser);
+  const isHR = isHrRole(currentUser);
+  const isAccountsStaff = isAccountsRole(currentUser);
+  const canManageShifts = (isCEO || isHR) && !isAccountsStaff;
   const isEmployee = !canManageShifts;
 
   // Modal states

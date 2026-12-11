@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { ModuleName } from '../../types/hrms';
 import { isCeoOrHrUser } from '../../services/authService';
+import { isAccountsRole, isCeoRole, isHrRole } from '../../utils/roleAccess';
 import {
   Home,
   ScanFace,
@@ -82,43 +83,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = () => {
     return () => window.removeEventListener('vrm-ai-chatbot-state-change', handleChatState);
   }, []);
 
-  const role = (currentUser?.role || 'Employee').trim();
-  const designation = (currentUser?.designation || '').trim().toLowerCase();
-  const department = (currentUser?.department || '').trim().toLowerCase();
-
-  const isHR =
-    role === 'HR Admin' ||
-    role === 'HR Manager' ||
-    role === 'HR' ||
-    (role !== 'CEO' &&
-      role !== 'Super Admin' &&
-      (department === 'hr' ||
-        department.includes('human resource') ||
-        designation.includes('hr') ||
-        designation.includes('human resource')));
-
-  const isAccounts =
-    !isHR &&
-    (role === 'Finance Manager' ||
-      (role as string) === 'Accounts' ||
-      (role !== 'CEO' &&
-        role !== 'Super Admin' &&
-        (department.includes('account') ||
-          department.includes('finance') ||
-          designation.includes('account') ||
-          designation.includes('finance'))));
-
-  const isCEO =
-    !isHR &&
-    !isAccounts &&
-    (role === 'Super Admin' ||
-      role === 'CEO' ||
-      role === 'Management' ||
-      role === 'ERP Administrator' ||
-      designation === 'ceo' ||
-      designation.includes('chief executive') ||
-      designation.includes('managing director') ||
-      currentUser?.employeeId === 'EMP-000');
+  const isCEO = isCeoRole(currentUser);
+  const isHR = isHrRole(currentUser);
+  const isAccounts = isAccountsRole(currentUser);
 
   const pendingTasksCount = tasks.filter(t => t.status !== 'Completed').length;
   const pendingLeavesCount = (isCEO || isHR)

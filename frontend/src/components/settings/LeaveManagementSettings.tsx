@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { MasterLeavePolicy, LeaveTypeConfig } from '../../types/settings';
 import { SandwichCondition } from '../../types/sandwichLeave';
+import { isCeoRole, isHrRole, isCeoOrHrRole } from '../../utils/roleAccess';
 import {
   CalendarDays,
   Plus,
@@ -41,22 +42,9 @@ export const LeaveManagementSettings: React.FC = () => {
     employmentTypes
   } = useHRMS();
 
-  const userRole = (currentUser?.role as string) || '';
-  const isCEO =
-    userRole === 'CEO' ||
-    userRole === 'Super Admin' ||
-    currentUser?.designation === 'CEO' ||
-    currentUser?.employeeId === 'EMP-000' ||
-    userRole.toLowerCase().includes('ceo');
-
-  const isHR =
-    userRole === 'HR Admin' ||
-    userRole === 'HR Manager' ||
-    userRole === 'HR' ||
-    userRole.toLowerCase().includes('hr') ||
-    currentUser?.department?.toLowerCase().includes('hr');
-
-  const isPrivileged = isCEO || isHR || userRole === 'Management' || userRole === 'Super Admin' || userRole !== 'Employee';
+  const isCEO = isCeoRole(currentUser);
+  const isHR = isHrRole(currentUser);
+  const isPrivileged = isCeoOrHrRole(currentUser);
 
   const [activeSubTab, setActiveSubTab] = useState<'policies' | 'sandwich'>('policies');
   const [isModalOpen, setIsModalOpen] = useState(false);

@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { ModuleName } from '../../types/hrms';
+import { isAccountsRole, isCeoOrHrRole, isCeoRole } from '../../utils/roleAccess';
 import {
   LayoutDashboard,
   Users,
@@ -186,32 +187,9 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     }
   };
 
-  const isHRorAdmin =
-    currentUser.role === 'Super Admin' ||
-    currentUser.role === 'Admin' ||
-    currentUser.role === 'CEO' ||
-    currentUser.role === 'HR Admin' ||
-    currentUser.role === 'HR Manager' ||
-    currentUser.role === 'HR' ||
-    currentUser.role === 'Management' ||
-    currentUser.role === 'ERP Administrator' ||
-    (currentUser.department && (currentUser.department.toLowerCase() === 'hr' || currentUser.department.toLowerCase() === 'human resources')) ||
-    (currentUser.designation && currentUser.designation.toLowerCase().includes('hr')) ||
-    currentUser.designation === 'CEO' ||
-    (currentUser.designation && currentUser.designation.toLowerCase().includes('ceo'));
-
-  const isAccountsStaff =
-    currentUser.role === 'Finance Manager' ||
-    (currentUser.department && (currentUser.department.toLowerCase().includes('accounts') || currentUser.department.toLowerCase().includes('finance'))) ||
-    (currentUser.designation && (currentUser.designation.toLowerCase().includes('account') || currentUser.designation.toLowerCase().includes('finance')));
-
-  const isCEO =
-    currentUser.role === 'CEO' ||
-    currentUser.role === 'Super Admin' ||
-    currentUser.designation === 'CEO' ||
-    (currentUser.designation && currentUser.designation.toLowerCase().includes('ceo')) ||
-    currentUser.employeeId === 'EMP-000' ||
-    currentUser.employeeId === 'VRM-001';
+  const isCEO = isCeoRole(currentUser);
+  const isHRorAdmin = isCeoOrHrRole(currentUser);
+  const isAccountsStaff = isAccountsRole(currentUser);
 
   // Standardized VRM Enterprise Sidebar Menu (memoized)
   const menuStructure: MenuItem[] = useMemo(() => [

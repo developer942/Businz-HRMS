@@ -127,6 +127,7 @@ export const authenticateToken = async (req: Request, res: Response, next: NextF
         company_id: currentAccount.company_id || 'company-a',
         mustChangePassword: currentAccount.mustChangePassword,
         accountStatus: currentAccount.accountStatus,
+        roleExplicitlySet: currentAccount.roleExplicitlySet,
       };
     } else if (env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
       // In automated test suite, permit authentic signed JWT tokens for isolated testing

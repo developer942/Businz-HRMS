@@ -30,6 +30,7 @@ export interface FieldAllowanceActor {
   designation?: string;
   company_id?: string;
   companyId?: string;
+  roleExplicitlySet?: boolean;
 }
 
 const makeServiceError = (message: string, statusCode = 400, code = 'BAD_REQUEST'): Error => {
@@ -75,8 +76,9 @@ const formatActorWithRole = (actor: FieldAllowanceActor): string => {
   const rawName = (actor.name || actor.email || '').trim();
   if (rawName.includes('(')) return rawName;
   const roleLower = (actor.role || '').trim().toLowerCase();
-  const desigLower = (actor.designation || '').trim().toLowerCase();
-  const deptLower = (actor.department || '').trim().toLowerCase();
+  const explicit = Boolean(actor.roleExplicitlySet);
+  const desigLower = explicit ? '' : (actor.designation || '').trim().toLowerCase();
+  const deptLower = explicit ? '' : (actor.department || '').trim().toLowerCase();
   let roleTag = actor.role || 'Approver';
   if (
     roleLower === 'ceo' ||
@@ -100,16 +102,20 @@ export class FieldAllowanceService {
 
   isCeo(actor: FieldAllowanceActor): boolean {
     const role = (actor.role || '').trim().toLowerCase();
-    const designation = (actor.designation || '').trim().toLowerCase();
+    const explicit = Boolean(actor.roleExplicitlySet);
+    const designation = explicit ? '' : (actor.designation || '').trim().toLowerCase();
     return (
       role === 'ceo' ||
       role === 'super admin' ||
-      designation.includes('ceo') ||
-      designation.includes('managing director')
+      (!explicit && (designation.includes('ceo') || designation.includes('managing director')))
     );
   }
 
   isHr(actor: FieldAllowanceActor): boolean {
+    if (actor.roleExplicitlySet) {
+      const role = (actor.role || '').trim().toLowerCase();
+      return role === 'hr' || role === 'hr manager' || role === 'hr admin';
+    }
     return looksLikeHrIdentity({
       role: actor.role,
       department: actor.department,
@@ -119,6 +125,9 @@ export class FieldAllowanceService {
 
   isAccounts(actor: FieldAllowanceActor): boolean {
     const role = (actor.role || '').trim().toLowerCase();
+    if (actor.roleExplicitlySet) {
+      return accountsRoles.has(role);
+    }
     const department = (actor.department || '').trim().toLowerCase();
     const designation = (actor.designation || '').trim().toLowerCase();
     return (

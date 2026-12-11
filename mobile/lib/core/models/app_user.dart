@@ -70,8 +70,6 @@ class AppUser {
       isFlexibleAttendance || isTrackingFieldAttendance;
 
   String get _roleLower => role.trim().toLowerCase();
-  String get _deptLower => (department ?? '').trim().toLowerCase();
-  String get _desigLower => (designation ?? '').trim().toLowerCase();
   String get _empCodeUpper => employeeId.trim().toUpperCase();
 
   bool get isCeo =>
@@ -81,48 +79,40 @@ class AppUser {
         'management',
         'erp administrator',
       }.contains(_roleLower) ||
-      _desigLower == 'ceo' ||
-      _desigLower.contains('chief executive') ||
-      _desigLower.contains('managing director') ||
-      _empCodeUpper == 'EMP-000' ||
-      _empCodeUpper == 'VRM-001';
+      _empCodeUpper == 'EMP-000';
 
   bool get isHr =>
       !isCeo &&
-      (const {'hr', 'hr manager', 'hr admin', 'admin'}.contains(_roleLower) ||
-          _deptLower == 'hr' ||
-          _deptLower.contains('human resource') ||
-          _desigLower.contains('hr manager') ||
-          _desigLower.contains('hr admin') ||
-          RegExp(r'\bhr\b').hasMatch(_desigLower));
+      const {
+        'hr',
+        'hr manager',
+        'hr admin',
+        'admin',
+      }.contains(_roleLower);
 
   bool get isAccounts =>
       !isCeo &&
       !isHr &&
-      (const {
-            'finance',
-            'finance manager',
-            'accountant',
-            'accounts',
-          }.contains(_roleLower) ||
-          _deptLower.contains('account') ||
-          _deptLower.contains('finance') ||
-          _desigLower.contains('account') ||
-          _desigLower.contains('finance'));
+      const {
+        'finance',
+        'finance manager',
+        'accountant',
+        'accounts',
+        'accounts manager',
+        'accounts executive',
+      }.contains(_roleLower);
 
   bool get isManager =>
       !isCeo &&
       !isHr &&
       !isAccounts &&
-      (const {
-            'manager',
-            'department manager',
-            'dept manager',
-            'department head',
-            'team leader',
-          }.contains(_roleLower) ||
-          _desigLower.contains('manager') ||
-          _desigLower.contains('head'));
+      const {
+        'manager',
+        'department manager',
+        'dept manager',
+        'department head',
+        'team leader',
+      }.contains(_roleLower);
 
   bool get isEmployee => !isCeo && !isHr && !isAccounts;
 

@@ -18,6 +18,7 @@ import {
   CheckCheck
 } from 'lucide-react';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
+import { isAccountsRole, isCeoRole, isHrRole } from '../../utils/roleAccess';
 
 export type QuickAddType = 'employee' | 'leave' | 'task' | 'expense' | 'overtime' | 'shift' | 'advance_salary';
 
@@ -84,38 +85,21 @@ export const Header: React.FC<HeaderProps> = React.memo(({
     };
   }, []);
 
-  // Role resolution for Quick Add options
+  // Strict role resolution for Quick Add options and page titles
   const userRole = (currentUser?.role as string) || '';
-  const isSuperAdminOrCEO =
-    userRole === 'Super Admin' ||
-    userRole === 'CEO' ||
-    userRole === 'Management' ||
-    userRole === 'ERP Administrator' ||
-    currentUser?.designation === 'CEO' ||
-    currentUser?.employeeId === 'EMP-000' ||
-    (currentUser?.designation && currentUser.designation.toLowerCase().includes('ceo')) ||
-    (currentUser?.designation && currentUser.designation.toLowerCase().includes('director'));
-
-  const isHR =
-    userRole === 'HR Admin' ||
-    userRole === 'HR Manager' ||
-    userRole === 'HR' ||
-    (currentUser?.department && currentUser.department.toLowerCase().includes('hr')) ||
-    (currentUser?.designation && currentUser.designation.toLowerCase().includes('hr'));
-
-  const isAccountsStaff =
-    userRole === 'Finance Manager' ||
-    (currentUser?.department && (currentUser.department.toLowerCase().includes('account') || currentUser.department.toLowerCase().includes('finance'))) ||
-    (currentUser?.designation && (currentUser.designation.toLowerCase().includes('account') || currentUser.designation.toLowerCase().includes('finance')));
+  const isSuperAdminOrCEO = isCeoRole(currentUser);
+  const isHR = isHrRole(currentUser);
+  const isAccountsStaff = isAccountsRole(currentUser);
 
   const isManager =
-    !isAccountsStaff && (
+    !isSuperAdminOrCEO &&
+    !isHR &&
+    !isAccountsStaff &&
+    (
       userRole === 'Manager' ||
       userRole === 'Department Manager' ||
       userRole === 'Department Head' ||
-      userRole === 'Team Lead' ||
-      userRole.toLowerCase().includes('manager') ||
-      userRole.toLowerCase().includes('lead')
+      userRole === 'Team Lead'
     );
 
   const isAdminOrHR = isSuperAdminOrCEO || isHR;

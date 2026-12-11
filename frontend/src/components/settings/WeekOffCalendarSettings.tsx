@@ -4,6 +4,7 @@ import { HolidayItem } from '../../types/hrms';
 import { DAYS_OF_WEEK, isDateWeeklyOffBySchedule, parseWeeklyOffDays } from '../../utils/weeklyScheduleUtils';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { DateInput } from '../common/DateInput';
+import { isCeoRole, isHrRole, isCeoOrHrRole } from '../../utils/roleAccess';
 import { 
   Calendar, 
   ChevronLeft, 
@@ -58,20 +59,9 @@ export const WeekOffCalendarSettings: React.FC = () => {
   } = useHRMS();
 
   // Role permissions check (strictly CEO & HR only can declare / edit holidays)
-  const userRole = (currentUser?.role as string) || '';
-  const isCEO = userRole === 'CEO' || 
-                userRole === 'Super Admin' || 
-                currentUser?.designation === 'CEO' || 
-                currentUser?.employeeId === 'EMP-000' ||
-                userRole.toLowerCase().includes('ceo');
-
-  const isHR = userRole === 'HR Admin' || 
-               userRole === 'HR Manager' || 
-               userRole === 'HR' || 
-               userRole.toLowerCase().includes('hr') ||
-               currentUser?.department?.toLowerCase().includes('hr');
-
-  const canManageHolidays = isCEO || isHR || userRole === 'Management' || userRole !== 'Employee';
+  const isCEO = isCeoRole(currentUser);
+  const isHR = isHrRole(currentUser);
+  const canManageHolidays = isCeoOrHrRole(currentUser);
 
   const today = useMemo(() => new Date(), []);
 

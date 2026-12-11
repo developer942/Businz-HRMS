@@ -51,39 +51,13 @@ import {
 } from './fieldAllowanceHelpers';
 import '../petty-cash/PettyCash.css';
 import './FieldAllowance.css';
+import { isCeoRole, isCeoOrHrRole, isAccountsRole } from '../../utils/roleAccess';
 
 export const FieldAllowanceModule: React.FC = () => {
   const { currentUser } = useHRMS();
-  const role = currentUser.role || '';
-  const roleKey = role.trim().toLowerCase();
-  const departmentKey = (currentUser.department || '').trim().toLowerCase();
-  const designationKey = (currentUser.designation || '').trim().toLowerCase();
-
-  const isCeo =
-    roleKey === 'ceo' ||
-    roleKey === 'super admin' ||
-    designationKey.includes('ceo') ||
-    designationKey.includes('managing director');
-
-  const isManagement = [
-    'CEO',
-    'Super Admin',
-    'Admin',
-    'HR',
-    'HR Manager',
-    'HR Admin',
-    'Management',
-    'ERP Administrator',
-  ].includes(role);
-
-  const isAccountsUser =
-    ['finance manager', 'finance', 'accountant', 'accounts', 'accounts manager', 'accounts executive'].includes(
-      roleKey
-    ) ||
-    departmentKey.includes('accounts') ||
-    departmentKey.includes('finance') ||
-    designationKey.includes('account') ||
-    designationKey.includes('finance');
+  const isCeo = isCeoRole(currentUser);
+  const isManagement = isCeoOrHrRole(currentUser);
+  const isAccountsUser = isAccountsRole(currentUser);
 
   // Role mode: Accounts defaults to Accounts Desk; HR defaults to All Claims (can switch to My Visits); CEO sees All Claims only; Employee sees My Visits
   const [viewScope, setViewScope] = useState<'ACCOUNTS' | 'ALL' | 'MINE'>(() =>

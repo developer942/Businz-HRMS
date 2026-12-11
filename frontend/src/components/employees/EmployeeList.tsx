@@ -8,6 +8,7 @@ import { OfferLetterModal } from './OfferLetterModal';
 import { downloadCSV, downloadExcel, downloadPDF } from '../../utils/exportUtils';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { ExportDropdown } from '../common/ExportDropdown';
+import { isCeoOrHrRole } from '../../utils/roleAccess';
 import {
   Users,
   UserCheck,
@@ -125,16 +126,7 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
 
   const isEmployeeRole = currentUser.role === 'Employee';
   const isManagerRole = currentUser.role === 'Department Manager';
-  const isCEO =
-    currentUser.role === 'CEO' ||
-    currentUser.role === 'Super Admin' ||
-    currentUser.role === 'Admin' ||
-    currentUser.role === 'ERP Administrator' ||
-    currentUser.role === 'HR' ||
-    currentUser.role === 'HR Admin' ||
-    currentUser.role === 'HR Manager' ||
-    currentUser.designation === 'CEO' ||
-    currentUser.employeeId === 'EMP-000';
+  const isCEO = isCeoOrHrRole(currentUser);
 
   // Workforce Directory Scoping (memoized so downstream filter/sort memoization stays intact)
   const roleScopedEmployees = useMemo(

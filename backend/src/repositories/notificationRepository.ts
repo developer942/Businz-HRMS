@@ -48,20 +48,21 @@ export class NotificationRepository {
    */
   getUserAudienceRoles(user: AuthenticatedUser): string[] {
     const role = normalized(user.role);
-    const department = normalized(user.department);
-    const designation = normalized(user.designation);
+    const explicit = Boolean(user.roleExplicitlySet);
+    const department = explicit ? '' : normalized(user.department);
+    const designation = explicit ? '' : normalized(user.designation);
     const roles = new Set(['ALL']);
 
-    if (role === 'ceo' || role === 'super admin' || designation.includes('ceo') || designation.includes('managing director')) {
+    if (role === 'ceo' || role === 'super admin' || (!explicit && (designation.includes('ceo') || designation.includes('managing director')))) {
       roles.add('CEO');
     }
-    if (role === 'hr' || role === 'hr manager' || role === 'hr admin' || department.includes('human resource') || department === 'hr' || /\bhr\b/.test(designation)) {
+    if (role === 'hr' || role === 'hr manager' || role === 'hr admin' || (!explicit && (department.includes('human resource') || department === 'hr' || /\bhr\b/.test(designation)))) {
       roles.add('HR');
     }
-    if (role.includes('finance') || role.includes('account') || department.includes('account') || department.includes('finance') || designation.includes('account') || designation.includes('finance')) {
+    if (role.includes('finance') || role.includes('account') || (!explicit && (department.includes('account') || department.includes('finance') || designation.includes('account') || designation.includes('finance')))) {
       roles.add('ACCOUNTS');
     }
-    if (role.includes('manager') || designation.includes('manager') || designation.includes('lead') || designation.includes('head')) {
+    if (role.includes('manager') || (!explicit && (designation.includes('manager') || designation.includes('lead') || designation.includes('head')))) {
       roles.add('MANAGER');
     }
     return [...roles];

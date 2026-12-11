@@ -17,6 +17,7 @@ import {
 } from '../services/advanceSalaryService';
 import { resolveApproversForRequest } from '../utils/approvalRoutingUtils';
 import { isTaskAssignedByUser } from '../utils/taskPermissions';
+import { isAccountsRole, isCeoOrHrRole, isCeoRole, isHrRole } from '../utils/roleAccess';
 import React, { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback, ReactNode } from 'react';
 import {
   Role,
@@ -4774,13 +4775,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   /** Audience groups the logged-in user belongs to */
   const getUserAudienceRoles = (): string[] => {
     const u: any = currentUser || {};
-    const role = String(u.role || '');
-    const desig = String(u.designation || '').toLowerCase();
-    const dept = String(u.department || '').toLowerCase();
     const roles = ['ALL'];
-    if (role === 'CEO' || role === 'Super Admin' || desig.includes('ceo') || desig.includes('managing director')) roles.push('CEO');
-    if (role === 'HR Manager' || role === 'HR Admin' || role === 'HR' || dept === 'hr' || dept.includes('human resource') || /\bhr\b/.test(desig)) roles.push('HR');
-    if (role === 'Finance Manager' || dept.includes('account') || dept.includes('finance') || desig.includes('account') || desig.includes('finance')) roles.push('ACCOUNTS');
+    if (isCeoRole(u)) roles.push('CEO');
+    if (isHrRole(u)) roles.push('HR');
+    if (isAccountsRole(u)) roles.push('ACCOUNTS');
     return roles;
   };
 
@@ -5969,20 +5967,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     employeeVisibleNotes?: string;
     rejectionReason?: string;
   }): Promise<{ success: boolean; message?: string }> => {
-    const isCEOApprover =
-      currentUser.role === 'CEO' ||
-      currentUser.role === 'Super Admin' ||
-      currentUser.designation === 'CEO' ||
-      (currentUser.designation && currentUser.designation.toLowerCase().includes('ceo')) ||
-      (currentUser as any).designation?.toLowerCase().includes('managing director') ||
-      currentUser.employeeId === 'EMP-000';
-
-    const isHRApprover =
-      currentUser.role === 'HR' ||
-      currentUser.role === 'HR Manager' ||
-      currentUser.role === 'Admin' ||
-      (currentUser.department && (currentUser.department.toLowerCase().includes('hr') || currentUser.department.toLowerCase().includes('human resource'))) ||
-      (currentUser.designation && currentUser.designation.toLowerCase().includes('hr'));
+    const isCEOApprover = isCeoRole(currentUser);
+    const isHRApprover = isHrRole(currentUser);
 
     const approvalRule = activeLoanPolicy?.approvalBy || 'HR_OR_CEO';
     const canApprove =
@@ -7701,30 +7687,13 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // RBAC Permission Check (memoized so MemoizedModuleViewport in AppLayout does not bust React.memo)
   const hasPermission = useCallback((module: ModuleName, action: PermissionAction): boolean => {
     // Unrestricted Master Authority for Super Admin and CEO across all modules & actions
-    if (
-      currentUser.role === 'Super Admin' ||
-      currentUser.role === 'CEO' ||
-      currentUser.designation === 'CEO' ||
-      (currentUser.designation && currentUser.designation.toLowerCase().includes('ceo')) ||
-      (currentUser as any).designation?.toLowerCase().includes('managing director') ||
-      currentUser.employeeId === 'EMP-000'
-    ) {
+    const isCeoAuthority = isCeoRole(currentUser);
+    if (isCeoAuthority) {
       return true;
     }
 
-    // Finance / Accounts staff access
-    const isFinanceStaff =
-      currentUser.role === 'Finance Manager' ||
-      (currentUser.department && (currentUser.department.toLowerCase().includes('finance') || currentUser.department.toLowerCase().includes('accounts'))) ||
-      (currentUser.designation && (currentUser.designation.toLowerCase().includes('accounts') || currentUser.designation.toLowerCase().includes('finance')));
-
-    const isCeoAuthority =
-      currentUser.role === 'CEO' ||
-      currentUser.role === 'Super Admin' ||
-      currentUser.designation === 'CEO' ||
-      (currentUser.designation && currentUser.designation.toLowerCase().includes('ceo')) ||
-      (currentUser as any).designation?.toLowerCase().includes('managing director') ||
-      currentUser.employeeId === 'EMP-000';
+    // Strict role-based Finance / Accounts staff access
+    const isFinanceStaff = isAccountsRole(currentUser);
 
     // Accounts employees must have normal employee access + Contact Card Scanner & WhatsApp CRM:
     // Strictly NO unrestricted access to employee personal records, attendance, company reports, settings, assets, or recruitment
@@ -7764,14 +7733,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       );
     }
 
-    const isHrOrCeo =
-      isCeoAuthority ||
-      currentUser.role === 'Admin' ||
-      currentUser.role === 'HR Manager' ||
-      currentUser.role === 'HR Admin' ||
-      currentUser.role === 'HR' ||
-      (currentUser.department && (currentUser.department.toLowerCase() === 'hr' || currentUser.department.toLowerCase() === 'human resources')) ||
-      (currentUser.designation && currentUser.designation.toLowerCase().includes('hr'));
+    const isHrOrCeo = isCeoOrHrRole(currentUser);
 
     if (module === 'assets' || module === 'recruitment') {
       if (isHrOrCeo) return true;
@@ -8071,30 +8033,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const updateEmployeeLoginStatus = async (employeeId: string, status: 'ACTIVE' | 'DISABLED' | 'DEACTIVATED'): Promise<{ success: boolean; message: string }> => {
-    const userRole = (currentUser.role || '').trim();
-    const userDesig = (currentUser.designation || '').trim().toLowerCase();
-    const userEmpId = (currentUser.employeeId || '').trim();
-    const cleanEmail = (currentUser.email || '').trim().toLowerCase();
-
-    const isAuthorized =
-      userRole === 'CEO' ||
-      userRole === 'Super Admin' ||
-      userRole === 'Admin' ||
-      userRole === 'ERP Administrator' ||
-      userRole === 'HR Manager' ||
-      userRole === 'HR Admin' ||
-      userRole.toLowerCase().includes('admin') ||
-      userRole.toLowerCase().includes('ceo') ||
-      userRole.toLowerCase().includes('hr') ||
-      userDesig === 'ceo' ||
-      userDesig.includes('chief executive') ||
-      userDesig.includes('managing director') ||
-      userDesig.includes('director') ||
-      userEmpId === 'EMP-000' ||
-      userEmpId === 'OWNER-001' ||
-      cleanEmail === 'developer@businz.com' ||
-      cleanEmail.includes('admin') ||
-      cleanEmail.includes('ceo');
+    const isAuthorized = isCeoOrHrRole(currentUser);
 
     if (!isAuthorized) {
       return {
@@ -11689,17 +11628,13 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       };
     }
   ) => {
-    const roleLower = String(currentUser.role || '').trim().toLowerCase();
-    const desigLower = String((currentUser as any).designation || '').trim().toLowerCase();
-    const deptLower = String(currentUser.department || '').trim().toLowerCase();
-    const roleTag =
-      roleLower === 'ceo' || roleLower === 'super admin' || desigLower.includes('ceo') || desigLower.includes('managing director')
-        ? 'CEO'
-        : roleLower.includes('hr') || desigLower.includes('hr') || deptLower.includes('hr')
-          ? 'HR'
-          : roleLower.includes('finance') || roleLower.includes('account') || deptLower.includes('account') || deptLower.includes('finance')
-            ? 'Accounts'
-            : currentUser.role || 'CEO';
+    const roleTag = isCeoRole(currentUser)
+      ? 'CEO'
+      : isHrRole(currentUser)
+        ? 'HR'
+        : isAccountsRole(currentUser)
+          ? 'Accounts'
+          : currentUser.role || 'Employee';
     const rawApprover = (approvedBy || currentUser.name || roleTag).trim();
     const formattedApprover = rawApprover.includes('(') ? rawApprover : `${rawApprover} (${roleTag})`;
 

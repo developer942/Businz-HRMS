@@ -5,8 +5,9 @@ import { createExpenseSchema } from '../validators/expenseValidators.js';
 const formatApproverWithRole = (user: any): { display: string; roleLabel: string } => {
   const rawName = String(user?.name || user?.email || '').trim();
   const roleLower = String(user?.role || '').trim().toLowerCase();
-  const desigLower = String(user?.designation || '').trim().toLowerCase();
-  const deptLower = String(user?.department || '').trim().toLowerCase();
+  const explicit = Boolean(user?.roleExplicitlySet);
+  const desigLower = explicit ? '' : String(user?.designation || '').trim().toLowerCase();
+  const deptLower = explicit ? '' : String(user?.department || '').trim().toLowerCase();
   let roleLabel = 'CEO';
   if (roleLower === 'ceo' || roleLower === 'super admin' || desigLower.includes('ceo') || desigLower.includes('managing director')) {
     roleLabel = 'CEO';
@@ -26,9 +27,10 @@ const formatApproverWithRole = (user: any): { display: string; roleLabel: string
 export const listExpenses = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const role = String(req.user?.role || '');
+    const isExplicitRole = Boolean(req.user?.roleExplicitlySet);
     const isAccounts = Boolean(
-      role === 'Finance Manager' || role === 'Finance' || role === 'Accountant' ||
-      (req.user?.department && (req.user.department.toLowerCase().includes('accounts') || req.user.department.toLowerCase().includes('finance')))
+      role === 'Finance Manager' || role === 'Finance' || role === 'Accountant' || role === 'Accounts' ||
+      (!isExplicitRole && req.user?.department && (req.user.department.toLowerCase().includes('accounts') || req.user.department.toLowerCase().includes('finance')))
     );
     const isEmployee = role === 'Employee' && !isAccounts;
 
@@ -58,9 +60,10 @@ export const getExpenseReceipt = async (req: Request, res: Response, next: NextF
       return;
     }
     const role = String(req.user?.role || '');
+    const isExplicitRole = Boolean(req.user?.roleExplicitlySet);
     const isAccounts = Boolean(
-      role === 'Finance Manager' || role === 'Finance' || role === 'Accountant' ||
-      (req.user?.department && (req.user.department.toLowerCase().includes('accounts') || req.user.department.toLowerCase().includes('finance')))
+      role === 'Finance Manager' || role === 'Finance' || role === 'Accountant' || role === 'Accounts' ||
+      (!isExplicitRole && req.user?.department && (req.user.department.toLowerCase().includes('accounts') || req.user.department.toLowerCase().includes('finance')))
     );
     const isEmployee = role === 'Employee' && !isAccounts;
     const ownEmployeeId = (isEmployee || isAccounts) ? req.user?.employeeId : undefined;

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useDeferredValue } from 'r
 import { StandardTablePagination } from '../common/StandardTablePagination';
 import { useHRMS } from '../../context/HRMSContext';
 import type { AttendanceRecord } from '../../types/hrms';
+import { isCeoRole, isCeoOrHrRole } from '../../utils/roleAccess';
 import {
   DEFAULT_ATTENDANCE_DAY_START_TIME,
   getAttendanceDayDateStr,
@@ -318,26 +319,11 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
   const [todayStr, setTodayStr] = useState<string>(() =>
     getAttendanceDayDateStr(new Date(), configuredDayStartTime, configuredTimezone)
   );
-  const isCEO = isOwnerOrCEO(currentUser);
-  const isHrOrAdmin = useMemo(() => {
-    const role = String(currentUser.role || '').trim();
-    const dept = String(currentUser.department || '').trim().toLowerCase();
-    const desig = String(currentUser.designation || '').trim().toLowerCase();
-    return (
-      role === 'Super Admin' ||
-      role === 'HR Manager' ||
-      role === 'HR Admin' ||
-      role === 'HR' ||
-      role === 'Management' ||
-      role === 'Admin' ||
-      dept === 'hr' ||
-      dept.includes('human resource') ||
-      desig.includes('hr')
-    );
-  }, [currentUser]);
+  const isCEO = isCeoRole(currentUser);
+  const isHrOrAdmin = useMemo(() => isCeoOrHrRole(currentUser), [currentUser]);
 
   const [activityViewTab, setActivityViewTab] = useState<'my' | 'all'>(() =>
-    (isOwnerOrCEO(currentUser) || isHrOrAdmin) ? 'all' : 'my'
+    (isCeoRole(currentUser) || isHrOrAdmin) ? 'all' : 'my'
   );
   const [selectedMonth, setSelectedMonth] = useState<string>(() => {
     const now = new Date();

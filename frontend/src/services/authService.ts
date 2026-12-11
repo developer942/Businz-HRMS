@@ -1,6 +1,7 @@
 import '../utils/storageGuard';
 import type { Role, User } from '../types/hrms';
 import { API_BASE_URL } from '../config/api';
+import { canonicalizeRoleValue, isCeoOrHrRole } from '../utils/roleAccess';
 
 const getApiBase = () => `${API_BASE_URL}`;
 const TOKEN_KEY = 'vrm_auth_token';
@@ -178,104 +179,37 @@ interface ApiResponse<T> {
 }
 
 const normalizeRole = (role?: string): Role => {
-  switch (role) {
-    case 'CEO':
-      return 'CEO';
-    case 'Super Admin':
-      return 'Super Admin';
-    case 'HR Manager':
-      return 'HR Manager';
-    case 'HR Admin':
-      return 'HR Admin';
-    case 'Department Head':
-      return 'Department Head';
-    case 'Department Manager':
-      return 'Department Manager';
-    case 'Finance Manager':
-    case 'Manager':
-    case 'Management':
-    case 'ERP Administrator':
-      return role;
-    default:
-      return 'Employee';
-  }
+  return canonicalizeRoleValue(role);
 };
 
 export const resolveEmployeeRole = (row: any): Role => {
   if (!row) return 'Employee';
-  const r = (row.role || '').trim();
-  const d = (row.designation || '').trim().toLowerCase();
-  const roleId = row.role_id || '';
+  const r = String(row.role || row.systemAccess?.role || '').trim();
+  const roleId = String(row.role_id || row.roleId || '').trim().toLowerCase();
+  const roleExplicitlySet = Boolean(row.systemAccess?.roleExplicitlySet || row.profile_data?.systemAccess?.roleExplicitlySet);
 
-  // Explicit Employee role priority: standard employees always retain Employee role
-  if (r === 'Employee') {
+  // Explicit role always wins — never escalate an Employee via department/designation
+  if (r.toLowerCase() === 'employee' && (roleExplicitlySet || !roleId || roleId === '965e3410-4ab8-4930-9740-89aa34216ac3')) {
     return 'Employee';
   }
+  if (roleId === '42a8b0c3-22e5-40a0-bf78-2dd14475c6d6') return 'CEO';
+  if (roleId === 'c4f29eb9-d1ae-4d1e-a7ff-15908b2afd59') return 'Super Admin';
+  if (roleId === '778f15fb-584e-4452-9768-eb305fd09966') return 'HR Manager';
+  if (roleId === 'd89d1984-d3ff-4d30-9f0e-3cda85b32e0a') return 'Finance Manager';
+  if (roleId === 'eba38dd1-c2c8-4ca9-9cb4-e64292100d09') return 'Department Manager';
 
-  if (
-    r === 'CEO' || 
-    d === 'ceo' || 
-    d.includes('chief executive') || 
-    d.includes('managing director') || 
-    roleId === '42a8b0c3-22e5-40a0-bf78-2dd14475c6d6'
-  ) {
-    return 'CEO';
-  }
-  if (r === 'Super Admin' || d.includes('super admin') || roleId === 'c4f29eb9-d1ae-4d1e-a7ff-15908b2afd59') {
-    return 'Super Admin';
-  }
-  if (r === 'HR Manager' || r === 'HR Admin' || d.includes('hr manager') || d.includes('hr admin') || roleId === '778f15fb-584e-4452-9768-eb305fd09966') {
-    return 'HR Manager';
-  }
-  if (r === 'Finance Manager' || roleId === 'd89d1984-d3ff-4d30-9f0e-3cda85b32e0a') {
-    return 'Finance Manager';
-  }
-  if (r === 'Department Manager' || r === 'Department Head' || roleId === 'eba38dd1-c2c8-4ca9-9cb4-e64292100d09') {
-    return 'Department Manager';
-  }
   if (r) return normalizeRole(r);
+  if (roleExplicitlySet) return 'Employee';
+
+  const d = (row.designation || '').trim().toLowerCase();
+  if (d === 'ceo' || d.includes('chief executive') || d.includes('managing director')) return 'CEO';
+  if (d.includes('super admin')) return 'Super Admin';
+  if (d.includes('hr manager') || d.includes('hr admin')) return 'HR Manager';
   return 'Employee';
 };
 
 export const isCeoOrHrUser = (user?: any): boolean => {
-  if (!user) return false;
-  const role = (user.role || '').trim();
-  const designation = (user.designation || '').trim().toLowerCase();
-  const department = (user.department || '').trim().toLowerCase();
-  const empId = (user.employeeId || '').trim();
-
-  // CEO / Super Admin / Management / Managing Director
-  if (
-    role === 'Super Admin' ||
-    role === 'CEO' ||
-    role === 'Management' ||
-    role === 'ERP Administrator' ||
-    role === 'Admin' ||
-    designation === 'ceo' ||
-    designation.includes('chief executive') ||
-    designation.includes('managing director') ||
-    designation.includes('director') ||
-    empId === 'EMP-000'
-  ) {
-    return true;
-  }
-
-  // HR Admin / HR Manager / HR Staff
-  if (
-    role === 'HR Admin' ||
-    role === 'HR Manager' ||
-    role === 'HR' ||
-    designation.includes('hr') ||
-    designation.includes('human resource') ||
-    department === 'hr' ||
-    department.includes('human resource') ||
-    empId === 'EMP-006' || // Pavithra S (HR Manager)
-    empId === 'EMP-008'
-  ) {
-    return true;
-  }
-
-  return false;
+  return isCeoOrHrRole(user);
 };
 
 export const toAppUser = (user: AuthUser): User => {
