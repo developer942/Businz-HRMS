@@ -13916,11 +13916,33 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       lastFixAt: activeEmployeeTrip.lastGpsUpdate,
     });
 
-    const reportGapDebounced = (reason: string) => {
+    const reportGapDebounced = (reason: string, cause?: string) => {
       const now = Date.now();
-      if (now - lastGapReportedAt < 60_000) return;
+      if (now - lastGapReportedAt < 10_000) return;
       lastGapReportedAt = now;
-      trackingApiService.reportTrackingGap(tripId, reason, new Date(now).toISOString()).catch(() => { });
+      const lower = reason.toLowerCase();
+      const inferredCause =
+        cause ||
+        (lower.includes('permission') || lower.includes('denied') || lower.includes('revoked')
+          ? 'permission_denied'
+          : lower.includes('timeout') || lower.includes('timed out')
+            ? 'fix_timeout'
+            : lower.includes('background')
+              ? 'background_paused'
+              : lower.includes('unavailable') || lower.includes('disabled')
+                ? 'gps_disabled'
+                : 'signal_interrupted');
+      const eventId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `browser-gap-${tripId}-${now}`;
+      trackingApiService
+        .reportTrackingGap(tripId, reason, new Date(now).toISOString(), {
+          trackingSource: 'browser_watch',
+          cause: inferredCause,
+          eventId,
+        })
+        .catch(() => { });
     };
 
     const watchId = defaultLocationProvider.watchPosition(
@@ -14013,15 +14035,23 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setTrackingAlerts(prev => prev.map(alt => {
       if (alt.id !== alertId) return alt;
       const startMs = new Date(alt.issueStartTime).getTime();
-      const durationMin = Math.max(1, Math.round((now.getTime() - startMs) / 60000));
+      const durationMin = Math.max(0, Math.round((now.getTime() - startMs) / 60000));
       return {
         ...alt,
         status: 'Resolved',
         issueEndTime: now.toISOString(),
         durationMinutes: durationMin,
+        resolvedReason: 'Manually resolved',
         updatedAt: now.toISOString()
       };
     }));
+    trackingApiService.resolveAlert(alertId).then((serverAlert) => {
+      if (serverAlert?.id) {
+        isTier2SyncingRef.current = true;
+        setTrackingAlerts(prev => prev.map(alt => (alt.id === serverAlert.id ? serverAlert : alt)));
+        setTimeout(() => { isTier2SyncingRef.current = false; }, 0);
+      }
+    }).catch(() => { });
   };
 
   const getTodayFieldAssignment = (employeeId: string): FieldAssignment | undefined => {
@@ -14092,8 +14122,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (type === 'location_update' && event.tripId) {
       let matchedTrip = false;
       isTier2SyncingRef.current = true;
+      const targetTripId = String(event.tripId).trim().toLowerCase();
       setTripSessions(prev => prev.map(trip => {
-        if (trip.id !== event.tripId) return trip;
+        if (String(trip.id).trim().toLowerCase() !== targetTripId) return trip;
         matchedTrip = true;
 
         const incomingPoints: LocationPoint[] = Array.isArray(event.points) ? event.points : [];
@@ -14176,13 +14207,26 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         isTier2SyncingRef.current = false;
       }, 0);
 
-      if (!matchedTrip) {
+      if (!matchedTrip || (typeof event.resolvedAlertsCount === 'number' && event.resolvedAlertsCount > 0)) {
         void refreshTrackingData();
       }
       return;
     }
 
-    if (type === 'trip_started' || type === 'trip_ended' || type === 'tracking_gap') {
+    if (type === 'tracking_gap' && event.alert?.id) {
+      isTier2SyncingRef.current = true;
+      setTrackingAlerts(prev => {
+        const exists = prev.some(a => a.id === event.alert.id);
+        return exists
+          ? prev.map(a => (a.id === event.alert.id ? event.alert : a))
+          : [event.alert, ...prev];
+      });
+      setTimeout(() => { isTier2SyncingRef.current = false; }, 0);
+      void refreshTrackingData();
+      return;
+    }
+
+    if (type === 'trip_started' || type === 'trip_ended' || type === 'tracking_gap' || type === 'alert_resolved') {
       void refreshTrackingData();
     }
   }, [refreshTrackingData]);
@@ -15096,7 +15140,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               rawCandidates,
               rawPayroll,
               dbAssignments,
-              dbTrips
+              dbTrips,
+              dbAlerts
             ] = await Promise.all([
               changedHeavyKeys.length > 0
                 ? supabaseDirect.getCompanySettingsByKeys([...changedHeavyKeys]).catch(() => ({}))
@@ -15107,6 +15152,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               supabaseDirect.getPayrollRecords().catch(() => []),
               trackingApiService.getAssignments().catch(() => []),
               trackingApiService.getTrips().catch(() => []),
+              trackingApiService.getAlerts().catch(() => null),
             ]);
 
             // Update heavy settings cache & timestamps
@@ -15466,8 +15512,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               });
             }
 
-            if (Array.isArray(mergedHeavy.tracking_alerts_data) && hasSliceChanged('trackingAlerts', mergedHeavy.tracking_alerts_data)) {
-              setTrackingAlerts(mergedHeavy.tracking_alerts_data);
+            if (Array.isArray(dbAlerts) && hasSliceChanged('trackingAlerts', dbAlerts)) {
+              setTrackingAlerts(dbAlerts);
             }
           } catch (tier2Err) {
             console.warn('[HRMSContext] Tier 2 deferred sync notice:', tier2Err);

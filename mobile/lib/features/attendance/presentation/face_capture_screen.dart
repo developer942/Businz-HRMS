@@ -421,26 +421,24 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
       final travelKmRaw = trackingSession?['totalKm'] ?? record['travelKm'];
       final travelKm = travelKmRaw is num ? travelKmRaw.toDouble() : null;
 
-      // Authoritative Tracking Field lifecycle: start on Punch In, stop on Punch Out.
-      // Flexible & Face Attendance NEVER start continuous GPS tracking.
-      if (isTrackingField) {
-        final trackingCtrl = ref.read(dutyTrackingControllerProvider.notifier);
-        if (!canOut && tripId.isNotEmpty) {
-          await trackingCtrl.startForTrackingFieldDuty(
-            tripId: tripId,
-            employeeId: user.employeeId,
-            initialTotalKm: travelKm ?? 0.0,
-            initialValidFixCount: 1,
-            initialDistancePending: true,
-            initialLastFixAt: gps.timestamp.toLocal(),
-            initialLastAccuracyMeters: gps.accuracy,
-            initialLastLatitude: gps.latitude,
-            initialLastLongitude: gps.longitude,
-            isTrackingAuthorized: true,
-          );
-        } else if (canOut) {
-          await trackingCtrl.stopForPunchOut(finalTotalKm: travelKm);
-        }
+      // Authoritative Tracking Field lifecycle: start on Punch In (automatically
+      // acquiring the first live device GPS fix), stop on Punch Out.
+      // Flexible & Face Attendance NEVER start continuous GPS tracking, though
+      // Punch Out always stops any active assigned Field Duty session too.
+      final trackingCtrl = ref.read(dutyTrackingControllerProvider.notifier);
+      if (isTrackingField && !canOut && tripId.isNotEmpty) {
+        await trackingCtrl.startForTrackingFieldDuty(
+          tripId: tripId,
+          employeeId: user.employeeId,
+          initialTotalKm: travelKm ?? 0.0,
+          initialValidFixCount: 1,
+          initialDistancePending: true,
+          isTrackingAuthorized: true,
+        );
+      } else if (canOut &&
+          (isTrackingField ||
+              ref.read(dutyTrackingControllerProvider).hasSession)) {
+        await trackingCtrl.stopForPunchOut(finalTotalKm: travelKm);
       }
 
       final confirmedAddress = (canOut

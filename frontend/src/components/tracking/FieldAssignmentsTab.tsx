@@ -120,9 +120,6 @@ export const FieldAssignmentsTab: React.FC = () => {
           <h2 style={{ fontSize: '1.4rem', fontWeight: 800, color: '#0B1A2D', margin: 0 }}>
             Field Duty Assignments
           </h2>
-          <p style={{ fontSize: '0.84rem', color: '#64748B', marginTop: '3px', marginBottom: 0 }}>
-            Schedule and configure client site visits, geofence radius bounds, and tracking parameters.
-          </p>
         </div>
       </div>
 

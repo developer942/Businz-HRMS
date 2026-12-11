@@ -9,10 +9,18 @@ import {
   FieldTripSession,
   LocationPoint,
   TrackingAlert,
+  TrackingAlertEvent,
   TrackingOverviewMetrics,
   FieldVisitStop,
   FieldVisitDistanceSegment,
 } from '../types/tracking.js';
+import {
+  ensureGpsAlertSchemaAndConsolidate,
+  normalizeTrackingSource,
+  normalizeAlertCause,
+  isLiveTrackerPointSource,
+  ZERO_UUID,
+} from '../services/gpsAlertEngine.js';
 import { employeeRepository } from './employeeRepository.js';
 import {
   validateLocationPoint,
@@ -534,6 +542,8 @@ export class TrackingRepository {
     latestAccuracyMeters: number | null;
     gpsStatus?: string;
     trackingStatus?: string;
+    resolvedAlertsCount?: number;
+    resolvedAlertIds?: string[];
   }> {
     if (points.length === 0) {
       return {
@@ -870,6 +880,59 @@ export class TrackingRepository {
         ]
       );
 
+      // Auto-resolve open alerts ONLY for the affected tracker(s) confirming a valid live recovery fix
+      // captured at or after the alert's last_seen_at timestamp (old offline points never falsely resolve newer alerts).
+      const resolvedAlertIds: string[] = [];
+      const ackIdSet = new Set(acknowledgedIds.map((id) => toDeterministicUuid(id)));
+      const latestRecoveryBySource = new Map<
+        string,
+        { recordedAt: string; latitude: number; longitude: number; accuracy?: number }
+      >();
+      for (const existingRow of allPtsRes.rows) {
+        const ptId = String(existingRow.id);
+        if (!ackIdSet.has(ptId)) continue;
+        const evalPt = metrics.evaluatedById.get(ptId);
+        if (!evalPt || evalPt.isRejected) continue;
+        if (!isLiveTrackerPointSource(evalPt.point.source)) continue;
+        const src = normalizeTrackingSource(evalPt.point.source);
+        if (src === 'unknown') continue;
+        const prevRec = latestRecoveryBySource.get(src);
+        if (
+          !prevRec ||
+          new Date(evalPt.point.recordedAt).getTime() >= new Date(prevRec.recordedAt).getTime()
+        ) {
+          latestRecoveryBySource.set(src, {
+            recordedAt: evalPt.point.recordedAt,
+            latitude: evalPt.point.latitude,
+            longitude: evalPt.point.longitude,
+            accuracy: evalPt.point.accuracy,
+          });
+        }
+      }
+
+      if (latestRecoveryBySource.size > 0) {
+        await client.query('SAVEPOINT sp_alert_autorecovery');
+        try {
+          for (const [src, fix] of latestRecoveryBySource.entries()) {
+            const ids = await this.autoResolveOpenAlertsTx(client, {
+              employeeId: trip.employee_id,
+              tripId,
+              trackingSource: src,
+              occurredAt: fix.recordedAt,
+              latitude: fix.latitude,
+              longitude: fix.longitude,
+              accuracyMeters: fix.accuracy,
+              eventKind: 'auto_resolved',
+              resolvedReason: 'Auto-resolved on tracker recovery',
+            });
+            resolvedAlertIds.push(...ids);
+          }
+          await client.query('RELEASE SAVEPOINT sp_alert_autorecovery');
+        } catch {
+          await client.query('ROLLBACK TO SAVEPOINT sp_alert_autorecovery');
+        }
+      }
+
       return {
         added: newlyInsertedIds.size,
         batchAccepted,
@@ -887,6 +950,8 @@ export class TrackingRepository {
         latestAccuracyMeters: metrics.latestValidFix?.accuracy ?? null,
         gpsStatus: accurate.gpsStatus,
         trackingStatus: accurate.trackingStatus,
+        resolvedAlertsCount: resolvedAlertIds.length,
+        resolvedAlertIds,
       };
     });
   }
@@ -1017,23 +1082,181 @@ export class TrackingRepository {
         );
       }
 
+      // Close any open alerts tied to this completed duty session and preserve session_closed event history
+      await client.query('SAVEPOINT sp_end_trip_alerts');
+      try {
+        await this.closeSessionOpenAlertsTx(client, {
+          employeeId: trip.employee_id,
+          tripId: resolvedTripId,
+          occurredAt: new Date().toISOString(),
+          resolvedReason: 'Duty session ended',
+        });
+        await client.query('RELEASE SAVEPOINT sp_end_trip_alerts');
+      } catch {
+        await client.query('ROLLBACK TO SAVEPOINT sp_end_trip_alerts');
+      }
+
       return this.mapTripRow(completedRes.rows[0]);
     });
+  }
+
+  private async autoResolveOpenAlertsTx(
+    client: any,
+    params: {
+      employeeId: string;
+      tripId: string;
+      trackingSource: string;
+      occurredAt: string;
+      cause?: string;
+      latitude?: number;
+      longitude?: number;
+      accuracyMeters?: number;
+      eventKind: 'auto_resolved' | 'session_closed';
+      resolvedReason: string;
+    }
+  ): Promise<string[]> {
+    const src = normalizeTrackingSource(params.trackingSource);
+    const causeFilter = params.cause ? normalizeAlertCause(params.cause).cause : null;
+
+    const openRes = await client.query(
+      `SELECT id, trip_id, employee_id, tracking_source, cause, issue_start_time, last_seen_at
+       FROM public.field_tracking_alerts
+       WHERE employee_id = $1
+         AND status = 'Open'
+         AND (trip_id = $2::uuid OR trip_id IS NULL)
+         AND (tracking_source = $3 OR tracking_source = 'unknown')
+         AND ($4::text IS NULL OR cause = $4::text)
+         AND COALESCE(last_seen_at, issue_start_time) <= $5::timestamptz
+       FOR UPDATE`,
+      [params.employeeId, params.tripId, src, causeFilter, params.occurredAt]
+    );
+
+    const resolvedIds: string[] = [];
+    for (const row of openRes.rows) {
+      await client.query(
+        `UPDATE public.field_tracking_alerts
+         SET status = 'Resolved',
+             issue_end_time = $2::timestamptz,
+             duration_minutes = GREATEST(0, ROUND(EXTRACT(EPOCH FROM ($2::timestamptz - issue_start_time)) / 60.0)::int),
+             resolved_reason = $3,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [row.id, params.occurredAt, params.resolvedReason]
+      );
+      await client.query(
+        `INSERT INTO public.field_tracking_alert_events (
+           alert_id, trip_id, employee_id, event_kind, tracking_source, cause, reason,
+           occurred_at, latitude, longitude, accuracy_meters
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9, $10, $11)`,
+        [
+          row.id,
+          row.trip_id || params.tripId,
+          row.employee_id,
+          params.eventKind,
+          src,
+          row.cause || 'signal_interrupted',
+          params.resolvedReason,
+          params.occurredAt,
+          params.latitude ?? null,
+          params.longitude ?? null,
+          params.accuracyMeters ?? null,
+        ]
+      );
+      resolvedIds.push(row.id);
+    }
+    return resolvedIds;
+  }
+
+  private async closeSessionOpenAlertsTx(
+    client: any,
+    params: {
+      employeeId: string;
+      tripId: string;
+      occurredAt: string;
+      resolvedReason: string;
+    }
+  ): Promise<string[]> {
+    const openRes = await client.query(
+      `SELECT id, trip_id, employee_id, tracking_source, cause, issue_start_time
+       FROM public.field_tracking_alerts
+       WHERE employee_id = $1
+         AND status = 'Open'
+         AND (trip_id = $2::uuid OR trip_id IS NULL)
+       FOR UPDATE`,
+      [params.employeeId, params.tripId]
+    );
+
+    const resolvedIds: string[] = [];
+    for (const row of openRes.rows) {
+      await client.query(
+        `UPDATE public.field_tracking_alerts
+         SET status = 'Resolved',
+             issue_end_time = $2::timestamptz,
+             duration_minutes = GREATEST(0, ROUND(EXTRACT(EPOCH FROM ($2::timestamptz - issue_start_time)) / 60.0)::int),
+             resolved_reason = $3,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [row.id, params.occurredAt, params.resolvedReason]
+      );
+      await client.query(
+        `INSERT INTO public.field_tracking_alert_events (
+           alert_id, trip_id, employee_id, event_kind, tracking_source, cause, reason, occurred_at
+         ) VALUES ($1, $2, $3, 'session_closed', $4, $5, $6, $7::timestamptz)`,
+        [
+          row.id,
+          row.trip_id || params.tripId,
+          row.employee_id,
+          row.tracking_source || 'unknown',
+          row.cause || 'signal_interrupted',
+          params.resolvedReason,
+          params.occurredAt,
+        ]
+      );
+      resolvedIds.push(row.id);
+    }
+    return resolvedIds;
   }
 
   /**
    * Records a truthful GPS interruption / tracking gap on an active tracking session
    * WITHOUT fabricating any route coordinates or inflating Travel KM.
+   *
+   * Deduplication & history invariants:
+   * - Strictly ONE open alert per (employee, duty session, tracking source, cause).
+   * - Repeated occurrences update last_seen_at & repeat_count on the same open row.
+   * - Upload retries (duplicate eventId, or legacy exact timestamp + reason match) are
+   *   idempotent and never double-count repeat_count or event history.
+   * - If the prior alert was resolved, a subsequent occurrence opens a brand-new alert row.
+   * - Full immutable occurrence history is preserved in public.field_tracking_alert_events.
    */
   async recordTrackingGap(
     tripId: string,
     reason: string,
-    occurredAt?: string
-  ): Promise<FieldTripSession | null> {
+    occurredAt?: string,
+    options?: {
+      trackingSource?: string;
+      cause?: string;
+      eventId?: string;
+      latitude?: number;
+      longitude?: number;
+      accuracyMeters?: number;
+    }
+  ): Promise<{
+    trip: FieldTripSession;
+    alert: TrackingAlert | null;
+    deduplicatedRetry: boolean;
+    createdNewAlert: boolean;
+  } | null> {
+    await ensureGpsAlertSchemaAndConsolidate();
+
     const resolvedTripId = toDeterministicUuid(tripId);
     const hasGapCols = await hasDatabaseColumn('field_trip_sessions', 'tracking_gaps_count').catch(() => false);
     const cleanReason = String(reason || 'GPS signal interrupted').trim().slice(0, 300);
-    const gapTimestamp = occurredAt || new Date().toISOString();
+    const parsedTs = occurredAt ? new Date(occurredAt) : new Date();
+    const gapTimestamp = Number.isNaN(parsedTs.getTime()) ? new Date().toISOString() : parsedTs.toISOString();
+    const trackingSource = normalizeTrackingSource(options?.trackingSource, cleanReason);
+    const { cause, alertType } = normalizeAlertCause(options?.cause, cleanReason);
+    const cleanEventId = options?.eventId ? String(options.eventId).trim().slice(0, 128) : null;
 
     return withTransaction(async (client) => {
       const tripRes = await client.query(
@@ -1043,6 +1266,49 @@ export class TrackingRepository {
       if (tripRes.rows.length === 0) return null;
       const trip = tripRes.rows[0];
 
+      // 1. Upload retry idempotency check (explicit eventId OR legacy exact timestamp+reason replay)
+      let duplicateAlertId: string | null = null;
+      if (cleanEventId) {
+        const dupRes = await client.query(
+          `SELECT alert_id FROM public.field_tracking_alert_events
+           WHERE employee_id = $1
+             AND COALESCE(trip_id, $2::uuid) = $3::uuid
+             AND event_id = $4
+           LIMIT 1`,
+          [trip.employee_id, ZERO_UUID, resolvedTripId, cleanEventId]
+        );
+        if (dupRes.rows.length > 0) {
+          duplicateAlertId = dupRes.rows[0].alert_id;
+        }
+      } else {
+        const dupRes = await client.query(
+          `SELECT alert_id FROM public.field_tracking_alert_events
+           WHERE employee_id = $1
+             AND COALESCE(trip_id, $2::uuid) = $3::uuid
+             AND event_kind = 'interruption'
+             AND tracking_source = $4
+             AND cause = $5
+             AND ABS(EXTRACT(EPOCH FROM (occurred_at - $6::timestamptz))) <= 0.5
+             AND COALESCE(reason, '') = $7
+           LIMIT 1`,
+          [trip.employee_id, ZERO_UUID, resolvedTripId, trackingSource, cause, gapTimestamp, cleanReason]
+        );
+        if (dupRes.rows.length > 0) {
+          duplicateAlertId = dupRes.rows[0].alert_id;
+        }
+      }
+
+      if (duplicateAlertId) {
+        const existingAlert = await this.getAlertByIdTx(client, duplicateAlertId);
+        return {
+          trip: this.mapTripRow(trip),
+          alert: existingAlert,
+          deduplicatedRetry: true,
+          createdNewAlert: false,
+        };
+      }
+
+      // 2. Update trip status truthfully
       const updateSql = hasGapCols
         ? `UPDATE public.field_trip_sessions
            SET gps_status = 'GPS Interrupted',
@@ -1067,22 +1333,266 @@ export class TrackingRepository {
 
       const updatedRes = await client.query(updateSql, [resolvedTripId, cleanReason]);
 
-      // Record an open tracking alert safely so HR/managers see the interruption without fabricating location
+      // Resolve actual last known location/coords for the alert (never overwrite address with error reason)
+      let lastKnownLat: number | null = options?.latitude ?? null;
+      let lastKnownLng: number | null = options?.longitude ?? null;
+      if (lastKnownLat === null || lastKnownLng === null) {
+        const lastPtRes = await client.query(
+          `SELECT latitude, longitude FROM public.field_location_points
+           WHERE trip_id = $1 AND is_rejected = FALSE
+           ORDER BY recorded_at DESC LIMIT 1`,
+          [resolvedTripId]
+        );
+        if (lastPtRes.rows[0]) {
+          lastKnownLat = Number(lastPtRes.rows[0].latitude);
+          lastKnownLng = Number(lastPtRes.rows[0].longitude);
+        } else if (isValidGpsCoordinate(Number(trip.start_lat), Number(trip.start_lng))) {
+          lastKnownLat = Number(trip.start_lat);
+          lastKnownLng = Number(trip.start_lng);
+        }
+      }
+      const lastKnownLocation: string | null =
+        !isGenericLocationLabel(trip.start_address)
+          ? String(trip.start_address).trim()
+          : null;
+
+      // 3. Upsert into ONE open alert per (employee_id, trip_id, tracking_source, cause)
+      let alertId: string | null = null;
+      let createdNewAlert = false;
+
       await client.query('SAVEPOINT sp_gap_alert');
       try {
-        await client.query(
-          `INSERT INTO public.field_tracking_alerts (
-             assignment_id, employee_id, alert_type, issue_start_time, last_known_location, status
-           ) VALUES ($1, $2, 'Tracking Interrupted', $3, $4, 'Open')`,
-          [trip.assignment_id || null, trip.employee_id, gapTimestamp, cleanReason]
+        const existingOpenRes = await client.query(
+          `SELECT id, issue_start_time, last_seen_at, repeat_count
+           FROM public.field_tracking_alerts
+           WHERE employee_id = $1
+             AND COALESCE(trip_id, $2::uuid) = $3::uuid
+             AND tracking_source = $4
+             AND cause = $5
+             AND status = 'Open'
+           FOR UPDATE
+           LIMIT 1`,
+          [trip.employee_id, ZERO_UUID, resolvedTripId, trackingSource, cause]
         );
+
+        if (existingOpenRes.rows.length > 0) {
+          const openRow = existingOpenRes.rows[0];
+          alertId = openRow.id;
+          await client.query(
+            `UPDATE public.field_tracking_alerts
+             SET issue_start_time = LEAST(issue_start_time, $2::timestamptz),
+                 last_seen_at = GREATEST(COALESCE(last_seen_at, issue_start_time), $2::timestamptz),
+                 repeat_count = COALESCE(repeat_count, 1) + 1,
+                 duration_minutes = GREATEST(
+                   0,
+                   ROUND(
+                     EXTRACT(EPOCH FROM (
+                       GREATEST(COALESCE(last_seen_at, issue_start_time), $2::timestamptz)
+                       - LEAST(issue_start_time, $2::timestamptz)
+                     )) / 60.0
+                   )::int
+                 ),
+                 alert_type = $3,
+                 cause_message = $4,
+                 last_known_location = COALESCE($5, last_known_location),
+                 last_known_lat = COALESCE($6, last_known_lat),
+                 last_known_lng = COALESCE($7, last_known_lng),
+                 updated_at = NOW()
+             WHERE id = $1`,
+            [alertId, gapTimestamp, alertType, cleanReason, lastKnownLocation, lastKnownLat, lastKnownLng]
+          );
+        } else {
+          createdNewAlert = true;
+          const insRes = await client.query(
+            `INSERT INTO public.field_tracking_alerts (
+               trip_id, assignment_id, employee_id, alert_type, cause, cause_message,
+               tracking_source, issue_start_time, last_seen_at, repeat_count, duration_minutes,
+               last_known_location, last_known_lat, last_known_lng, status
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $8::timestamptz, 1, 0, $9, $10, $11, 'Open')
+             RETURNING id`,
+            [
+              resolvedTripId,
+              trip.assignment_id || null,
+              trip.employee_id,
+              alertType,
+              cause,
+              cleanReason,
+              trackingSource,
+              gapTimestamp,
+              lastKnownLocation,
+              lastKnownLat,
+              lastKnownLng,
+            ]
+          );
+          alertId = insRes.rows[0]?.id ?? null;
+        }
+
+        // Preserve immutable event occurrence
+        if (alertId) {
+          await client.query(
+            `INSERT INTO public.field_tracking_alert_events (
+               alert_id, trip_id, employee_id, event_id, event_kind, tracking_source, cause, reason,
+               occurred_at, latitude, longitude, accuracy_meters
+             ) VALUES ($1, $2, $3, $4, 'interruption', $5, $6, $7, $8::timestamptz, $9, $10, $11)`,
+            [
+              alertId,
+              resolvedTripId,
+              trip.employee_id,
+              cleanEventId,
+              trackingSource,
+              cause,
+              cleanReason,
+              gapTimestamp,
+              lastKnownLat,
+              lastKnownLng,
+              options?.accuracyMeters ?? null,
+            ]
+          );
+        }
         await client.query('RELEASE SAVEPOINT sp_gap_alert');
-      } catch {
+      } catch (alertErr) {
         await client.query('ROLLBACK TO SAVEPOINT sp_gap_alert');
+        console.warn('[TrackingRepository] gap alert upsert warning:', alertErr);
       }
 
-      return this.mapTripRow(updatedRes.rows[0]);
+      const hydratedAlert = alertId ? await this.getAlertByIdTx(client, alertId) : null;
+      return {
+        trip: this.mapTripRow(updatedRes.rows[0]),
+        alert: hydratedAlert,
+        deduplicatedRetry: false,
+        createdNewAlert,
+      };
     });
+  }
+
+  /**
+   * Explicitly records confirmed recovery from an affected tracker (auto-resolving its open alerts).
+   */
+  async recordTrackingRecovery(
+    tripId: string,
+    params: {
+      trackingSource: string;
+      cause?: string;
+      reason?: string;
+      occurredAt?: string;
+      latitude?: number;
+      longitude?: number;
+      accuracyMeters?: number;
+    }
+  ): Promise<{ resolvedAlertIds: string[]; resolvedCount: number } | null> {
+    await ensureGpsAlertSchemaAndConsolidate();
+    const resolvedTripId = toDeterministicUuid(tripId);
+    const parsedTs = params.occurredAt ? new Date(params.occurredAt) : new Date();
+    const recoveryTimestamp = Number.isNaN(parsedTs.getTime()) ? new Date().toISOString() : parsedTs.toISOString();
+
+    return withTransaction(async (client) => {
+      const tripRes = await client.query(
+        `SELECT * FROM public.field_trip_sessions WHERE id = $1 FOR UPDATE`,
+        [resolvedTripId]
+      );
+      if (tripRes.rows.length === 0) return null;
+      const trip = tripRes.rows[0];
+
+      const resolvedAlertIds = await this.autoResolveOpenAlertsTx(client, {
+        employeeId: trip.employee_id,
+        tripId: resolvedTripId,
+        trackingSource: params.trackingSource,
+        occurredAt: recoveryTimestamp,
+        cause: params.cause,
+        latitude: params.latitude,
+        longitude: params.longitude,
+        accuracyMeters: params.accuracyMeters,
+        eventKind: 'auto_resolved',
+        resolvedReason: params.reason || 'Auto-resolved on tracker recovery',
+      });
+
+      if (resolvedAlertIds.length > 0 && trip.status === 'Active') {
+        await client.query(
+          `UPDATE public.field_trip_sessions
+           SET gps_status = 'Active',
+               tracking_status = 'Stationary',
+               updated_at = NOW()
+           WHERE id = $1`,
+          [resolvedTripId]
+        );
+      }
+
+      return { resolvedAlertIds, resolvedCount: resolvedAlertIds.length };
+    });
+  }
+
+  private async getAlertByIdTx(client: any, alertId: string): Promise<TrackingAlert | null> {
+    const res = await client.query(
+      `SELECT a.*, e.employee_id AS employee_code, TRIM(CONCAT(e.first_name, ' ', e.last_name)) AS employee_name, d.name AS department
+       FROM public.field_tracking_alerts a
+       LEFT JOIN public.employees e ON e.id = a.employee_id
+       LEFT JOIN public.departments d ON d.id = e.department_id
+       WHERE a.id = $1`,
+      [alertId]
+    );
+    if (res.rows.length === 0) return null;
+    const eventsRes = await client.query(
+      `SELECT * FROM public.field_tracking_alert_events
+       WHERE alert_id = $1
+       ORDER BY occurred_at ASC, created_at ASC`,
+      [alertId]
+    );
+    return this.mapAlertRow(res.rows[0], eventsRes.rows);
+  }
+
+  private mapAlertRow(r: any, eventRows: any[] = []): TrackingAlert {
+    const events: TrackingAlertEvent[] = (eventRows || []).map((ev) => ({
+      id: ev.id,
+      alertId: ev.alert_id,
+      tripId: ev.trip_id || undefined,
+      employeeId: r.employee_code || ev.employee_id,
+      eventId: ev.event_id || undefined,
+      eventKind: ev.event_kind || 'interruption',
+      trackingSource: ev.tracking_source || 'unknown',
+      cause: ev.cause || 'signal_interrupted',
+      reason: ev.reason || undefined,
+      occurredAt: ev.occurred_at instanceof Date ? ev.occurred_at.toISOString() : ev.occurred_at,
+      latitude: ev.latitude !== null && ev.latitude !== undefined ? Number(ev.latitude) : undefined,
+      longitude: ev.longitude !== null && ev.longitude !== undefined ? Number(ev.longitude) : undefined,
+      accuracyMeters:
+        ev.accuracy_meters !== null && ev.accuracy_meters !== undefined ? Number(ev.accuracy_meters) : undefined,
+      createdAt: ev.created_at instanceof Date ? ev.created_at.toISOString() : ev.created_at,
+    }));
+
+    const issueStartIso =
+      r.issue_start_time instanceof Date ? r.issue_start_time.toISOString() : r.issue_start_time;
+    const lastSeenIso =
+      r.last_seen_at instanceof Date
+        ? r.last_seen_at.toISOString()
+        : r.last_seen_at || issueStartIso;
+    const issueEndIso =
+      r.issue_end_time instanceof Date ? r.issue_end_time.toISOString() : r.issue_end_time || undefined;
+
+    return {
+      id: r.id,
+      tripId: r.trip_id || undefined,
+      assignmentId: r.assignment_id || undefined,
+      employeeId: r.employee_code || r.employee_id,
+      employeeName: r.employee_name || 'Staff',
+      department: r.department || 'Operations',
+      alertType: r.alert_type,
+      cause: r.cause || normalizeAlertCause(null, r.cause_message || r.last_known_location, r.alert_type).cause,
+      causeMessage: r.cause_message || undefined,
+      trackingSource: r.tracking_source || 'unknown',
+      issueStartTime: issueStartIso,
+      lastSeenAt: lastSeenIso,
+      repeatCount: Number(r.repeat_count || 1),
+      issueEndTime: issueEndIso,
+      durationMinutes: r.duration_minutes !== null && r.duration_minutes !== undefined ? Number(r.duration_minutes) : undefined,
+      resolvedReason: r.resolved_reason || undefined,
+      lastKnownLocation: r.last_known_location || undefined,
+      lastKnownLat: r.last_known_lat !== null && r.last_known_lat !== undefined ? Number(r.last_known_lat) : undefined,
+      lastKnownLng: r.last_known_lng !== null && r.last_known_lng !== undefined ? Number(r.last_known_lng) : undefined,
+      status: r.status,
+      events,
+      createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : r.created_at,
+      updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : r.updated_at,
+    };
   }
 
   async getTrips(filters?: { employeeId?: string; status?: string }): Promise<FieldTripSession[]> {
@@ -1389,7 +1899,8 @@ export class TrackingRepository {
 
   async getAlerts(status?: string): Promise<TrackingAlert[]> {
     try {
-      const whereClause = status ? `WHERE LOWER(status) = LOWER($1)` : '';
+      await ensureGpsAlertSchemaAndConsolidate();
+      const whereClause = status ? `WHERE LOWER(a.status) = LOWER($1)` : '';
       const values = status ? [status] : [];
       const sql = `
         SELECT a.*, e.employee_id AS employee_code, TRIM(CONCAT(e.first_name, ' ', e.last_name)) AS employee_name, d.name AS department
@@ -1397,26 +1908,33 @@ export class TrackingRepository {
         LEFT JOIN public.employees e ON e.id = a.employee_id
         LEFT JOIN public.departments d ON d.id = e.department_id
         ${whereClause}
-        ORDER BY a.created_at DESC
+        ORDER BY
+          CASE WHEN a.status = 'Open' THEN 0 ELSE 1 END,
+          COALESCE(a.last_seen_at, a.issue_start_time, a.created_at) DESC,
+          a.created_at DESC
       `;
       const res = await query(sql, values);
-      return res.rows.map((r) => ({
-        id: r.id,
-        assignmentId: r.assignment_id,
-        employeeId: r.employee_code || r.employee_id,
-        employeeName: r.employee_name || 'Staff',
-        department: r.department || 'Operations',
-        alertType: r.alert_type,
-        issueStartTime: r.issue_start_time,
-        issueEndTime: r.issue_end_time,
-        durationMinutes: r.duration_minutes,
-        lastKnownLocation: r.last_known_location,
-        lastKnownLat: r.last_known_lat,
-        lastKnownLng: r.last_known_lng,
-        status: r.status,
-        createdAt: r.created_at,
-        updatedAt: r.updated_at,
-      }));
+      if (res.rows.length === 0) return [];
+
+      const alertIds = res.rows.map((r) => r.id);
+      const eventsByAlertId = new Map<string, any[]>();
+      try {
+        const evRes = await query(
+          `SELECT * FROM public.field_tracking_alert_events
+           WHERE alert_id = ANY($1::uuid[])
+           ORDER BY occurred_at ASC, created_at ASC`,
+          [alertIds]
+        );
+        for (const ev of evRes.rows) {
+          const list = eventsByAlertId.get(ev.alert_id) || [];
+          list.push(ev);
+          eventsByAlertId.set(ev.alert_id, list);
+        }
+      } catch {
+        // Fallback if event table is unavailable in a minimal schema
+      }
+
+      return res.rows.map((r) => this.mapAlertRow(r, eventsByAlertId.get(r.id) || []));
     } catch (err) {
       console.error('[TrackingRepository] getAlerts error:', err);
       return [];
@@ -1425,31 +1943,36 @@ export class TrackingRepository {
 
   async resolveAlert(alertId: string): Promise<TrackingAlert | null> {
     try {
+      await ensureGpsAlertSchemaAndConsolidate();
       const resolvedAlertId = toDeterministicUuid(alertId);
-      const sql = `
-        UPDATE public.field_tracking_alerts SET
-          status = 'Resolved',
-          issue_end_time = NOW(),
-          updated_at = NOW()
-        WHERE id = $1
-        RETURNING *
-      `;
-      const res = await query(sql, [resolvedAlertId]);
-      if (res.rows.length === 0) return null;
-      const r = res.rows[0];
-      return {
-        id: r.id,
-        assignmentId: r.assignment_id,
-        employeeId: r.employee_id,
-        employeeName: 'Staff',
-        department: 'Operations',
-        alertType: r.alert_type,
-        issueStartTime: r.issue_start_time,
-        issueEndTime: r.issue_end_time,
-        status: r.status,
-        createdAt: r.created_at,
-        updatedAt: r.updated_at,
-      };
+      return withTransaction(async (client) => {
+        const res = await client.query(
+          `UPDATE public.field_tracking_alerts SET
+             status = 'Resolved',
+             issue_end_time = NOW(),
+             duration_minutes = GREATEST(0, ROUND(EXTRACT(EPOCH FROM (NOW() - issue_start_time)) / 60.0)::int),
+             resolved_reason = COALESCE(resolved_reason, 'Manually resolved'),
+             updated_at = NOW()
+           WHERE id = $1
+           RETURNING *`,
+          [resolvedAlertId]
+        );
+        if (res.rows.length === 0) return null;
+        const r = res.rows[0];
+        await client.query('SAVEPOINT sp_manual_resolve_evt');
+        try {
+          await client.query(
+            `INSERT INTO public.field_tracking_alert_events (
+               alert_id, trip_id, employee_id, event_kind, tracking_source, cause, reason, occurred_at
+             ) VALUES ($1, $2, $3, 'manual_resolved', $4, $5, 'Manually resolved', NOW())`,
+            [r.id, r.trip_id || null, r.employee_id, r.tracking_source || 'unknown', r.cause || 'signal_interrupted']
+          );
+          await client.query('RELEASE SAVEPOINT sp_manual_resolve_evt');
+        } catch {
+          await client.query('ROLLBACK TO SAVEPOINT sp_manual_resolve_evt');
+        }
+        return this.getAlertByIdTx(client, r.id);
+      });
     } catch (err) {
       console.error('[TrackingRepository] resolveAlert error:', err);
       return null;
@@ -1458,6 +1981,7 @@ export class TrackingRepository {
 
   async getTrackingOverview(): Promise<TrackingOverviewMetrics> {
     try {
+      await ensureGpsAlertSchemaAndConsolidate();
       const ovCfg = await settingsRepository.getAttendanceConfig().catch(() => ({
         attendanceDayStartTime: DEFAULT_ATTENDANCE_DAY_START_TIME,
         attendanceTimezone: DEFAULT_ATTENDANCE_TIMEZONE,
@@ -1471,7 +1995,12 @@ export class TrackingRepository {
         [ovDay.dayStartInstant.toISOString()]
       );
       const alertsRes = await query(
-        `SELECT COUNT(*) FROM public.field_tracking_alerts WHERE status = 'Open'`
+        `SELECT COUNT(DISTINCT (
+           employee_id,
+           COALESCE(trip_id, '00000000-0000-0000-0000-000000000000'::uuid),
+           COALESCE(tracking_source, 'unknown'),
+           COALESCE(cause, 'signal_interrupted')
+         )) FROM public.field_tracking_alerts WHERE status = 'Open'`
       );
       // Count each canonical session strictly ONCE in the daily total (never double-count merged/duplicate rows)
       const totalKmRes = await query(

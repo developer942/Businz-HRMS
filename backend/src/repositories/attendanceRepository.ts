@@ -1953,6 +1953,42 @@ export class AttendanceRepository {
                 );
               }
 
+              // Close any open GPS alerts tied to this completed duty session and preserve session_closed event
+              await client.query('SAVEPOINT sp_punchout_alerts');
+              try {
+                const openAlertsRes = await client.query(
+                  `UPDATE public.field_tracking_alerts
+                   SET status = 'Resolved',
+                       issue_end_time = $2::timestamptz,
+                       duration_minutes = GREATEST(0, ROUND(EXTRACT(EPOCH FROM ($2::timestamptz - issue_start_time)) / 60.0)::int),
+                       resolved_reason = 'Duty session ended (Punch Out)',
+                       updated_at = NOW()
+                   WHERE employee_id = $1
+                     AND status = 'Open'
+                     AND (trip_id = $3::uuid OR trip_id IS NULL)
+                   RETURNING id, trip_id, employee_id, tracking_source, cause`,
+                  [employee.id, serverInstant.toISOString(), activeTrip.id]
+                );
+                for (const alt of openAlertsRes.rows) {
+                  await client.query(
+                    `INSERT INTO public.field_tracking_alert_events (
+                       alert_id, trip_id, employee_id, event_kind, tracking_source, cause, reason, occurred_at
+                     ) VALUES ($1, $2, $3, 'session_closed', $4, $5, 'Duty session ended (Punch Out)', $6::timestamptz)`,
+                    [
+                      alt.id,
+                      alt.trip_id || activeTrip.id,
+                      alt.employee_id,
+                      alt.tracking_source || 'unknown',
+                      alt.cause || 'signal_interrupted',
+                      serverInstant.toISOString(),
+                    ]
+                  );
+                }
+                await client.query('RELEASE SAVEPOINT sp_punchout_alerts');
+              } catch {
+                await client.query('ROLLBACK TO SAVEPOINT sp_punchout_alerts');
+              }
+
               trackingSessionSummary = {
                 id: activeTrip.id,
                 status: 'Completed',

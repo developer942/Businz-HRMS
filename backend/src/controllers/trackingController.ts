@@ -10,6 +10,7 @@ import {
   endTripSchema,
   locationPointsSchema,
   reportTrackingGapSchema,
+  reportTrackingRecoverySchema,
 } from '../validators/trackingValidators.js';
 import { FieldAssignment, LocationPoint } from '../types/tracking.js';
 import { checkDuplicateFieldAssignment, DUPLICATE_REQUEST_ERROR_MESSAGE } from '../utils/requestValidation.js';
@@ -327,7 +328,19 @@ export const recordLocationPoints = async (req: Request, res: Response, next: Ne
       latestAccuracyMeters: result.latestAccuracyMeters,
       gpsStatus: result.gpsStatus,
       trackingStatus: result.trackingStatus,
+      resolvedAlertsCount: result.resolvedAlertsCount || 0,
+      resolvedAlertIds: result.resolvedAlertIds || [],
     });
+
+    if ((result.resolvedAlertsCount || 0) > 0) {
+      broadcastTrackingEvent({
+        type: 'alert_resolved',
+        tripId: points[0]?.tripId,
+        employeeId: points[0]?.employeeId,
+        resolvedAlertIds: result.resolvedAlertIds || [],
+        resolvedReason: 'Auto-resolved on tracker recovery',
+      });
+    }
 
     res.status(200).json({
       success: true,
@@ -392,8 +405,20 @@ export const reportTrackingGap = async (req: Request, res: Response, next: NextF
       return;
     }
 
-    const updated = await trackingRepository.recordTrackingGap(id, validated.reason, validated.occurredAt);
-    if (!updated) {
+    const gapResult = await trackingRepository.recordTrackingGap(
+      id,
+      validated.reason,
+      validated.occurredAt,
+      {
+        trackingSource: validated.trackingSource,
+        cause: validated.cause,
+        eventId: validated.eventId,
+        latitude: validated.latitude,
+        longitude: validated.longitude,
+        accuracyMeters: validated.accuracyMeters,
+      }
+    );
+    if (!gapResult) {
       res.status(404).json({
         success: false,
         error: {
@@ -405,15 +430,72 @@ export const reportTrackingGap = async (req: Request, res: Response, next: NextF
       return;
     }
 
-    broadcastTrackingEvent({
-      type: 'tracking_gap',
-      trip: updated,
-      reason: validated.reason,
-    });
+    if (!gapResult.deduplicatedRetry) {
+      broadcastTrackingEvent({
+        type: 'tracking_gap',
+        trip: gapResult.trip,
+        alert: gapResult.alert,
+        reason: validated.reason,
+      });
+    }
 
     res.status(200).json({
       success: true,
-      data: updated,
+      data: {
+        ...gapResult.trip,
+        alert: gapResult.alert,
+        deduplicatedRetry: gapResult.deduplicatedRetry,
+        createdNewAlert: gapResult.createdNewAlert,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const reportTrackingRecovery = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const id = String(req.params.id);
+    const validated = reportTrackingRecoverySchema.parse(req.body || {});
+
+    if (!(await callerOwnsTrip(req, id))) {
+      denyTrackingAccess(res);
+      return;
+    }
+
+    const recovery = await trackingRepository.recordTrackingRecovery(id, {
+      trackingSource: validated.trackingSource,
+      cause: validated.cause,
+      reason: validated.reason,
+      occurredAt: validated.occurredAt,
+      latitude: validated.latitude,
+      longitude: validated.longitude,
+      accuracyMeters: validated.accuracyMeters,
+    });
+    if (!recovery) {
+      res.status(404).json({
+        success: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: `Tracking session ${id} not found`,
+          details: [],
+        },
+      });
+      return;
+    }
+
+    if (recovery.resolvedCount > 0) {
+      broadcastTrackingEvent({
+        type: 'alert_resolved',
+        tripId: id,
+        resolvedAlertIds: recovery.resolvedAlertIds,
+        resolvedReason: validated.reason,
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      data: recovery,
     });
   } catch (err) {
     next(err);
@@ -512,6 +594,13 @@ export const resolveAlert = async (req: Request, res: Response, next: NextFuncti
       });
       return;
     }
+
+    broadcastTrackingEvent({
+      type: 'alert_resolved',
+      alert: resolved,
+      resolvedAlertIds: [resolved.id],
+      employeeId: resolved.employeeId,
+    });
 
     res.status(200).json({
       success: true,

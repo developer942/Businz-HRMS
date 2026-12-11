@@ -19,6 +19,7 @@ import {
   calculateHaversineMeters,
   deriveAccurateGpsStatus,
   resolveTripTelemetry,
+  countUniqueOpenAlerts,
 } from '../../services/trackingEngine';
 import { getAttendanceDayDateStr } from '../../services/attendanceDayEngine';
 import {
@@ -58,6 +59,17 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [dutyTypeFilter, setDutyTypeFilter] = useState<'All' | 'Permanent Field' | 'Temporary Field'>('All');
   const [resolvedAddressByKey, setResolvedAddressByKey] = useState<Record<string, string>>({});
+  const [relativeClockTick, setRelativeClockTick] = useState<number>(0);
+
+  // Advance relative "Last Updated" age labels smoothly without manual reload
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        setRelativeClockTick((prev) => prev + 1);
+      }
+    }, 15000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const getIstDate = (val?: string | null): string => {
     if (!val) return '';
@@ -307,7 +319,7 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
     });
 
     return Array.from(employeeMap.values());
-  }, [todayAssignments, tripSessions, employees, attendanceRecords, todayStr, resolvedAddressByKey, dayStartTime, attendanceTimeZone]);
+  }, [todayAssignments, tripSessions, employees, attendanceRecords, todayStr, resolvedAddressByKey, dayStartTime, attendanceTimeZone, relativeClockTick]);
 
   // Background reverse-geocode any today row whose latest coordinates don't have a resolved address yet
   useEffect(() => {
@@ -383,11 +395,10 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
     });
     return Math.round(total * 100) / 100;
   }, [tableData]);
-  const openGpsAlertsCount = trackingAlerts.filter(a => a.status === 'Open').length;
-  const gpsIssuesEmployees = tableData.filter(r =>
-    r.gpsStatus === 'GPS Weak' || r.gpsStatus === 'GPS Disabled' || r.gpsStatus === 'Permission Denied' || r.gpsStatus === 'Offline' || r.gpsStatus === 'GPS Lost' || r.gpsStatus === 'Stale Location'
-  ).length;
-  const totalGpsIssues = Math.max(openGpsAlertsCount, gpsIssuesEmployees);
+  const totalGpsIssues = useMemo(
+    () => countUniqueOpenAlerts(trackingAlerts),
+    [trackingAlerts]
+  );
 
   const isFilterActive = searchQuery !== '' || departmentFilter !== 'All' || statusFilter !== 'All' || dutyTypeFilter !== 'All';
 
@@ -1054,12 +1065,23 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
                       </td>
 
                       {/* Last Updated */}
-                      <td style={{ padding: '14px 16px', fontSize: '0.78rem', color: row.isStale ? '#B45309' : '#64748B', fontWeight: row.isStale ? 650 : 500 }}>
-                        <div>{row.lastUpdated}</div>
-                        {row.isStale && (
-                          <div style={{ fontSize: '0.67rem', color: '#B45309', fontWeight: 700 }}>
-                            Last known
-                          </div>
+                      <td style={{ padding: '14px 16px', fontSize: '0.78rem', color: row.isStale ? '#B45309' : '#475569', fontWeight: row.isStale ? 650 : 500 }}>
+                        {row.latestFixAt ? (
+                          <>
+                            <div style={{ fontWeight: 700, color: row.isStale ? '#B45309' : '#0F172A' }}>
+                              {new Date(row.latestFixAt).toLocaleTimeString('en-US', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                                second: '2-digit',
+                                hour12: true,
+                              })}
+                            </div>
+                            <div style={{ fontSize: '0.67rem', color: row.isStale ? '#B45309' : '#64748B', fontWeight: row.isStale ? 700 : 500 }}>
+                              {row.isStale ? `Last known · ${row.lastUpdated}` : row.lastUpdated}
+                            </div>
+                          </>
+                        ) : (
+                          <div>{row.lastUpdated}</div>
                         )}
                       </td>
 
@@ -1232,10 +1254,12 @@ export const TrackingOverview: React.FC<TrackingOverviewProps> = () => {
 
 function calculateRelativeTime(isoString: string): string {
   try {
-    const diffMs = Date.now() - new Date(isoString).getTime();
-    const diffMins = Math.floor(diffMs / 60000);
-    if (diffMins <= 1) return 'Just now';
-    if (diffMins < 60) return `${diffMins} mins ago`;
+    const diffMs = Math.max(0, Date.now() - new Date(isoString).getTime());
+    const diffSecs = Math.floor(diffMs / 1000);
+    if (diffSecs < 15) return 'Just now';
+    if (diffSecs < 60) return `${diffSecs}s ago`;
+    const diffMins = Math.floor(diffSecs / 60);
+    if (diffMins < 60) return `${diffMins} min${diffMins === 1 ? '' : 's'} ago`;
     const diffHours = Math.floor(diffMins / 60);
     return `${diffHours} hr${diffHours > 1 ? 's' : ''} ago`;
   } catch {

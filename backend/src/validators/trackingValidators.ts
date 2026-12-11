@@ -101,4 +101,20 @@ export const locationPointsSchema = z.union([
 export const reportTrackingGapSchema = z.object({
   reason: z.string().trim().min(1).max(300).optional().default('GPS signal interrupted'),
   occurredAt: z.string().optional(),
+  trackingSource: z.string().trim().min(1).max(64).optional(),
+  cause: z.string().trim().min(1).max(64).optional(),
+  eventId: z.string().trim().min(1).max(128).optional(),
+  latitude: z.number().min(-90).max(90).optional(),
+  longitude: z.number().min(-180).max(180).optional(),
+  accuracyMeters: z.number().min(0).optional(),
+});
+
+export const reportTrackingRecoverySchema = z.object({
+  trackingSource: z.string().trim().min(1).max(64).optional().default('flutter_mobile'),
+  cause: z.string().trim().min(1).max(64).optional(),
+  reason: z.string().trim().min(1).max(300).optional().default('Tracker confirmed GPS recovery'),
+  occurredAt: z.string().optional(),
+  latitude: z.number().min(-90).max(90).optional(),
+  longitude: z.number().min(-180).max(180).optional(),
+  accuracyMeters: z.number().min(0).optional(),
 });

@@ -17,15 +17,13 @@ import {
 } from '../../services/trackingGeocodeService';
 
 export const TravelHistoryTab: React.FC = () => {
-  const { fieldAssignments, tripSessions, employees, attendanceRecords, trackingAlerts, departments: orgDepartments, attendanceConfig } = useHRMS();
+  const { fieldAssignments, tripSessions, employees, attendanceRecords, trackingAlerts, attendanceConfig } = useHRMS();
 
   const dayStartTime = attendanceConfig?.attendanceDayStartTime || '05:00';
   const attendanceTimeZone = attendanceConfig?.attendanceTimezone || 'Asia/Kolkata';
 
   // Filters
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [selectedEmployee, setSelectedEmployee] = useState<string>('All');
-  const [selectedDept, setSelectedDept] = useState<string>('All');
   const [selectedDuty, setSelectedDuty] = useState<string>('All');
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [startDateFilter, setStartDateFilter] = useState<string>('');
@@ -41,18 +39,6 @@ export const TravelHistoryTab: React.FC = () => {
   // Pagination (Strictly [5, 10])
   const [pageSize, setPageSize] = useState<number>(10);
   const [currentPage, setCurrentPage] = useState<number>(1);
-
-  // Departments list: include Organization departments even before travel history exists.
-  const departments = useMemo(() => {
-    const s = new Set<string>();
-    orgDepartments.forEach((d) => {
-      if (d.name?.trim()) s.add(d.name.trim());
-    });
-    fieldAssignments.forEach((a) => {
-      if (a.department?.trim()) s.add(a.department.trim());
-    });
-    return Array.from(s).sort((a, b) => a.localeCompare(b));
-  }, [orgDepartments, fieldAssignments]);
 
   // Canonical Tracking Architecture: Exactly 1 row per official tracking session
   const historyRecords = useMemo(() => {
@@ -406,8 +392,6 @@ export const TravelHistoryTab: React.FC = () => {
         (rec.punchInAddress || '').toLowerCase().includes(q) ||
         (rec.punchOutAddress || '').toLowerCase().includes(q) ||
         rec.department.toLowerCase().includes(q);
-      const matchEmp = selectedEmployee === 'All' || rec.employeeId === selectedEmployee;
-      const matchDept = selectedDept === 'All' || rec.department === selectedDept;
       const matchDuty =
         selectedDuty === 'All'
           ? true
@@ -419,14 +403,12 @@ export const TravelHistoryTab: React.FC = () => {
       const matchStatus = statusFilter === 'All' || rec.status === statusFilter;
       const matchStart = !startDateFilter || rec.date >= startDateFilter;
       const matchEnd = !endDateFilter || rec.date <= endDateFilter;
-      return matchSearch && matchEmp && matchDept && matchDuty && matchStatus && matchStart && matchEnd;
+      return matchSearch && matchDuty && matchStatus && matchStart && matchEnd;
     });
-  }, [historyRecords, searchQuery, selectedEmployee, selectedDept, selectedDuty, statusFilter, startDateFilter, endDateFilter]);
+  }, [historyRecords, searchQuery, selectedDuty, statusFilter, startDateFilter, endDateFilter]);
 
   const isFilterActive =
     searchQuery !== '' ||
-    selectedEmployee !== 'All' ||
-    selectedDept !== 'All' ||
     selectedDuty !== 'All' ||
     statusFilter !== 'All' ||
     startDateFilter !== '' ||
@@ -434,8 +416,6 @@ export const TravelHistoryTab: React.FC = () => {
 
   const handleClearFilters = () => {
     setSearchQuery('');
-    setSelectedEmployee('All');
-    setSelectedDept('All');
     setSelectedDuty('All');
     setStatusFilter('All');
     setStartDateFilter('');
@@ -544,38 +524,6 @@ export const TravelHistoryTab: React.FC = () => {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <select
-              value={selectedEmployee}
-              onChange={(e) => {
-                setSelectedEmployee(e.target.value);
-                setCurrentPage(1);
-              }}
-              style={{ padding: '7px 10px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.82rem', color: '#334155', backgroundColor: '#FFFFFF' }}
-            >
-              <option value="All">All Staff</option>
-              {employees.map((e) => (
-                <option key={e.id} value={e.employeeId || e.id}>
-                  {e.firstName} {e.lastName}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={selectedDept}
-              onChange={(e) => {
-                setSelectedDept(e.target.value);
-                setCurrentPage(1);
-              }}
-              style={{ padding: '7px 10px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.82rem', color: '#334155', backgroundColor: '#FFFFFF' }}
-            >
-              <option value="All">All Depts</option>
-              {departments.map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
-
             <select
               value={selectedDuty}
               onChange={(e) => {

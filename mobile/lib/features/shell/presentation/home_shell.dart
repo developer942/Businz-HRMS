@@ -70,7 +70,8 @@ class _HomeShellState extends ConsumerState<HomeShell>
     await trackingCtrl.restorePersistedSession(empId);
 
     try {
-      final raw = await ref.read(hrmsRepositoryProvider).shiftStatus(empId);
+      final repo = ref.read(hrmsRepositoryProvider);
+      final raw = await repo.shiftStatus(empId);
       final status = raw['data'] is Map
           ? Map<String, dynamic>.from(raw['data'] as Map)
           : Map<String, dynamic>.from(raw);
@@ -92,33 +93,74 @@ class _HomeShellState extends ConsumerState<HomeShell>
         final distancePending = active['distancePending'] is bool
             ? active['distancePending'] as bool
             : null;
-        final lastFixRaw = active['lastGpsUpdate']?.toString();
-        final lastFixAt = lastFixRaw != null && lastFixRaw.isNotEmpty
-            ? DateTime.tryParse(lastFixRaw)?.toLocal()
-            : null;
-        final lastAcc = active['latestAccuracyMeters'] is num
-            ? (active['latestAccuracyMeters'] as num).toDouble()
-            : null;
         if (tripId.isNotEmpty) {
+          // Do NOT pass server `lastGpsUpdate` as `initialLastFixAt` — Last Fix
+          // Time must only ever update from a real device GPS reading.
           await trackingCtrl.startForTrackingFieldDuty(
             tripId: tripId,
             employeeId: empId,
             initialTotalKm: km,
             initialValidFixCount: validFixes,
             initialDistancePending: distancePending,
-            initialLastFixAt: lastFixAt,
-            initialLastAccuracyMeters: lastAcc,
             isTrackingAuthorized: true,
           );
         }
-      } else {
-        // Server confirms no active GPS session (e.g. punched out or expired at 05:00 AM cutoff)
-        final currentTracking = ref.read(dutyTrackingControllerProvider);
-        if (currentTracking.isActivelyCollecting ||
-            (currentTracking.activeTripId != null &&
-                currentTracking.activeTripId!.isNotEmpty)) {
-          await trackingCtrl.stopForPunchOut(flushPending: false);
+        return;
+      }
+
+      // Employee may have an authorized assigned Field Duty session started via
+      // "Start Tracking" even when their attendance method is not Permanent
+      // Tracking Field. Check active server trips before stopping local tracking!
+      final trips = await repo.trackingTrips();
+      Map<String, dynamic>? activeAssignedTrip;
+      for (final trip in trips) {
+        final isMine = user.matchesIdentity(trip['employeeId']) ||
+            user.matchesIdentity(trip['employee_id']);
+        if (isMine &&
+            (trip['status'] ?? '').toString().trim().toLowerCase() ==
+                'active') {
+          activeAssignedTrip = trip;
+          break;
         }
+      }
+
+      if (activeAssignedTrip != null) {
+        final tripId = (activeAssignedTrip['id'] ?? '').toString().trim();
+        final km = double.tryParse(
+                '${activeAssignedTrip['confirmedKm'] ?? activeAssignedTrip['totalKm'] ?? activeAssignedTrip['total_km'] ?? 0}') ??
+            0.0;
+        final validFixes = activeAssignedTrip['validFixCount'] is num
+            ? (activeAssignedTrip['validFixCount'] as num).toInt()
+            : (activeAssignedTrip['acceptedPointsCount'] is num
+                ? (activeAssignedTrip['acceptedPointsCount'] as num).toInt()
+                : null);
+        final distancePending = activeAssignedTrip['distancePending'] is bool
+            ? activeAssignedTrip['distancePending'] as bool
+            : null;
+        if (tripId.isNotEmpty) {
+          await trackingCtrl.startForTrackingFieldDuty(
+            tripId: tripId,
+            employeeId: empId,
+            assignmentId: (activeAssignedTrip['assignmentId'] ??
+                    activeAssignedTrip['assignment_id'] ??
+                    '')
+                .toString(),
+            initialTotalKm: km,
+            initialValidFixCount: validFixes,
+            initialDistancePending: distancePending,
+            isTrackingAuthorized: true,
+          );
+        }
+        return;
+      }
+
+      // Both shiftStatus and trackingTrips succeeded and confirmed zero active
+      // sessions for this employee (e.g. punched out, ended, or expired cutoff).
+      final currentTracking = ref.read(dutyTrackingControllerProvider);
+      if (currentTracking.isActivelyCollecting ||
+          (currentTracking.activeTripId != null &&
+              currentTracking.activeTripId!.isNotEmpty)) {
+        await trackingCtrl.stopForPunchOut(flushPending: false);
       }
     } catch (_) {
       // Offline / transient failure — keep locally restored session active until online

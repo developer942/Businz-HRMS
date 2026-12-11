@@ -61,13 +61,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
         final distancePending = session['distancePending'] is bool
             ? session['distancePending'] as bool
             : null;
-        final lastFixRaw = session['lastGpsUpdate']?.toString();
-        final lastFixAt = lastFixRaw != null && lastFixRaw.isNotEmpty
-            ? DateTime.tryParse(lastFixRaw)?.toLocal()
-            : null;
-        final lastAcc = session['latestAccuracyMeters'] is num
-            ? (session['latestAccuracyMeters'] as num).toDouble()
-            : null;
+        // Do NOT pass server `lastGpsUpdate` as `initialLastFixAt` — Last Fix
+        // Time must only ever update from a real device GPS reading.
         ref
             .read(dutyTrackingControllerProvider.notifier)
             .startForTrackingFieldDuty(
@@ -76,8 +71,6 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
               initialTotalKm: km,
               initialValidFixCount: validFixes,
               initialDistancePending: distancePending,
-              initialLastFixAt: lastFixAt,
-              initialLastAccuracyMeters: lastAcc,
               isTrackingAuthorized: true,
             );
       }
@@ -157,24 +150,20 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
       final travelKmRaw = trackingSession?['totalKm'] ?? record['travelKm'];
       final travelKm = travelKmRaw is num ? travelKmRaw.toDouble() : null;
 
-      if (isTrackingField) {
-        final ctrl = ref.read(dutyTrackingControllerProvider.notifier);
-        if (!canOut && tripId.isNotEmpty) {
-          await ctrl.startForTrackingFieldDuty(
-            tripId: tripId,
-            employeeId: user.employeeId,
-            initialTotalKm: travelKm ?? 0.0,
-            initialValidFixCount: 1,
-            initialDistancePending: true,
-            initialLastFixAt: location.timestamp.toLocal(),
-            initialLastAccuracyMeters: location.accuracy,
-            initialLastLatitude: location.latitude,
-            initialLastLongitude: location.longitude,
-            isTrackingAuthorized: true,
-          );
-        } else if (canOut) {
-          await ctrl.stopForPunchOut(finalTotalKm: travelKm);
-        }
+      final ctrl = ref.read(dutyTrackingControllerProvider.notifier);
+      if (isTrackingField && !canOut && tripId.isNotEmpty) {
+        await ctrl.startForTrackingFieldDuty(
+          tripId: tripId,
+          employeeId: user.employeeId,
+          initialTotalKm: travelKm ?? 0.0,
+          initialValidFixCount: 1,
+          initialDistancePending: true,
+          isTrackingAuthorized: true,
+        );
+      } else if (canOut &&
+          (isTrackingField ||
+              ref.read(dutyTrackingControllerProvider).hasSession)) {
+        await ctrl.stopForPunchOut(finalTotalKm: travelKm);
       }
 
       final confirmedAddress = (canOut

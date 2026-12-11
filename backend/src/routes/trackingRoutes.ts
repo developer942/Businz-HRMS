@@ -7,6 +7,7 @@ import {
   recordLocationPoints,
   endTrip,
   reportTrackingGap,
+  reportTrackingRecovery,
   getTrips,
   getTripLocationPoints,
   getAlerts,
@@ -45,6 +46,7 @@ trackingRouter.put(
 trackingRouter.post('/trips/start', startTrip);
 trackingRouter.post('/trips/:id/end', endTrip);
 trackingRouter.post('/trips/:id/gap', reportTrackingGap);
+trackingRouter.post('/trips/:id/recover', reportTrackingRecovery);
 trackingRouter.get('/trips', getTrips);
 trackingRouter.post('/points', recordLocationPoints);
 trackingRouter.get('/points/:tripId', getTripLocationPoints);
@@ -53,7 +55,7 @@ trackingRouter.get('/points/:tripId', getTripLocationPoints);
 trackingRouter.get('/alerts', getAlerts);
 trackingRouter.put(
   '/alerts/:id/resolve',
-  requireRoles(['Super Admin', 'CEO', 'HR Manager', 'Department Manager', 'Department Head']),
+  requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Department Manager', 'Department Head']),
   resolveAlert
 );
 

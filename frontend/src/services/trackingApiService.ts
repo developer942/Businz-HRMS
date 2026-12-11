@@ -156,18 +156,69 @@ export const trackingApiService = {
   async reportTrackingGap(
     tripId: string,
     reason: string,
-    occurredAt?: string
+    occurredAt?: string,
+    options?: {
+      trackingSource?: string;
+      cause?: string;
+      eventId?: string;
+      latitude?: number;
+      longitude?: number;
+      accuracyMeters?: number;
+    }
   ): Promise<FieldTripSession | null> {
     try {
       const res = await trackingFetch(`${getApiBase()}/tracking/trips/${tripId}/gap`, {
         method: 'POST',
         headers: getHeaders(),
-        body: JSON.stringify({ reason, occurredAt: occurredAt || new Date().toISOString() }),
+        body: JSON.stringify({
+          reason,
+          occurredAt: occurredAt || new Date().toISOString(),
+          trackingSource: options?.trackingSource || 'browser_watch',
+          ...(options?.cause ? { cause: options.cause } : {}),
+          ...(options?.eventId ? { eventId: options.eventId } : {}),
+          ...(options?.latitude !== undefined ? { latitude: options.latitude } : {}),
+          ...(options?.longitude !== undefined ? { longitude: options.longitude } : {}),
+          ...(options?.accuracyMeters !== undefined ? { accuracyMeters: options.accuracyMeters } : {}),
+        }),
       });
       const data = await res.json();
       return data?.success ? data.data : null;
     } catch (err) {
       console.warn('[trackingApiService] reportTrackingGap error:', err);
+      return null;
+    }
+  },
+
+  async reportTrackingRecovery(
+    tripId: string,
+    options?: {
+      trackingSource?: string;
+      cause?: string;
+      reason?: string;
+      occurredAt?: string;
+      latitude?: number;
+      longitude?: number;
+      accuracyMeters?: number;
+    }
+  ): Promise<{ resolvedAlertIds: string[]; resolvedCount: number } | null> {
+    try {
+      const res = await trackingFetch(`${getApiBase()}/tracking/trips/${tripId}/recover`, {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify({
+          trackingSource: options?.trackingSource || 'browser_watch',
+          ...(options?.cause ? { cause: options.cause } : {}),
+          ...(options?.reason ? { reason: options.reason } : {}),
+          occurredAt: options?.occurredAt || new Date().toISOString(),
+          ...(options?.latitude !== undefined ? { latitude: options.latitude } : {}),
+          ...(options?.longitude !== undefined ? { longitude: options.longitude } : {}),
+          ...(options?.accuracyMeters !== undefined ? { accuracyMeters: options.accuracyMeters } : {}),
+        }),
+      });
+      const data = await res.json();
+      return data?.success ? data.data : null;
+    } catch (err) {
+      console.warn('[trackingApiService] reportTrackingRecovery error:', err);
       return null;
     }
   },
@@ -220,7 +271,7 @@ export const trackingApiService = {
       const params = new URLSearchParams();
       if (status) params.append('status', status);
 
-      const res = await fetch(`${getApiBase()}/tracking/alerts?${params.toString()}`, {
+      const res = await trackingFetch(`${getApiBase()}/tracking/alerts?${params.toString()}`, {
         headers: getHeaders(),
       });
       const data = await res.json();
@@ -233,7 +284,7 @@ export const trackingApiService = {
 
   async resolveAlert(alertId: string): Promise<TrackingAlert | null> {
     try {
-      const res = await fetch(`${getApiBase()}/tracking/alerts/${alertId}/resolve`, {
+      const res = await trackingFetch(`${getApiBase()}/tracking/alerts/${alertId}/resolve`, {
         method: 'PUT',
         headers: getHeaders(),
       });

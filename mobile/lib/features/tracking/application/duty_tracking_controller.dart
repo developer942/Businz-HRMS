@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:uuid/uuid.dart';
@@ -157,8 +158,10 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     Future<LocationPermission> Function()? requestPermission,
     Future<bool> Function()? openLocationSettings,
     Future<bool> Function()? openAppSettings,
+    Future<void> Function()? ensureNotificationPermission,
     Duration heartbeatInterval = const Duration(seconds: 60),
     Duration freshFixTimeout = const Duration(seconds: 20),
+    Duration? streamBindWatchdogDelay,
     DateTime Function()? clock,
   })  : _repo = repository,
         _store = secureStore,
@@ -192,12 +195,35 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
             (positionStreamFactory == null
                 ? Geolocator.openAppSettings
                 : () async => true),
+        _ensureNotificationPermission = ensureNotificationPermission ??
+            (positionStreamFactory == null
+                ? _defaultRequestNotificationPermission
+                : null),
         _heartbeatInterval = heartbeatInterval,
         _freshFixTimeout = freshFixTimeout,
+        _streamBindWatchdogDelay = streamBindWatchdogDelay ??
+            (positionStreamFactory == null
+                ? const Duration(seconds: 4)
+                : null),
         _clock = clock ?? DateTime.now,
         super(const DutyTrackingState());
 
+  static const _permissionsChannel = MethodChannel('com.businz.hrms/permissions');
+
+  static Future<void> _defaultRequestNotificationPermission() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _permissionsChannel.invokeMethod<String>(
+        'requestNotificationPermission',
+      );
+    } catch (_) {
+      // Best-effort only: Android foreground location service still runs even if
+      // notification permission is declined or unavailable on older OS versions.
+    }
+  }
+
   static const _queueKeyPrefix = 'businz_duty_tracking_queue';
+  static const _gapQueueKeyPrefix = 'businz_duty_tracking_gap_queue';
   static const _sessionKeyPrefix = 'businz_active_duty_session';
 
   final HrmsRepository _repo;
@@ -211,19 +237,60 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
   final Future<LocationPermission> Function() _requestPermission;
   final Future<bool> Function() _openLocationSettings;
   final Future<bool> Function() _openAppSettings;
+  final Future<void> Function()? _ensureNotificationPermission;
   final Duration _heartbeatInterval;
   final Duration _freshFixTimeout;
+  final Duration? _streamBindWatchdogDelay;
   final DateTime Function() _clock;
 
   StreamSubscription<Position>? _subscription;
   Timer? _heartbeatTimer;
+  Timer? _streamBindWatchdogTimer;
   Position? _lastAcceptedPosition;
   DateTime? _lastGapReportedAt;
+  String? _lastGapCause;
+  bool _streamReceivedAnyPosition = false;
   bool _flushingQueue = false;
+  bool _flushingGaps = false;
   bool _capturingFreshFix = false;
+  Future<void> _uploadChain = Future<void>.value();
+
+  bool get hasActiveStream => _subscription != null;
 
   String _queueKey(String empId) => '${_queueKeyPrefix}_$empId';
+  String _gapQueueKey(String empId) => '${_gapQueueKeyPrefix}_$empId';
   String _sessionKey(String empId) => '${_sessionKeyPrefix}_$empId';
+
+  static String canonicalCauseFor({
+    required TrackingRecoveryAction recoveryAction,
+    required String reason,
+  }) {
+    switch (recoveryAction) {
+      case TrackingRecoveryAction.requestLocationPermission:
+      case TrackingRecoveryAction.openAppSettings:
+        return 'permission_denied';
+      case TrackingRecoveryAction.enableLocationService:
+        return 'gps_disabled';
+      case TrackingRecoveryAction.retryFix:
+        final low = reason.toLowerCase();
+        if (low.contains('timeout') || low.contains('timed out')) {
+          return 'fix_timeout';
+        }
+        if (low.contains('weak') || low.contains('accuracy')) {
+          return 'low_accuracy';
+        }
+        return 'signal_interrupted';
+      case TrackingRecoveryAction.none:
+        final low = reason.toLowerCase();
+        if (low.contains('permission') || low.contains('denied')) {
+          return 'permission_denied';
+        }
+        if (low.contains('gps') && (low.contains('off') || low.contains('disabled'))) {
+          return 'gps_disabled';
+        }
+        return 'signal_interrupted';
+    }
+  }
 
   static double haversineMeters(
     double lat1,
@@ -291,10 +358,12 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         distanceFilter: 5,
         intervalDuration: const Duration(seconds: 10),
         foregroundNotificationConfig: const ForegroundNotificationConfig(
+          notificationChannelName: 'BUSINZ Field Tracking',
           notificationTitle: 'BUSINZ Field Tracking Active',
           notificationText:
               'Recording field duty GPS until your session ends.',
           enableWakeLock: true,
+          enableWifiLock: true,
           setOngoing: true,
         ),
       );
@@ -482,6 +551,9 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     _subscription = null;
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
+    _streamBindWatchdogTimer?.cancel();
+    _streamBindWatchdogTimer = null;
+    _streamReceivedAnyPosition = false;
     if (state.activeTripId != cleanTripId) {
       _lastAcceptedPosition = null;
     }
@@ -598,6 +670,12 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     }
 
     // 3. Authorized and GPS enabled — enter active tracking state and persist session.
+    // Request POST_NOTIFICATIONS best-effort on Android 13+ so the ongoing
+    // foreground location notification stays visible on the lock screen.
+    if (_ensureNotificationPermission != null) {
+      await _ensureNotificationPermission();
+    }
+
     state = DutyTrackingState(
       activeTripId: cleanTripId,
       employeeId: cleanEmpId,
@@ -626,19 +704,15 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     await flushOfflineQueue(employeeId: cleanEmpId);
 
     // 4. Start continuous location stream (survives screen lock via Android foreground service).
-    _subscription = _positionStreamFactory(_locationSettings()).listen(
-      (pos) => unawaited(_handlePosition(pos)),
-      onError: (Object error) => unawaited(_handleStreamError(error)),
-      cancelOnError: false,
-    );
+    await _attachPositionStream(scheduleBindWatchdog: true);
 
-    // 5. Start stationary heartbeat & offline queue retry timer.
+    // 5. Start stationary heartbeat & offline queue retry timer (existing 60s check).
     _heartbeatTimer = Timer.periodic(_heartbeatInterval, (_) {
       unawaited(_onHeartbeatTick());
     });
 
     // 6. Immediately process supplied initialPosition OR request a fresh GPS fix
-    //    (even while completely stationary, so Accuracy & Fix Time update right away).
+    //    automatically (even while stationary, so Accuracy & Last Fix Time update right away).
     if (initialPosition != null) {
       await _handlePosition(initialPosition);
     } else if (_currentPositionGetter != null) {
@@ -646,8 +720,45 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     }
   }
 
-  /// Requests an immediate fresh GPS fix (useful on session start while stationary
-  /// and when user taps "Retry GPS Fix").
+  Future<void> _attachPositionStream({bool scheduleBindWatchdog = false}) async {
+    await _subscription?.cancel();
+    _subscription = null;
+    _streamBindWatchdogTimer?.cancel();
+    _streamBindWatchdogTimer = null;
+    _streamReceivedAnyPosition = false;
+
+    if (!state.hasSession || !state.isActivelyCollecting) return;
+
+    _subscription = _positionStreamFactory(_locationSettings()).listen(
+      (pos) {
+        _streamReceivedAnyPosition = true;
+        _streamBindWatchdogTimer?.cancel();
+        _streamBindWatchdogTimer = null;
+        unawaited(_handlePosition(pos));
+      },
+      onError: (Object error) => unawaited(_handleStreamError(error)),
+      cancelOnError: false,
+    );
+
+    // Guard against geolocator_android's async bindService() race on cold start /
+    // app reopen where StreamHandlerImpl.onListen silently returns if
+    // foregroundLocationService is still null. If zero stream events arrive
+    // within the bind check window, re-attach once automatically.
+    final watchdogDelay = _streamBindWatchdogDelay;
+    if (scheduleBindWatchdog && watchdogDelay != null) {
+      _streamBindWatchdogTimer = Timer(watchdogDelay, () {
+        if (!state.hasSession ||
+            !state.isActivelyCollecting ||
+            _streamReceivedAnyPosition) {
+          return;
+        }
+        unawaited(_attachPositionStream(scheduleBindWatchdog: false));
+      });
+    }
+  }
+
+  /// Requests an immediate fresh GPS fix (automatically on session start /
+  /// stationary check, and optionally when the employee taps "Refresh GPS Fix Now").
   Future<void> captureFreshFixNow() async {
     if (_capturingFreshFix) return;
     final getter = _currentPositionGetter;
@@ -676,16 +787,61 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
       await _handleStreamError(err, fromFreshFix: true);
     } finally {
       _capturingFreshFix = false;
+      if (state.isAcquiringFix) {
+        state = state.copyWith(isAcquiringFix: false);
+      }
     }
   }
 
   Future<void> _onHeartbeatTick() async {
-    if (!state.hasSession || !state.isActivelyCollecting) return;
+    if (!state.hasSession) return;
     await flushOfflineQueue(employeeId: state.employeeId);
-    if (!state.hasSession || !state.isActivelyCollecting) return;
+    if (!state.hasSession) return;
 
-    // If stationary (distanceFilter did not trigger) and no fix captured recently,
-    // request a fresh stationary heartbeat fix so server/web stay live & verified.
+    // If tracking was paused by a transient GPS/service interruption (e.g.
+    // tunnel, timeout, or toggled location setting while screen locked), check
+    // silently on the stationary tick and auto-resume once GPS & permission
+    // are healthy — without spamming duplicate interruption alerts.
+    if (!state.isActivelyCollecting || state.isInterrupted) {
+      final tripId = state.activeTripId;
+      final empId = state.employeeId;
+      if (tripId == null || empId == null) return;
+      try {
+        final serviceOn = await _isLocationServiceEnabled();
+        if (!serviceOn) return;
+        final perm = await _checkPermission();
+        if (perm != LocationPermission.always &&
+            perm != LocationPermission.whileInUse) {
+          return;
+        }
+        await startForTrackingFieldDuty(
+          tripId: tripId,
+          employeeId: empId,
+          assignmentId: state.assignmentId,
+          initialTotalKm: state.totalKm,
+          initialValidFixCount: state.validFixCount,
+          initialDistancePending: state.distancePending,
+          initialLastFixAt: state.lastFixAt,
+          initialLastAccuracyMeters: state.lastAccuracyMeters,
+          initialLastLatitude: state.lastLatitude,
+          initialLastLongitude: state.lastLongitude,
+          isTrackingAuthorized: true,
+        );
+      } catch (_) {
+        // Keep paused state until next stationary check or manual recovery.
+      }
+      return;
+    }
+
+    // Self-heal foreground location stream if it was dropped or failed to bind.
+    if (_subscription == null ||
+        (!_streamReceivedAnyPosition && _streamBindWatchdogDelay != null)) {
+      await _attachPositionStream(scheduleBindWatchdog: false);
+    }
+
+    // Existing stationary check: if distanceFilter did not emit while stationary
+    // and no real device fix was captured recently, request a fresh device reading
+    // so server & web stay live and verified.
     final lastFix = state.lastFixAt;
     final ageSeconds =
         lastFix == null ? 9999 : _clock().difference(lastFix).inSeconds.abs();
@@ -806,12 +962,14 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     final empId = state.employeeId;
     if (tripId == null || empId == null) return;
 
-    final captureTime = position.timestamp.millisecondsSinceEpoch > 0
+    // Update Last Fix Time strictly from the real device reading timestamp
+    // (never fabricate a fix timestamp from wall-clock or server metadata).
+    final DateTime? deviceFixTime = position.timestamp.millisecondsSinceEpoch > 0
         ? position.timestamp.toLocal()
-        : _clock();
+        : null;
 
     // If GPS chip returned a very poor accuracy fix (>100m), still display the
-    // phone-reported accuracy and fix time to the user with guidance, without
+    // phone-reported accuracy and real device fix time with guidance, without
     // polluting server distance with noisy coordinates.
     if (position.latitude.isFinite &&
         position.longitude.isFinite &&
@@ -821,7 +979,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         position.accuracy > 100.0) {
       state = state.copyWith(
         isAcquiringFix: false,
-        lastFixAt: captureTime,
+        lastFixAt: deviceFixTime,
         lastAccuracyMeters: position.accuracy,
         lastLatitude: position.latitude,
         lastLongitude: position.longitude,
@@ -834,18 +992,21 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     }
 
     if (!isValidTrackingPoint(position, _lastAcceptedPosition)) {
+      if (state.isAcquiringFix) {
+        state = state.copyWith(isAcquiringFix: false);
+      }
       return;
     }
 
     _lastAcceptedPosition = position;
 
-    // Immediately show phone-reported accuracy & capture fix time (even offline!).
+    // Immediately show phone-reported accuracy & real device capture fix time (even offline!).
     state = state.copyWith(
       isActivelyCollecting: true,
       isAcquiringFix: false,
       isInterrupted: false,
       recoveryAction: TrackingRecoveryAction.none,
-      lastFixAt: captureTime,
+      lastFixAt: deviceFixTime,
       lastAccuracyMeters: position.accuracy,
       lastLatitude: position.latitude,
       lastLongitude: position.longitude,
@@ -868,37 +1029,44 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
       'syncedOffline': false,
     };
 
-    try {
-      final resp = await _repo.sendTrackingPoints([point]);
+    // Serialize network uploads in strict capture-time order so rapid locked-screen
+    // walking fixes on slow cellular never overwrite server totals out of order.
+    final uploadTask = _uploadChain.then((_) async {
       if (state.activeTripId != tripId) return;
-      _applyServerAck(resp, fallbackBatchCount: 1);
-      await _persistSessionState();
-      await flushOfflineQueue(employeeId: empId);
-    } catch (err) {
-      if (AttendanceDayEngine.isSessionExpiredTrackingError(err)) {
-        await stopForSessionExpired();
-        return;
+      try {
+        final resp = await _repo.sendTrackingPoints([point]);
+        if (state.activeTripId != tripId) return;
+        _applyServerAck(resp, fallbackBatchCount: 1);
+        await _persistSessionState();
+        await flushOfflineQueue(employeeId: empId);
+      } catch (err) {
+        if (AttendanceDayEngine.isSessionExpiredTrackingError(err)) {
+          await stopForSessionExpired();
+          return;
+        }
+        if (state.activeTripId != tripId) return;
+        await _enqueueOfflinePoint(empId, {
+          ...point,
+          'syncedOffline': true,
+        });
+        state = state.copyWith(
+          isActivelyCollecting: true,
+          isAcquiringFix: false,
+          isInterrupted: false,
+          isOffline: true,
+          recoveryAction: TrackingRecoveryAction.none,
+          statusMessage:
+              'Offline — GPS active (±${position.accuracy.round()} m), queued for sync',
+          lastFixAt: deviceFixTime,
+          lastAccuracyMeters: position.accuracy,
+          lastLatitude: position.latitude,
+          lastLongitude: position.longitude,
+        );
+        await _persistSessionState();
       }
-      if (state.activeTripId != tripId) return;
-      await _enqueueOfflinePoint(empId, {
-        ...point,
-        'syncedOffline': true,
-      });
-      state = state.copyWith(
-        isActivelyCollecting: true,
-        isAcquiringFix: false,
-        isInterrupted: false,
-        isOffline: true,
-        recoveryAction: TrackingRecoveryAction.none,
-        statusMessage:
-            'Offline — GPS active (±${position.accuracy.round()} m), queued for sync',
-        lastFixAt: captureTime,
-        lastAccuracyMeters: position.accuracy,
-        lastLatitude: position.latitude,
-        lastLongitude: position.longitude,
-      );
-      await _persistSessionState();
-    }
+    });
+    _uploadChain = uploadTask.catchError((_) {});
+    await uploadTask;
   }
 
   void _applyServerAck(
@@ -970,10 +1138,19 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
   Future<void> reportInterruption(
     String reason, {
     TrackingRecoveryAction recoveryAction = TrackingRecoveryAction.retryFix,
+    String? cause,
+    String? eventId,
   }) async {
     final tripId = state.activeTripId;
+    final empId = state.employeeId;
     final cleanReason =
         reason.trim().isEmpty ? 'GPS signal interrupted' : reason.trim();
+    final resolvedCause = (cause != null && cause.trim().isNotEmpty)
+        ? cause.trim()
+        : canonicalCauseFor(
+            recoveryAction: recoveryAction,
+            reason: cleanReason,
+          );
     state = state.copyWith(
       isActivelyCollecting: false,
       isAcquiringFix: false,
@@ -984,15 +1161,162 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     if (tripId == null || tripId.isEmpty) return;
 
     final now = _clock();
-    if (_lastGapReportedAt != null &&
-        now.difference(_lastGapReportedAt!).inSeconds < 60) {
+    // Guard only against sub-second duplicate bursts of the exact same cause;
+    // distinct repeated interruptions (e.g. 7s apart) are reported with unique eventIds
+    // and deduplicated on the server into one open alert row with updated repeatCount & lastSeenAt.
+    if (eventId == null &&
+        _lastGapReportedAt != null &&
+        _lastGapCause == resolvedCause &&
+        now.difference(_lastGapReportedAt!).inMilliseconds.abs() < 1000) {
       return;
     }
     _lastGapReportedAt = now;
+    _lastGapCause = resolvedCause;
+
+    final gapEvent = <String, dynamic>{
+      'eventId': (eventId != null && eventId.trim().isNotEmpty)
+          ? eventId.trim()
+          : const Uuid().v4(),
+      'tripId': tripId,
+      'reason': cleanReason,
+      'trackingSource': 'flutter_mobile',
+      'cause': resolvedCause,
+      'occurredAt': now.toUtc().toIso8601String(),
+      if (state.lastLatitude != null) 'latitude': state.lastLatitude,
+      if (state.lastLongitude != null) 'longitude': state.lastLongitude,
+      if (state.lastAccuracyMeters != null)
+        'accuracyMeters': state.lastAccuracyMeters,
+    };
+
     try {
-      await _repo.reportTrackingGap(tripId, reason: cleanReason);
+      await _repo.reportTrackingGap(
+        tripId,
+        reason: cleanReason,
+        occurredAt: gapEvent['occurredAt'] as String,
+        trackingSource: 'flutter_mobile',
+        cause: resolvedCause,
+        eventId: gapEvent['eventId'] as String,
+        latitude: gapEvent['latitude'] as double?,
+        longitude: gapEvent['longitude'] as double?,
+        accuracyMeters: gapEvent['accuracyMeters'] as double?,
+      );
+      if (empId != null && empId.isNotEmpty) {
+        await flushPendingGapReports(employeeId: empId);
+      }
     } catch (_) {
-      // Non-blocking gap telemetry
+      // Queue failed gap upload with its EXACT eventId so retries never double-count.
+      if (empId != null && empId.isNotEmpty) {
+        await _enqueuePendingGapReport(empId, gapEvent);
+      }
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _readGapQueue(String employeeId) async {
+    final raw = await _store.readProtectedValue(_gapQueueKey(employeeId));
+    if (raw == null || raw.isEmpty) return <Map<String, dynamic>>[];
+    final decoded = jsonDecode(raw) as List;
+    final list = <Map<String, dynamic>>[];
+    final seen = <String>{};
+    for (final item in decoded) {
+      final map = item is String
+          ? Map<String, dynamic>.from(jsonDecode(item) as Map)
+          : Map<String, dynamic>.from(item as Map);
+      final id = (map['eventId'] ?? '').toString().trim();
+      if (id.isNotEmpty && !seen.add(id)) continue;
+      list.add(map);
+    }
+    return list;
+  }
+
+  Future<void> _writeGapQueue(
+    String employeeId,
+    List<Map<String, dynamic>> items,
+  ) async {
+    final key = _gapQueueKey(employeeId);
+    if (items.isEmpty) {
+      await _store.deleteProtectedValue(key);
+      return;
+    }
+    final trimmed =
+        items.length > 100 ? items.sublist(items.length - 100) : items;
+    await _store.writeProtectedValue(
+      key,
+      jsonEncode(trimmed.map(jsonEncode).toList(growable: false)),
+    );
+  }
+
+  Future<void> _enqueuePendingGapReport(
+    String employeeId,
+    Map<String, dynamic> gapEvent,
+  ) async {
+    try {
+      final existing = await _readGapQueue(employeeId);
+      final id = (gapEvent['eventId'] ?? '').toString().trim();
+      if (id.isNotEmpty &&
+          existing.any((e) => (e['eventId'] ?? '').toString().trim() == id)) {
+        return;
+      }
+      existing.add(gapEvent);
+      await _writeGapQueue(employeeId, existing);
+    } catch (_) {
+      // Non-fatal
+    }
+  }
+
+  Future<void> flushPendingGapReports({String? employeeId}) async {
+    if (_flushingGaps) return;
+    final empId = employeeId ?? state.employeeId;
+    if (empId == null || empId.isEmpty) return;
+
+    _flushingGaps = true;
+    try {
+      final queued = await _readGapQueue(empId);
+      if (queued.isEmpty) return;
+      final acknowledged = <String>{};
+      for (final gap in queued) {
+        final tId = (gap['tripId'] ?? '').toString().trim();
+        final evId = (gap['eventId'] ?? '').toString().trim();
+        if (tId.isEmpty) {
+          if (evId.isNotEmpty) acknowledged.add(evId);
+          continue;
+        }
+        try {
+          await _repo.reportTrackingGap(
+            tId,
+            reason: (gap['reason'] ?? 'GPS signal interrupted').toString(),
+            occurredAt: gap['occurredAt']?.toString(),
+            trackingSource:
+                (gap['trackingSource'] ?? 'flutter_mobile').toString(),
+            cause: gap['cause']?.toString(),
+            eventId: evId.isNotEmpty ? evId : null,
+            latitude: gap['latitude'] is num
+                ? (gap['latitude'] as num).toDouble()
+                : null,
+            longitude: gap['longitude'] is num
+                ? (gap['longitude'] as num).toDouble()
+                : null,
+            accuracyMeters: gap['accuracyMeters'] is num
+                ? (gap['accuracyMeters'] as num).toDouble()
+                : null,
+          );
+          if (evId.isNotEmpty) acknowledged.add(evId);
+        } catch (err) {
+          if (AttendanceDayEngine.isSessionExpiredTrackingError(err)) {
+            await _store.deleteProtectedValue(_gapQueueKey(empId));
+            return;
+          }
+          break; // Still offline; keep exact eventId for next retry
+        }
+      }
+      if (acknowledged.isNotEmpty) {
+        final latest = await _readGapQueue(empId);
+        final remaining = latest
+            .where((g) => !acknowledged.contains((g['eventId'] ?? '').toString().trim()))
+            .toList();
+        await _writeGapQueue(empId, remaining);
+      }
+    } finally {
+      _flushingGaps = false;
     }
   }
 
@@ -1060,6 +1384,9 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
 
     _flushingQueue = true;
     try {
+      // Flush any pending interruption gap events first (with stable eventIds) before newer fixes
+      await flushPendingGapReports(employeeId: empId);
+
       final points = await _readQueue(empId);
       if (points.isEmpty) {
         if (state.queuedOfflineCount != 0) {
@@ -1117,9 +1444,13 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     _subscription = null;
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
+    _streamBindWatchdogTimer?.cancel();
+    _streamBindWatchdogTimer = null;
+    _streamReceivedAnyPosition = false;
     _lastAcceptedPosition = null;
     if (empId != null && empId.isNotEmpty) {
       await _store.deleteProtectedValue(_queueKey(empId));
+      await _store.deleteProtectedValue(_gapQueueKey(empId));
       await _clearPersistedSession(empId);
     }
     state = DutyTrackingState(
@@ -1149,6 +1480,9 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     _subscription = null;
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
+    _streamBindWatchdogTimer?.cancel();
+    _streamBindWatchdogTimer = null;
+    _streamReceivedAnyPosition = false;
     _lastAcceptedPosition = null;
     if (flushPending && empId != null && empId.isNotEmpty) {
       await flushOfflineQueue(employeeId: empId);
@@ -1173,6 +1507,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
   void dispose() {
     unawaited(_subscription?.cancel());
     _heartbeatTimer?.cancel();
+    _streamBindWatchdogTimer?.cancel();
     super.dispose();
   }
 }

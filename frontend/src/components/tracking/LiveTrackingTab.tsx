@@ -266,7 +266,7 @@ export const LiveTrackingTab: React.FC = () => {
         : 'Recorded';
 
       const lastGpsFormatted = telemetry.latestFixAt
-        ? new Date(telemetry.latestFixAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+        ? new Date(telemetry.latestFixAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })
         : 'Pending';
 
       const hasDistinctStart =
@@ -338,7 +338,7 @@ export const LiveTrackingTab: React.FC = () => {
           hour12: true,
         });
         const lastGpsFormatted = telemetry.latestFixAt
-          ? new Date(telemetry.latestFixAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+          ? new Date(telemetry.latestFixAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })
           : 'Pending';
 
         return {
@@ -417,9 +417,6 @@ export const LiveTrackingTab: React.FC = () => {
               Live Telemetry
             </span>
           </div>
-          <p style={{ fontSize: '0.82rem', color: '#64748B', marginTop: '2px', marginBottom: 0 }}>
-            Authoritative real-time GPS tracking showing verified movement, travelled road routes, and field visits.
-          </p>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -1118,7 +1115,7 @@ export const LiveTrackingTab: React.FC = () => {
                         </span>
                         <span>
                           {activeFocus.telemetry.latestFixAt
-                            ? `${activeFocus.telemetry.isStale ? 'Last known' : 'Fix'} ${new Date(activeFocus.telemetry.latestFixAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}`
+                            ? `${activeFocus.telemetry.isStale ? 'Last known' : 'Fix'} ${new Date(activeFocus.telemetry.latestFixAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })}`
                             : 'Click map pin for details'}
                         </span>
                       </div>

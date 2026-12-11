@@ -92,9 +92,13 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
   Future<_TrackingBundle> _load() async {
     final user = ref.read(authControllerProvider).value!;
     final repo = ref.read(hrmsRepositoryProvider);
+    var tripsLoadedSuccessfully = true;
     final results = await Future.wait<dynamic>([
       repo.trackingAssignments().catchError((_) => <Map<String, dynamic>>[]),
-      repo.trackingTrips().catchError((_) => <Map<String, dynamic>>[]),
+      repo.trackingTrips().catchError((_) {
+        tripsLoadedSuccessfully = false;
+        return <Map<String, dynamic>>[];
+      }),
       if (user.isManagement)
         repo.trackingAlerts()
       else
@@ -112,6 +116,7 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
       trips: results[1] as List<Map<String, dynamic>>,
       alerts: results[2] as List<Map<String, dynamic>>,
       employees: results[3] as List<Map<String, dynamic>>,
+      tripsLoadedSuccessfully: tripsLoadedSuccessfully,
     );
   }
 
@@ -130,33 +135,6 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
     return 0;
   }
 
-  DateTime? _parseLastFixAt(Map<String, dynamic> trip) {
-    final raw = (trip['latestFixAt'] ??
-            trip['lastGpsUpdate'] ??
-            trip['last_gps_update'])
-        ?.toString();
-    if (raw == null || raw.isEmpty) return null;
-    return DateTime.tryParse(raw)?.toLocal();
-  }
-
-  double? _parseLastAccuracy(Map<String, dynamic> trip) {
-    final raw = trip['latestAccuracyMeters'] ?? trip['latest_accuracy_meters'];
-    if (raw is num) return raw.toDouble();
-    final pts = trip['locationPoints'] ?? trip['location_points'];
-    if (pts is List && pts.isNotEmpty) {
-      for (var i = pts.length - 1; i >= 0; i--) {
-        final item = pts[i];
-        if (item is Map &&
-            item['isRejected'] != true &&
-            item['is_rejected'] != true &&
-            item['accuracy'] is num) {
-          return (item['accuracy'] as num).toDouble();
-        }
-      }
-    }
-    return null;
-  }
-
   Future<void> _restoreActiveSession() async {
     try {
       final user = ref.read(authControllerProvider).value;
@@ -172,8 +150,9 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
         });
       }
 
-      // 2. Reconcile with authoritative server active session when online.
+      // 2. Reconcile with authoritative server active session ONLY when online.
       final bundle = await _future;
+      if (!mounted || !bundle.tripsLoadedSuccessfully || _working) return;
       Map<String, dynamic>? active;
       for (final trip in bundle.trips) {
         final isMine = user.matchesIdentity(trip['employeeId']) ||
@@ -187,7 +166,7 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
       }
       if (!mounted) return;
       if (active == null) {
-        // Server shows no active session for this employee — stop local collector.
+        // Server authoritatively confirmed zero active sessions for this employee.
         if (ref.read(dutyTrackingControllerProvider).hasSession) {
           await ctrl.stopForPunchOut(flushPending: false);
         }
@@ -216,6 +195,8 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
 
       // Always delegate to DutyTrackingController so permission/GPS errors surface
       // truthfully with recovery actions instead of silently stalling on "Waiting…".
+      // Do NOT pass server `lastGpsUpdate` as `initialLastFixAt` — Last Fix Time
+      // must only ever update from a real device GPS reading.
       await ctrl.startForTrackingFieldDuty(
         tripId: activeId,
         employeeId: user.employeeId,
@@ -224,8 +205,6 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
         initialTotalKm: confirmedKm,
         initialValidFixCount: validCount,
         initialDistancePending: distancePending,
-        initialLastFixAt: _parseLastFixAt(active),
-        initialLastAccuracyMeters: _parseLastAccuracy(active),
         isTrackingAuthorized: true,
       );
     } catch (_) {
@@ -669,9 +648,33 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
                       '${t['confirmedKm'] ?? t['totalKm'] ?? t['total_km'] ?? 0}') ??
                   0),
         );
-        final openAlerts = bundle.alerts
-            .where((a) => a['resolved'] != true && a['is_resolved'] != true)
-            .length;
+        final openAlertKeys = <String>{};
+        for (final a in bundle.alerts) {
+          final statusStr = (a['status'] ?? '').toString().trim().toLowerCase();
+          final isOpen = statusStr.isNotEmpty
+              ? statusStr == 'open'
+              : (a['resolved'] != true && a['is_resolved'] != true);
+          if (!isOpen) continue;
+          final empKey =
+              (a['employeeId'] ?? a['employee_id'] ?? '').toString().trim().toLowerCase();
+          final sessKey =
+              (a['tripId'] ?? a['trip_id'] ?? a['assignmentId'] ?? a['assignment_id'] ?? '')
+                  .toString()
+                  .trim()
+                  .toLowerCase();
+          final srcKey =
+              (a['trackingSource'] ?? a['tracking_source'] ?? 'unknown')
+                  .toString()
+                  .trim()
+                  .toLowerCase();
+          final causeKey =
+              (a['cause'] ?? a['alertType'] ?? a['alert_type'] ?? 'signal_interrupted')
+                  .toString()
+                  .trim()
+                  .toLowerCase();
+          openAlertKeys.add('$empKey|$sessKey|$srcKey|$causeKey');
+        }
+        final openAlerts = openAlertKeys.length;
 
         final tabs = user.isManagement
             ? const [
@@ -772,8 +775,64 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
                     )
                   else
                     ...bundle.alerts.map((alert) {
-                      final resolved = alert['resolved'] == true ||
-                          alert['is_resolved'] == true;
+                      final statusStr =
+                          (alert['status'] ?? '').toString().trim().toLowerCase();
+                      final resolved = statusStr.isNotEmpty
+                          ? statusStr != 'open'
+                          : (alert['resolved'] == true ||
+                              alert['is_resolved'] == true);
+                      final repeatCount = int.tryParse(
+                              '${alert['repeatCount'] ?? alert['repeat_count'] ?? 1}') ??
+                          1;
+                      final sourceRaw = (alert['trackingSource'] ??
+                              alert['tracking_source'] ??
+                              'unknown')
+                          .toString()
+                          .toLowerCase();
+                      final sourceLabel = sourceRaw == 'flutter_mobile'
+                          ? 'Android App'
+                          : sourceRaw == 'browser_watch'
+                              ? 'Web Browser'
+                              : 'Tracker';
+                      final empName = (alert['employeeName'] ??
+                              alert['employee_name'] ??
+                              alert['employeeId'] ??
+                              '')
+                          .toString();
+                      final causeMsg = (alert['causeMessage'] ??
+                              alert['cause_message'] ??
+                              alert['message'] ??
+                              '')
+                          .toString();
+                      final resolvedReason = (alert['resolvedReason'] ??
+                              alert['resolved_reason'] ??
+                              '')
+                          .toString();
+                      final lastSeenRaw = (alert['lastSeenAt'] ??
+                              alert['last_seen_at'] ??
+                              alert['issueStartTime'] ??
+                              alert['issue_start_time'])
+                          ?.toString();
+                      final lastSeenLabel = lastSeenRaw != null &&
+                              DateTime.tryParse(lastSeenRaw) != null
+                          ? DateFormat('hh:mm:ss a')
+                              .format(DateTime.parse(lastSeenRaw).toLocal())
+                          : '';
+                      final eventsList = alert['events'] is List
+                          ? alert['events'] as List
+                          : const [];
+                      final subtitleParts = <String>[
+                        if (empName.isNotEmpty) empName,
+                        sourceLabel,
+                        if (repeatCount > 1) '×$repeatCount repeats',
+                        if (lastSeenLabel.isNotEmpty) 'Last: $lastSeenLabel',
+                        if (eventsList.isNotEmpty)
+                          '${eventsList.length} event${eventsList.length == 1 ? '' : 's'}',
+                      ];
+                      final detailLine = resolved && resolvedReason.isNotEmpty
+                          ? resolvedReason
+                          : causeMsg;
+
                       return Card(
                         margin: const EdgeInsets.only(bottom: 10),
                         child: ListTile(
@@ -786,15 +845,22 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
                                 : AppTokens.warning,
                           ),
                           title: Text(
-                            (alert['alert_type'] ??
-                                    alert['type'] ??
-                                    'GPS Alert')
-                                .toString(),
+                            '${alert['alertType'] ?? alert['alert_type'] ?? alert['type'] ?? 'GPS Alert'}${repeatCount > 1 ? ' (×$repeatCount)' : ''}',
                             style: const TextStyle(fontWeight: FontWeight.w700),
                           ),
-                          subtitle: Text(
-                              (alert['message'] ?? alert['employee_name'] ?? '')
-                                  .toString()),
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (subtitleParts.isNotEmpty)
+                                Text(subtitleParts.join(' · ')),
+                              if (detailLine.isNotEmpty)
+                                Text(
+                                  detailLine,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                            ],
+                          ),
                           trailing: resolved
                               ? const StatusPill('Resolved')
                               : TextButton(
@@ -998,11 +1064,13 @@ class _TrackingBundle {
     required this.trips,
     required this.alerts,
     required this.employees,
+    this.tripsLoadedSuccessfully = true,
   });
   final List<Map<String, dynamic>> assignments;
   final List<Map<String, dynamic>> trips;
   final List<Map<String, dynamic>> alerts;
   final List<Map<String, dynamic>> employees;
+  final bool tripsLoadedSuccessfully;
 }
 
 class _AssignmentCard extends StatelessWidget {

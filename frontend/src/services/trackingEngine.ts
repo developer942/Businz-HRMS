@@ -58,6 +58,50 @@ export function formatDistanceDisplay(km: number, distancePending?: boolean): st
   return `${(Number(km) || 0).toFixed(2)} km`;
 }
 
+/**
+ * Counts unique OPEN GPS alerts deduplicated by (employee, duty session, tracking source, cause).
+ * Used consistently for GPS Issues KPI card, GPS Alerts tab badge, and Active Issues count.
+ */
+export function countUniqueOpenAlerts(
+  alerts: Array<{
+    status?: string;
+    employeeId?: string;
+    tripId?: string | null;
+    assignmentId?: string | null;
+    trackingSource?: string | null;
+    cause?: string | null;
+    alertType?: string | null;
+  }>
+): number {
+  const uniqueKeys = new Set<string>();
+  for (const alt of alerts || []) {
+    if (String(alt?.status || '').trim().toLowerCase() !== 'open') continue;
+    const emp = String(alt.employeeId || '').trim().toLowerCase();
+    const session = String(alt.tripId || alt.assignmentId || '00000000-0000-0000-0000-000000000000').trim().toLowerCase();
+    const source = String(alt.trackingSource || 'unknown').trim().toLowerCase();
+    const cause = String(alt.cause || alt.alertType || 'signal_interrupted').trim().toLowerCase();
+    uniqueKeys.add(`${emp}|${session}|${source}|${cause}`);
+  }
+  return uniqueKeys.size;
+}
+
+/**
+ * Formats a normalized tracking source token into a clean UI badge label.
+ */
+export function formatTrackingSourceLabel(source?: string | null): string {
+  const norm = String(source || '').trim().toLowerCase();
+  if (norm === 'flutter_mobile' || norm === 'mobile' || norm === 'android' || norm === 'ios') {
+    return 'Android App';
+  }
+  if (norm === 'browser_watch' || norm === 'browser' || norm === 'web') {
+    return 'Web Browser';
+  }
+  if (!norm || norm === 'unknown') {
+    return 'Tracker';
+  }
+  return source || 'Tracker';
+}
+
 export interface ClientPointValidationResult {
   valid: boolean;
   distanceMeters: number;

@@ -94,6 +94,39 @@ export type AlertType =
 
 export type AlertStatus = 'Open' | 'Resolved';
 
+export type TrackingSource = 'flutter_mobile' | 'browser_watch' | 'unknown' | string;
+
+export type GpsAlertCause =
+  | 'permission_denied'
+  | 'gps_disabled'
+  | 'fix_timeout'
+  | 'low_accuracy'
+  | 'background_paused'
+  | 'signal_interrupted';
+
+export type TrackingAlertEventKind =
+  | 'interruption'
+  | 'auto_resolved'
+  | 'manual_resolved'
+  | 'session_closed';
+
+export interface TrackingAlertEvent {
+  id: string;
+  alertId: string;
+  tripId?: string;
+  employeeId: string;
+  eventId?: string;
+  eventKind: TrackingAlertEventKind;
+  trackingSource: TrackingSource;
+  cause: GpsAlertCause;
+  reason?: string;
+  occurredAt: string;
+  latitude?: number;
+  longitude?: number;
+  accuracyMeters?: number;
+  createdAt: string;
+}
+
 export interface FieldAssignment {
   id: string;
   employeeId: string;
@@ -247,18 +280,26 @@ export interface FieldTripSession {
 
 export interface TrackingAlert {
   id: string;
+  tripId?: string;
   assignmentId?: string;
   employeeId: string;
   employeeName: string;
   department: string;
   alertType: AlertType;
+  cause?: GpsAlertCause;
+  causeMessage?: string;
+  trackingSource?: TrackingSource;
   issueStartTime: string;
+  lastSeenAt?: string;
+  repeatCount?: number;
   issueEndTime?: string;
   durationMinutes?: number;
+  resolvedReason?: string;
   lastKnownLocation?: string;
   lastKnownLat?: number;
   lastKnownLng?: number;
   status: AlertStatus;
+  events?: TrackingAlertEvent[];
   createdAt: string;
   updatedAt: string;
 }

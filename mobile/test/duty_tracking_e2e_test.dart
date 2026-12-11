@@ -6,6 +6,7 @@ import 'package:businz_hrms_mobile/core/network/api_client.dart';
 import 'package:businz_hrms_mobile/core/storage/secure_session_store.dart';
 import 'package:businz_hrms_mobile/features/shared/data/hrms_repository.dart';
 import 'package:businz_hrms_mobile/features/tracking/application/duty_tracking_controller.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
@@ -421,6 +422,320 @@ void main() {
 
       await stream2.close();
       ctrl2.dispose();
+    });
+
+    test('reports two permission-denied interruptions 7 seconds apart with distinct eventIds and retries failed gap upload with the same eventId without double-counting', () async {
+      final store = _MemoryStore();
+      var currentTime = DateTime.utc(2026, 12, 11, 6, 29, 1);
+      var failNextGapUpload = false;
+
+      // In-memory deduplicating alert server mirroring PostgreSQL semantics
+      final alerts = <Map<String, dynamic>>[];
+      final seenEventIds = <String>{};
+
+      final mockHttp = MockClient((req) async {
+        if (req.url.path.contains('/gap')) {
+          if (failNextGapUpload) {
+            failNextGapUpload = false;
+            throw Exception('SocketException: Temporary upload error');
+          }
+          final body = Map<String, dynamic>.from(jsonDecode(req.body) as Map);
+          final eventId = (body['eventId'] ?? '').toString();
+          final source = (body['trackingSource'] ?? 'unknown').toString();
+          final cause = (body['cause'] ?? 'signal_interrupted').toString();
+          final occurredAt = (body['occurredAt'] ?? '').toString();
+
+          if (eventId.isNotEmpty && seenEventIds.contains(eventId)) {
+            return http.Response(
+              jsonEncode({'success': true, 'data': {'deduplicatedRetry': true}}),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (eventId.isNotEmpty) seenEventIds.add(eventId);
+
+          final openMatch = alerts.where((a) =>
+              a['status'] == 'Open' &&
+              a['trackingSource'] == source &&
+              a['cause'] == cause).toList();
+          if (openMatch.isNotEmpty) {
+            openMatch.first['repeatCount'] =
+                (openMatch.first['repeatCount'] as int) + 1;
+            openMatch.first['lastSeenAt'] = occurredAt;
+          } else {
+            alerts.add({
+              'id': 'alert-${alerts.length + 1}',
+              'trackingSource': source,
+              'cause': cause,
+              'issueStartTime': occurredAt,
+              'lastSeenAt': occurredAt,
+              'repeatCount': 1,
+              'status': 'Open',
+            });
+          }
+          return http.Response(
+            jsonEncode({'success': true, 'data': {'alert': alerts.last}}),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        if (req.url.path.endsWith('/tracking/points')) {
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'added': 1,
+                'validFixCount': 2,
+                'distancePending': false,
+                'totalKm': 0.0,
+                'confirmedKm': 0.0,
+                'resolvedAlertsCount': 1,
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        return http.Response(
+          jsonEncode({'success': true, 'data': {}}),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final repo = HrmsRepository(
+        ApiClient(
+          sessionStore: store,
+          httpClient: mockHttp,
+          baseUrl: 'https://hrms.businz.com/api/v1',
+        ),
+      );
+      final streamCtrl = StreamController<Position>.broadcast();
+      final controller = DutyTrackingController(
+        repository: repo,
+        secureStore: store,
+        positionStreamFactory: (_) => streamCtrl.stream,
+        isLocationServiceEnabled: () async => true,
+        checkPermission: () async => LocationPermission.denied,
+        requestPermission: () async => LocationPermission.denied,
+        clock: () => currentTime,
+      );
+
+      // 1st permission-denied interruption at 06:29:01Z
+      await controller.startForTrackingFieldDuty(
+        tripId: 'trip-dedup-1',
+        employeeId: 'VRM-042',
+        isTrackingAuthorized: true,
+      );
+      expect(alerts.length, 1);
+      expect(alerts.first['trackingSource'], 'flutter_mobile');
+      expect(alerts.first['cause'], 'permission_denied');
+      expect(alerts.first['repeatCount'], 1);
+
+      // 2nd permission-denied interruption 7 seconds later at 06:29:08Z (network fails first, then retries!)
+      currentTime = DateTime.utc(2026, 12, 11, 6, 29, 8);
+      failNextGapUpload = true;
+      await controller.performRecoveryAction();
+      // Still 1 repeat until queued gap flushes
+      expect(alerts.length, 1);
+      expect(alerts.first['repeatCount'], 1);
+
+      // Flush pending gap twice -> retries use exact same eventId, so repeatCount becomes 2 (never 3!)
+      await controller.flushPendingGapReports();
+      await controller.flushPendingGapReports();
+
+      expect(alerts.length, 1);
+      expect(alerts.first['repeatCount'], 2);
+      expect(alerts.first['issueStartTime'], '2026-12-11T06:29:01.000Z');
+      expect(alerts.first['lastSeenAt'], '2026-12-11T06:29:08.000Z');
+
+      await streamCtrl.close();
+      controller.dispose();
+    });
+
+    test('automatic Android foreground tracking: first fix on start, moving interval & stationary check, stream bind watchdog, real device Last Fix Time only, and clean stop without tapping Refresh', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      try {
+      final store = _MemoryStore();
+      final server = _SimulatedTrackingServer();
+      final t0 = DateTime.utc(2026, 12, 11, 7, 0, 0);
+      var clockNow = t0;
+      server.seedPunchInPoint(tripId: 'trip-auto-38', employeeId: 'VRM-042', recordedAt: t0);
+
+      // Simulate geolocator_android async bindService() race:
+      // 1st stream subscription receives nothing; 2nd (rebound by watchdog) delivers moving walk fixes!
+      final silentStream = StreamController<Position>.broadcast();
+      final liveStream = StreamController<Position>.broadcast();
+      int streamSubscribeCalls = 0;
+      LocationSettings? capturedSettings;
+
+      int freshFixCalls = 0;
+      final controller = DutyTrackingController(
+        repository: server.createRepo(store),
+        secureStore: store,
+        positionStreamFactory: (settings) {
+          capturedSettings = settings;
+          streamSubscribeCalls++;
+          return streamSubscribeCalls == 1 ? silentStream.stream : liveStream.stream;
+        },
+        currentPositionGetter: (_) async {
+          freshFixCalls++;
+          if (freshFixCalls == 1) {
+            return _offsetPos(
+              0.4,
+              0.2,
+              accuracy: 7.0,
+              timestamp: t0.add(const Duration(seconds: 4)),
+              speed: 0.0,
+            );
+          }
+          // Stationary check fix at +65s
+          return _offsetPos(
+            0.6,
+            0.3,
+            accuracy: 6.0,
+            timestamp: t0.add(const Duration(seconds: 65)),
+            speed: 0.0,
+          );
+        },
+        isLocationServiceEnabled: () async => true,
+        checkPermission: () async => LocationPermission.always,
+        requestPermission: () async => LocationPermission.always,
+        heartbeatInterval: const Duration(milliseconds: 120),
+        streamBindWatchdogDelay: const Duration(milliseconds: 50),
+        clock: () => clockNow,
+      );
+
+      // Field punch-in starts tracking WITHOUT passing server lastGpsUpdate -> Last Fix Time is null until real device reading arrives
+      await controller.startForTrackingFieldDuty(
+        tripId: 'trip-auto-38',
+        employeeId: 'VRM-042',
+        initialValidFixCount: 1,
+        initialDistancePending: true,
+        isTrackingAuthorized: true,
+      );
+
+      // Wait for automatic first fix + stream bind watchdog to re-attach
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+
+      expect(capturedSettings, isA<AndroidSettings>());
+      final androidSettings = capturedSettings! as AndroidSettings;
+      expect(androidSettings.distanceFilter, 5);
+      expect(androidSettings.intervalDuration, const Duration(seconds: 10));
+      expect(androidSettings.foregroundNotificationConfig, isNotNull);
+      expect(androidSettings.foregroundNotificationConfig!.enableWakeLock, isTrue);
+      expect(androidSettings.foregroundNotificationConfig!.enableWifiLock, isTrue);
+      expect(androidSettings.foregroundNotificationConfig!.setOngoing, isTrue);
+      expect(freshFixCalls, greaterThanOrEqualTo(1));
+      expect(streamSubscribeCalls, greaterThanOrEqualTo(2));
+      // Last Fix Time MUST equal exact real device reading timestamp (t0 + 4s)
+      expect(
+        controller.state.lastFixAt?.toUtc(),
+        t0.add(const Duration(seconds: 4)),
+      );
+      expect(controller.state.pointsUploaded, 2);
+      expect(controller.state.distanceDisplayLabel, '0.00 km');
+
+      // Advance clock past stationary check interval -> stationary heartbeat obtains next real device fix automatically
+      clockNow = t0.add(const Duration(seconds: 65));
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+      expect(freshFixCalls, greaterThanOrEqualTo(2));
+      expect(
+        controller.state.lastFixAt?.toUtc(),
+        t0.add(const Duration(seconds: 65)),
+      );
+
+      // Walk with screen locked (moving fixes from foreground stream, ZERO Refresh taps!)
+      final walkT1 = t0.add(const Duration(seconds: 95));
+      final walkT2 = t0.add(const Duration(seconds: 125));
+      clockNow = walkT2;
+      liveStream.add(_offsetPos(80, 0, accuracy: 8.0, timestamp: walkT1, speed: 1.5));
+      liveStream.add(_offsetPos(160, 0, accuracy: 7.0, timestamp: walkT2, speed: 1.5));
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      // Both mobile & simulated server advance Last Fix Time and Travel KM automatically
+      expect(controller.state.lastFixAt?.toUtc(), walkT2);
+      expect(controller.state.totalKm, greaterThanOrEqualTo(0.16));
+      expect(server.recompute()['confirmedKm'], greaterThanOrEqualTo(0.16));
+
+      // Punch-out / End Tracking Session stops collection immediately
+      await controller.stopForPunchOut();
+      expect(controller.state.hasSession, isFalse);
+      expect(controller.state.isActivelyCollecting, isFalse);
+      expect(controller.hasActiveStream, isFalse);
+
+      final countAfterStop = server.storedById.length;
+      liveStream.add(_offsetPos(400, 0, accuracy: 6.0, timestamp: t0.add(const Duration(seconds: 200))));
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(server.storedById.length, countAfterStop);
+
+      await silentStream.close();
+      await liveStream.close();
+      controller.dispose();
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+
+    test('never fabricates Last Fix Time when position has invalid epoch-0 timestamp, and auto-recovers after transient interruption on heartbeat tick', () async {
+      final store = _MemoryStore();
+      final server = _SimulatedTrackingServer();
+      final t0 = DateTime.utc(2026, 12, 11, 8, 0, 0);
+      var gpsEnabled = true;
+
+      final streamCtrl = StreamController<Position>.broadcast();
+      final controller = DutyTrackingController(
+        repository: server.createRepo(store),
+        secureStore: store,
+        positionStreamFactory: (_) => streamCtrl.stream,
+        currentPositionGetter: (_) async => _offsetPos(
+          10,
+          0,
+          accuracy: 9.0,
+          timestamp: t0.add(const Duration(seconds: 90)),
+          speed: 0.0,
+        ),
+        isLocationServiceEnabled: () async => gpsEnabled,
+        checkPermission: () async => LocationPermission.always,
+        requestPermission: () async => LocationPermission.always,
+        heartbeatInterval: const Duration(milliseconds: 100),
+        clock: () => t0.add(const Duration(seconds: 90)),
+      );
+
+      await controller.startForTrackingFieldDuty(
+        tripId: 'trip-recover-38',
+        employeeId: 'VRM-042',
+        isTrackingAuthorized: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final validFixAt = controller.state.lastFixAt;
+      expect(validFixAt?.toUtc(), t0.add(const Duration(seconds: 90)));
+
+      // Emit a bogus epoch-0 position -> Last Fix Time must NOT change to wall-clock
+      streamCtrl.add(_offsetPos(
+        40,
+        0,
+        accuracy: 8.0,
+        timestamp: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      ));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(controller.state.lastFixAt, validFixAt);
+
+      // Simulate GPS momentarily dropping mid-walk then coming back ON -> heartbeat auto-resumes without manual tap!
+      gpsEnabled = false;
+      streamCtrl.addError(const LocationServiceDisabledException());
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(controller.state.isInterrupted, isTrue);
+      expect(controller.state.isActivelyCollecting, isFalse);
+
+      gpsEnabled = true;
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      expect(controller.state.isInterrupted, isFalse);
+      expect(controller.state.isActivelyCollecting, isTrue);
+
+      await controller.stopForPunchOut();
+      await streamCtrl.close();
+      controller.dispose();
     });
   });
 }

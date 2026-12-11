@@ -3012,10 +3012,44 @@ class HrmsRepository {
     String tripId, {
     required String reason,
     String? occurredAt,
+    String trackingSource = 'flutter_mobile',
+    String? cause,
+    String? eventId,
+    double? latitude,
+    double? longitude,
+    double? accuracyMeters,
   }) =>
       _api.post('/tracking/trips/$tripId/gap', body: {
         'reason': reason,
         'occurredAt': occurredAt ?? DateTime.now().toUtc().toIso8601String(),
+        'trackingSource': trackingSource,
+        if (cause != null && cause.isNotEmpty) 'cause': cause,
+        if (eventId != null && eventId.isNotEmpty) 'eventId': eventId,
+        if (latitude != null && latitude.isFinite) 'latitude': latitude,
+        if (longitude != null && longitude.isFinite) 'longitude': longitude,
+        if (accuracyMeters != null && accuracyMeters.isFinite)
+          'accuracyMeters': accuracyMeters,
+      });
+
+  Future<Map<String, dynamic>> reportTrackingRecovery(
+    String tripId, {
+    String trackingSource = 'flutter_mobile',
+    String? cause,
+    String reason = 'Tracker confirmed GPS recovery',
+    String? occurredAt,
+    double? latitude,
+    double? longitude,
+    double? accuracyMeters,
+  }) =>
+      _api.post('/tracking/trips/$tripId/recover', body: {
+        'trackingSource': trackingSource,
+        if (cause != null && cause.isNotEmpty) 'cause': cause,
+        'reason': reason,
+        'occurredAt': occurredAt ?? DateTime.now().toUtc().toIso8601String(),
+        if (latitude != null && latitude.isFinite) 'latitude': latitude,
+        if (longitude != null && longitude.isFinite) 'longitude': longitude,
+        if (accuracyMeters != null && accuracyMeters.isFinite)
+          'accuracyMeters': accuracyMeters,
       });
 
   // ---------------------------------------------------------------------------

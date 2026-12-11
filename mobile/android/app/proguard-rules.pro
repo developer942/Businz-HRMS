@@ -9,3 +9,6 @@
 -keep class androidx.security.crypto.** { *; }
 -keep class com.google.crypto.tink.** { *; }
 -dontwarn com.google.crypto.tink.**
+
+# Keep geolocator Android foreground location service & options intact
+-keep class com.baseflow.geolocator.** { *; }

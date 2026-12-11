@@ -30,10 +30,12 @@ class MainActivity : FlutterActivity() {
         private const val SESSION_STORAGE_PREFS = "businz_hrms_session_fallback"
         private const val REQUEST_CODE_PICK_DOCUMENT = 9421
         private const val REQUEST_CODE_CAMERA_PERMISSION = 9422
+        private const val REQUEST_CODE_NOTIFICATION_PERMISSION = 9423
     }
 
     private var pendingPickerResult: MethodChannel.Result? = null
     private var pendingCameraPermissionResult: MethodChannel.Result? = null
+    private var pendingNotificationPermissionResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -115,6 +117,30 @@ class MainActivity : FlutterActivity() {
                         this,
                         arrayOf(Manifest.permission.CAMERA),
                         REQUEST_CODE_CAMERA_PERMISSION
+                    )
+                }
+                "requestNotificationPermission" -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        result.success("granted")
+                        return@setMethodCallHandler
+                    }
+                    val granted = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        result.success("granted")
+                        return@setMethodCallHandler
+                    }
+                    if (pendingNotificationPermissionResult != null) {
+                        result.success("pending")
+                        return@setMethodCallHandler
+                    }
+                    pendingNotificationPermissionResult = result
+                    ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        REQUEST_CODE_NOTIFICATION_PERMISSION
                     )
                 }
                 else -> result.notImplemented()
@@ -255,6 +281,16 @@ class MainActivity : FlutterActivity() {
                     )
                     result.success(if (canAskAgain) "denied" else "permanentlyDenied")
                 }
+            }
+            return
+        }
+        if (requestCode == REQUEST_CODE_NOTIFICATION_PERMISSION) {
+            val result = pendingNotificationPermissionResult
+            pendingNotificationPermissionResult = null
+            if (result != null) {
+                val granted = grantResults.isNotEmpty() &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED
+                result.success(if (granted) "granted" else "denied")
             }
             return
         }

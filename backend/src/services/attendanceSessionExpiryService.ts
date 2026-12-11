@@ -267,6 +267,29 @@ export async function expireOverdueAttendanceSessions(params?: {
         closedTrackingTripIds.push(orphan.id);
       }
     }
+
+    // Auto-close any open GPS alerts tied to auto-closed sessions and preserve event history
+    if (closedTrackingTripIds.length > 0) {
+      await runSql(
+        `WITH closed_alerts AS (
+           UPDATE public.field_tracking_alerts
+              SET status = 'Resolved',
+                  issue_end_time = NOW(),
+                  duration_minutes = GREATEST(0, ROUND(EXTRACT(EPOCH FROM (NOW() - issue_start_time)) / 60.0)::int),
+                  resolved_reason = 'Duty session auto-closed at day cutoff',
+                  updated_at = NOW()
+            WHERE status = 'Open'
+              AND trip_id = ANY($1::uuid[])
+            RETURNING id, trip_id, employee_id, tracking_source, cause
+         )
+         INSERT INTO public.field_tracking_alert_events (
+           alert_id, trip_id, employee_id, event_kind, tracking_source, cause, reason, occurred_at
+         )
+         SELECT id, trip_id, employee_id, 'session_closed', COALESCE(tracking_source, 'unknown'), COALESCE(cause, 'signal_interrupted'), 'Duty session auto-closed at day cutoff', NOW()
+         FROM closed_alerts`,
+        [closedTrackingTripIds]
+      ).catch(() => {});
+    }
   } catch (err: any) {
     // Non-fatal in test environments without full DB schema
     if (process.env.NODE_ENV !== 'test' && process.env.VITEST !== 'true') {

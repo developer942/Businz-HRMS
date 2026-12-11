@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useHRMS } from '../../context/HRMSContext';
 import { trackingApiService } from '../../services/trackingApiService';
+import { countUniqueOpenAlerts } from '../../services/trackingEngine';
 import { TrackingOverview } from './TrackingOverview';
 import { FieldAssignmentsTab } from './FieldAssignmentsTab';
 import { LiveTrackingTab } from './LiveTrackingTab';
@@ -27,7 +28,6 @@ export type EmployeeTab = 'duty' | 'trip' | 'history';
 
 export const TrackingModule: React.FC = () => {
   const { currentUser, trackingAlerts, refreshTrackingData, applyLiveTrackingEvent } = useHRMS();
-  const [liveConnected, setLiveConnected] = useState<boolean>(false);
 
   // Real-time auto-refresh: subscribe to backend SSE stream + resilient 15s fallback poll + tab visibility sync.
   // Ensures map pins, resolved street addresses, last-updated timestamps, and confirmed KM update without manual reload.
@@ -37,14 +37,9 @@ export const TrackingModule: React.FC = () => {
     const unsubscribe = trackingApiService.subscribeToLiveStream(
       (evt) => {
         if (evt?.type === 'connected') {
-          setLiveConnected(true);
           return;
         }
-        setLiveConnected(true);
         applyLiveTrackingEvent(evt);
-      },
-      () => {
-        setLiveConnected(false);
       }
     );
 
@@ -79,47 +74,16 @@ export const TrackingModule: React.FC = () => {
   const [empTab, setEmpTab] = useState<EmployeeTab>('duty');
   const [isAssignModalOpen, setIsAssignModalOpen] = useState<boolean>(false);
 
-  const openGpsAlerts = trackingAlerts.filter((a) => a.status === 'Open').length;
+  const openGpsAlerts = countUniqueOpenAlerts(trackingAlerts);
 
   return (
     <div className="tracking-module-wrapper" style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
       {/* Page Header (H1 Title & Clearly Labeled Primary Action) */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <h1 style={{ fontSize: '1.65rem', fontWeight: 800, color: '#0F172A', margin: 0, letterSpacing: '-0.025em' }}>
-              Field Duty & GPS Tracking
-            </h1>
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '3px 10px',
-                borderRadius: '9999px',
-                backgroundColor: liveConnected ? '#ECFDF5' : '#F0F9FF',
-                border: liveConnected ? '1px solid #A7F3D0' : '1px solid #BAE6FD',
-                color: liveConnected ? '#059669' : '#0369A1',
-                fontSize: '0.72rem',
-                fontWeight: 700,
-              }}
-            >
-              <span
-                style={{
-                  width: '6px',
-                  height: '6px',
-                  borderRadius: '50%',
-                  backgroundColor: liveConnected ? '#10B981' : '#0284C7',
-                }}
-              />
-              {liveConnected ? 'Live Auto-Sync' : 'Auto-Refreshing'}
-            </span>
-          </div>
-          <p style={{ fontSize: '0.84rem', color: '#64748B', marginTop: '3px', marginBottom: 0 }}>
-            {isCeoOrHr
-              ? 'Real-time employee location, attendance-linked tracking, verified routes, and duty schedules.'
-              : 'Your personal field duty schedule, live trip telemetry, and attendance verification.'}
-          </p>
+          <h1 style={{ fontSize: '1.65rem', fontWeight: 800, color: '#0F172A', margin: 0, letterSpacing: '-0.025em' }}>
+            Field Duty & GPS Tracking
+          </h1>
         </div>
 
         {isCeoOrHr && (

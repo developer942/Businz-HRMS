@@ -2,6 +2,7 @@ import { app } from './app.js';
 import { env } from './config/env.js';
 import { expireOverdueAttendanceSessions } from './services/attendanceSessionExpiryService.js';
 import { migrateUnknownContactsToOptedIn } from './services/consentDefaultMigrationService.js';
+import { ensureGpsAlertSchemaAndConsolidate } from './services/gpsAlertEngine.js';
 
 const server = app.listen(env.PORT, () => {
   console.log(`=======================================================`);
@@ -14,6 +15,8 @@ const server = app.listen(env.PORT, () => {
 
   // One-time idempotent backfill: upgrade Unknown/Pending contacts to Opted In and set DB defaults
   migrateUnknownContactsToOptedIn().catch(() => {});
+  // Idempotent migration 048: deduplicate GPS alerts, enforce unique open alert index & preserve event history
+  ensureGpsAlertSchemaAndConsolidate().catch(() => {});
 });
 
 // Background Attendance Day Cycle Expiry Sweep (every 5 minutes):
