@@ -12118,6 +12118,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                       id: `LOG-${Date.now()}-${loan.id}`,
                       loanId: loan.id,
                       action: isClosed ? 'Loan Closed (Payroll Repaid)' : 'Payroll Salary Deduction',
+                      performedBy: currentUser?.name || 'Payroll System',
+                      performedByRole: currentUser?.role || 'System',
                       timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
                       previousValue: `Outstanding: ${formatCurrency(currentBal)}`,
                       newValue: `Outstanding: ${formatCurrency(newBal)} (Deducted ${formatCurrency(actualDeduct)} in ${batchPeriod} Batch)`
