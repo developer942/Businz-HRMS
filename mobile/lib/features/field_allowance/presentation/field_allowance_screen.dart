@@ -1,20 +1,41 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/theme/app_tokens.dart';
+import '../../../core/utils/file_share_helper.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../../core/widgets/businz_design_system.dart';
 import '../../../core/widgets/proof_viewer.dart';
 import '../../auth/application/auth_controller.dart';
 import '../../shared/presentation/async_content.dart';
 
+const List<(String, String)> _kFieldExpenseCategories = [
+  ('TRAVEL', 'Travel'),
+  ('FOOD', 'Food'),
+  ('ROOM', 'Room / Accommodation'),
+  ('BUS', 'Bus'),
+  ('TRAIN', 'Train'),
+  ('TAXI_AUTO', 'Taxi / Auto'),
+  ('FUEL', 'Fuel'),
+  ('PARKING', 'Parking'),
+  ('TOLL', 'Toll'),
+  ('OTHER', 'Other'),
+];
+
 class FieldAllowanceScreen extends ConsumerStatefulWidget {
-  const FieldAllowanceScreen({super.key});
+  const FieldAllowanceScreen({super.key, this.proofPickerOverride});
+
+  /// Optional test hook for deterministic proof selection in widget tests.
+  final Future<(String, String)?> Function(BuildContext context)?
+      proofPickerOverride;
 
   @override
   ConsumerState<FieldAllowanceScreen> createState() =>
@@ -41,7 +62,11 @@ class _FieldAllowanceScreenState extends ConsumerState<FieldAllowanceScreen> {
         .catchError((_) => <Map<String, dynamic>>[]);
   }
 
-  void _reload() => setState(() => _future = _load());
+  void _reload() {
+    setState(() {
+      _future = _load();
+    });
+  }
 
   @override
   void dispose() {
@@ -54,7 +79,9 @@ class _FieldAllowanceScreenState extends ConsumerState<FieldAllowanceScreen> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (_) => const _FieldRequestForm(),
+      builder: (_) => _FieldRequestForm(
+        proofPickerOverride: widget.proofPickerOverride,
+      ),
     );
     if (saved == true) _reload();
   }
@@ -335,21 +362,11 @@ class _FieldAllowanceScreenState extends ConsumerState<FieldAllowanceScreen> {
                 DropdownButtonFormField<String>(
                   initialValue: category,
                   decoration: const InputDecoration(labelText: 'Category'),
-                  items: const [
-                    'TRAVEL',
-                    'BUS',
-                    'TRAIN',
-                    'TAXI_AUTO',
-                    'FUEL',
-                    'FOOD',
-                    'ROOM',
-                    'PARKING',
-                    'TOLL',
-                    'OTHER',
-                  ]
-                      .map((value) => DropdownMenuItem(
-                          value: value,
-                          child: Text(value.replaceAll('_', ' / '))))
+                  items: _kFieldExpenseCategories
+                      .map((entry) => DropdownMenuItem(
+                            value: entry.$1,
+                            child: Text(entry.$2),
+                          ))
                       .toList(),
                   onChanged: (value) {
                     if (value != null) setSheetState(() => category = value);
@@ -874,7 +891,15 @@ class _FieldAllowanceScreenState extends ConsumerState<FieldAllowanceScreen> {
     final canDisburseReimbursement = canDistribute &&
         normalizedStatus == 'PENDING_REIMBURSEMENT' &&
         reimbursableAmt > 0;
-    final canReport = isOwner &&
+    final canAddExpense = isOwner &&
+        (normalizedStatus == 'AMOUNT_DISTRIBUTED' ||
+            normalizedStatus == 'ACTIVE_VISIT' ||
+            normalizedStatus == 'IN_PROGRESS' ||
+            normalizedStatus == 'CORRECTION_REQUESTED' ||
+            (!advanceRequired &&
+                (normalizedStatus == 'APPROVED' ||
+                    normalizedStatus == 'CLAIM_SUBMITTED')));
+    final canCompleteVisit = isOwner &&
         (normalizedStatus == 'AMOUNT_DISTRIBUTED' ||
             normalizedStatus == 'ACTIVE_VISIT' ||
             normalizedStatus == 'IN_PROGRESS' ||
@@ -912,16 +937,25 @@ class _FieldAllowanceScreenState extends ConsumerState<FieldAllowanceScreen> {
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     if (tripCode.isNotEmpty)
-                      Text(
-                        tripCode,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                          color: scheme.primary,
+                      Expanded(
+                        child: Text(
+                          tripCode,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: scheme.primary,
+                          ),
                         ),
-                      ),
-                    const Spacer(),
-                    StatusPill(status),
+                      )
+                    else
+                      const Spacer(),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      flex: 0,
+                      child: StatusPill(status),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 4),
@@ -1097,7 +1131,7 @@ class _FieldAllowanceScreenState extends ConsumerState<FieldAllowanceScreen> {
                   ),
                 ),
               ],
-              if (canReport && id.isNotEmpty) ...[
+              if (canAddExpense && id.isNotEmpty) ...[
                 const SizedBox(height: 10),
                 Row(children: [
                   Expanded(
@@ -1107,13 +1141,15 @@ class _FieldAllowanceScreenState extends ConsumerState<FieldAllowanceScreen> {
                       label: const Text('Add Expense'),
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: FilledButton.tonal(
-                      onPressed: () => _complete(id),
-                      child: const Text('Complete Visit'),
+                  if (canCompleteVisit) ...[
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.tonal(
+                        onPressed: () => _complete(id),
+                        child: const Text('Complete Visit'),
+                      ),
                     ),
-                  ),
+                  ],
                 ]),
               ],
               if (isOwner &&
@@ -1677,28 +1713,62 @@ abstract final class _FinanceMoney {
 }
 
 class _FieldRequestForm extends ConsumerStatefulWidget {
-  const _FieldRequestForm();
+  const _FieldRequestForm({this.proofPickerOverride});
+
+  final Future<(String, String)?> Function(BuildContext context)?
+      proofPickerOverride;
 
   @override
   ConsumerState<_FieldRequestForm> createState() => _FieldRequestFormState();
 }
 
+enum _ProofPickMode { camera, gallery, file }
+
 class _FieldRequestFormState extends ConsumerState<_FieldRequestForm> {
+  static const List<String> _purposeOptions = [
+    'Food Expenses',
+    'Travel Expenses',
+    'Purchase',
+    'Inward',
+    'Outward',
+    'Porter Charges',
+    'Other',
+  ];
+
   final _form = GlobalKey<FormState>();
-  final _purpose = TextEditingController();
+  late final String _idempotencyKey;
+  String? _selectedPurpose;
+  final _customPurpose = TextEditingController();
   final _destination = TextEditingController();
   final _amount = TextEditingController();
+
+  // Initial Expense Claim fields (shown & required when Advance Required = NO)
+  String _expenseCategory = 'TRAVEL';
+  final _claimAmount = TextEditingController();
+  final _claimDescription = TextEditingController();
+  String? _receiptDataUrl;
+  String? _receiptName;
+  Uint8List? _receiptPreviewBytes;
+  bool _pickingProof = false;
+  String? _proofError;
+
   DateTime _start = DateTime.now();
   DateTime _end = DateTime.now();
   bool _advance = true;
   bool _saving = false;
   String? _error;
 
+  @override
+  void initState() {
+    super.initState();
+    _idempotencyKey = 'fa_req_${const Uuid().v4()}';
+  }
+
   Future<void> _pick(bool start) async {
     final selected = await showDatePicker(
       context: context,
       initialDate: start ? _start : _end,
-      firstDate: DateTime.now(),
+      firstDate: DateTime.now().subtract(const Duration(days: 30)),
       lastDate: DateTime.now().add(const Duration(days: 365)),
     );
     if (selected == null) return;
@@ -1712,25 +1782,188 @@ class _FieldRequestFormState extends ConsumerState<_FieldRequestForm> {
     });
   }
 
+  Uint8List? _decodeImagePreview(String dataUrl) {
+    if (!dataUrl.startsWith('data:image/')) return null;
+    final comma = dataUrl.indexOf(',');
+    if (comma < 0) return null;
+    try {
+      return base64Decode(dataUrl.substring(comma + 1));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _pickInitialProof() async {
+    if (_pickingProof || _saving) return;
+    setState(() {
+      _pickingProof = true;
+      _proofError = null;
+    });
+    try {
+      if (widget.proofPickerOverride != null) {
+        final picked = await widget.proofPickerOverride!(context);
+        if (!mounted) return;
+        if (picked != null) {
+          setState(() {
+            _receiptDataUrl = picked.$1;
+            _receiptName = picked.$2;
+            _receiptPreviewBytes = _decodeImagePreview(picked.$1);
+            _proofError = null;
+          });
+        }
+        return;
+      }
+
+      final mode = await showModalBottomSheet<_ProofPickMode>(
+        context: context,
+        showDragHandle: true,
+        builder: (ctx) => SafeArea(
+          child: Wrap(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.photo_camera_outlined),
+                title: const Text('Capture Receipt with Camera'),
+                onTap: () => Navigator.pop(ctx, _ProofPickMode.camera),
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined),
+                title: const Text('Choose Photo from Gallery'),
+                onTap: () => Navigator.pop(ctx, _ProofPickMode.gallery),
+              ),
+              ListTile(
+                leading: const Icon(Icons.upload_file_outlined),
+                title: const Text('Upload PDF / Receipt File'),
+                onTap: () => Navigator.pop(ctx, _ProofPickMode.file),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (mode == null || !mounted) return;
+
+      if (mode == _ProofPickMode.file) {
+        final picked = await FileShareHelper.pickDocument(
+          mimeTypes: const ['application/pdf', 'image/*'],
+        );
+        if (picked == null || !mounted) return;
+        final path = (picked['path'] ?? '').toString();
+        final name = (picked['name'] ?? 'receipt').toString();
+        if (path.isEmpty) {
+          setState(() => _proofError = 'Could not access the selected file.');
+          return;
+        }
+        final bytes = await File(path).readAsBytes();
+        if (!mounted) return;
+        if (bytes.length > 6 * 1024 * 1024) {
+          setState(() => _proofError = 'Receipt file must be 6 MB or smaller.');
+          return;
+        }
+        final mime = FileShareHelper.detectMimeType(name);
+        if (!mime.startsWith('image/') && mime != 'application/pdf') {
+          setState(() =>
+              _proofError = 'Upload a valid image (JPG/PNG) or PDF receipt.');
+          return;
+        }
+        final dataUrl = 'data:$mime;base64,${base64Encode(bytes)}';
+        setState(() {
+          _receiptDataUrl = dataUrl;
+          _receiptName = name;
+          _receiptPreviewBytes = mime.startsWith('image/') ? bytes : null;
+          _proofError = null;
+        });
+      } else {
+        final file = await ImagePicker().pickImage(
+          source: mode == _ProofPickMode.camera
+              ? ImageSource.camera
+              : ImageSource.gallery,
+          imageQuality: 72,
+          maxWidth: 1600,
+        );
+        if (file == null || !mounted) return;
+        final bytes = await file.readAsBytes();
+        if (!mounted) return;
+        if (bytes.length > 4 * 1024 * 1024) {
+          setState(
+              () => _proofError = 'Receipt image must be 4 MB or smaller.');
+          return;
+        }
+        final extension =
+            file.name.toLowerCase().endsWith('.png') ? 'png' : 'jpeg';
+        final dataUrl = 'data:image/$extension;base64,${base64Encode(bytes)}';
+        setState(() {
+          _receiptDataUrl = dataUrl;
+          _receiptName = file.name;
+          _receiptPreviewBytes = bytes;
+          _proofError = null;
+        });
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _proofError = 'Unable to load receipt: $err');
+      }
+    } finally {
+      if (mounted) setState(() => _pickingProof = false);
+    }
+  }
+
+  void _removeInitialProof() {
+    setState(() {
+      _receiptDataUrl = null;
+      _receiptName = null;
+      _receiptPreviewBytes = null;
+      _proofError = null;
+    });
+  }
+
   Future<void> _save() async {
-    if (!(_form.currentState?.validate() ?? false)) return;
+    if (_saving || _pickingProof) return;
+    final formValid = _form.currentState?.validate() ?? false;
+    if (!_advance && (_receiptDataUrl == null || _receiptDataUrl!.isEmpty)) {
+      setState(() {
+        _proofError = 'Bill / receipt proof is mandatory for an expense claim.';
+      });
+      return;
+    }
+    if (!formValid) return;
+
+    final resolvedPurpose = _selectedPurpose == 'Other'
+        ? _customPurpose.text.trim()
+        : (_selectedPurpose ?? '').trim();
+    final startStr = DateFormat('yyyy-MM-dd').format(_start);
+    final endStr = DateFormat('yyyy-MM-dd').format(_end);
+
     setState(() {
       _saving = true;
       _error = null;
+      _proofError = null;
     });
     try {
-      await ref.read(hrmsRepositoryProvider).createFieldAllowance({
-        'purpose': _purpose.text.trim(),
+      final payload = <String, dynamic>{
+        'purpose': resolvedPurpose,
         'destination': _destination.text.trim(),
-        'startDate': DateFormat('yyyy-MM-dd').format(_start),
-        'endDate': DateFormat('yyyy-MM-dd').format(_end),
+        'startDate': startStr,
+        'endDate': endStr,
         'advanceRequired': _advance,
-        'requestedAmount': _advance ? double.parse(_amount.text) : 0,
+        'requestedAmount': _advance ? double.parse(_amount.text.trim()) : 0,
+        'idempotencyKey': _idempotencyKey,
         'submit': true,
-      });
+      };
+      if (!_advance) {
+        payload['initialExpense'] = {
+          'expenseDate': startStr,
+          'category': _expenseCategory,
+          'amount': double.parse(_claimAmount.text.trim()),
+          'description': _claimDescription.text.trim(),
+          'attachmentPath': _receiptDataUrl,
+        };
+      }
+      await ref.read(hrmsRepositoryProvider).createFieldAllowance(payload);
       if (mounted) Navigator.pop(context, true);
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (mounted) {
+        setState(() =>
+            _error = error.toString().replaceFirst('Exception: ', '').trim());
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -1738,94 +1971,436 @@ class _FieldRequestFormState extends ConsumerState<_FieldRequestForm> {
 
   @override
   void dispose() {
-    _purpose.dispose();
+    _customPurpose.dispose();
     _destination.dispose();
     _amount.dispose();
+    _claimAmount.dispose();
+    _claimDescription.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.fromLTRB(
-            20, 16, 20, MediaQuery.viewInsetsOf(context).bottom + 24),
-        child: SingleChildScrollView(
-          child: Form(
-            key: _form,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text('Finance & Claims Request',
-                    style: Theme.of(context)
-                        .textTheme
-                        .headlineSmall
-                        ?.copyWith(fontWeight: FontWeight.w800)),
-                const SizedBox(height: 18),
-                TextFormField(
-                  controller: _purpose,
-                  decoration: const InputDecoration(labelText: 'Purpose'),
-                  validator: (value) => value == null || value.trim().length < 3
-                      ? 'Enter a clear purpose.'
-                      : null,
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _destination,
-                  decoration: const InputDecoration(labelText: 'Destination'),
-                  validator: (value) => value == null || value.trim().length < 2
-                      ? 'Enter the destination.'
-                      : null,
-                ),
-                const SizedBox(height: 12),
-                Row(children: [
-                  Expanded(
-                      child: _FieldDate(
-                          label: 'Start',
-                          date: _start,
-                          tap: () => _pick(true))),
-                  const SizedBox(width: 10),
-                  Expanded(
-                      child: _FieldDate(
-                          label: 'End', date: _end, tap: () => _pick(false))),
-                ]),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Advance required'),
-                  value: _advance,
-                  onChanged: _saving
-                      ? null
-                      : (value) => setState(() => _advance = value),
-                ),
-                if (_advance)
-                  TextFormField(
-                    controller: _amount,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    decoration:
-                        const InputDecoration(labelText: 'Requested amount'),
-                    validator: (value) {
-                      if (!_advance) return null;
-                      final parsed = double.tryParse(value ?? '');
-                      return parsed == null || parsed <= 0
-                          ? 'Enter a valid amount.'
-                          : null;
-                    },
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
+    final maxSheetHeight = MediaQuery.sizeOf(context).height * 0.92;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: viewInsetsBottom),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxSheetHeight),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
+                child: Form(
+                  key: _form,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text('Finance & Claims Request',
+                          style: theme.textTheme.headlineSmall
+                              ?.copyWith(fontWeight: FontWeight.w800)),
+                      const SizedBox(height: 16),
+                      DropdownButtonFormField<String>(
+                        key: const ValueKey('fa_purpose_dropdown'),
+                        initialValue: _selectedPurpose,
+                        isExpanded: true,
+                        decoration:
+                            const InputDecoration(labelText: 'Purpose'),
+                        items: _purposeOptions
+                            .map((opt) => DropdownMenuItem<String>(
+                                  value: opt,
+                                  child: Text(opt),
+                                ))
+                            .toList(),
+                        onChanged: _saving
+                            ? null
+                            : (value) => setState(() {
+                                  _selectedPurpose = value;
+                                  if (value != 'Other') {
+                                    _customPurpose.clear();
+                                  }
+                                }),
+                        validator: (value) =>
+                            value == null || value.trim().isEmpty
+                                ? 'Select a purpose.'
+                                : null,
+                      ),
+                      if (_selectedPurpose == 'Other') ...[
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          controller: _customPurpose,
+                          autofocus: true,
+                          maxLength: 200,
+                          decoration: const InputDecoration(
+                            labelText: 'Enter Purpose',
+                            hintText: 'Type custom purpose',
+                            counterText: '',
+                          ),
+                          validator: (value) =>
+                              value == null || value.trim().length < 3
+                                  ? 'Enter a clear purpose (min 3 characters).'
+                                  : null,
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        key: const ValueKey('fa_destination_field'),
+                        controller: _destination,
+                        decoration:
+                            const InputDecoration(labelText: 'Destination'),
+                        validator: (value) =>
+                            value == null || value.trim().length < 2
+                                ? 'Enter the destination.'
+                                : null,
+                      ),
+                      const SizedBox(height: 12),
+                      Row(children: [
+                        Expanded(
+                            child: _FieldDate(
+                                label: 'Start',
+                                date: _start,
+                                tap: () => _pick(true))),
+                        const SizedBox(width: 10),
+                        Expanded(
+                            child: _FieldDate(
+                                label: 'End',
+                                date: _end,
+                                tap: () => _pick(false))),
+                      ]),
+                      SwitchListTile.adaptive(
+                        key: const ValueKey('fa_advance_switch'),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Advance required'),
+                        subtitle: Text(
+                          _advance
+                              ? 'Request advance funds before the visit'
+                              : 'Submit initial expense & bill proof now',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                        value: _advance,
+                        onChanged: _saving
+                            ? null
+                            : (value) => setState(() {
+                                  _advance = value;
+                                  _error = null;
+                                  _proofError = null;
+                                }),
+                      ),
+                      if (_advance)
+                        TextFormField(
+                          key: const ValueKey('fa_advance_amount_field'),
+                          controller: _amount,
+                          keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true),
+                          decoration: const InputDecoration(
+                            labelText: 'Requested amount',
+                            prefixIcon: Icon(Icons.currency_rupee_rounded),
+                          ),
+                          validator: (value) {
+                            if (!_advance) return null;
+                            final parsed =
+                                double.tryParse((value ?? '').trim());
+                            return parsed == null || parsed <= 0
+                                ? 'Enter a valid amount.'
+                                : null;
+                          },
+                        )
+                      else
+                        Container(
+                          key: const ValueKey('fa_initial_expense_section'),
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerHighest
+                                .withValues(alpha: 0.35),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: scheme.outlineVariant),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    Icons.receipt_long_rounded,
+                                    size: 18,
+                                    color: scheme.primary,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Initial Expense Claim',
+                                      style: theme.textTheme.titleSmall
+                                          ?.copyWith(
+                                        fontWeight: FontWeight.w800,
+                                        color: scheme.primary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              DropdownButtonFormField<String>(
+                                key: const ValueKey(
+                                    'fa_initial_category_dropdown'),
+                                initialValue: _expenseCategory,
+                                isExpanded: true,
+                                decoration: const InputDecoration(
+                                    labelText: 'Expense Category'),
+                                items: _kFieldExpenseCategories
+                                    .map((entry) => DropdownMenuItem<String>(
+                                          value: entry.$1,
+                                          child: Text(entry.$2),
+                                        ))
+                                    .toList(),
+                                onChanged: _saving
+                                    ? null
+                                    : (value) {
+                                        if (value != null) {
+                                          setState(
+                                              () => _expenseCategory = value);
+                                        }
+                                      },
+                              ),
+                              const SizedBox(height: 12),
+                              TextFormField(
+                                key:
+                                    const ValueKey('fa_initial_amount_field'),
+                                controller: _claimAmount,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                        decimal: true),
+                                decoration: const InputDecoration(
+                                  labelText: 'Claim Amount (\u20B9)',
+                                  prefixIcon:
+                                      Icon(Icons.currency_rupee_rounded),
+                                ),
+                                validator: (value) {
+                                  if (_advance) return null;
+                                  final parsed =
+                                      double.tryParse((value ?? '').trim());
+                                  return parsed == null || parsed <= 0
+                                      ? 'Enter a valid claim amount greater than 0.'
+                                      : null;
+                                },
+                              ),
+                              const SizedBox(height: 12),
+                              TextFormField(
+                                key: const ValueKey(
+                                    'fa_initial_description_field'),
+                                controller: _claimDescription,
+                                maxLength: 500,
+                                maxLines: 2,
+                                decoration: const InputDecoration(
+                                  labelText: 'Description / Purpose',
+                                  hintText:
+                                      'e.g. Auto fare, lunch bill, lodge stay',
+                                  counterText: '',
+                                ),
+                                validator: (value) {
+                                  if (_advance) return null;
+                                  return value == null ||
+                                          value.trim().length < 2
+                                      ? 'Enter a description for the expense.'
+                                      : null;
+                                },
+                              ),
+                              const SizedBox(height: 12),
+                              if (_receiptDataUrl == null)
+                                OutlinedButton.icon(
+                                  key: const ValueKey(
+                                      'fa_initial_upload_button'),
+                                  onPressed: (_saving || _pickingProof)
+                                      ? null
+                                      : _pickInitialProof,
+                                  icon: _pickingProof
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                              strokeWidth: 2),
+                                        )
+                                      : const Icon(
+                                          Icons.photo_camera_outlined),
+                                  label: Text(_pickingProof
+                                      ? 'Processing receipt…'
+                                      : 'Upload Bill / Receipt Proof *'),
+                                )
+                              else
+                                Container(
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: scheme.surface,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                        color: scheme.outlineVariant),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      InkWell(
+                                        onTap: () => showProofViewerDialog(
+                                          context,
+                                          ref: ref,
+                                          proofs: [
+                                            ProofAttachment(
+                                              title: _receiptName ??
+                                                  'Initial Expense Receipt',
+                                              url: _receiptDataUrl!,
+                                            ),
+                                          ],
+                                        ),
+                                        child: ClipRRect(
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                          child: _receiptPreviewBytes != null
+                                              ? Image.memory(
+                                                  _receiptPreviewBytes!,
+                                                  width: 44,
+                                                  height: 44,
+                                                  fit: BoxFit.cover,
+                                                )
+                                              : Container(
+                                                  width: 44,
+                                                  height: 44,
+                                                  color: AppTokens.brandTint,
+                                                  child: const Icon(
+                                                    Icons
+                                                        .picture_as_pdf_rounded,
+                                                    color:
+                                                        AppTokens.brandPrimary,
+                                                  ),
+                                                ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              _receiptName ??
+                                                  'Receipt attached',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 2),
+                                            const Text(
+                                              'Proof attached',
+                                              style: TextStyle(
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: AppTokens.success,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: 'Preview receipt',
+                                        visualDensity: VisualDensity.compact,
+                                        icon: const Icon(
+                                            Icons.visibility_outlined,
+                                            size: 20),
+                                        onPressed: () => showProofViewerDialog(
+                                          context,
+                                          ref: ref,
+                                          proofs: [
+                                            ProofAttachment(
+                                              title: _receiptName ??
+                                                  'Initial Expense Receipt',
+                                              url: _receiptDataUrl!,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: 'Replace receipt',
+                                        visualDensity: VisualDensity.compact,
+                                        icon: const Icon(Icons.swap_horiz,
+                                            size: 20),
+                                        onPressed: (_saving || _pickingProof)
+                                            ? null
+                                            : _pickInitialProof,
+                                      ),
+                                      IconButton(
+                                        key: const ValueKey(
+                                            'fa_initial_remove_proof_btn'),
+                                        tooltip: 'Remove receipt',
+                                        visualDensity: VisualDensity.compact,
+                                        icon: Icon(Icons.delete_outline,
+                                            size: 20, color: scheme.error),
+                                        onPressed: (_saving || _pickingProof)
+                                            ? null
+                                            : _removeInitialProof,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              if (_proofError != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Text(
+                                    _proofError!,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: scheme.error,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      if (_error != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 10),
+                          child: Text(_error!,
+                              style: TextStyle(color: scheme.error)),
+                        ),
+                    ],
                   ),
-                if (_error != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10),
-                    child: Text(_error!,
-                        style: TextStyle(
-                            color: Theme.of(context).colorScheme.error)),
-                  ),
-                const SizedBox(height: 18),
-                FilledButton(
-                    onPressed: _saving ? null : _save,
-                    child: Text(_saving ? 'Submitting…' : 'Submit request')),
-              ],
+                ),
+              ),
             ),
-          ),
+            // Sticky Submit footer — always visible above the soft keyboard
+            Container(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 16),
+              decoration: BoxDecoration(
+                color: scheme.surface,
+                border: Border(
+                  top: BorderSide(
+                    color: scheme.outlineVariant.withValues(alpha: 0.7),
+                  ),
+                ),
+              ),
+              child: SafeArea(
+                top: false,
+                child: FilledButton(
+                  key: const ValueKey('fa_submit_request_button'),
+                  onPressed: (_saving || _pickingProof) ? null : _save,
+                  child: Text(_saving
+                      ? 'Submitting…'
+                      : _advance
+                          ? 'Submit Advance Request'
+                          : 'Submit Request'),
+                ),
+              ),
+            ),
+          ],
         ),
-      );
+      ),
+    );
+  }
 }
 
 class _FieldDate extends StatelessWidget {

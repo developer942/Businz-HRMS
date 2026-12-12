@@ -94,6 +94,13 @@ class _HomeShellState extends ConsumerState<HomeShell>
             ? active['distancePending'] as bool
             : null;
         if (tripId.isNotEmpty) {
+          final startLat = double.tryParse(
+              '${active['startLat'] ?? active['start_lat'] ?? ''}');
+          final startLng = double.tryParse(
+              '${active['startLng'] ?? active['start_lng'] ?? ''}');
+          final startAddr =
+              (active['startAddress'] ?? active['start_address'] ?? '')
+                  .toString();
           // Do NOT pass server `lastGpsUpdate` as `initialLastFixAt` — Last Fix
           // Time must only ever update from a real device GPS reading.
           await trackingCtrl.startForTrackingFieldDuty(
@@ -102,6 +109,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
             initialTotalKm: km,
             initialValidFixCount: validFixes,
             initialDistancePending: distancePending,
+            punchInLatitude: startLat,
+            punchInLongitude: startLng,
+            punchInAddress: startAddr,
             isTrackingAuthorized: true,
           );
         }
@@ -138,6 +148,14 @@ class _HomeShellState extends ConsumerState<HomeShell>
             ? activeAssignedTrip['distancePending'] as bool
             : null;
         if (tripId.isNotEmpty) {
+          final startLat = double.tryParse(
+              '${activeAssignedTrip['startLat'] ?? activeAssignedTrip['start_lat'] ?? ''}');
+          final startLng = double.tryParse(
+              '${activeAssignedTrip['startLng'] ?? activeAssignedTrip['start_lng'] ?? ''}');
+          final startAddr = (activeAssignedTrip['startAddress'] ??
+                  activeAssignedTrip['start_address'] ??
+                  '')
+              .toString();
           await trackingCtrl.startForTrackingFieldDuty(
             tripId: tripId,
             employeeId: empId,
@@ -148,6 +166,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
             initialTotalKm: km,
             initialValidFixCount: validFixes,
             initialDistancePending: distancePending,
+            punchInLatitude: startLat,
+            punchInLongitude: startLng,
+            punchInAddress: startAddr,
             isTrackingAuthorized: true,
           );
         }

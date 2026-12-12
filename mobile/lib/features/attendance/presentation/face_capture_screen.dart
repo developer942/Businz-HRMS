@@ -421,6 +421,12 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
       final travelKmRaw = trackingSession?['totalKm'] ?? record['travelKm'];
       final travelKm = travelKmRaw is num ? travelKmRaw.toDouble() : null;
 
+      final confirmedAddress = (canOut
+              ? (record['checkOutLocation'] ?? record['locationAddress'] ?? '')
+              : (record['checkInLocation'] ?? record['locationAddress'] ?? ''))
+          .toString()
+          .trim();
+
       // Authoritative Tracking Field lifecycle: start on Punch In (automatically
       // acquiring the first live device GPS fix), stop on Punch Out.
       // Flexible & Face Attendance NEVER start continuous GPS tracking, though
@@ -433,6 +439,10 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
           initialTotalKm: travelKm ?? 0.0,
           initialValidFixCount: 1,
           initialDistancePending: true,
+          punchInLatitude: gps.latitude,
+          punchInLongitude: gps.longitude,
+          punchInAddress: confirmedAddress,
+          punchInRecordedAt: gps.timestamp,
           isTrackingAuthorized: true,
         );
       } else if (canOut &&
@@ -440,12 +450,6 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
               ref.read(dutyTrackingControllerProvider).hasSession)) {
         await trackingCtrl.stopForPunchOut(finalTotalKm: travelKm);
       }
-
-      final confirmedAddress = (canOut
-              ? (record['checkOutLocation'] ?? record['locationAddress'] ?? '')
-              : (record['checkInLocation'] ?? record['locationAddress'] ?? ''))
-          .toString()
-          .trim();
 
       ref.read(attendanceSyncTickProvider.notifier).state++;
       ref.read(homeRefreshTickProvider.notifier).state++;

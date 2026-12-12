@@ -24,11 +24,17 @@ export class FieldAllowanceController {
   async create(req: Request, res: Response, next: NextFunction) {
     try {
       const payload = fieldAllowanceRequestSchema.parse(req.body);
-      const data = await fieldAllowanceService.create(req.user!, payload);
+      const idempotencyKey = extractIdempotencyKey(req, payload.idempotencyKey);
+      const data = await fieldAllowanceService.create(req.user!, {
+        ...payload,
+        idempotencyKey,
+      });
       const message = !payload.submit
         ? 'Draft saved'
         : payload.advanceRequired
         ? 'Advance request submitted for approval'
+        : payload.initialExpense
+        ? 'Finance and Claims visit and initial expense submitted for CEO/HR approval'
         : 'Field visit created and active immediately';
       res.status(201).json({ success: true, data, message });
     } catch (error) {

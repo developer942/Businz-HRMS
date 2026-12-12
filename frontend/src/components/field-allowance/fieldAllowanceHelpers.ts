@@ -30,10 +30,10 @@ export const STATUS_LABELS: Record<FieldAllowanceStatus, string> = {
 export const CATEGORY_OPTIONS: Array<{ value: FieldAllowanceCategory; label: string }> = [
   { value: 'TRAVEL', label: 'Travel' },
   { value: 'FOOD', label: 'Food' },
-  { value: 'ROOM', label: 'Room' },
+  { value: 'ROOM', label: 'Room / Accommodation' },
   { value: 'BUS', label: 'Bus' },
   { value: 'TRAIN', label: 'Train' },
-  { value: 'TAXI', label: 'Taxi' },
+  { value: 'TAXI_AUTO', label: 'Taxi / Auto' },
   { value: 'FUEL', label: 'Fuel' },
   { value: 'PARKING', label: 'Parking' },
   { value: 'TOLL', label: 'Toll' },
@@ -41,7 +41,8 @@ export const CATEGORY_OPTIONS: Array<{ value: FieldAllowanceCategory; label: str
 ];
 
 export const getCategoryLabel = (category: string): string => {
-  if (category === 'TAXI_AUTO' || category === 'TAXI') return 'Taxi';
+  if (category === 'TAXI_AUTO' || category === 'TAXI') return 'Taxi / Auto';
+  if (category === 'ROOM') return 'Room / Accommodation';
   const found = CATEGORY_OPTIONS.find((c) => c.value === category);
   return found ? found.label : category;
 };

@@ -150,12 +150,16 @@ export const FieldAllowanceDetailModal: React.FC<FieldAllowanceDetailModalProps>
   const isAdvanceApprovalStage = ['PENDING_APPROVAL', 'PENDING_ADVANCE_APPROVAL'].includes(detail.status);
   const isExpenseVerificationStage = ['CLAIM_SUBMITTED', 'PENDING_SETTLEMENT_VERIFICATION'].includes(detail.status);
 
-  // Strict daily expense eligibility (Section 6)
+  // Strict daily expense eligibility:
+  // - Editing/deleting existing submitted items remains locked after submission for audit safety
+  // - Adding additional daily expenses remains available for No-Advance claims before CEO/HR approval
   const canManageExpenses =
     isOwner &&
     (detail.advance_required
       ? detail.allocated_amount > 0 && ['AMOUNT_DISTRIBUTED', 'IN_PROGRESS', 'CORRECTION_REQUESTED'].includes(detail.status)
       : ['ACTIVE_VISIT', 'IN_PROGRESS', 'CORRECTION_REQUESTED'].includes(detail.status));
+  const canAddExpenses =
+    canManageExpenses || (isOwner && !detail.advance_required && detail.status === 'CLAIM_SUBMITTED');
 
   const canCompleteWithClaim =
     canManageExpenses && (detail.advance_required || (detail.daily_reports?.length || 0) > 0);
@@ -1052,12 +1056,13 @@ export const FieldAllowanceDetailModal: React.FC<FieldAllowanceDetailModalProps>
                               </div>
                             )}
                           </td>
-                          <td style={{ textAlign: 'right', fontWeight: 700 }}>{formatInr(item.amount)}</td>
-                          <td style={{ textAlign: 'center' }}>
+                          <td style={{ textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>{formatInr(item.amount)}</td>
+                          <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
                             {item.attachment_path ? (
                               <button
                                 type="button"
                                 className="btn-secondary btn-sm"
+                                style={{ whiteSpace: 'nowrap' }}
                                 onClick={() =>
                                   onViewProof(item.attachment_path!, `${getCategoryLabel(item.category)} Receipt`)
                                 }
@@ -1069,11 +1074,11 @@ export const FieldAllowanceDetailModal: React.FC<FieldAllowanceDetailModalProps>
                             )}
                           </td>
                           {reviewPermission.allowed && isExpenseVerificationStage && (
-                            <td>
+                            <td style={{ minWidth: '116px' }}>
                               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                                 <select
                                   className="petty-cash-select"
-                                  style={{ height: '30px', fontSize: '0.76rem', padding: '2px 6px' }}
+                                  style={{ height: '32px', minWidth: '104px', width: '100%', fontSize: '0.78rem', padding: '2px 8px' }}
                                   value={decisionEntry.decision}
                                   onChange={(e) =>
                                     setItemDecisions((prev) => ({
@@ -1225,7 +1230,7 @@ export const FieldAllowanceDetailModal: React.FC<FieldAllowanceDetailModalProps>
           </div>
 
           {/* ADD / EDIT DAILY EXPENSE FORM */}
-          {canManageExpenses && (
+          {canAddExpenses && (
             <div
               style={{
                 background: '#F8FAFC',

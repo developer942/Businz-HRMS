@@ -65,7 +65,12 @@ async function ensureFinanceClaimsSchema(): Promise<void> {
         ADD COLUMN IF NOT EXISTS closed_without_claim_reason TEXT,
         ADD COLUMN IF NOT EXISTS settled_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ,
-        ADD COLUMN IF NOT EXISTS cancellation_reason TEXT;
+        ADD COLUMN IF NOT EXISTS cancellation_reason TEXT,
+        ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
+
+      CREATE UNIQUE INDEX IF NOT EXISTS uq_field_allowance_requests_idempotency
+        ON public.field_allowance_requests(company_id, employee_id, idempotency_key)
+        WHERE idempotency_key IS NOT NULL;
 
       ALTER TABLE public.field_allowance_requests
         DROP CONSTRAINT IF EXISTS field_allowance_requests_status_check;
@@ -433,6 +438,14 @@ export class FieldAllowanceRepository {
     advance_distribution_status: string;
     expense_claim_status: string;
     settlement_status: string;
+    idempotency_key?: string | null;
+    initial_expense?: {
+      expense_date: string;
+      category: FieldAllowanceDailyReport['category'];
+      amount: number;
+      description: string;
+      attachment_path: string;
+    } | null;
     actor_id?: string;
     actor_name?: string;
     actor_role?: string;
@@ -441,58 +454,128 @@ export class FieldAllowanceRepository {
     const id = randomUUID();
     const tripCode = `FA-${new Date().getFullYear()}-${id.slice(0, 8).toUpperCase()}`;
 
-    await withTransaction(async (client) => {
-      await client.query(
-        `INSERT INTO public.field_allowance_requests (
-          id, company_id, trip_code, employee_id, employee_name, requester_role, department_id, department_name,
-          purpose, customer_site_name, destination, start_date, end_date, travel_mode, description,
-          advance_required, requested_amount, status,
-          trip_status, advance_approval_status, advance_distribution_status, expense_claim_status, settlement_status
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
-        [
-          id,
-          input.company_id,
-          tripCode,
-          input.employee_id,
-          input.employee_name,
-          input.requester_role || null,
-          input.department_id || null,
-          input.department_name,
-          input.purpose,
-          input.customer_site_name || null,
-          input.destination,
-          input.start_date,
-          input.end_date,
-          input.travel_mode || null,
-          input.description || null,
-          input.advance_required,
-          input.requested_amount,
-          input.status,
-          input.trip_status,
-          input.advance_approval_status,
-          input.advance_distribution_status,
-          input.expense_claim_status,
-          input.settlement_status,
-        ]
-      );
+    let resolvedId: string = id;
+    try {
+      resolvedId = await withTransaction(async (client) => {
+        // Idempotency protection: duplicate submit or retry returns the existing visit + expense
+        if (input.idempotency_key) {
+          const existing = await client.query<{ id: string }>(
+            `SELECT id FROM public.field_allowance_requests
+             WHERE company_id = $1 AND employee_id = $2 AND idempotency_key = $3
+             LIMIT 1`,
+            [input.company_id, input.employee_id, input.idempotency_key]
+          );
+          if (existing.rows[0]?.id) {
+            return existing.rows[0].id;
+          }
+        }
 
-      await writeAuditLog(client, {
-        requestId: id,
-        companyId: input.company_id,
-        actorId: input.actor_id || input.employee_id,
-        actorName: input.actor_name || input.employee_name,
-        actorRole: input.actor_role || input.requester_role || 'Employee',
-        action: input.advance_required ? 'CREATE_ADVANCE_VISIT' : 'CREATE_NO_ADVANCE_VISIT',
-        previousStatus: null,
-        nextStatus: input.status,
-        metadata: {
-          advanceRequired: input.advance_required,
-          requestedAmount: input.requested_amount,
-        },
+        const completedAt = input.status === 'CLAIM_SUBMITTED' ? new Date().toISOString() : null;
+        await client.query(
+          `INSERT INTO public.field_allowance_requests (
+            id, company_id, trip_code, employee_id, employee_name, requester_role, department_id, department_name,
+            purpose, customer_site_name, destination, start_date, end_date, travel_mode, description,
+            advance_required, requested_amount, status,
+            trip_status, advance_approval_status, advance_distribution_status, expense_claim_status, settlement_status,
+            idempotency_key, completed_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
+          [
+            id,
+            input.company_id,
+            tripCode,
+            input.employee_id,
+            input.employee_name,
+            input.requester_role || null,
+            input.department_id || null,
+            input.department_name,
+            input.purpose,
+            input.customer_site_name || null,
+            input.destination,
+            input.start_date,
+            input.end_date,
+            input.travel_mode || null,
+            input.description || null,
+            input.advance_required,
+            input.requested_amount,
+            input.status,
+            input.trip_status,
+            input.advance_approval_status,
+            input.advance_distribution_status,
+            input.expense_claim_status,
+            input.settlement_status,
+            input.idempotency_key || null,
+            completedAt,
+          ]
+        );
+
+        let initialExpenseId: string | null = null;
+        if (!input.advance_required && input.initial_expense) {
+          const expenseRes = await client.query(
+            `INSERT INTO public.field_allowance_daily_reports
+             (request_id, employee_id, expense_date, category, amount, description, attachment_path, approval_status)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,'PENDING') RETURNING id`,
+            [
+              id,
+              input.employee_id,
+              input.initial_expense.expense_date,
+              input.initial_expense.category,
+              roundMoney(input.initial_expense.amount),
+              input.initial_expense.description,
+              input.initial_expense.attachment_path,
+            ]
+          );
+          initialExpenseId = expenseRes.rows[0]?.id || null;
+        }
+
+        await writeAuditLog(client, {
+          requestId: id,
+          companyId: input.company_id,
+          actorId: input.actor_id || input.employee_id,
+          actorName: input.actor_name || input.employee_name,
+          actorRole: input.actor_role || input.requester_role || 'Employee',
+          action: input.advance_required
+            ? 'CREATE_ADVANCE_VISIT'
+            : input.initial_expense
+            ? 'CREATE_NO_ADVANCE_WITH_INITIAL_CLAIM'
+            : 'CREATE_NO_ADVANCE_VISIT',
+          previousStatus: null,
+          nextStatus: input.status,
+          metadata: {
+            advanceRequired: input.advance_required,
+            requestedAmount: input.requested_amount,
+            ...(input.initial_expense
+              ? {
+                  initialExpenseId,
+                  initialExpenseCategory: input.initial_expense.category,
+                  initialExpenseAmount: roundMoney(input.initial_expense.amount),
+                  initialExpenseDate: input.initial_expense.expense_date,
+                }
+              : {}),
+          },
+        });
+
+        return id;
       });
-    });
+    } catch (err: any) {
+      // Handle concurrent duplicate submit race hitting the unique idempotency index
+      if (input.idempotency_key && err?.code === '23505') {
+        const existing = await query<{ id: string }>(
+          `SELECT id FROM public.field_allowance_requests
+           WHERE company_id = $1 AND employee_id = $2 AND idempotency_key = $3
+           LIMIT 1`,
+          [input.company_id, input.employee_id, input.idempotency_key]
+        );
+        if (existing.rows[0]?.id) {
+          resolvedId = existing.rows[0].id;
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
 
-    return (await this.getById(input.company_id, id))!;
+    return (await this.getById(input.company_id, resolvedId))!;
   }
 
   async updateDraft(
@@ -1262,7 +1345,7 @@ export class FieldAllowanceRepository {
       await client.query(
         `UPDATE public.field_allowance_requests
          SET status = CASE WHEN status IN ('AMOUNT_DISTRIBUTED','ACTIVE_VISIT','APPROVED') THEN 'IN_PROGRESS' ELSE status END,
-             trip_status = 'ACTIVE',
+             trip_status = CASE WHEN status = 'CLAIM_SUBMITTED' THEN trip_status ELSE 'ACTIVE' END,
              updated_at = NOW()
          WHERE id = $1`,
         [input.request_id]

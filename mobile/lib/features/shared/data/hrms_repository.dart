@@ -2983,6 +2983,28 @@ class HrmsRepository {
   Future<List<Map<String, dynamic>>> trackingTrips() =>
       _list('/tracking/trips');
 
+  Future<List<Map<String, dynamic>>> trackingTripPoints(String tripId) =>
+      _list('/tracking/points/$tripId')
+          .catchError((_) => <Map<String, dynamic>>[]);
+
+  Future<String?> reverseGeocodeLocation(double lat, double lng) async {
+    try {
+      final res = await _api.get(
+        '/tracking/reverse-geocode',
+        query: {
+          'lat': lat.toStringAsFixed(6),
+          'lng': lng.toStringAsFixed(6),
+        },
+      );
+      final data = res['data'];
+      final raw = data is Map ? data['address'] : res['address'];
+      final clean = (raw ?? '').toString().trim();
+      return clean.isEmpty ? null : clean;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<List<Map<String, dynamic>>> trackingAlerts() =>
       _list('/tracking/alerts').catchError((_) => <Map<String, dynamic>>[]);
 

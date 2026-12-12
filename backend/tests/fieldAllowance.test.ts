@@ -83,6 +83,14 @@ const executeSql = vi.hoisted(() => async (sql: string, params: any[] = []) => {
     return { rows: emp ? [emp] : [], rowCount: emp ? 1 : 0 };
   }
 
+  // Idempotency lookup on request creation
+  if (normalized.includes('SELECT id FROM public.field_allowance_requests WHERE company_id = $1 AND employee_id = $2 AND idempotency_key = $3')) {
+    const found = [...db.requests.values()].find(
+      (r) => r.company_id === params[0] && r.employee_id === params[1] && r.idempotency_key === params[2]
+    );
+    return { rows: found ? [{ id: found.id }] : [], rowCount: found ? 1 : 0 };
+  }
+
   // INSERT request
   if (normalized.startsWith('INSERT INTO public.field_allowance_requests')) {
     const now = new Date().toISOString();
@@ -114,6 +122,8 @@ const executeSql = vi.hoisted(() => async (sql: string, params: any[] = []) => {
       advance_distribution_status: params[20],
       expense_claim_status: params[21],
       settlement_status: params[22],
+      idempotency_key: params[23] || null,
+      completed_at: params[24] || null,
       created_at: now,
       updated_at: now,
     };
@@ -1226,5 +1236,263 @@ describe('BUSINZ HRMS — Finance and Claims Complete Workflow (All 12 Test Case
     expect(() =>
       fieldAllowanceDecisionSchema.parse({ decision: 'REJECTED' })
     ).toThrow(/remarks/i);
+  });
+
+  describe('Simplified No-Advance Visit + Initial Expense Claim (All 10 Verification Cases)', () => {
+    it('Cases 1, 5, 6, 9 & 10: No Advance + ₹1,000 Travel + receipt saves visit & expense atomically, enters CEO/HR approval queue with zero advance distribution, and receipt persists across fresh fetch', async () => {
+      const created = await service.create(annamalaiyar, {
+        purpose: 'Travel Expenses',
+        destination: 'Chennai',
+        startDate: '2026-12-12',
+        endDate: '2026-12-13',
+        advanceRequired: false,
+        requestedAmount: 0,
+        submit: true,
+        idempotencyKey: 'fa-req-case-1',
+        initialExpense: {
+          expenseDate: '2026-12-12',
+          category: 'TRAVEL',
+          amount: 1000,
+          description: 'Cab & train ticket',
+          attachmentPath: PROOF_IMG,
+        },
+      });
+
+      // Case 1: Visit and initial expense saved together with exact financials
+      expect(db.requests.size).toBe(1);
+      expect(db.dailyReports).toHaveLength(1);
+      expect(db.dailyReports[0].request_id).toBe(created.id);
+      expect(created.allocated_amount).toBe(0);
+      expect(created.total_spent).toBe(1000);
+      expect(created.balance).toBe(-1000); // 0 - 1000
+      expect(created.daily_reports).toHaveLength(1);
+      expect(created.daily_reports?.[0].attachment_path).toBe(PROOF_IMG);
+
+      // Case 5 & 6: Enters CEO/HR approval queue immediately; NO advance approval/distribution
+      expect(created.status).toBe('CLAIM_SUBMITTED');
+      expect(created.advance_approval_status).toBe('NOT_REQUIRED');
+      expect(created.advance_distribution_status).toBe('NOT_REQUIRED');
+      expect(created.expense_claim_status).toBe('SUBMITTED');
+      expect(created.settlement_status).toBe('PENDING_VERIFICATION');
+      expect(db.distributions.filter((d) => d.request_id === created.id)).toHaveLength(0);
+
+      // Case 9 & 10: Fresh fetch (Web / Mobile / after logout & login) returns identical visit, expense, balance & receipt
+      const freshDetail = await service.detail(annamalaiyar, created.id);
+      const listView = await service.list(annamalaiyar, { scope: 'mine' });
+      expect(freshDetail?.id).toBe(created.id);
+      expect(freshDetail?.allocated_amount).toBe(0);
+      expect(freshDetail?.total_spent).toBe(1000);
+      expect(freshDetail?.balance).toBe(-1000);
+      expect(freshDetail?.daily_reports?.[0].attachment_path).toBe(PROOF_IMG);
+      expect(listView[0]?.id).toBe(created.id);
+      expect(listView[0]?.balance).toBe(-1000);
+
+      // CEO approves -> moves straight to Accounts Reimbursement (NOT Advance Distribution) -> Settled
+      const approved = await service.decide(ceo, created.id, {
+        decision: 'APPROVED',
+        approvedAmount: 1000,
+        remarks: 'Verified travel receipt',
+      });
+      expect(approved?.status).toBe('PENDING_REIMBURSEMENT');
+      expect(approved?.allocated_amount).toBe(0);
+      expect(approved?.reimbursement_due).toBe(1000);
+
+      await service.distribute(accounts, created.id, {
+        distributedAmount: 1000,
+        distributionDate: '2026-12-13',
+        paymentMethod: 'UPI',
+        referenceNumber: 'UPI-NOADV-1000',
+        paymentProofPath: PROOF_IMG,
+        idempotencyKey: 'reimb-case-1',
+        transactionType: 'REIMBURSEMENT_PAYMENT',
+      });
+      const settled = await service.detail(annamalaiyar, created.id);
+      expect(settled?.status).toBe('SETTLED');
+      expect(settled?.allocated_amount).toBe(0);
+      expect(settled?.reimbursed_amount).toBe(1000);
+    });
+
+    it('Case 2 & 3: No Advance + missing proof or invalid amount is blocked with zero records created', async () => {
+      // Missing proof via Zod schema
+      expect(() =>
+        fieldAllowanceRequestSchema.parse({
+          purpose: 'Food Expenses',
+          destination: 'Chennai',
+          startDate: '2026-12-12',
+          endDate: '2026-12-12',
+          advanceRequired: false,
+          requestedAmount: 0,
+          initialExpense: {
+            category: 'FOOD',
+            amount: 450,
+            description: 'Team lunch',
+            attachmentPath: '',
+          },
+        })
+      ).toThrow(/proof.*mandatory/i);
+
+      // Missing proof via service
+      await expect(
+        service.create(annamalaiyar, {
+          purpose: 'Food Expenses',
+          destination: 'Chennai',
+          startDate: '2026-12-12',
+          endDate: '2026-12-12',
+          advanceRequired: false,
+          requestedAmount: 0,
+          submit: true,
+          initialExpense: {
+            category: 'FOOD',
+            amount: 450,
+            description: 'Team lunch',
+            attachmentPath: 'bad-data',
+          },
+        })
+      ).rejects.toThrow(/Invalid bill/i);
+
+      // Invalid amount (0 or negative) via Zod schema & service
+      expect(() =>
+        fieldAllowanceRequestSchema.parse({
+          purpose: 'Travel Expenses',
+          destination: 'Chennai',
+          startDate: '2026-12-12',
+          endDate: '2026-12-12',
+          advanceRequired: false,
+          requestedAmount: 0,
+          initialExpense: {
+            category: 'TRAVEL',
+            amount: 0,
+            description: 'Auto fare',
+            attachmentPath: PROOF_IMG,
+          },
+        })
+      ).toThrow(/greater than 0/i);
+
+      await expect(
+        service.create(annamalaiyar, {
+          purpose: 'Travel Expenses',
+          destination: 'Chennai',
+          startDate: '2026-12-12',
+          endDate: '2026-12-12',
+          advanceRequired: false,
+          requestedAmount: 0,
+          submit: true,
+          initialExpense: {
+            category: 'TRAVEL',
+            amount: -150,
+            description: 'Auto fare',
+            attachmentPath: PROOF_IMG,
+          },
+        })
+      ).rejects.toThrow(/greater than 0/i);
+
+      // Zero orphan visits or expenses created
+      expect(db.requests.size).toBe(0);
+      expect(db.dailyReports).toHaveLength(0);
+    });
+
+    it('Case 4: Duplicate Submit with same idempotencyKey creates exactly ONE visit and ONE expense', async () => {
+      const payload = {
+        purpose: 'Travel Expenses',
+        destination: 'Trichy',
+        startDate: '2026-12-12',
+        endDate: '2026-12-12',
+        advanceRequired: false,
+        requestedAmount: 0,
+        submit: true,
+        idempotencyKey: 'fa-req-retry-key-99',
+        initialExpense: {
+          expenseDate: '2026-12-12',
+          category: 'TRAVEL',
+          amount: 1000,
+          description: 'Train ticket',
+          attachmentPath: PROOF_PDF,
+        },
+      };
+
+      const first = await service.create(annamalaiyar, payload);
+      const second = await service.create(annamalaiyar, payload);
+
+      expect(second.id).toBe(first.id);
+      expect(db.requests.size).toBe(1);
+      expect(db.dailyReports).toHaveLength(1);
+      expect(second.total_spent).toBe(1000);
+      expect(second.balance).toBe(-1000);
+    });
+
+    it('Case 7: Additional daily expenses can still be added after No-Advance submission while existing items remain locked', async () => {
+      const visit = await service.create(annamalaiyar, {
+        purpose: 'Travel Expenses',
+        destination: 'Madurai',
+        startDate: '2026-12-12',
+        endDate: '2026-12-13',
+        advanceRequired: false,
+        requestedAmount: 0,
+        submit: true,
+        idempotencyKey: 'fa-req-add-more-1',
+        initialExpense: {
+          expenseDate: '2026-12-12',
+          category: 'TRAVEL',
+          amount: 1000,
+          description: 'Outbound bus',
+          attachmentPath: PROOF_IMG,
+        },
+      });
+      expect(visit.status).toBe('CLAIM_SUBMITTED');
+
+      // Employee incurs an additional expense during the visit -> still allowed before approval!
+      await service.addDailyReport(annamalaiyar, visit.id, {
+        expenseDate: '2026-12-13',
+        category: 'FOOD',
+        amount: 350,
+        description: 'Dinner receipt',
+        attachmentPath: PROOF_IMG,
+      });
+
+      const updated = await service.detail(annamalaiyar, visit.id);
+      expect(updated?.status).toBe('CLAIM_SUBMITTED');
+      expect(updated?.daily_reports).toHaveLength(2);
+      expect(updated?.total_spent).toBe(1350);
+      expect(updated?.balance).toBe(-1350);
+      expect(updated?.allocated_amount).toBe(0);
+    });
+
+    it('Case 8: Advance Required = YES keeps existing workflow unchanged and blocks mixing initialExpense', async () => {
+      // Mixing initialExpense with Advance Required = YES must be blocked
+      expect(() =>
+        fieldAllowanceRequestSchema.parse({
+          purpose: 'Travel Expenses',
+          destination: 'Salem',
+          startDate: '2026-12-12',
+          endDate: '2026-12-13',
+          advanceRequired: true,
+          requestedAmount: 5000,
+          initialExpense: {
+            category: 'TRAVEL',
+            amount: 1000,
+            description: 'Should not be allowed',
+            attachmentPath: PROOF_IMG,
+          },
+        })
+      ).toThrow(/only allowed when Advance Required is No/i);
+
+      // Standard Advance Required = YES works identically as before
+      const advVisit = await service.create(annamalaiyar, {
+        purpose: 'Travel Expenses',
+        destination: 'Salem',
+        startDate: '2026-12-12',
+        endDate: '2026-12-13',
+        advanceRequired: true,
+        requestedAmount: 5000,
+        submit: true,
+        idempotencyKey: 'fa-req-adv-yes-1',
+      });
+      expect(advVisit.status).toBe('PENDING_ADVANCE_APPROVAL');
+      expect(advVisit.advance_required).toBe(true);
+      expect(advVisit.requested_amount).toBe(5000);
+      expect(advVisit.allocated_amount).toBe(0);
+      expect(advVisit.total_spent).toBe(0);
+      expect(db.dailyReports).toHaveLength(0);
+    });
   });
 });

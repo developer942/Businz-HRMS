@@ -19,6 +19,21 @@ const isValidProofPayload = (value: string): boolean => {
   return false;
 };
 
+export const fieldAllowanceInitialExpenseSchema = z.object({
+  expenseDate: z.string().date().optional(),
+  category: z.enum(FIELD_ALLOWANCE_CATEGORIES, {
+    errorMap: () => ({ message: 'Select a valid expense category' }),
+  }),
+  amount: positiveMoney,
+  description: z.string().trim().min(2, 'Expense description must be at least 2 characters').max(500),
+  attachmentPath: z
+    .string({ required_error: 'Bill / receipt proof is mandatory for the initial expense claim' })
+    .trim()
+    .min(5, 'Bill / receipt proof is mandatory for the initial expense claim')
+    .max(15_000_000, 'Proof payload exceeds maximum size limit')
+    .refine(isValidProofPayload, 'Invalid bill / receipt proof. Upload an image (JPG/PNG) or PDF.'),
+});
+
 export const fieldAllowanceRequestSchema = z.object({
   purpose: z.string().trim().min(3, 'Purpose must be at least 3 characters').max(200),
   customerSiteName: z.string().trim().max(200).optional().nullable(),
@@ -30,6 +45,8 @@ export const fieldAllowanceRequestSchema = z.object({
   advanceRequired: z.boolean(),
   requestedAmount: nonNegativeMoney.default(0),
   submit: z.boolean().default(true),
+  idempotencyKey: optionalIdempotencyKey,
+  initialExpense: fieldAllowanceInitialExpenseSchema.optional().nullable(),
 }).superRefine((data, ctx) => {
   if (data.endDate < data.startDate) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['endDate'], message: 'End date cannot be before start date' });
@@ -39,6 +56,25 @@ export const fieldAllowanceRequestSchema = z.object({
   }
   if (data.advanceRequired && data.requestedAmount <= 0) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['requestedAmount'], message: 'Enter a requested amount when advance is required' });
+  }
+  if (data.advanceRequired && data.initialExpense) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['initialExpense'],
+      message: 'Initial expense claim is only allowed when Advance Required is No',
+    });
+  }
+  if (!data.advanceRequired && data.initialExpense?.expenseDate) {
+    if (
+      data.initialExpense.expenseDate < data.startDate ||
+      data.initialExpense.expenseDate > data.endDate
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['initialExpense', 'expenseDate'],
+        message: 'Initial expense date must fall within the visit start and end dates',
+      });
+    }
   }
 });
 

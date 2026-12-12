@@ -1,5 +1,5 @@
 // VRM Enterprise HRMS - Finance and Claims Module (Workflow A No-Advance & Workflow B Advance)
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarDays,
@@ -13,7 +13,9 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Trash2,
   TrendingDown,
+  Upload,
   Users,
   WalletCards,
   X,
@@ -21,6 +23,7 @@ import {
 import { useHRMS } from '../../context/HRMSContext';
 import { fieldAllowanceService } from '../../services/fieldAllowanceService';
 import type {
+  FieldAllowanceCategory,
   FieldAllowanceDetail,
   FieldAllowanceDistribution,
   FieldAllowanceRequest,
@@ -37,16 +40,19 @@ import { StandardFloatingActionBar } from '../common/StandardFloatingActionBar';
 import { FieldAllowanceAccountsDesk } from './FieldAllowanceAccountsDesk';
 import { FieldAllowanceDetailModal } from './FieldAllowanceDetailModal';
 import {
+  CATEGORY_OPTIONS,
   STATUS_LABELS,
   canUserReviewRequest,
   formatInr,
   formatSignedInr,
+  generateIdempotencyKey,
   getStatusPillClass,
   isActiveVisitStatus,
   isClosedStatus,
   isOwnerOfRequest,
   isPendingReviewStatus,
   isPendingSettlementStatus,
+  readReceiptFile,
   todayIso,
 } from './fieldAllowanceHelpers';
 import '../petty-cash/PettyCash.css';
@@ -1002,6 +1008,7 @@ export const FieldAllowanceModule: React.FC = () => {
             setIsRequestModalOpen(false);
             setEditingDetail(null);
           }}
+          onViewProof={(url, title) => setProofViewer({ isOpen: true, url, title })}
           onSave={async (payload) => {
             setBusy(true);
             try {
@@ -1010,15 +1017,19 @@ export const FieldAllowanceModule: React.FC = () => {
                 : await fieldAllowanceService.create(payload);
               showToast(
                 'success',
-                payload.advanceRequired
+                editingDetail
+                  ? 'Finance and Claims request updated.'
+                  : payload.advanceRequired
                   ? 'Advance request submitted for CEO / HR approval.'
+                  : payload.initialExpense
+                  ? 'Visit & initial expense claim submitted for CEO / HR approval.'
                   : 'Field visit created and Active immediately — you can now add daily expenses.'
               );
               setIsRequestModalOpen(false);
               setEditingDetail(null);
               await refresh();
-              // For a new No-Advance visit, open details immediately so employee can add daily expenses right away
-              if (!editingDetail && !payload.advanceRequired && saved?.id) {
+              // Only auto-open details when creating a legacy No-Advance visit without an initial expense
+              if (!editingDetail && !payload.advanceRequired && !payload.initialExpense && saved?.id) {
                 const detail = await fieldAllowanceService.detail(saved.id);
                 setSelectedDetail(detail);
               }
@@ -1083,16 +1094,38 @@ interface FieldAllowanceRequestModalProps {
   initial?: FieldAllowanceDetail | null;
   busy: boolean;
   onClose: () => void;
-  onSave: (payload: FieldAllowanceRequestPayload) => void;
+  onViewProof: (url: string, title: string) => void;
+  onSave: (payload: FieldAllowanceRequestPayload) => Promise<void> | void;
 }
+
+const PURPOSE_OPTIONS = [
+  'Food Expenses',
+  'Travel Expenses',
+  'Purchase',
+  'Inward',
+  'Outward',
+  'Porter Charges',
+  'Other',
+] as const;
 
 const FieldAllowanceRequestModal: React.FC<FieldAllowanceRequestModalProps> = ({
   user,
   initial,
   busy,
   onClose,
+  onViewProof,
   onSave,
 }) => {
+  const initialPurpose = (initial?.purpose || '').trim();
+  const matchedPreset = PURPOSE_OPTIONS.find(
+    (opt) => opt !== 'Other' && opt.toLowerCase() === initialPurpose.toLowerCase()
+  );
+  const [selectedPurpose, setSelectedPurpose] = useState<string>(
+    matchedPreset ? matchedPreset : initialPurpose ? 'Other' : ''
+  );
+  const [customPurpose, setCustomPurpose] = useState<string>(
+    matchedPreset ? '' : initialPurpose
+  );
   const [form, setForm] = useState({
     purpose: initial?.purpose || '',
     customerSiteName: initial?.customer_site_name || '',
@@ -1104,12 +1137,58 @@ const FieldAllowanceRequestModal: React.FC<FieldAllowanceRequestModalProps> = ({
     advanceRequired: initial?.advance_required ?? false,
     requestedAmount: initial?.advance_required ? String(initial.requested_amount) : '',
   });
+  // Initial Expense Claim state (shown & required when creating a new No-Advance request)
+  const [expenseCategory, setExpenseCategory] = useState<FieldAllowanceCategory>('TRAVEL');
+  const [expenseAmount, setExpenseAmount] = useState<string>('');
+  const [expenseDescription, setExpenseDescription] = useState<string>('');
+  const [receiptDataUrl, setReceiptDataUrl] = useState<string>('');
+  const [receiptName, setReceiptName] = useState<string>('');
+  const [receiptUploading, setReceiptUploading] = useState<boolean>(false);
+  const [receiptError, setReceiptError] = useState<string>('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [idempotencyKey] = useState<string>(() => generateIdempotencyKey('fa_req', 'new'));
+  const submittingRef = useRef<boolean>(false);
   const [validationError, setValidationError] = useState<string>('');
 
+  const isNewNoAdvance = !initial && !form.advanceRequired;
   const updateField = (key: string, value: any) => setForm((prev) => ({ ...prev, [key]: value }));
 
-  const handleSubmit = () => {
-    if (!form.purpose.trim() || !form.destination.trim() || !form.startDate || !form.endDate) {
+  const handleReceiptChange = async (file?: File | null) => {
+    if (!file) return;
+    setReceiptUploading(true);
+    setReceiptError('');
+    try {
+      const loaded = await readReceiptFile(file);
+      setReceiptDataUrl(loaded.dataUrl);
+      setReceiptName(loaded.name);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to read receipt file.';
+      setReceiptError(msg);
+      setReceiptDataUrl('');
+      setReceiptName('');
+    } finally {
+      setReceiptUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (busy || submittingRef.current || receiptUploading) return;
+    const resolvedPurpose =
+      selectedPurpose === 'Other' ? customPurpose.trim() : selectedPurpose.trim();
+    if (!resolvedPurpose) {
+      setValidationError(
+        selectedPurpose === 'Other'
+          ? 'Please enter a custom purpose.'
+          : 'Please complete Purpose, Destination, Start Date, and End Date.'
+      );
+      return;
+    }
+    if (resolvedPurpose.length < 3) {
+      setValidationError('Purpose must be at least 3 characters.');
+      return;
+    }
+    if (!form.destination.trim() || !form.startDate || !form.endDate) {
       setValidationError('Please complete Purpose, Destination, Start Date, and End Date.');
       return;
     }
@@ -1122,8 +1201,45 @@ const FieldAllowanceRequestModal: React.FC<FieldAllowanceRequestModalProps> = ({
       setValidationError('Enter a valid positive advance amount.');
       return;
     }
+
+    let initialExpense: FieldAllowanceRequestPayload['initialExpense'];
+    if (isNewNoAdvance) {
+      const claimAmt = Number(expenseAmount);
+      if (isNaN(claimAmt) || claimAmt <= 0) {
+        setValidationError('Enter a valid Initial Expense Claim amount greater than ₹0.');
+        return;
+      }
+      if (expenseDescription.trim().length < 2) {
+        setValidationError('Enter a short description / purpose for the initial expense claim.');
+        return;
+      }
+      if (!receiptDataUrl || receiptError) {
+        setValidationError('Bill / receipt proof is mandatory for the initial expense claim.');
+        return;
+      }
+      initialExpense = {
+        expenseDate: form.startDate,
+        category: expenseCategory,
+        amount: claimAmt,
+        description: expenseDescription.trim(),
+        attachmentPath: receiptDataUrl,
+      };
+    }
+
     setValidationError('');
-    onSave({ ...form, requestedAmount: amount, submit: true });
+    submittingRef.current = true;
+    try {
+      await onSave({
+        ...form,
+        purpose: resolvedPurpose,
+        requestedAmount: amount,
+        submit: true,
+        ...(!initial ? { idempotencyKey } : {}),
+        ...(initialExpense ? { initialExpense } : {}),
+      });
+    } finally {
+      submittingRef.current = false;
+    }
   };
 
   return (
@@ -1176,17 +1292,45 @@ const FieldAllowanceRequestModal: React.FC<FieldAllowanceRequestModalProps> = ({
 
           <div className="form-group">
             <label>
-              Visit Purpose <span className="required">*</span>
+              Purpose <span className="required">*</span>
             </label>
-            <input
-              type="text"
-              className="petty-cash-input"
+            <select
+              className="petty-cash-select"
               style={{ width: '100%' }}
-              maxLength={200}
-              value={form.purpose}
-              onChange={(e) => updateField('purpose', e.target.value)}
-              placeholder="e.g. Client site visit & software installation"
-            />
+              value={selectedPurpose}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSelectedPurpose(next);
+                if (next !== 'Other') {
+                  setCustomPurpose('');
+                  updateField('purpose', next);
+                } else {
+                  updateField('purpose', customPurpose);
+                }
+              }}
+            >
+              <option value="">Select Purpose</option>
+              {PURPOSE_OPTIONS.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
+            {selectedPurpose === 'Other' && (
+              <input
+                type="text"
+                className="petty-cash-input"
+                style={{ width: '100%', marginTop: '10px' }}
+                maxLength={200}
+                autoFocus
+                value={customPurpose}
+                onChange={(e) => {
+                  setCustomPurpose(e.target.value);
+                  updateField('purpose', e.target.value);
+                }}
+                placeholder="Type custom purpose"
+              />
+            )}
           </div>
 
           <div className="fa-form-grid-2">
@@ -1310,6 +1454,217 @@ const FieldAllowanceRequestModal: React.FC<FieldAllowanceRequestModalProps> = ({
                 Sent to CEO/HR for advance approval, then Accounts distributes the approved amount before daily expenses.
               </div>
             </div>
+          ) : isNewNoAdvance ? (
+            <div
+              style={{
+                background: '#F8FAFC',
+                border: '1px solid #CBD5E1',
+                borderRadius: '12px',
+                padding: '12px 14px',
+                marginBottom: '12px',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  marginBottom: '10px',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span style={{ fontSize: '0.86rem', fontWeight: 800, color: '#0E7490' }}>
+                  Initial Expense Claim
+                </span>
+                <span style={{ fontSize: '0.73rem', color: '#64748B', fontWeight: 600 }}>
+                  Saved with visit → goes directly to CEO/HR approval
+                </span>
+              </div>
+
+              <div className="fa-form-grid-2">
+                <div className="form-group" style={{ marginBottom: '10px' }}>
+                  <label>
+                    Expense Category <span className="required">*</span>
+                  </label>
+                  <select
+                    className="petty-cash-select"
+                    style={{ width: '100%' }}
+                    value={expenseCategory}
+                    onChange={(e) => setExpenseCategory(e.target.value as FieldAllowanceCategory)}
+                  >
+                    {CATEGORY_OPTIONS.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="form-group" style={{ marginBottom: '10px' }}>
+                  <label>
+                    Claim Amount (₹) <span className="required">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    className="petty-cash-input"
+                    style={{ width: '100%', fontWeight: 700 }}
+                    value={expenseAmount}
+                    onChange={(e) => setExpenseAmount(e.target.value)}
+                    placeholder="e.g. 1000"
+                  />
+                </div>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: '10px' }}>
+                <label>
+                  Description / Purpose <span className="required">*</span>
+                </label>
+                <input
+                  type="text"
+                  className="petty-cash-input"
+                  style={{ width: '100%' }}
+                  maxLength={500}
+                  value={expenseDescription}
+                  onChange={(e) => setExpenseDescription(e.target.value)}
+                  placeholder="e.g. Auto fare, lunch bill, lodge stay receipt"
+                />
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label>
+                  Upload Bill / Receipt Proof <span className="required">*</span>
+                </label>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*,application/pdf"
+                  style={{ display: 'none' }}
+                  onChange={(e) => void handleReceiptChange(e.target.files?.[0])}
+                />
+                {!receiptDataUrl ? (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    disabled={busy || receiptUploading}
+                    onClick={() => fileInputRef.current?.click()}
+                    style={{ width: '100%', justifyContent: 'center', height: '38px' }}
+                  >
+                    {receiptUploading ? (
+                      <>
+                        <Loader2 size={14} className="spin" /> Processing receipt...
+                      </>
+                    ) : (
+                      <>
+                        <Upload size={14} /> Upload Bill / Receipt (JPG, PNG, PDF)
+                      </>
+                    )}
+                  </button>
+                ) : (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      background: '#FFFFFF',
+                      border: '1px solid #CBD5E1',
+                      borderRadius: '10px',
+                      padding: '8px 10px',
+                    }}
+                  >
+                    {receiptDataUrl.startsWith('data:image/') ? (
+                      <img
+                        src={receiptDataUrl}
+                        alt="Receipt preview"
+                        style={{
+                          width: '40px',
+                          height: '40px',
+                          borderRadius: '6px',
+                          objectFit: 'cover',
+                          border: '1px solid #E2E8F0',
+                          flexShrink: 0,
+                          cursor: 'pointer',
+                        }}
+                        onClick={() => onViewProof(receiptDataUrl, receiptName || 'Initial Expense Receipt')}
+                      />
+                    ) : (
+                      <div
+                        style={{
+                          width: '40px',
+                          height: '40px',
+                          borderRadius: '6px',
+                          background: '#ECFEFF',
+                          color: '#0E7490',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                          cursor: 'pointer',
+                        }}
+                        onClick={() => onViewProof(receiptDataUrl, receiptName || 'Initial Expense Receipt')}
+                      >
+                        <FileText size={18} />
+                      </div>
+                    )}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontSize: '0.8rem',
+                          fontWeight: 700,
+                          color: '#0F172A',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {receiptName || 'Receipt attached'}
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: '#059669', fontWeight: 600 }}>
+                        ✓ Proof attached
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        title="Preview receipt"
+                        onClick={() => onViewProof(receiptDataUrl, receiptName || 'Initial Expense Receipt')}
+                      >
+                        <Eye size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm"
+                        title="Replace receipt"
+                        disabled={busy || receiptUploading}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        Replace
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-danger btn-sm"
+                        title="Remove receipt"
+                        disabled={busy || receiptUploading}
+                        onClick={() => {
+                          setReceiptDataUrl('');
+                          setReceiptName('');
+                          setReceiptError('');
+                        }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {receiptError && (
+                  <div style={{ fontSize: '0.75rem', color: '#DC2626', marginTop: '4px', fontWeight: 600 }}>
+                    {receiptError}
+                  </div>
+                )}
+              </div>
+            </div>
           ) : (
             <div
               style={{
@@ -1322,8 +1677,7 @@ const FieldAllowanceRequestModal: React.FC<FieldAllowanceRequestModalProps> = ({
                 marginBottom: '12px',
               }}
             >
-              <strong>No Advance Visit:</strong> Starts <strong>Active</strong> immediately. Add daily expenses with
-              receipt proof, then complete visit to submit your reimbursement claim for approval and Accounts payment.
+              <strong>No Advance Visit:</strong> Expenses are verified by CEO/HR and reimbursed directly by Accounts.
             </div>
           )}
 
@@ -1343,9 +1697,20 @@ const FieldAllowanceRequestModal: React.FC<FieldAllowanceRequestModalProps> = ({
           <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button type="button" className="btn-primary" onClick={handleSubmit} disabled={busy}>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => void handleSubmit()}
+            disabled={busy || receiptUploading}
+          >
             <Send size={15} />{' '}
-            {busy ? 'Saving...' : form.advanceRequired ? 'Submit Advance Request' : 'Start Active Visit'}
+            {busy
+              ? 'Submitting...'
+              : initial
+              ? 'Update Request'
+              : form.advanceRequired
+              ? 'Submit Advance Request'
+              : 'Submit Request'}
           </button>
         </div>
       </div>

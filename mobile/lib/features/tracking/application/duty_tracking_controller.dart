@@ -12,6 +12,7 @@ import '../../../app/providers.dart';
 import '../../../core/storage/secure_session_store.dart';
 import '../../../core/utils/attendance_day_engine.dart';
 import '../../shared/data/hrms_repository.dart';
+import 'live_tracking_map_helpers.dart';
 
 enum TrackingRecoveryAction {
   none,
@@ -46,6 +47,13 @@ class DutyTrackingState {
     this.lastAccuracyMeters,
     this.lastLatitude,
     this.lastLongitude,
+    this.punchInLatitude,
+    this.punchInLongitude,
+    this.punchInAddress,
+    this.currentAddress,
+    this.currentAddressLatitude,
+    this.currentAddressLongitude,
+    this.routePoints = const [],
     this.pointsUploaded = 0,
     this.validFixCount = 0,
     this.distancePending = true,
@@ -66,6 +74,13 @@ class DutyTrackingState {
   final double? lastAccuracyMeters;
   final double? lastLatitude;
   final double? lastLongitude;
+  final double? punchInLatitude;
+  final double? punchInLongitude;
+  final String? punchInAddress;
+  final String? currentAddress;
+  final double? currentAddressLatitude;
+  final double? currentAddressLongitude;
+  final List<TrackedRoutePoint> routePoints;
   final int pointsUploaded;
   final int validFixCount;
   final bool distancePending;
@@ -73,6 +88,12 @@ class DutyTrackingState {
   final double totalKm;
 
   bool get hasSession => activeTripId != null && activeTripId!.isNotEmpty;
+
+  bool get hasCurrentFix =>
+      lastFixAt != null && isValidRouteCoordinate(lastLatitude, lastLongitude);
+
+  bool get hasPunchInPoint =>
+      isValidRouteCoordinate(punchInLatitude, punchInLongitude);
 
   String get accuracyDisplayLabel {
     if (lastAccuracyMeters != null && lastAccuracyMeters!.isFinite) {
@@ -103,6 +124,14 @@ class DutyTrackingState {
     double? lastAccuracyMeters,
     double? lastLatitude,
     double? lastLongitude,
+    double? punchInLatitude,
+    double? punchInLongitude,
+    String? punchInAddress,
+    String? currentAddress,
+    bool clearCurrentAddress = false,
+    double? currentAddressLatitude,
+    double? currentAddressLongitude,
+    List<TrackedRoutePoint>? routePoints,
     int? pointsUploaded,
     int? validFixCount,
     bool? distancePending,
@@ -124,6 +153,22 @@ class DutyTrackingState {
           clearTrip ? null : (lastAccuracyMeters ?? this.lastAccuracyMeters),
       lastLatitude: clearTrip ? null : (lastLatitude ?? this.lastLatitude),
       lastLongitude: clearTrip ? null : (lastLongitude ?? this.lastLongitude),
+      punchInLatitude:
+          clearTrip ? null : (punchInLatitude ?? this.punchInLatitude),
+      punchInLongitude:
+          clearTrip ? null : (punchInLongitude ?? this.punchInLongitude),
+      punchInAddress:
+          clearTrip ? null : (punchInAddress ?? this.punchInAddress),
+      currentAddress: (clearTrip || clearCurrentAddress)
+          ? null
+          : (currentAddress ?? this.currentAddress),
+      currentAddressLatitude: (clearTrip || clearCurrentAddress)
+          ? null
+          : (currentAddressLatitude ?? this.currentAddressLatitude),
+      currentAddressLongitude: (clearTrip || clearCurrentAddress)
+          ? null
+          : (currentAddressLongitude ?? this.currentAddressLongitude),
+      routePoints: clearTrip ? const [] : (routePoints ?? this.routePoints),
       pointsUploaded: pointsUploaded ?? this.pointsUploaded,
       validFixCount: validFixCount ?? this.validFixCount,
       distancePending: distancePending ?? this.distancePending,
@@ -152,6 +197,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     required HrmsRepository repository,
     required SecureSessionStore secureStore,
     Stream<Position> Function(LocationSettings settings)? positionStreamFactory,
+    Stream<ServiceStatus> Function()? serviceStatusStreamFactory,
     Future<Position> Function(LocationSettings settings)? currentPositionGetter,
     Future<bool> Function()? isLocationServiceEnabled,
     Future<LocationPermission> Function()? checkPermission,
@@ -159,7 +205,9 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     Future<bool> Function()? openLocationSettings,
     Future<bool> Function()? openAppSettings,
     Future<void> Function()? ensureNotificationPermission,
+    Future<String?> Function(double lat, double lng)? reverseGeocode,
     Duration heartbeatInterval = const Duration(seconds: 60),
+    Duration offlineRetryInterval = const Duration(seconds: 15),
     Duration freshFixTimeout = const Duration(seconds: 20),
     Duration? streamBindWatchdogDelay,
     DateTime Function()? clock,
@@ -168,6 +216,10 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         _positionStreamFactory = positionStreamFactory ??
             ((settings) =>
                 Geolocator.getPositionStream(locationSettings: settings)),
+        _serviceStatusStreamFactory = serviceStatusStreamFactory ??
+            (positionStreamFactory == null
+                ? Geolocator.getServiceStatusStream
+                : null),
         // When a unit test injects only `positionStreamFactory` without explicit
         // Geolocator platform stubs, avoid calling unbound platform channels.
         _currentPositionGetter = currentPositionGetter ??
@@ -199,7 +251,12 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
             (positionStreamFactory == null
                 ? _defaultRequestNotificationPermission
                 : null),
+        _reverseGeocode = reverseGeocode ??
+            (positionStreamFactory == null
+                ? repository.reverseGeocodeLocation
+                : null),
         _heartbeatInterval = heartbeatInterval,
+        _offlineRetryInterval = offlineRetryInterval,
         _freshFixTimeout = freshFixTimeout,
         _streamBindWatchdogDelay = streamBindWatchdogDelay ??
             (positionStreamFactory == null
@@ -230,6 +287,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
   final SecureSessionStore _store;
   final Stream<Position> Function(LocationSettings settings)
       _positionStreamFactory;
+  final Stream<ServiceStatus> Function()? _serviceStatusStreamFactory;
   final Future<Position> Function(LocationSettings settings)?
       _currentPositionGetter;
   final Future<bool> Function() _isLocationServiceEnabled;
@@ -238,14 +296,19 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
   final Future<bool> Function() _openLocationSettings;
   final Future<bool> Function() _openAppSettings;
   final Future<void> Function()? _ensureNotificationPermission;
+  final Future<String?> Function(double lat, double lng)? _reverseGeocode;
   final Duration _heartbeatInterval;
+  final Duration _offlineRetryInterval;
   final Duration _freshFixTimeout;
   final Duration? _streamBindWatchdogDelay;
   final DateTime Function() _clock;
 
   StreamSubscription<Position>? _subscription;
+  StreamSubscription<ServiceStatus>? _serviceStatusSubscription;
   Timer? _heartbeatTimer;
+  Timer? _offlineSyncTimer;
   Timer? _streamBindWatchdogTimer;
+  int _streamGeneration = 0;
   Position? _lastAcceptedPosition;
   DateTime? _lastGapReportedAt;
   String? _lastGapCause;
@@ -253,9 +316,148 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
   bool _flushingQueue = false;
   bool _flushingGaps = false;
   bool _capturingFreshFix = false;
+  bool _geocodingInFlight = false;
+  final Map<String, String> _geocodeCache = {};
   Future<void> _uploadChain = Future<void>.value();
+  Future<void> _lifecycleChain = Future<void>.value();
 
   bool get hasActiveStream => _subscription != null;
+
+  /// Serializes top-level lifecycle transitions (start, restore, resume, stop)
+  /// so concurrent callers can never race or create duplicate GPS subscriptions.
+  Future<T> _enqueueLifecycle<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _lifecycleChain = _lifecycleChain.then((_) async {
+      try {
+        final result = await action();
+        if (!completer.isCompleted) completer.complete(result);
+      } catch (err, st) {
+        if (!completer.isCompleted) completer.completeError(err, st);
+      }
+    });
+    return completer.future;
+  }
+
+  void _ensureHeartbeatTimer() {
+    if (!mounted || !state.hasSession) return;
+    if (_heartbeatTimer != null && _heartbeatTimer!.isActive) return;
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = Timer.periodic(_heartbeatInterval, (_) {
+      unawaited(_onHeartbeatTick());
+    });
+  }
+
+  void _ensureServiceStatusSubscription() {
+    if (!mounted || !state.hasSession) return;
+    if (_serviceStatusSubscription != null) return;
+    final factory = _serviceStatusStreamFactory;
+    if (factory == null) return;
+    try {
+      _serviceStatusSubscription = factory().listen(
+        (status) => unawaited(_onServiceStatusChanged(status)),
+        onError: (_) {},
+        cancelOnError: false,
+      );
+    } catch (_) {
+      // Safe no-op on platforms/tests where service status stream is unavailable.
+    }
+  }
+
+  Future<void> _onServiceStatusChanged(ServiceStatus status) async {
+    if (!mounted || !state.hasSession) return;
+    if (status == ServiceStatus.disabled) {
+      await _subscription?.cancel();
+      _subscription = null;
+      _streamBindWatchdogTimer?.cancel();
+      _streamBindWatchdogTimer = null;
+      await reportInterruption(
+        'Location services are turned off on device.',
+        recoveryAction: TrackingRecoveryAction.enableLocationService,
+      );
+      return;
+    }
+    if (status == ServiceStatus.enabled) {
+      final tripId = state.activeTripId;
+      final empId = state.employeeId;
+      if (tripId == null || empId == null) return;
+      if (!state.isActivelyCollecting ||
+          state.isInterrupted ||
+          _subscription == null) {
+        await startForTrackingFieldDuty(
+          tripId: tripId,
+          employeeId: empId,
+          assignmentId: state.assignmentId,
+          initialTotalKm: state.totalKm,
+          initialValidFixCount: state.validFixCount,
+          initialDistancePending: state.distancePending,
+          initialLastFixAt: state.lastFixAt,
+          initialLastAccuracyMeters: state.lastAccuracyMeters,
+          initialLastLatitude: state.lastLatitude,
+          initialLastLongitude: state.lastLongitude,
+          isTrackingAuthorized: true,
+        );
+      } else {
+        await flushOfflineQueue(employeeId: empId);
+        unawaited(captureFreshFixNow());
+      }
+    }
+  }
+
+  void _syncOfflineRetryTimer() {
+    final shouldRetry = mounted &&
+        state.hasSession &&
+        (state.isOffline || state.queuedOfflineCount > 0);
+    if (!shouldRetry) {
+      _offlineSyncTimer?.cancel();
+      _offlineSyncTimer = null;
+      return;
+    }
+    if (_offlineSyncTimer != null && _offlineSyncTimer!.isActive) return;
+    _offlineSyncTimer?.cancel();
+    _offlineSyncTimer = Timer.periodic(_offlineRetryInterval, (_) {
+      unawaited(_onOfflineSyncTick());
+    });
+  }
+
+  Future<void> _onOfflineSyncTick() async {
+    if (!mounted || !state.hasSession) {
+      _offlineSyncTimer?.cancel();
+      _offlineSyncTimer = null;
+      return;
+    }
+    await flushOfflineQueue(employeeId: state.employeeId);
+    if (!mounted || !state.hasSession) return;
+    if (!state.isOffline &&
+        state.hasCurrentFix &&
+        state.currentAddress == null) {
+      unawaited(
+        _resolveCurrentAddressIfNeeded(
+          state.lastLatitude!,
+          state.lastLongitude!,
+          force: true,
+        ),
+      );
+    }
+    _syncOfflineRetryTimer();
+  }
+
+  Future<void> _cancelAllActiveResources() async {
+    _streamGeneration++;
+    final sub = _subscription;
+    _subscription = null;
+    await sub?.cancel();
+    final serviceSub = _serviceStatusSubscription;
+    _serviceStatusSubscription = null;
+    await serviceSub?.cancel();
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+    _offlineSyncTimer?.cancel();
+    _offlineSyncTimer = null;
+    _streamBindWatchdogTimer?.cancel();
+    _streamBindWatchdogTimer = null;
+    _streamReceivedAnyPosition = false;
+    _lastAcceptedPosition = null;
+  }
 
   String _queueKey(String empId) => '${_queueKeyPrefix}_$empId';
   String _gapQueueKey(String empId) => '${_gapQueueKeyPrefix}_$empId';
@@ -417,6 +619,24 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
           'lastAccuracyMeters': state.lastAccuracyMeters,
         if (state.lastLatitude != null) 'lastLatitude': state.lastLatitude,
         if (state.lastLongitude != null) 'lastLongitude': state.lastLongitude,
+        if (state.punchInLatitude != null)
+          'punchInLatitude': state.punchInLatitude,
+        if (state.punchInLongitude != null)
+          'punchInLongitude': state.punchInLongitude,
+        if (state.punchInAddress != null && state.punchInAddress!.isNotEmpty)
+          'punchInAddress': state.punchInAddress,
+        if (state.currentAddress != null && state.currentAddress!.isNotEmpty)
+          'currentAddress': state.currentAddress,
+        if (state.currentAddressLatitude != null)
+          'currentAddressLatitude': state.currentAddressLatitude,
+        if (state.currentAddressLongitude != null)
+          'currentAddressLongitude': state.currentAddressLongitude,
+        if (state.routePoints.isNotEmpty)
+          'routePoints': (state.routePoints.length > 250
+                  ? state.routePoints.sublist(state.routePoints.length - 250)
+                  : state.routePoints)
+              .map((p) => p.toJson())
+              .toList(growable: false),
         'savedAt': _clock().toUtc().toIso8601String(),
       };
       await _store.writeProtectedValue(_sessionKey(empId), jsonEncode(payload));
@@ -436,9 +656,22 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
 
   /// Restores the last locally persisted active session after app kill/reopen
   /// (including while offline), preserving the exact same `tripId` and queued points.
-  Future<bool> restorePersistedSession(String employeeId) async {
+  Future<bool> restorePersistedSession(String employeeId) {
+    return _enqueueLifecycle(() => _restorePersistedSessionInternal(employeeId));
+  }
+
+  Future<bool> _restorePersistedSessionInternal(String employeeId) async {
+    if (!mounted) return false;
     final empId = employeeId.trim();
     if (empId.isEmpty) return false;
+    if (state.hasSession &&
+        state.employeeId != null &&
+        state.employeeId!.trim().toLowerCase() != empId.toLowerCase()) {
+      // Never bleed another employee's in-memory active session into the current user.
+      await _cancelAllActiveResources();
+      if (!mounted) return false;
+      state = const DutyTrackingState();
+    }
     if (state.hasSession &&
         state.employeeId == empId &&
         state.isActivelyCollecting &&
@@ -447,7 +680,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     }
     try {
       final raw = await _store.readProtectedValue(_sessionKey(empId));
-      if (raw == null || raw.isEmpty) return false;
+      if (!mounted || raw == null || raw.isEmpty) return false;
       final saved = Map<String, dynamic>.from(jsonDecode(raw) as Map);
       final tripId = (saved['tripId'] ?? '').toString().trim();
       if (tripId.isEmpty) return false;
@@ -474,8 +707,32 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
       final lastLng = saved['lastLongitude'] is num
           ? (saved['lastLongitude'] as num).toDouble()
           : null;
+      final punchLat = saved['punchInLatitude'] is num
+          ? (saved['punchInLatitude'] as num).toDouble()
+          : null;
+      final punchLng = saved['punchInLongitude'] is num
+          ? (saved['punchInLongitude'] as num).toDouble()
+          : null;
+      final punchAddr = saved['punchInAddress']?.toString();
+      final savedAddr = saved['currentAddress']?.toString();
+      final savedAddrLat = saved['currentAddressLatitude'] is num
+          ? (saved['currentAddressLatitude'] as num).toDouble()
+          : null;
+      final savedAddrLng = saved['currentAddressLongitude'] is num
+          ? (saved['currentAddressLongitude'] as num).toDouble()
+          : null;
+      final savedRoute = <TrackedRoutePoint>[];
+      if (saved['routePoints'] is List) {
+        for (final item in saved['routePoints'] as List) {
+          if (item is Map) {
+            final parsed =
+                TrackedRoutePoint.fromMap(Map<String, dynamic>.from(item));
+            if (parsed != null) savedRoute.add(parsed);
+          }
+        }
+      }
 
-      await startForTrackingFieldDuty(
+      await _startForTrackingFieldDutyInternal(
         tripId: tripId,
         employeeId: empId,
         assignmentId: (saved['assignmentId'] ?? '').toString(),
@@ -486,11 +743,80 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         initialLastAccuracyMeters: lastAccuracy,
         initialLastLatitude: lastLat,
         initialLastLongitude: lastLng,
+        punchInLatitude: punchLat,
+        punchInLongitude: punchLng,
+        punchInAddress: punchAddr,
+        initialCurrentAddress: savedAddr,
+        initialCurrentAddressLatitude: savedAddrLat,
+        initialCurrentAddressLongitude: savedAddrLng,
+        initialRoutePoints: savedRoute,
         isTrackingAuthorized: true,
       );
       return true;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Called when the app returns to the foreground (e.g. after screen unlock or
+  /// minimizing) to immediately flush pending points, self-heal GPS if interrupted,
+  /// and resolve any missing Current Location address without creating duplicates.
+  Future<void> onAppResumed() {
+    return _enqueueLifecycle(_onAppResumedInternal);
+  }
+
+  Future<void> _onAppResumedInternal() async {
+    if (!mounted || !state.hasSession) return;
+    final tripId = state.activeTripId;
+    final empId = state.employeeId;
+    if (tripId == null || empId == null) return;
+
+    await flushOfflineQueue(employeeId: empId);
+    if (!mounted || !state.hasSession) return;
+
+    if (!state.isActivelyCollecting ||
+        state.isInterrupted ||
+        _subscription == null) {
+      try {
+        final serviceOn = await _isLocationServiceEnabled();
+        final perm = await _checkPermission();
+        if (serviceOn &&
+            (perm == LocationPermission.always ||
+                perm == LocationPermission.whileInUse)) {
+          await _startForTrackingFieldDutyInternal(
+            tripId: tripId,
+            employeeId: empId,
+            assignmentId: state.assignmentId,
+            initialTotalKm: state.totalKm,
+            initialValidFixCount: state.validFixCount,
+            initialDistancePending: state.distancePending,
+            initialLastFixAt: state.lastFixAt,
+            initialLastAccuracyMeters: state.lastAccuracyMeters,
+            initialLastLatitude: state.lastLatitude,
+            initialLastLongitude: state.lastLongitude,
+            isTrackingAuthorized: true,
+          );
+          return;
+        }
+      } catch (_) {
+        // Keep existing state until next automatic check.
+      }
+    }
+
+    _ensureServiceStatusSubscription();
+    _ensureHeartbeatTimer();
+    _syncOfflineRetryTimer();
+
+    if (!state.isOffline &&
+        state.hasCurrentFix &&
+        state.currentAddress == null) {
+      unawaited(
+        _resolveCurrentAddressIfNeeded(
+          state.lastLatitude!,
+          state.lastLongitude!,
+          force: true,
+        ),
+      );
     }
   }
 
@@ -507,9 +833,66 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     double? initialLastAccuracyMeters,
     double? initialLastLatitude,
     double? initialLastLongitude,
+    double? punchInLatitude,
+    double? punchInLongitude,
+    String? punchInAddress,
+    DateTime? punchInRecordedAt,
+    String? initialCurrentAddress,
+    double? initialCurrentAddressLatitude,
+    double? initialCurrentAddressLongitude,
+    List<TrackedRoutePoint> initialRoutePoints = const [],
+    Position? initialPosition,
+    bool isTrackingAuthorized = true,
+  }) {
+    return _enqueueLifecycle(
+      () => _startForTrackingFieldDutyInternal(
+        tripId: tripId,
+        employeeId: employeeId,
+        assignmentId: assignmentId,
+        initialTotalKm: initialTotalKm,
+        initialValidFixCount: initialValidFixCount,
+        initialDistancePending: initialDistancePending,
+        initialLastFixAt: initialLastFixAt,
+        initialLastAccuracyMeters: initialLastAccuracyMeters,
+        initialLastLatitude: initialLastLatitude,
+        initialLastLongitude: initialLastLongitude,
+        punchInLatitude: punchInLatitude,
+        punchInLongitude: punchInLongitude,
+        punchInAddress: punchInAddress,
+        punchInRecordedAt: punchInRecordedAt,
+        initialCurrentAddress: initialCurrentAddress,
+        initialCurrentAddressLatitude: initialCurrentAddressLatitude,
+        initialCurrentAddressLongitude: initialCurrentAddressLongitude,
+        initialRoutePoints: initialRoutePoints,
+        initialPosition: initialPosition,
+        isTrackingAuthorized: isTrackingAuthorized,
+      ),
+    );
+  }
+
+  Future<void> _startForTrackingFieldDutyInternal({
+    required String tripId,
+    required String employeeId,
+    String assignmentId = '',
+    double initialTotalKm = 0.0,
+    int? initialValidFixCount,
+    bool? initialDistancePending,
+    DateTime? initialLastFixAt,
+    double? initialLastAccuracyMeters,
+    double? initialLastLatitude,
+    double? initialLastLongitude,
+    double? punchInLatitude,
+    double? punchInLongitude,
+    String? punchInAddress,
+    DateTime? punchInRecordedAt,
+    String? initialCurrentAddress,
+    double? initialCurrentAddressLatitude,
+    double? initialCurrentAddressLongitude,
+    List<TrackedRoutePoint> initialRoutePoints = const [],
     Position? initialPosition,
     bool isTrackingAuthorized = true,
   }) async {
+    if (!mounted) return;
     final cleanTripId = tripId.trim();
     final cleanEmpId = employeeId.trim();
     if (!isTrackingAuthorized || cleanTripId.isEmpty || cleanEmpId.isEmpty) {
@@ -517,9 +900,24 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     }
 
     final queuedCount = await _readQueuedCount(cleanEmpId);
+    if (!mounted) return;
+
+    final seededPoints = <TrackedRoutePoint>[...initialRoutePoints];
+    if (isValidRouteCoordinate(punchInLatitude, punchInLongitude) &&
+        seededPoints.isEmpty) {
+      seededPoints.add(
+        TrackedRoutePoint(
+          id: 'punch-in-$cleanTripId',
+          latitude: punchInLatitude!,
+          longitude: punchInLongitude!,
+          recordedAt: (punchInRecordedAt ?? _clock()).toUtc(),
+          source: 'face_punch_in',
+        ),
+      );
+    }
 
     // If already actively collecting the exact same session, reconcile any fresher
-    // server totals without restarting the GPS stream or losing local telemetry.
+    // server totals and route metadata without restarting the GPS stream or losing local telemetry.
     if (state.activeTripId == cleanTripId &&
         state.isActivelyCollecting &&
         _subscription != null) {
@@ -530,9 +928,27 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
           initialTotalKm > state.totalKm ? initialTotalKm : state.totalKm;
       final reconciledPending =
           initialDistancePending ?? (reconciledValidCount < 2);
+      final mergedRoute = seededPoints.isNotEmpty
+          ? mergeTrackedRoutePoints(state.routePoints, seededPoints)
+          : state.routePoints;
       state = state.copyWith(
         assignmentId:
             assignmentId.isNotEmpty ? assignmentId : state.assignmentId,
+        punchInLatitude: state.punchInLatitude ??
+            (isValidRouteCoordinate(punchInLatitude, punchInLongitude)
+                ? punchInLatitude
+                : null),
+        punchInLongitude: state.punchInLongitude ??
+            (isValidRouteCoordinate(punchInLatitude, punchInLongitude)
+                ? punchInLongitude
+                : null),
+        punchInAddress:
+            (state.punchInAddress != null && state.punchInAddress!.isNotEmpty)
+                ? state.punchInAddress
+                : (!isGenericTrackingAddress(punchInAddress)
+                    ? punchInAddress
+                    : null),
+        routePoints: mergedRoute,
         totalKm: reconciledKm,
         validFixCount: reconciledValidCount,
         pointsUploaded: math.max(state.pointsUploaded, reconciledValidCount),
@@ -541,16 +957,26 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
       );
       await _persistSessionState();
       await flushOfflineQueue(employeeId: cleanEmpId);
+      _ensureServiceStatusSubscription();
+      _ensureHeartbeatTimer();
+      _syncOfflineRetryTimer();
       if (state.lastFixAt == null) {
         unawaited(captureFreshFixNow());
+      } else if (isValidRouteCoordinate(state.lastLatitude, state.lastLongitude) &&
+          state.currentAddress == null) {
+        unawaited(
+          _resolveCurrentAddressIfNeeded(
+            state.lastLatitude!,
+            state.lastLongitude!,
+          ),
+        );
       }
       return;
     }
 
+    _streamGeneration++;
     await _subscription?.cancel();
     _subscription = null;
-    _heartbeatTimer?.cancel();
-    _heartbeatTimer = null;
     _streamBindWatchdogTimer?.cancel();
     _streamBindWatchdogTimer = null;
     _streamReceivedAnyPosition = false;
@@ -575,6 +1001,28 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         initialLastLatitude ?? (isSameTrip ? state.lastLatitude : null);
     final resolvedLastLng =
         initialLastLongitude ?? (isSameTrip ? state.lastLongitude : null);
+    final resolvedPunchLat = isValidRouteCoordinate(
+            punchInLatitude, punchInLongitude)
+        ? punchInLatitude
+        : (isSameTrip ? state.punchInLatitude : null);
+    final resolvedPunchLng = isValidRouteCoordinate(
+            punchInLatitude, punchInLongitude)
+        ? punchInLongitude
+        : (isSameTrip ? state.punchInLongitude : null);
+    final resolvedPunchAddress = !isGenericTrackingAddress(punchInAddress)
+        ? punchInAddress
+        : (isSameTrip ? state.punchInAddress : null);
+    final resolvedCurrentAddress = !isGenericTrackingAddress(initialCurrentAddress)
+        ? initialCurrentAddress
+        : (isSameTrip ? state.currentAddress : null);
+    final resolvedCurrentAddressLat = initialCurrentAddressLatitude ??
+        (isSameTrip ? state.currentAddressLatitude : null);
+    final resolvedCurrentAddressLng = initialCurrentAddressLongitude ??
+        (isSameTrip ? state.currentAddressLongitude : null);
+    final resolvedRoutePoints = mergeTrackedRoutePoints(
+      isSameTrip ? state.routePoints : const <TrackedRoutePoint>[],
+      seededPoints,
+    );
 
     // 1. Check Device Location Services (GPS toggle)
     final serviceEnabled = await _isLocationServiceEnabled();
@@ -593,6 +1041,13 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         lastAccuracyMeters: resolvedLastAccuracy,
         lastLatitude: resolvedLastLat,
         lastLongitude: resolvedLastLng,
+        punchInLatitude: resolvedPunchLat,
+        punchInLongitude: resolvedPunchLng,
+        punchInAddress: resolvedPunchAddress,
+        currentAddress: resolvedCurrentAddress,
+        currentAddressLatitude: resolvedCurrentAddressLat,
+        currentAddressLongitude: resolvedCurrentAddressLng,
+        routePoints: resolvedRoutePoints,
         pointsUploaded: resolvedPointsUploaded,
         validFixCount: resolvedValidFixes,
         distancePending: resolvedDistancePending,
@@ -604,6 +1059,8 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         'Location services are turned off on device.',
         recoveryAction: TrackingRecoveryAction.enableLocationService,
       );
+      _ensureServiceStatusSubscription();
+      _ensureHeartbeatTimer();
       return;
     }
 
@@ -627,6 +1084,13 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         lastAccuracyMeters: resolvedLastAccuracy,
         lastLatitude: resolvedLastLat,
         lastLongitude: resolvedLastLng,
+        punchInLatitude: resolvedPunchLat,
+        punchInLongitude: resolvedPunchLng,
+        punchInAddress: resolvedPunchAddress,
+        currentAddress: resolvedCurrentAddress,
+        currentAddressLatitude: resolvedCurrentAddressLat,
+        currentAddressLongitude: resolvedCurrentAddressLng,
+        routePoints: resolvedRoutePoints,
         pointsUploaded: resolvedPointsUploaded,
         validFixCount: resolvedValidFixes,
         distancePending: resolvedDistancePending,
@@ -638,6 +1102,8 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         'Location permission denied by user.',
         recoveryAction: TrackingRecoveryAction.requestLocationPermission,
       );
+      _ensureServiceStatusSubscription();
+      _ensureHeartbeatTimer();
       return;
     }
     if (permission == LocationPermission.deniedForever) {
@@ -655,6 +1121,13 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         lastAccuracyMeters: resolvedLastAccuracy,
         lastLatitude: resolvedLastLat,
         lastLongitude: resolvedLastLng,
+        punchInLatitude: resolvedPunchLat,
+        punchInLongitude: resolvedPunchLng,
+        punchInAddress: resolvedPunchAddress,
+        currentAddress: resolvedCurrentAddress,
+        currentAddressLatitude: resolvedCurrentAddressLat,
+        currentAddressLongitude: resolvedCurrentAddressLng,
+        routePoints: resolvedRoutePoints,
         pointsUploaded: resolvedPointsUploaded,
         validFixCount: resolvedValidFixes,
         distancePending: resolvedDistancePending,
@@ -666,6 +1139,8 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         'Location permission permanently denied on device.',
         recoveryAction: TrackingRecoveryAction.openAppSettings,
       );
+      _ensureServiceStatusSubscription();
+      _ensureHeartbeatTimer();
       return;
     }
 
@@ -692,6 +1167,13 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
       lastAccuracyMeters: resolvedLastAccuracy,
       lastLatitude: resolvedLastLat,
       lastLongitude: resolvedLastLng,
+      punchInLatitude: resolvedPunchLat,
+      punchInLongitude: resolvedPunchLng,
+      punchInAddress: resolvedPunchAddress,
+      currentAddress: resolvedCurrentAddress,
+      currentAddressLatitude: resolvedCurrentAddressLat,
+      currentAddressLongitude: resolvedCurrentAddressLng,
+      routePoints: resolvedRoutePoints,
       pointsUploaded: resolvedPointsUploaded,
       validFixCount: resolvedValidFixes,
       distancePending: resolvedDistancePending,
@@ -702,14 +1184,16 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
 
     // Flush any queued offline points from prior connectivity drop first.
     await flushOfflineQueue(employeeId: cleanEmpId);
+    if (!mounted || !state.hasSession) return;
 
-    // 4. Start continuous location stream (survives screen lock via Android foreground service).
+    // 4. Start continuous location stream (survives screen lock via Android foreground service)
+    //    and listen for device GPS service toggles so recovery is automatic.
     await _attachPositionStream(scheduleBindWatchdog: true);
+    _ensureServiceStatusSubscription();
 
-    // 5. Start stationary heartbeat & offline queue retry timer (existing 60s check).
-    _heartbeatTimer = Timer.periodic(_heartbeatInterval, (_) {
-      unawaited(_onHeartbeatTick());
-    });
+    // 5. Start stationary heartbeat (60s) & offline reconnect retry loop if queued.
+    _ensureHeartbeatTimer();
+    _syncOfflineRetryTimer();
 
     // 6. Immediately process supplied initialPosition OR request a fresh GPS fix
     //    automatically (even while stationary, so Accuracy & Last Fix Time update right away).
@@ -718,25 +1202,196 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     } else if (_currentPositionGetter != null) {
       unawaited(captureFreshFixNow());
     }
+    if (isValidRouteCoordinate(state.lastLatitude, state.lastLongitude) &&
+        state.currentAddress == null) {
+      unawaited(
+        _resolveCurrentAddressIfNeeded(
+          state.lastLatitude!,
+          state.lastLongitude!,
+        ),
+      );
+    }
+  }
+
+  /// Hydrates punch-in coordinates and server-verified route points for the
+  /// signed-in employee's currently active session without touching `lastFixAt`.
+  Future<void> hydrateSessionRoute({
+    required String tripId,
+    double? startLat,
+    double? startLng,
+    String? startAddress,
+    List<TrackedRoutePoint> serverPoints = const [],
+  }) async {
+    final cleanTripId = tripId.trim();
+    if (cleanTripId.isEmpty || state.activeTripId != cleanTripId) return;
+
+    final merged = mergeTrackedRoutePoints(state.routePoints, serverPoints);
+    double? nextPunchLat = state.punchInLatitude;
+    double? nextPunchLng = state.punchInLongitude;
+    if (isValidRouteCoordinate(startLat, startLng)) {
+      nextPunchLat = startLat;
+      nextPunchLng = startLng;
+    } else if (nextPunchLat == null && merged.isNotEmpty) {
+      nextPunchLat = merged.first.latitude;
+      nextPunchLng = merged.first.longitude;
+    }
+
+    final nextPunchAddr = !isGenericTrackingAddress(startAddress)
+        ? startAddress!.trim()
+        : state.punchInAddress;
+
+    state = state.copyWith(
+      punchInLatitude: nextPunchLat,
+      punchInLongitude: nextPunchLng,
+      punchInAddress: nextPunchAddr,
+      routePoints: merged,
+    );
+    await _persistSessionState();
+
+    if (isValidRouteCoordinate(state.lastLatitude, state.lastLongitude) &&
+        state.currentAddress == null) {
+      unawaited(
+        _resolveCurrentAddressIfNeeded(
+          state.lastLatitude!,
+          state.lastLongitude!,
+        ),
+      );
+    }
+  }
+
+  Future<void> _resolveCurrentAddressIfNeeded(
+    double lat,
+    double lng, {
+    bool force = false,
+  }) async {
+    final geocoder = _reverseGeocode;
+    if (geocoder == null || !isValidRouteCoordinate(lat, lng)) return;
+    final tripId = state.activeTripId;
+    if (tripId == null || tripId.isEmpty) return;
+
+    // Skip redundant network calls if employee moved < 35m from last resolved address.
+    if (!force &&
+        state.currentAddress != null &&
+        isValidRouteCoordinate(
+          state.currentAddressLatitude,
+          state.currentAddressLongitude,
+        )) {
+      final movedMeters = haversineMeters(
+        state.currentAddressLatitude!,
+        state.currentAddressLongitude!,
+        lat,
+        lng,
+      );
+      if (movedMeters < 35.0) return;
+    }
+
+    final cacheKey = '${lat.toStringAsFixed(4)},${lng.toStringAsFixed(4)}';
+    final cached = _geocodeCache[cacheKey];
+    if (cached != null && !isGenericTrackingAddress(cached)) {
+      if (state.activeTripId == tripId) {
+        state = state.copyWith(
+          currentAddress: cached,
+          currentAddressLatitude: lat,
+          currentAddressLongitude: lng,
+        );
+      }
+      return;
+    }
+
+    if (_geocodingInFlight) return;
+    _geocodingInFlight = true;
+    try {
+      final addr = await geocoder(lat, lng);
+      if (state.activeTripId != tripId) return;
+      if (addr != null && !isGenericTrackingAddress(addr)) {
+        final clean = addr.trim();
+        if (_geocodeCache.length >= 200) {
+          _geocodeCache.remove(_geocodeCache.keys.first);
+        }
+        _geocodeCache[cacheKey] = clean;
+        state = state.copyWith(
+          currentAddress: clean,
+          currentAddressLatitude: lat,
+          currentAddressLongitude: lng,
+        );
+        await _persistSessionState();
+      } else if (state.currentAddress != null &&
+          isValidRouteCoordinate(
+            state.currentAddressLatitude,
+            state.currentAddressLongitude,
+          )) {
+        // If lookup fails after moving away from an older resolved address,
+        // clear the stale address so the UI truthfully falls back to live coordinates.
+        final movedFromOld = haversineMeters(
+          state.currentAddressLatitude!,
+          state.currentAddressLongitude!,
+          lat,
+          lng,
+        );
+        if (movedFromOld >= 75.0) {
+          state = state.copyWith(clearCurrentAddress: true);
+        }
+      }
+    } catch (_) {
+      // Offline / lookup failure -> clear stale address if employee moved >= 75m away
+      // so the UI truthfully falls back to live coordinates until internet recovers.
+      if (mounted &&
+          state.activeTripId == tripId &&
+          state.currentAddress != null &&
+          isValidRouteCoordinate(
+            state.currentAddressLatitude,
+            state.currentAddressLongitude,
+          )) {
+        final movedFromOld = haversineMeters(
+          state.currentAddressLatitude!,
+          state.currentAddressLongitude!,
+          lat,
+          lng,
+        );
+        if (movedFromOld >= 75.0) {
+          state = state.copyWith(clearCurrentAddress: true);
+        }
+      }
+    } finally {
+      _geocodingInFlight = false;
+    }
   }
 
   Future<void> _attachPositionStream({bool scheduleBindWatchdog = false}) async {
-    await _subscription?.cancel();
+    final gen = ++_streamGeneration;
+    final prev = _subscription;
     _subscription = null;
+    await prev?.cancel();
     _streamBindWatchdogTimer?.cancel();
     _streamBindWatchdogTimer = null;
     _streamReceivedAnyPosition = false;
 
-    if (!state.hasSession || !state.isActivelyCollecting) return;
+    if (!mounted ||
+        gen != _streamGeneration ||
+        !state.hasSession ||
+        !state.isActivelyCollecting) {
+      return;
+    }
 
     _subscription = _positionStreamFactory(_locationSettings()).listen(
       (pos) {
+        if (!mounted || gen != _streamGeneration) return;
         _streamReceivedAnyPosition = true;
         _streamBindWatchdogTimer?.cancel();
         _streamBindWatchdogTimer = null;
         unawaited(_handlePosition(pos));
       },
-      onError: (Object error) => unawaited(_handleStreamError(error)),
+      onError: (Object error) {
+        if (!mounted || gen != _streamGeneration) return;
+        unawaited(_handleStreamError(error));
+      },
+      onDone: () {
+        if (!mounted || gen != _streamGeneration) return;
+        _subscription = null;
+        if (state.hasSession && state.isActivelyCollecting) {
+          unawaited(_attachPositionStream(scheduleBindWatchdog: false));
+        }
+      },
       cancelOnError: false,
     );
 
@@ -747,7 +1402,9 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     final watchdogDelay = _streamBindWatchdogDelay;
     if (scheduleBindWatchdog && watchdogDelay != null) {
       _streamBindWatchdogTimer = Timer(watchdogDelay, () {
-        if (!state.hasSession ||
+        if (!mounted ||
+            gen != _streamGeneration ||
+            !state.hasSession ||
             !state.isActivelyCollecting ||
             _streamReceivedAnyPosition) {
           return;
@@ -757,8 +1414,8 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     }
   }
 
-  /// Requests an immediate fresh GPS fix (automatically on session start /
-  /// stationary check, and optionally when the employee taps "Refresh GPS Fix Now").
+  /// Requests an immediate fresh GPS fix automatically on session start,
+  /// GPS reconnection, and during the 60-second stationary heartbeat check.
   Future<void> captureFreshFixNow() async {
     if (_capturingFreshFix) return;
     final getter = _currentPositionGetter;
@@ -794,9 +1451,10 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
   }
 
   Future<void> _onHeartbeatTick() async {
-    if (!state.hasSession) return;
+    if (!mounted || !state.hasSession) return;
     await flushOfflineQueue(employeeId: state.employeeId);
-    if (!state.hasSession) return;
+    if (!mounted || !state.hasSession) return;
+    _syncOfflineRetryTimer();
 
     // If tracking was paused by a transient GPS/service interruption (e.g.
     // tunnel, timeout, or toggled location setting while screen locked), check
@@ -828,7 +1486,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
           isTrackingAuthorized: true,
         );
       } catch (_) {
-        // Keep paused state until next stationary check or manual recovery.
+        // Keep paused state until next stationary check or automatic GPS recovery.
       }
       return;
     }
@@ -848,6 +1506,16 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     if (ageSeconds >= (_heartbeatInterval.inSeconds - 5) &&
         _currentPositionGetter != null) {
       await captureFreshFixNow();
+    } else if (!state.isOffline &&
+        state.hasCurrentFix &&
+        state.currentAddress == null) {
+      unawaited(
+        _resolveCurrentAddressIfNeeded(
+          state.lastLatitude!,
+          state.lastLongitude!,
+          force: true,
+        ),
+      );
     }
   }
 
@@ -943,7 +1611,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     } else if (error is TimeoutException || lower.contains('timeout')) {
       action = TrackingRecoveryAction.retryFix;
       friendly =
-          'GPS fix timed out. Move near a window or outdoors and tap Retry GPS Fix.';
+          'GPS fix timed out. Move near a window or outdoors — tracking will reconnect automatically.';
       if (fromFreshFix && _subscription != null) {
         state = state.copyWith(
           isAcquiringFix: false,
@@ -1000,7 +1668,23 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
 
     _lastAcceptedPosition = position;
 
-    // Immediately show phone-reported accuracy & real device capture fix time (even offline!).
+    final pointId = const Uuid().v4();
+    final trackedPoint = TrackedRoutePoint(
+      id: pointId,
+      latitude: position.latitude,
+      longitude: position.longitude,
+      recordedAt: position.timestamp.millisecondsSinceEpoch > 0
+          ? position.timestamp.toUtc()
+          : _clock().toUtc(),
+      accuracyMeters: position.accuracy,
+      source: 'flutter_mobile',
+    );
+    final updatedRoute = mergeTrackedRoutePoints(
+      state.routePoints,
+      [trackedPoint],
+    );
+
+    // Immediately show phone-reported accuracy, live map pin/route, & real device fix time (even offline!).
     state = state.copyWith(
       isActivelyCollecting: true,
       isAcquiringFix: false,
@@ -1010,11 +1694,15 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
       lastAccuracyMeters: position.accuracy,
       lastLatitude: position.latitude,
       lastLongitude: position.longitude,
+      punchInLatitude: state.punchInLatitude ?? position.latitude,
+      punchInLongitude: state.punchInLongitude ?? position.longitude,
+      routePoints: updatedRoute,
     );
     await _persistSessionState();
+    unawaited(_resolveCurrentAddressIfNeeded(position.latitude, position.longitude));
 
     final point = <String, dynamic>{
-      'id': const Uuid().v4(),
+      'id': pointId,
       'tripId': tripId,
       'assignmentId': state.assignmentId,
       'employeeId': empId,
@@ -1063,6 +1751,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
           lastLongitude: position.longitude,
         );
         await _persistSessionState();
+        _syncOfflineRetryTimer();
       }
     });
     _uploadChain = uploadTask.catchError((_) {});
@@ -1119,6 +1808,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         ? data['distancePending'] as bool
         : nextValidFixCount < 2;
 
+    final wasOffline = state.isOffline;
     state = state.copyWith(
       isActivelyCollecting: true,
       isAcquiringFix: false,
@@ -1133,6 +1823,16 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
       distancePending: nextDistancePending,
       totalKm: confirmedKm,
     );
+    _syncOfflineRetryTimer();
+    if ((wasOffline || state.currentAddress == null) && state.hasCurrentFix) {
+      unawaited(
+        _resolveCurrentAddressIfNeeded(
+          state.lastLatitude!,
+          state.lastLongitude!,
+          force: state.currentAddress == null,
+        ),
+      );
+    }
   }
 
   Future<void> reportInterruption(
@@ -1352,14 +2052,14 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     final key = _queueKey(employeeId);
     if (points.isEmpty) {
       await _store.deleteProtectedValue(key);
-      state = state.copyWith(queuedOfflineCount: 0);
+      if (mounted) state = state.copyWith(queuedOfflineCount: 0);
       return;
     }
     final trimmed =
         points.length > 500 ? points.sublist(points.length - 500) : points;
     final encoded = trimmed.map(jsonEncode).toList(growable: false);
     await _store.writeProtectedValue(key, jsonEncode(encoded));
-    state = state.copyWith(queuedOfflineCount: trimmed.length);
+    if (mounted) state = state.copyWith(queuedOfflineCount: trimmed.length);
   }
 
   Future<void> _enqueueOfflinePoint(
@@ -1423,14 +2123,18 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
 
       _applyServerAck(resp, fallbackBatchCount: points.length);
       await _persistSessionState();
+      _syncOfflineRetryTimer();
     } catch (err) {
       if (AttendanceDayEngine.isSessionExpiredTrackingError(err)) {
         await _store.deleteProtectedValue(_queueKey(empId));
-        await stopForSessionExpired();
+        await _stopForSessionExpiredInternal();
         return;
       }
       // Keep points queued offline until connectivity returns; never mark synced.
-      state = state.copyWith(isOffline: true);
+      if (mounted) {
+        state = state.copyWith(isOffline: true);
+        _syncOfflineRetryTimer();
+      }
     } finally {
       _flushingQueue = false;
     }
@@ -1438,21 +2142,19 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
 
   /// Stops active GPS collection immediately when the backend expires the attendance session
   /// (e.g. at 05:00 AM cutoff or Miss Punch Out) without retrying dead points.
-  Future<void> stopForSessionExpired() async {
+  Future<void> stopForSessionExpired() {
+    return _enqueueLifecycle(_stopForSessionExpiredInternal);
+  }
+
+  Future<void> _stopForSessionExpiredInternal() async {
     final empId = state.employeeId;
-    await _subscription?.cancel();
-    _subscription = null;
-    _heartbeatTimer?.cancel();
-    _heartbeatTimer = null;
-    _streamBindWatchdogTimer?.cancel();
-    _streamBindWatchdogTimer = null;
-    _streamReceivedAnyPosition = false;
-    _lastAcceptedPosition = null;
+    await _cancelAllActiveResources();
     if (empId != null && empId.isNotEmpty) {
       await _store.deleteProtectedValue(_queueKey(empId));
       await _store.deleteProtectedValue(_gapQueueKey(empId));
       await _clearPersistedSession(empId);
     }
+    if (!mounted) return;
     state = DutyTrackingState(
       isActivelyCollecting: false,
       isAcquiringFix: false,
@@ -1474,20 +2176,27 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
   Future<void> stopForPunchOut({
     double? finalTotalKm,
     bool flushPending = true,
+  }) {
+    return _enqueueLifecycle(
+      () => _stopForPunchOutInternal(
+        finalTotalKm: finalTotalKm,
+        flushPending: flushPending,
+      ),
+    );
+  }
+
+  Future<void> _stopForPunchOutInternal({
+    double? finalTotalKm,
+    bool flushPending = true,
   }) async {
     final empId = state.employeeId;
-    await _subscription?.cancel();
-    _subscription = null;
-    _heartbeatTimer?.cancel();
-    _heartbeatTimer = null;
-    _streamBindWatchdogTimer?.cancel();
-    _streamBindWatchdogTimer = null;
-    _streamReceivedAnyPosition = false;
-    _lastAcceptedPosition = null;
+    await _cancelAllActiveResources();
     if (flushPending && empId != null && empId.isNotEmpty) {
       await flushOfflineQueue(employeeId: empId);
     }
+    await _cancelAllActiveResources();
     await _clearPersistedSession(empId);
+    if (!mounted) return;
     state = DutyTrackingState(
       isActivelyCollecting: false,
       isAcquiringFix: false,
@@ -1505,9 +2214,17 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
 
   @override
   void dispose() {
+    _streamGeneration++;
     unawaited(_subscription?.cancel());
+    _subscription = null;
+    unawaited(_serviceStatusSubscription?.cancel());
+    _serviceStatusSubscription = null;
     _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+    _offlineSyncTimer?.cancel();
+    _offlineSyncTimer = null;
     _streamBindWatchdogTimer?.cancel();
+    _streamBindWatchdogTimer = null;
     super.dispose();
   }
 }

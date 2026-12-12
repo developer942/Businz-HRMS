@@ -238,6 +238,14 @@ export interface FieldAllowanceSummary {
   pending_returns?: number;
 }
 
+export interface FieldAllowanceInitialExpensePayload {
+  expenseDate?: string;
+  category: FieldAllowanceCategory;
+  amount: number;
+  description: string;
+  attachmentPath: string;
+}
+
 export interface FieldAllowanceRequestPayload {
   purpose: string;
   customerSiteName?: string;
@@ -249,6 +257,8 @@ export interface FieldAllowanceRequestPayload {
   advanceRequired: boolean;
   requestedAmount: number;
   submit: boolean;
+  idempotencyKey?: string;
+  initialExpense?: FieldAllowanceInitialExpensePayload;
 }
 
 export interface FieldAllowanceItemDecisionPayload {

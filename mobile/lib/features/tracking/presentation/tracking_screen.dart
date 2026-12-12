@@ -16,6 +16,8 @@ import '../../../core/widgets/adaptive_components.dart';
 import '../../auth/application/auth_controller.dart';
 import '../../shared/presentation/async_content.dart';
 import '../application/duty_tracking_controller.dart';
+import '../application/live_tracking_map_helpers.dart';
+import 'live_employee_tracking_map.dart';
 
 /// Strict state & ownership guard: prevents showing "Start authorized tracking"
 /// on Completed, Archived, Cancelled, or another employee's field duty.
@@ -44,13 +46,20 @@ bool canStartTrackingAssignment(Map<String, dynamic> assignment, AppUser user) {
 enum _TrackingTab { duties, history, alerts }
 
 class TrackingScreen extends ConsumerStatefulWidget {
-  const TrackingScreen({super.key});
+  const TrackingScreen({
+    super.key,
+    this.enableMapTiles = true,
+  });
+
+  /// Controls OSM network tile rendering (disable only in offline widget tests).
+  final bool enableMapTiles;
 
   @override
   ConsumerState<TrackingScreen> createState() => _TrackingScreenState();
 }
 
-class _TrackingScreenState extends ConsumerState<TrackingScreen> {
+class _TrackingScreenState extends ConsumerState<TrackingScreen>
+    with WidgetsBindingObserver {
   static const _legacyQueueKeyPrefix = 'businz_pending_tracking_points';
   late Future<_TrackingBundle> _future;
   _TrackingTab _tab = _TrackingTab.duties;
@@ -58,6 +67,7 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
   Map<String, dynamic>? _activeTrip;
   bool _working = false;
   String? _error;
+  Timer? _stalenessTimer;
 
   String get _legacyQueueKey {
     final employeeId = ref.read(authControllerProvider).value?.employeeId;
@@ -67,9 +77,28 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _future = _load();
     unawaited(_flushLegacyQueue());
     unawaited(_restoreActiveSession());
+    // Periodically refresh stale ("Last known") relative indicators on screen
+    _stalenessTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(ref.read(dutyTrackingControllerProvider.notifier).onAppResumed());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _stalenessTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _flushLegacyQueue() async {
@@ -90,7 +119,17 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
   }
 
   Future<_TrackingBundle> _load() async {
-    final user = ref.read(authControllerProvider).value!;
+    final user = ref.read(authControllerProvider).value ??
+        await ref.read(authControllerProvider.future);
+    if (user == null) {
+      return const _TrackingBundle(
+        assignments: [],
+        trips: [],
+        alerts: [],
+        employees: [],
+        tripsLoadedSuccessfully: false,
+      );
+    }
     final repo = ref.read(hrmsRepositoryProvider);
     var tripsLoadedSuccessfully = true;
     final results = await Future.wait<dynamic>([
@@ -137,14 +176,18 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
 
   Future<void> _restoreActiveSession() async {
     try {
-      final user = ref.read(authControllerProvider).value;
+      final user = ref.read(authControllerProvider).value ??
+          await ref.read(authControllerProvider.future);
       if (user == null || user.isCeo) return;
       final ctrl = ref.read(dutyTrackingControllerProvider.notifier);
 
-      // 1. Immediately restore locally persisted session (works even offline).
+      // 1. Immediately restore locally persisted session for the signed-in employee only.
       await ctrl.restorePersistedSession(user.employeeId);
       final localState = ref.read(dutyTrackingControllerProvider);
-      if (mounted && localState.hasSession) {
+      if (mounted &&
+          localState.hasSession &&
+          localState.employeeId != null &&
+          user.matchesIdentity(localState.employeeId)) {
         setState(() {
           _tripId = localState.activeTripId;
         });
@@ -193,6 +236,13 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
         _tripId = activeId;
       });
 
+      final startLat = double.tryParse(
+          '${active['startLat'] ?? active['start_lat'] ?? ''}');
+      final startLng = double.tryParse(
+          '${active['startLng'] ?? active['start_lng'] ?? ''}');
+      final startAddress =
+          (active['startAddress'] ?? active['start_address'] ?? '').toString();
+
       // Always delegate to DutyTrackingController so permission/GPS errors surface
       // truthfully with recovery actions instead of silently stalling on "Waiting…".
       // Do NOT pass server `lastGpsUpdate` as `initialLastFixAt` — Last Fix Time
@@ -205,7 +255,29 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
         initialTotalKm: confirmedKm,
         initialValidFixCount: validCount,
         initialDistancePending: distancePending,
+        punchInLatitude: startLat,
+        punchInLongitude: startLng,
+        punchInAddress: startAddress,
         isTrackingAuthorized: true,
+      );
+
+      // Hydrate verified server route points for the signed-in employee's active session
+      // so the live map shows the punch-in pin and verified travelled path immediately.
+      final embeddedPoints = active['locationPoints'] ?? active['location_points'];
+      final rawServerPoints = embeddedPoints is List && embeddedPoints.isNotEmpty
+          ? embeddedPoints.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+          : await ref.read(hrmsRepositoryProvider).trackingTripPoints(activeId);
+      final parsedRoute = <TrackedRoutePoint>[];
+      for (final rawPt in rawServerPoints) {
+        final pt = TrackedRoutePoint.fromMap(rawPt);
+        if (pt != null) parsedRoute.add(pt);
+      }
+      await ctrl.hydrateSessionRoute(
+        tripId: activeId,
+        startLat: startLat,
+        startLng: startLng,
+        startAddress: startAddress,
+        serverPoints: parsedRoute,
       );
     } catch (_) {
       // Offline or transient network error — keep persisted local session running.
@@ -272,6 +344,9 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
             tripId: tripId,
             employeeId: user.employeeId,
             assignmentId: id,
+            punchInLatitude: position.latitude,
+            punchInLongitude: position.longitude,
+            punchInRecordedAt: position.timestamp,
             initialPosition: position,
             isTrackingAuthorized: true,
           );
@@ -620,11 +695,26 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final dutyState = ref.watch(dutyTrackingControllerProvider);
-    if (_tripId != null || dutyState.hasSession) {
-      return _activeSession(context, dutyState);
+    final user = ref.watch(authControllerProvider).value;
+    if (user == null) {
+      return const AppSkeletonList(itemCount: 4, height: 96);
     }
-    final user = ref.watch(authControllerProvider).value!;
+    final dutyState = ref.watch(dutyTrackingControllerProvider);
+    // Strict ownership guard: show ONLY the signed-in employee's own active field-duty session.
+    final ownsDutyState = dutyState.hasSession &&
+        dutyState.employeeId != null &&
+        dutyState.employeeId!.trim().isNotEmpty &&
+        user.matchesIdentity(dutyState.employeeId);
+    final ownsLocalTrip = _tripId != null &&
+        _activeTrip != null &&
+        (user.matchesIdentity(_activeTrip!['employeeId']) ||
+            user.matchesIdentity(_activeTrip!['employee_id']));
+    if (!user.isCeo && (ownsDutyState || ownsLocalTrip)) {
+      return _activeSession(
+        context,
+        ownsDutyState ? dutyState : const DutyTrackingState(),
+      );
+    }
 
     return FutureBuilder<_TrackingBundle>(
       future: _future,
@@ -886,6 +976,8 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
   }
 
   Widget _activeSession(BuildContext context, DutyTrackingState dutyState) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final isInterrupted = dutyState.isInterrupted;
     final isOffline = dutyState.isOffline;
     final accentColor = isInterrupted
@@ -903,61 +995,111 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
         : isOffline
             ? 'Tracking Active (Offline)'
             : 'Live Field Tracking Active';
+    final staleFix =
+        dutyState.hasCurrentFix && isStaleFix(dutyState.lastFixAt);
     final fixTimeLabel = dutyState.lastFixAt != null
-        ? DateFormat('hh:mm:ss a').format(dutyState.lastFixAt!)
+        ? (staleFix
+            ? 'Last known · ${DateFormat('hh:mm:ss a').format(dutyState.lastFixAt!)}'
+            : DateFormat('hh:mm:ss a').format(dutyState.lastFixAt!))
         : isInterrupted
             ? 'No fix yet'
-            : 'Acquiring…';
+            : 'Waiting for GPS';
 
-    final siteLabel = (_activeTrip?['customerSiteName'] ??
+    final rawSiteLabel = (_activeTrip?['customerSiteName'] ??
             _activeTrip?['customer_site_name'] ??
             '')
         .toString()
         .trim();
+    final dutyTitle =
+        rawSiteLabel.isNotEmpty ? rawSiteLabel : 'Regular Field Duty';
+
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final mapHeight = screenHeight < 680 ? 172.0 : 204.0;
+    final showStatusBanner = isInterrupted || isOffline || !dutyState.hasCurrentFix;
 
     return ListView(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
       children: [
         Card(
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: BorderSide(color: scheme.outlineVariant),
+          ),
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Container(
-                  width: 58,
-                  height: 58,
-                  decoration: BoxDecoration(
-                    color: accentColor.withValues(alpha: 0.12),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(statusIcon, size: 32, color: accentColor),
+                // Compact Duty Header (matches reference layout)
+                Row(
+                  children: [
+                    Container(
+                      width: 46,
+                      height: 46,
+                      decoration: BoxDecoration(
+                        color: accentColor.withValues(alpha: 0.12),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(statusIcon, size: 24, color: accentColor),
+                    ),
+                    Container(
+                      width: 1,
+                      height: 36,
+                      margin: const EdgeInsets.symmetric(horizontal: 12),
+                      color: scheme.outlineVariant,
+                    ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            headline,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 16.5,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            dutyTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 14),
-                Text(headline, style: Theme.of(context).textTheme.titleLarge),
-                if (siteLabel.isNotEmpty) ...[
-                  const SizedBox(height: 4),
+                if (showStatusBanner) ...[
+                  const SizedBox(height: 8),
                   Text(
-                    siteLabel,
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodyMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),
+                    dutyState.statusMessage,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: isInterrupted
+                          ? scheme.error
+                          : scheme.onSurfaceVariant,
+                      fontWeight:
+                          isInterrupted ? FontWeight.w600 : FontWeight.w500,
+                    ),
                   ),
                 ],
-                const SizedBox(height: 6),
-                Text(
-                  dutyState.statusMessage,
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: isInterrupted
-                            ? Theme.of(context).colorScheme.error
-                            : null,
-                        fontWeight:
-                            isInterrupted ? FontWeight.w600 : FontWeight.normal,
-                      ),
+                const Divider(height: 22),
+                // Current Location Address (below duty title, above live map & GPS details)
+                CurrentLocationBanner(dutyState: dutyState),
+                const SizedBox(height: 12),
+                // Live Interactive Map (punch-in pin, live accuracy circle, gap-preserving route, centre button)
+                LiveEmployeeTrackingMap(
+                  dutyState: dutyState,
+                  height: mapHeight,
+                  enableNetworkTiles: widget.enableMapTiles,
                 ),
-                const SizedBox(height: 18),
+                const SizedBox(height: 14),
+                // Existing GPS Details
                 DetailKeyValueRow(
                   label: 'GPS Accuracy',
                   value: dutyState.accuracyDisplayLabel,
@@ -980,58 +1122,23 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
                   value: dutyState.distanceDisplayLabel,
                 ),
                 if (_error != null) ...[
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   Text(
                     _error!,
                     textAlign: TextAlign.center,
-                    style:
-                        TextStyle(color: Theme.of(context).colorScheme.error),
+                    style: TextStyle(color: scheme.error),
                   ),
                 ],
-                if (dutyState.recoveryAction !=
-                    TrackingRecoveryAction.none) ...[
-                  const SizedBox(height: 16),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: _working
-                          ? null
-                          : () => ref
-                              .read(dutyTrackingControllerProvider.notifier)
-                              .performRecoveryAction(),
-                      icon: const Icon(Icons.build_circle_outlined),
-                      label: Text(dutyState.recoveryAction.buttonLabel),
-                    ),
-                  ),
-                ] else ...[
-                  const SizedBox(height: 14),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      onPressed: _working
-                          ? null
-                          : () async {
-                              final ctrl = ref.read(
-                                  dutyTrackingControllerProvider.notifier);
-                              await ctrl.flushOfflineQueue(
-                                  employeeId: dutyState.employeeId);
-                              await ctrl.captureFreshFixNow();
-                            },
-                      icon: const Icon(Icons.gps_fixed_rounded, size: 18),
-                      label: Text(
-                        dutyState.queuedOfflineCount > 0
-                            ? 'Sync Offline Points & Refresh GPS'
-                            : 'Refresh GPS Fix Now',
-                      ),
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
                     style: FilledButton.styleFrom(
                       backgroundColor: AppTokens.danger,
+                      minimumSize: const Size.fromHeight(48),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                     ),
                     onPressed: _working ? null : _end,
                     icon: const Icon(Icons.stop_rounded),

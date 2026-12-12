@@ -196,13 +196,14 @@
 .fa-workflow-steps {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  row-gap: 8px;
+  column-gap: 14px;
   background: #F8FAFC;
   border: 1px solid #E2E8F0;
   border-radius: 12px;
   padding: 10px 14px;
   margin-bottom: 14px;
-  overflow-x: auto;
   max-width: 100%;
 }
 
@@ -316,22 +317,38 @@
   gap: 12px;
 }
 
-.fa-modal-shell {
-  width: min(100%, 780px);
+.petty-cash-modal.fa-modal-shell {
+  width: min(100%, 920px);
+  max-width: 920px;
   max-height: calc(100dvh - 28px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-.fa-modal-shell.compact {
-  width: min(100%, 600px);
+.petty-cash-modal.fa-modal-shell.compact {
+  width: min(100%, 640px);
+  max-width: 640px;
 }
 
 .fa-modal-shell .modal-body {
   overflow-y: auto;
   overflow-x: hidden;
   min-height: 0;
+}
+
+.fa-modal-shell .fa-expense-desktop-table .petty-cash-table th {
+  padding: 10px 12px;
+  font-size: 0.72rem;
+}
+
+.fa-modal-shell .fa-expense-desktop-table .petty-cash-table td {
+  padding: 10px 12px;
+  font-size: 0.84rem;
+}
+
+.fa-modal-shell .fa-expense-desktop-table .btn-sm {
+  white-space: nowrap;
 }
 
 .fa-modal-shell input,
@@ -423,8 +440,10 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .fa-modal-shell {
+  .petty-cash-modal.fa-modal-shell,
+  .petty-cash-modal.fa-modal-shell.compact {
     width: 100%;
+    max-width: 100%;
     max-height: calc(100dvh - 16px);
     border-radius: 14px !important;
   }

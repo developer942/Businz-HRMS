@@ -150,6 +150,12 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
       final travelKmRaw = trackingSession?['totalKm'] ?? record['travelKm'];
       final travelKm = travelKmRaw is num ? travelKmRaw.toDouble() : null;
 
+      final confirmedAddress = (canOut
+              ? (record['checkOutLocation'] ?? record['locationAddress'] ?? '')
+              : (record['checkInLocation'] ?? record['locationAddress'] ?? ''))
+          .toString()
+          .trim();
+
       final ctrl = ref.read(dutyTrackingControllerProvider.notifier);
       if (isTrackingField && !canOut && tripId.isNotEmpty) {
         await ctrl.startForTrackingFieldDuty(
@@ -158,6 +164,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
           initialTotalKm: travelKm ?? 0.0,
           initialValidFixCount: 1,
           initialDistancePending: true,
+          punchInLatitude: location.latitude,
+          punchInLongitude: location.longitude,
+          punchInAddress: confirmedAddress,
+          punchInRecordedAt: location.timestamp,
           isTrackingAuthorized: true,
         );
       } else if (canOut &&
@@ -165,12 +175,6 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
               ref.read(dutyTrackingControllerProvider).hasSession)) {
         await ctrl.stopForPunchOut(finalTotalKm: travelKm);
       }
-
-      final confirmedAddress = (canOut
-              ? (record['checkOutLocation'] ?? record['locationAddress'] ?? '')
-              : (record['checkInLocation'] ?? record['locationAddress'] ?? ''))
-          .toString()
-          .trim();
       final lines = <String>[
         time == null
             ? 'Confirmed ($resolvedMethod)'
