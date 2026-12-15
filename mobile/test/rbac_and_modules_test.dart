@@ -212,7 +212,9 @@ void main() {
       expect(accountsUser.roleFamily, UserRoleFamily.accounts);
       expect(accountsUser.canDisbursePayments, isTrue);
       expect(accountsUser.canManageEmployees, isFalse);
-      expect(accountsUser.canViewCompanyPayroll, isTrue);
+      // Accounts sees only their own payslips in Payroll; company payroll
+      // payouts are disbursed exclusively in Payment Distribution.
+      expect(accountsUser.canViewCompanyPayroll, isFalse);
 
       expect(employeeUser.roleFamily, UserRoleFamily.employee);
       expect(employeeUser.canPunchAttendance, isTrue);

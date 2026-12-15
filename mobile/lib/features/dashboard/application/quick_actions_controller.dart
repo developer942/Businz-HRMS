@@ -246,7 +246,7 @@ QuickActionTileSpec quickActionTileFor(
       ),
     'accounts_payment' => QuickActionTileSpec(
         moduleKey: key,
-        label: 'Payouts',
+        label: 'Distribution',
         icon: Icons.account_balance_outlined,
         pastelColor: pastel,
         accentColor: AppTokens.brandPrimary,

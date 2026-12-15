@@ -582,7 +582,9 @@ class _PettyCashScreenState extends ConsumerState<PettyCashScreen> {
     }
     final role = user.role.toLowerCase();
     final isCeo = user.isCeo || role == 'super admin';
-    final isAccounts = user.isAccounts || role.contains('admin') || isCeo;
+    // Accounts disburses CEO-approved Petty Cash requests exclusively inside
+    // Payment Distribution (`accounts_payment`), not inline here.
+    final canInlineDisburse = !user.isAccounts && (role.contains('admin') || isCeo);
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: FutureBuilder<Map<String, dynamic>>(
@@ -691,7 +693,7 @@ class _PettyCashScreenState extends ConsumerState<PettyCashScreen> {
                           child: Text('No petty-cash requests.')))
                 else
                   for (final item in requests) ...[
-                    _requestCard(item, isCeo, isAccounts),
+                    _requestCard(item, isCeo, canInlineDisburse),
                     const SizedBox(height: 10),
                   ],
                 if (disbursements.isNotEmpty) ...[

@@ -161,9 +161,13 @@ class AppUser {
   bool get canApproveLeaves => isCeo || isHr || isManager;
   bool get canApproveFinanceClaims => isCeo || isHr;
   bool get canApproveExecutiveFinance => isCeo;
-  /// Payment Disbursement desk belongs strictly to Accounts staff (not CEO).
+  /// Payment Distribution desk belongs strictly to Accounts staff (not CEO).
   bool get canDisbursePayments => isAccounts;
-  bool get canViewCompanyPayroll => isCeo || isHr || isAccounts;
+
+  /// Company-wide payroll ledger is for CEO & HR only. Accounts staff view
+  /// their own Payslips in Payroll and disburse CEO/HR-approved payroll payouts
+  /// exclusively inside the Payment Distribution desk (`accounts_payment`).
+  bool get canViewCompanyPayroll => isCeo || isHr;
 
   String get displayRoleLabel => switch (roleFamily) {
         UserRoleFamily.ceo =>

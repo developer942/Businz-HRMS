@@ -309,7 +309,10 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
       return const BusinzLoadingSkeleton(itemCount: 4, height: 96);
     }
     final period = DateFormat('MMMM yyyy').format(DateTime(_year, _month));
-    final canDisburse = user.isCeo || user.isAccounts;
+    // Accounts disburses CEO/HR-approved payroll exclusively inside
+    // Payment Distribution (`accounts_payment`); Payroll & Payslips stays
+    // strictly self-service ("My Payslips") for Accounts employees.
+    final canDisburse = user.isCeo;
     final scheme = Theme.of(context).colorScheme;
 
     return Column(

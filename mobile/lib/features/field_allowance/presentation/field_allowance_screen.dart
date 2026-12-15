@@ -53,13 +53,30 @@ class _FieldAllowanceScreenState extends ConsumerState<FieldAllowanceScreen> {
     _future = _load();
   }
 
-  /// Strictly loads authoritative Finance & Claims (`field_allowance_requests`)
-  /// matching Web `FieldAllowanceModule.tsx` — never merges deleted legacy expenses.
+  /// Strictly loads authoritative Finance & Claims (`field_allowance_requests`).
+  /// CEO & HR see company-wide requests for approval; Accounts, Managers, and
+  /// Employees see ONLY their own claims here (because Accounts staff are also
+  /// employees who submit their own claims, while ALL CEO/HR-approved company
+  /// payouts are handled strictly inside Payment Distribution).
   Future<List<Map<String, dynamic>>> _load() async {
-    return ref
+    final user = ref.read(authControllerProvider).value ??
+        await ref.read(authControllerProvider.future);
+    final rows = await ref
         .read(hrmsRepositoryProvider)
         .fieldAllowanceRequests()
         .catchError((_) => <Map<String, dynamic>>[]);
+    if (user == null || user.isManagement) return rows;
+    final myNameLower = user.name.trim().toLowerCase();
+    return rows.where((item) {
+      final empId = item['employee_id'] ?? item['employeeId'];
+      if (user.matchesIdentity(empId)) return true;
+      final empName =
+          (item['employee_name'] ?? item['employeeName'] ?? '')
+              .toString()
+              .trim()
+              .toLowerCase();
+      return myNameLower.isNotEmpty && empName == myNameLower;
+    }).toList(growable: false);
   }
 
   void _reload() {
@@ -684,7 +701,10 @@ class _FieldAllowanceScreenState extends ConsumerState<FieldAllowanceScreen> {
       return const Center(child: CircularProgressIndicator());
     }
     final canDecide = user.canApproveFinanceClaims;
-    final canDistribute = user.canDisbursePayments;
+    // All CEO/HR-approved Accounts payouts/reimbursements/settlements happen
+    // exclusively in Payment Distribution (`accounts_payment`), never inside
+    // the employee self-service Finance & Claims screen.
+    final canDistribute = user.canDisbursePayments && !user.isAccounts;
 
     return Scaffold(
       backgroundColor: Colors.transparent,

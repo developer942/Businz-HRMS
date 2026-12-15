@@ -53,7 +53,11 @@ class _AdvanceSalaryScreenState extends ConsumerState<AdvanceSalaryScreen> {
             .toList(growable: false)
         : const <Map<String, dynamic>>[];
 
-    final scopedRows = (user.isCeo || user.isHr || user.isAccounts)
+    // Only CEO & HR view company-wide Advance Salary requests for approval.
+    // Accounts staff are also employees — they view & apply for their own
+    // advances here, while CEO/HR-approved payouts go exclusively to
+    // Payment Distribution (`accounts_payment`).
+    final scopedRows = (user.isCeo || user.isHr)
         ? rawList
         : rawList
             .where((r) =>
@@ -67,10 +71,10 @@ class _AdvanceSalaryScreenState extends ConsumerState<AdvanceSalaryScreen> {
         ? Map<String, dynamic>.from(bundle['summary'] as Map)
         : <String, dynamic>{};
 
-    // If employee-scoped and summary came back for a larger scope, recompute
-    // exact matching summary over scopedRows using identical backend rules.
+    // If employee-scoped (including Accounts self-service) and summary came
+    // back for a larger scope, recompute exact summary over scopedRows.
     final bool useServerSummary =
-        (user.isCeo || user.isHr || user.isAccounts) && rawSummary.isNotEmpty;
+        (user.isCeo || user.isHr) && rawSummary.isNotEmpty;
     final summary = useServerSummary ? rawSummary : _summarize(scopedRows);
 
     return {
@@ -986,7 +990,11 @@ class _AdvanceSalaryScreenState extends ConsumerState<AdvanceSalaryScreen> {
                                   ],
                                 ),
                               ],
-                              if (isApprovedPendingDisb && user.isAccounts) ...[
+                              // CEO/HR-approved Advance Salary payouts are
+                              // disbursed strictly in Payment Distribution.
+                              if (isApprovedPendingDisb &&
+                                  user.canDisbursePayments &&
+                                  !user.isAccounts) ...[
                                 const SizedBox(height: 12),
                                 SizedBox(
                                   width: double.infinity,

@@ -211,19 +211,22 @@ final moduleCatalog = <ModuleDefinition>[
   // Finance & Payroll
   const ModuleDefinition(
     key: 'accounts_payment',
-    title: 'Payment Disbursement',
-    subtitle: 'Unified Accounts payout & settlement queue',
+    title: 'Payment Distribution',
+    subtitle: 'CEO/HR approved Claims, Advances, Petty Cash & Payroll payouts',
     icon: Icons.account_balance_outlined,
     permission: 'accounts_payment',
     section: ModuleSection.financeAndPayroll,
   ),
-  const ModuleDefinition(
+  ModuleDefinition(
     key: 'field_allowance',
     title: 'Finance & Claims',
     subtitle: 'Field visits, expense claims & receipts',
     icon: Icons.receipt_long_outlined,
     permission: 'field_allowance',
     section: ModuleSection.financeAndPayroll,
+    subtitleForUser: (u) => u.isManagement
+        ? 'Review & approve team visits, claims & receipts'
+        : 'Submit & track your field visits, claims & receipts',
   ),
   const ModuleDefinition(
     key: 'petty_cash',

@@ -432,8 +432,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         }());
       }
 
-      // 2. Employee / Manager Overtime hydration (HR, Accounts & CEO never render OT on Home).
-      final needsEmployeeOt = !user.isCeo && !user.isHr && !user.isAccounts;
+      // 2. Employee / Manager / Accounts Overtime hydration (HR & CEO never render personal OT on Home).
+      final needsEmployeeOt = !user.isCeo && !user.isHr;
       if (needsEmployeeOt) {
         // Kick off policy context in parallel, but never block basic OT rows on it.
         final otPolicyContextFuture = () async {
@@ -1010,18 +1010,27 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   ) {
     final pendingPayouts = data.pendingDisbursementCount;
     final pendingAmount = data.pendingDisbursementAmount;
-    final totalClaims = data.claims.length;
-    final totalPayroll = data.payroll.length;
     final parsedShift = _ParsedShiftHero.fromShiftStatus(data.shiftStatus);
+    final leaveBal = _totalAvailableLeave(data.leaveBalance);
+    final leaveBalStr = leaveBal.toStringAsFixed(leaveBal % 1 == 0 ? 0 : 1);
+
+    final shiftSubtitle = parsedShift.shiftWindow.isNotEmpty
+        ? parsedShift.shiftWindow
+        : parsedShift.shiftName;
+    final shiftSecondary = parsedShift.isCompleted
+        ? 'In ${parsedShift.checkInDisplay} · Out ${parsedShift.checkOutDisplay} · Shift Completed'
+        : (parsedShift.canCheckOut || parsedShift.isCheckedIn)
+            ? 'In ${parsedShift.checkInDisplay} · Tap to Punch Out'
+            : 'Not Punched In · Tap to Punch In';
 
     return ListView(
       scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(
-        16,
-        12,
-        16,
-        AppTokens.floatingNavClearance + 16,
+        18,
+        14,
+        18,
+        AppTokens.floatingNavClearance + 18,
       ),
       children: [
         BusinzAppHeader(
@@ -1032,47 +1041,59 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           onAvatarTap: () => _pushModule(context, 'profile'),
           onNotificationsTap: () => _pushModule(context, 'notifications'),
         ),
+        const SizedBox(height: 16),
+
+        // Soft-Glass "Today's Shift" Hero Card (Accounts staff are also employees)
+        BusinzGradientAttendanceCard(
+          title: "Today's Shift",
+          subtitle: shiftSubtitle,
+          secondaryText: shiftSecondary,
+          isOnDuty: parsedShift.canCheckOut || parsedShift.isCheckedIn,
+          isCompleted: parsedShift.isCompleted,
+          onTap: () => widget.onNavigateTab('face_attendance'),
+        ),
         const SizedBox(height: 14),
 
-        // Finance-Focused Soft-Glass KPI Grid
+        // Approved 4 KPI Cards for Accounts Home:
+        // 1. Attendance, 2. Overtime (OT), 3. Leave Balance, 4. Pending Distribution
         BusinzBentoGrid(
-          minTileHeight: 92,
+          minTileHeight: 86,
           children: [
             BusinzKpiCard(
-              label: 'Pending Payouts',
-              value: '$pendingPayouts',
-              subtitle: 'Ready to disburse',
-              icon: Icons.pending_actions_outlined,
-              pastelColor: AppTokens.pastelAmber,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'accounts_payment'),
-            ),
-            BusinzKpiCard(
-              label: 'Pending Volume',
-              value: formatInr(pendingAmount),
-              subtitle: 'Approved queue',
-              icon: Icons.currency_rupee_rounded,
+              label: 'Attendance',
+              value: '${data.myPresentDays}',
+              unitOrSecondary: '/ ${data.elapsedWorkingDays}',
+              icon: Icons.calendar_today_outlined,
               pastelColor: AppTokens.pastelMint,
               accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'accounts_payment'),
+              onTap: () => _pushModule(context, 'attendance_log'),
             ),
             BusinzKpiCard(
-              label: 'Finance & Claims',
-              value: '$totalClaims',
-              subtitle: '${data.claimsReadyToDistribute} ready',
-              icon: Icons.receipt_long_outlined,
+              label: 'Overtime Hrs',
+              value: OvertimeCalculator.formatKpiHours(data.myOvertimeHours),
+              unitOrSecondary: 'h',
+              icon: Icons.access_time_rounded,
               pastelColor: AppTokens.pastelBlue,
               accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'field_allowance'),
+              onTap: () => _pushModule(context, 'overtime'),
             ),
             BusinzKpiCard(
-              label: 'Payroll Records',
-              value: '$totalPayroll',
-              subtitle: 'Current ledger',
-              icon: Icons.payments_outlined,
+              label: 'Leave Balance',
+              value: leaveBalStr,
+              unitOrSecondary: 'Days',
+              icon: Icons.beach_access_outlined,
+              pastelColor: AppTokens.pastelAmber,
+              accentColor: AppTokens.brandPrimary,
+              onTap: () => widget.onNavigateTab('leave'),
+            ),
+            BusinzKpiCard(
+              label: 'Pending Distribution',
+              value: '$pendingPayouts',
+              unitOrSecondary: 'Pending',
+              icon: Icons.pending_actions_outlined,
               pastelColor: AppTokens.pastelLavender,
               accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'payroll'),
+              onTap: () => _pushModule(context, 'accounts_payment'),
             ),
           ],
         ),
@@ -1087,24 +1108,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           ),
         ],
 
-        const SizedBox(height: 14),
-        BusinzGradientAttendanceCard(
-          title: "Today's Shift",
-          subtitle: parsedShift.shiftWindow.isNotEmpty
-              ? parsedShift.shiftWindow
-              : parsedShift.shiftName,
-          statusLabel: '',
-          secondaryText: parsedShift.isCompleted
-              ? 'In ${parsedShift.checkInDisplay} · Out ${parsedShift.checkOutDisplay} · Shift Completed'
-              : (parsedShift.canCheckOut || parsedShift.isCheckedIn)
-                  ? 'In ${parsedShift.checkInDisplay} · Tap to Punch Out'
-                  : 'Not Punched In · Tap to Punch In',
-          isOnDuty: parsedShift.canCheckOut || parsedShift.isCheckedIn,
-          isCompleted: parsedShift.isCompleted,
-          onTap: () => widget.onNavigateTab('face_attendance'),
-        ),
-
-        const SizedBox(height: 20),
+        const SizedBox(height: 18),
         _buildQuickActionsSection(
           context,
           user,
@@ -2437,7 +2441,7 @@ class _DashboardData {
         .length;
     count += payroll.where((e) {
       final s = (e['status'] ?? '').toString().trim().toLowerCase();
-      return s == 'sent to accounts';
+      return s == 'sent to accounts' || s == 'approved';
     }).length;
     return count;
   }();
@@ -2468,7 +2472,7 @@ class _DashboardData {
     }
     for (final pr in payroll) {
       final s = (pr['status'] ?? '').toString().trim().toLowerCase();
-      if (s == 'sent to accounts') {
+      if (s == 'sent to accounts' || s == 'approved') {
         total +=
             double.tryParse('${pr['netSalary'] ?? pr['net_salary'] ?? 0}') ?? 0;
       }

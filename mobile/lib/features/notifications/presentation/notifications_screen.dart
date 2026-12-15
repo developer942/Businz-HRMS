@@ -65,6 +65,27 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
     if (!mounted) return;
     var target = _targetFor(item);
     final user = ref.read(authControllerProvider).value;
+    if (user != null && user.isAccounts) {
+      final text =
+          '${item['title'] ?? ''} ${item['message'] ?? ''} ${item['body'] ?? ''}'
+              .toLowerCase();
+      final isApprovedPayoutNotice = text.contains('disburs') ||
+          text.contains('payout') ||
+          text.contains('distribut') ||
+          text.contains('reimburse') ||
+          text.contains('sent to accounts') ||
+          (text.contains('approved') &&
+              const {
+                'field_allowance',
+                'advance_salary',
+                'petty_cash',
+                'payroll',
+                'accounts_payment',
+              }.contains(target));
+      if (isApprovedPayoutNotice) {
+        target = 'accounts_payment';
+      }
+    }
     if (target == 'accounts_payment' && user != null && !user.isAccounts) {
       target = 'field_allowance';
     }

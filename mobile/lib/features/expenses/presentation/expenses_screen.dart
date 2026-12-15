@@ -169,7 +169,8 @@ class _ExpensesScreenState extends ConsumerState<ExpensesScreen> {
     final role = user.role.toLowerCase();
     final canCreate = user.isEmployee || user.isHr || user.isAccounts;
     final canReview = user.isCeo || user.isHr || role.contains('admin');
-    final canDisburse = user.isAccounts || user.isCeo || role.contains('admin');
+    // Accounts disburses CEO/HR-approved expenses exclusively in Payment Distribution.
+    final canDisburse = user.isCeo || role.contains('admin');
     return Scaffold(
       backgroundColor: Colors.transparent,
       floatingActionButton: canCreate
