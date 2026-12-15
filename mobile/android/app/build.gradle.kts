@@ -74,3 +74,22 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+// Flutter 3.47.x can retain dev_dependency IntegrationTestPlugin in GeneratedPluginRegistrant.java
+// while excluding integration_test from releaseCompileClasspath. Strip only that dev-only block
+// before release Java compilation so all production plugins register cleanly in release APKs.
+tasks.matching { it.name == "compileReleaseJavaWithJavac" }.configureEach {
+    doFirst {
+        val registrant = file("src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java")
+        if (registrant.exists()) {
+            val original = registrant.readText()
+            val cleaned = original.replace(
+                Regex("""\s*try\s*\{\s*flutterEngine\.getPlugins\(\)\.add\(new dev\.flutter\.plugins\.integration_test\.IntegrationTestPlugin\(\)\);\s*\}\s*catch\s*\(Exception e\)\s*\{[^}]*\}"""),
+                ""
+            )
+            if (cleaned != original) {
+                registrant.writeText(cleaned)
+            }
+        }
+    }
+}

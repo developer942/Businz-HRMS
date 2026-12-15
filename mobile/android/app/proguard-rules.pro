@@ -12,3 +12,10 @@
 
 # Keep geolocator Android foreground location service & options intact
 -keep class com.baseflow.geolocator.** { *; }
+
+# Keep image_picker, camera, printing, and jni plugin classes & Pigeon channels intact
+-keep class io.flutter.plugins.imagepicker.** { *; }
+-keep class io.flutter.plugins.camerax.** { *; }
+-keep class net.nfet.flutter.printing.** { *; }
+-keep class com.github.dart_lang.jni.** { *; }
+-keep class com.github.dart_lang.jni_flutter.** { *; }
