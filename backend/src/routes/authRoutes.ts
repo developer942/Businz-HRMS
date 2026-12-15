@@ -3,6 +3,7 @@ import {
   changePassword,
   forgotPassword,
   getOtpAuthConfig,
+  listMyCompanies,
   login,
   logout,
   me,
@@ -10,6 +11,8 @@ import {
   requestEmailOtpLogin,
   requestMobileOtpLogin,
   resetPassword,
+  selectCompany,
+  switchCompany,
   verifyEmailOtpLogin,
   verifyMobileOtpLogin,
   verifyResetOtp,
@@ -20,6 +23,9 @@ import { authRateLimiter } from '../middleware/rateLimiter.js';
 export const authRouter = Router();
 
 authRouter.post('/login', authRateLimiter, login);
+authRouter.post('/select-company', authRateLimiter, selectCompany);
+authRouter.post('/switch-company', authenticateToken, switchCompany);
+authRouter.get('/companies', authenticateToken, listMyCompanies);
 authRouter.post('/refresh', refreshSession);
 authRouter.post('/logout', logout);
 authRouter.get('/me', authenticateToken, me);

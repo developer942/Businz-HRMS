@@ -7,9 +7,10 @@ class IntegrationService {
     /**
      * Reads a company integration setting from PostgreSQL with automatic PostgREST proxy fallback
      */
-    async readSettingVal(settingKey) {
+    async readSettingVal(settingKey, companyId = 'company-a') {
+        const cleanCompany = String(companyId || '').trim() || 'company-a';
         try {
-            const res = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = $1 LIMIT 1`, [settingKey]);
+            const res = await query(`SELECT setting_val FROM public.company_settings WHERE company_id = $1 AND setting_key = $2 LIMIT 1`, [cleanCompany, settingKey]);
             if (res.rows && res.rows.length > 0 && res.rows[0].setting_val) {
                 return res.rows[0].setting_val;
             }
@@ -21,6 +22,7 @@ class IntegrationService {
                 const { data, error } = await supabase
                     .from('company_settings')
                     .select('setting_val')
+                    .eq('company_id', cleanCompany)
                     .eq('setting_key', settingKey)
                     .maybeSingle();
                 if (data && !error && data.setting_val) {
@@ -36,15 +38,13 @@ class IntegrationService {
     /**
      * Persists a company integration setting to PostgreSQL public.company_settings with automatic proxy fallback
      */
-    async writeSettingVal(settingKey, payload) {
+    async writeSettingVal(settingKey, payload, companyId = 'company-a') {
+        const cleanCompany = String(companyId || '').trim() || 'company-a';
         try {
-            const existingRow = await query(`SELECT id FROM public.company_settings WHERE setting_key = $1 LIMIT 1`, [settingKey]);
-            if (existingRow.rows.length > 0) {
-                await query(`UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE setting_key = $2`, [JSON.stringify(payload), settingKey]);
-            }
-            else {
-                await query(`INSERT INTO public.company_settings (setting_key, setting_val, created_at, updated_at) VALUES ($1, $2::jsonb, NOW(), NOW())`, [settingKey, JSON.stringify(payload)]);
-            }
+            await query(`INSERT INTO public.company_settings (company_id, setting_key, setting_val, created_at, updated_at)
+         VALUES ($1, $2, $3::jsonb, NOW(), NOW())
+         ON CONFLICT (company_id, setting_key) DO UPDATE
+         SET setting_val = $3::jsonb, updated_at = NOW()`, [cleanCompany, settingKey, JSON.stringify(payload)]);
         }
         catch (pgErr) {
             try {
@@ -52,10 +52,11 @@ class IntegrationService {
                 const { error } = await supabase
                     .from('company_settings')
                     .upsert({
+                    company_id: cleanCompany,
                     setting_key: settingKey,
                     setting_val: payload,
                     updated_at: new Date().toISOString()
-                }, { onConflict: 'setting_key' });
+                }, { onConflict: 'company_id,setting_key' });
                 if (error) {
                     throw error;
                 }
@@ -71,7 +72,7 @@ class IntegrationService {
     // ==========================================================================
     async getMetaAdsConfig(companyId = 'company-a') {
         const settingKey = `meta_ads_config_${companyId}`;
-        const val = await this.readSettingVal(settingKey);
+        const val = await this.readSettingVal(settingKey, companyId);
         if (val) {
             return {
                 businessId: val.businessId || '',
@@ -92,7 +93,7 @@ class IntegrationService {
             encryptedToken = encryptCredential(config.pageAccessToken.trim());
         }
         else {
-            const existingVal = await this.readSettingVal(settingKey);
+            const existingVal = await this.readSettingVal(settingKey, companyId);
             if (existingVal) {
                 encryptedToken = existingVal.pageAccessTokenEncrypted || '';
             }
@@ -106,7 +107,7 @@ class IntegrationService {
             targetJobPost: config.targetJobPost || '',
             updatedAt: new Date().toISOString()
         };
-        await this.writeSettingVal(settingKey, payload);
+        await this.writeSettingVal(settingKey, payload, companyId);
     }
     async testMetaAdsConnection(config) {
         const token = config.pageAccessToken.trim();
@@ -182,7 +183,7 @@ class IntegrationService {
             autoSyncMusterRoll: config.autoSyncMusterRoll ?? false,
             updatedAt: new Date().toISOString()
         };
-        await this.writeSettingVal(settingKey, payload);
+        await this.writeSettingVal(settingKey, payload, companyId);
     }
     async testBiometricsConnection(config) {
         const ip = config.deviceIp.trim();
@@ -255,7 +256,7 @@ class IntegrationService {
     // ==========================================================================
     async getAccountingConfig(companyId = 'company-a') {
         const settingKey = `accounting_config_${companyId}`;
-        const val = await this.readSettingVal(settingKey);
+        const val = await this.readSettingVal(settingKey, companyId);
         if (val) {
             return {
                 accountingProvider: val.accountingProvider || 'Tally Prime XML Server',
@@ -276,7 +277,7 @@ class IntegrationService {
             encryptedAuth = encryptCredential(config.authToken.trim());
         }
         else {
-            const existingVal = await this.readSettingVal(settingKey);
+            const existingVal = await this.readSettingVal(settingKey, companyId);
             if (existingVal) {
                 encryptedAuth = existingVal.authTokenEncrypted || '';
             }
@@ -290,7 +291,7 @@ class IntegrationService {
             autoSyncFrequency: config.autoSyncFrequency,
             updatedAt: new Date().toISOString()
         };
-        await this.writeSettingVal(settingKey, payload);
+        await this.writeSettingVal(settingKey, payload, companyId);
     }
     async testAccountingConnection(config) {
         if (config.accountingProvider === 'Tally Prime XML Server') {

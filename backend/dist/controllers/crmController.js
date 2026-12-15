@@ -4,9 +4,64 @@
  * Portions adapted from wacrm (https://github.com/ArnasDon/wacrm)
  * Copyright (c) 2026 Arnas Donauskas - MIT License
  */
-import { crmRepository } from '../repositories/crmRepository.js';
+import { crmRepository, isSuppressedMetaTemplate } from '../repositories/crmRepository.js';
 import { crmMessageSender } from '../services/whatsapp/crmMessageSender.js';
 import { metaApiClient } from '../services/whatsapp/metaApiClient.js';
+const ALLOWED_HEADER_MEDIA_MIMES = {
+    'image/png': { maxBytes: 5 * 1024 * 1024, defaultExt: 'png' },
+    'image/jpeg': { maxBytes: 5 * 1024 * 1024, defaultExt: 'jpg' },
+    'image/jpg': { maxBytes: 5 * 1024 * 1024, defaultExt: 'jpg' },
+    'image/webp': { maxBytes: 5 * 1024 * 1024, defaultExt: 'webp' },
+    'video/mp4': { maxBytes: 16 * 1024 * 1024, defaultExt: 'mp4' },
+    'video/3gpp': { maxBytes: 16 * 1024 * 1024, defaultExt: '3gp' },
+    'application/pdf': { maxBytes: 25 * 1024 * 1024, defaultExt: 'pdf' },
+};
+function buildPublicMediaUrls(req, assetId) {
+    const relativeUrl = `/api/v1/crm/public-media/${assetId}`;
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+    const isLocalHost = !host || host.includes('localhost') || host.includes('127.0.0.1');
+    const proto = forwardedProto || (isLocalHost ? req.protocol || 'http' : 'https');
+    const publicUrl = host ? `${proto}://${host}${relativeUrl}` : `https://hrms.businz.com${relativeUrl}`;
+    return { url: relativeUrl, publicUrl };
+}
+function decodeMediaDataUrl(dataUrl, fallbackMime) {
+    const trimmed = String(dataUrl || '').trim();
+    const match = trimmed.match(/^data:([^;]+);base64,(.+)$/s);
+    if (!match) {
+        throw new Error('Invalid media data URL. Expected a base64-encoded image, video, or PDF.');
+    }
+    let mimeType = match[1].split(';')[0].trim().toLowerCase();
+    if (mimeType === 'image/jpg')
+        mimeType = 'image/jpeg';
+    if (!ALLOWED_HEADER_MEDIA_MIMES[mimeType] && fallbackMime) {
+        const cleanFallback = fallbackMime.split(';')[0].trim().toLowerCase();
+        if (ALLOWED_HEADER_MEDIA_MIMES[cleanFallback]) {
+            mimeType = cleanFallback === 'image/jpg' ? 'image/jpeg' : cleanFallback;
+        }
+    }
+    const rule = ALLOWED_HEADER_MEDIA_MIMES[mimeType];
+    if (!rule) {
+        throw new Error(`Unsupported media type "${mimeType}". Allowed: PNG, JPG, WEBP, MP4, or PDF.`);
+    }
+    const buffer = Buffer.from(match[2], 'base64');
+    if (!buffer || buffer.length === 0) {
+        throw new Error('Uploaded file is empty (0 bytes).');
+    }
+    if (buffer.length > rule.maxBytes) {
+        const maxMb = Math.round(rule.maxBytes / (1024 * 1024));
+        throw new Error(`File exceeds maximum allowed size of ${maxMb} MB.`);
+    }
+    return { mimeType, buffer };
+}
+function isValidHeaderMediaUrl(val) {
+    const clean = String(val || '').trim();
+    if (!clean)
+        return false;
+    return (/^https?:\/\//i.test(clean) ||
+        clean.startsWith('/api/v1/crm/public-media/') ||
+        clean.startsWith('/api/crm/public-media/'));
+}
 export class CrmController {
     // ============================================================
     // Contacts
@@ -66,7 +121,7 @@ export class CrmController {
                 companyName,
                 designation,
                 category: category || 'Customers',
-                consentStatus: consentStatus || 'Unknown',
+                consentStatus: (!consentStatus || consentStatus === 'Unknown') ? 'Opted In' : consentStatus,
                 notes,
                 avatarUrl
             });
@@ -179,12 +234,13 @@ export class CrmController {
     async assignTag(req, res) {
         try {
             const id = String(req.params.id); // contactId
+            const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
             const { tagId } = req.body;
             if (!tagId) {
                 res.status(400).json({ success: false, error: 'tagId is required' });
                 return;
             }
-            await crmRepository.assignTagToContact(id, String(tagId));
+            await crmRepository.assignTagToContact(id, String(tagId), companyId);
             res.status(200).json({ success: true });
         }
         catch (err) {
@@ -195,7 +251,8 @@ export class CrmController {
         try {
             const id = String(req.params.id);
             const tagId = String(req.params.tagId);
-            await crmRepository.removeTagFromContact(id, tagId);
+            const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+            await crmRepository.removeTagFromContact(id, tagId, companyId);
             res.status(200).json({ success: true });
         }
         catch (err) {
@@ -211,9 +268,11 @@ export class CrmController {
             const status = req.query.status;
             const assignedEmployeeId = req.query.assignedEmployeeId;
             const search = req.query.search;
-            const limit = parseInt(req.query.limit || '50', 10);
-            const offset = parseInt(req.query.offset || '0', 10);
-            const convs = await crmRepository.getConversations({
+            const parsedLimit = parseInt(req.query.limit || '500', 10);
+            const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(1, parsedLimit), 2000) : 500;
+            const parsedOffset = parseInt(req.query.offset || '0', 10);
+            const offset = Number.isFinite(parsedOffset) ? Math.max(0, parsedOffset) : 0;
+            const page = await crmRepository.getConversationsPage({
                 companyId,
                 status,
                 assignedEmployeeId,
@@ -221,7 +280,13 @@ export class CrmController {
                 limit,
                 offset
             });
-            res.status(200).json({ success: true, data: convs });
+            res.setHeader('Cache-Control', 'no-store');
+            res.status(200).json({
+                success: true,
+                data: page.conversations,
+                total: page.total,
+                counts: page.counts
+            });
         }
         catch (err) {
             res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to fetch conversations' });
@@ -283,15 +348,53 @@ export class CrmController {
             res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to assign conversation' });
         }
     }
+    async updateConversationStatus(req, res) {
+        try {
+            const companyId = req.user?.company_id || 'company-a';
+            const id = String(req.params.id || '').trim();
+            const status = String(req.body?.status || '').trim().toLowerCase();
+            if (!['open', 'closed', 'snoozed'].includes(status)) {
+                res.status(400).json({ success: false, error: 'Status must be open, closed, or snoozed' });
+                return;
+            }
+            const updated = await crmRepository.updateConversationStatus(id, status, companyId);
+            if (!updated) {
+                res.status(404).json({ success: false, error: 'Conversation not found' });
+                return;
+            }
+            const counts = await crmRepository.getConversationCounts(companyId);
+            res.status(200).json({ success: true, data: updated, counts });
+        }
+        catch (err) {
+            res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to update conversation status' });
+        }
+    }
     async markAsRead(req, res) {
         try {
             const companyId = req.user?.company_id || 'company-a';
             const id = String(req.params.id);
             await crmRepository.markConversationRead(id, companyId);
-            res.status(200).json({ success: true });
+            const counts = await crmRepository.getConversationCounts(companyId);
+            res.status(200).json({ success: true, counts });
         }
         catch (err) {
             res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to mark as read' });
+        }
+    }
+    async markAsUnread(req, res) {
+        try {
+            const companyId = req.user?.company_id || 'company-a';
+            const id = String(req.params.id);
+            const updated = await crmRepository.markConversationUnread(id, companyId);
+            if (!updated) {
+                res.status(404).json({ success: false, error: 'Conversation not found' });
+                return;
+            }
+            const counts = await crmRepository.getConversationCounts(companyId);
+            res.status(200).json({ success: true, data: updated, counts });
+        }
+        catch (err) {
+            res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to mark as unread' });
         }
     }
     // ============================================================
@@ -496,6 +599,69 @@ export class CrmController {
             });
         }
     }
+    async uploadHeaderMedia(req, res) {
+        try {
+            const companyId = req.user?.company_id || 'company-a';
+            const { dataUrl, filename, mimeType } = req.body || {};
+            if (!dataUrl || typeof dataUrl !== 'string') {
+                res.status(400).json({ success: false, error: 'dataUrl (base64 file payload) is required' });
+                return;
+            }
+            const decoded = decodeMediaDataUrl(dataUrl, typeof mimeType === 'string' ? mimeType : undefined);
+            const ext = ALLOWED_HEADER_MEDIA_MIMES[decoded.mimeType]?.defaultExt || 'png';
+            const safeFilename = (typeof filename === 'string' && filename.trim())
+                ? filename.trim()
+                : `template-header.${ext}`;
+            const saved = await crmRepository.saveMediaAsset({
+                companyId,
+                filename: safeFilename,
+                mimeType: decoded.mimeType,
+                buffer: decoded.buffer,
+            });
+            const { url, publicUrl } = buildPublicMediaUrls(req, saved.id);
+            res.status(201).json({
+                success: true,
+                data: {
+                    id: saved.id,
+                    url,
+                    publicUrl,
+                    filename: saved.filename,
+                    mimeType: saved.mimeType,
+                    byteSize: saved.byteSize,
+                },
+            });
+        }
+        catch (err) {
+            const msg = err instanceof Error ? err.message : 'Failed to upload header media';
+            const isClientErr = /invalid|unsupported|exceeds|empty|required/i.test(msg);
+            res.status(isClientErr ? 400 : 500).json({ success: false, error: msg });
+        }
+    }
+    async getPublicMediaAsset(req, res) {
+        try {
+            const id = String(req.params.id || '').trim();
+            const asset = await crmRepository.getMediaAssetById(id);
+            if (!asset) {
+                res.status(404).json({ success: false, error: 'Media asset not found' });
+                return;
+            }
+            const safeMime = ALLOWED_HEADER_MEDIA_MIMES[asset.mimeType] ? asset.mimeType : 'application/octet-stream';
+            const safeName = asset.filename.replace(/["\\\r\n]/g, '_');
+            res.setHeader('Content-Type', safeMime);
+            res.setHeader('Content-Length', String(asset.buffer.length));
+            res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+            res.status(200).send(asset.buffer);
+        }
+        catch (err) {
+            res.status(500).json({
+                success: false,
+                error: err instanceof Error ? err.message : 'Failed to serve media asset',
+            });
+        }
+    }
     async createBroadcast(req, res) {
         try {
             const companyId = req.user?.company_id || 'company-a';
@@ -580,11 +746,17 @@ export class CrmController {
             const skipAutoSync = String(req.query.skipAutoSync || '').toLowerCase() === 'true';
             let templates = await crmRepository.getTemplates(companyId, { category, status, search });
             // If database has 0 templates and no query filters, attempt an initial auto-sync with Meta
+            // while respecting deleted template tombstones so intentionally deleted templates never resurrect
             if (!skipAutoSync && templates.length === 0 && !category && !status && !search) {
                 try {
-                    const metaRes = await metaApiClient.getTemplates(companyId);
+                    const [metaRes, deletedMap] = await Promise.all([
+                        metaApiClient.getTemplates(companyId),
+                        crmRepository.getDeletedTemplatesMap(companyId),
+                    ]);
                     if (metaRes.success && Array.isArray(metaRes.data) && metaRes.data.length > 0) {
                         for (const mt of metaRes.data) {
+                            if (isSuppressedMetaTemplate(mt, deletedMap))
+                                continue;
                             await crmRepository.upsertMetaTemplate(mt, companyId);
                         }
                         templates = await crmRepository.getTemplates(companyId);
@@ -594,6 +766,7 @@ export class CrmController {
                     // Non-blocking auto-sync
                 }
             }
+            res.setHeader('Cache-Control', 'no-store');
             res.status(200).json({ success: true, data: templates });
         }
         catch (err) {
@@ -618,7 +791,7 @@ export class CrmController {
     async saveTemplateDraft(req, res) {
         try {
             const companyId = req.user?.company_id || 'company-a';
-            const { name, category, language, headerType, headerContent, headerExample, bodyText, bodyExampleValues, footerText, buttons, rawComponents, status } = req.body;
+            const { id, name, category, language, headerType, headerContent, headerExample, bodyText, bodyExampleValues, footerText, buttons, rawComponents, status } = req.body;
             if (!name || !name.trim()) {
                 res.status(400).json({ success: false, error: 'Template name is required' });
                 return;
@@ -641,13 +814,47 @@ export class CrmController {
                 res.status(400).json({ success: false, error: 'Category must be MARKETING, UTILITY, or AUTHENTICATION' });
                 return;
             }
+            const normHeaderType = String(headerType || 'NONE').toUpperCase();
+            let resolvedHeaderContent = headerContent ? String(headerContent).trim() : null;
+            let resolvedHeaderExample = Array.isArray(headerExample)
+                ? headerExample.filter(Boolean).map((v) => String(v).trim())
+                : [];
+            // If a media header was provided as a base64 data URL, persist it into crm_media_assets
+            // and store a clean permanent URL in both headerContent and headerExample
+            if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(normHeaderType)) {
+                const rawMediaSource = resolvedHeaderExample[0] || resolvedHeaderContent || '';
+                if (rawMediaSource.startsWith('data:')) {
+                    const decoded = decodeMediaDataUrl(rawMediaSource);
+                    const ext = ALLOWED_HEADER_MEDIA_MIMES[decoded.mimeType]?.defaultExt || 'png';
+                    const preferredName = resolvedHeaderContent && !resolvedHeaderContent.startsWith('data:') && !isValidHeaderMediaUrl(resolvedHeaderContent)
+                        ? resolvedHeaderContent
+                        : `${cleanName}-header.${ext}`;
+                    const asset = await crmRepository.saveMediaAsset({
+                        companyId,
+                        filename: preferredName,
+                        mimeType: decoded.mimeType,
+                        buffer: decoded.buffer,
+                    });
+                    const { publicUrl } = buildPublicMediaUrls(req, asset.id);
+                    resolvedHeaderContent = publicUrl;
+                    resolvedHeaderExample = [publicUrl];
+                }
+                else if (isValidHeaderMediaUrl(rawMediaSource)) {
+                    resolvedHeaderContent = rawMediaSource;
+                    resolvedHeaderExample = [rawMediaSource];
+                }
+                else if (isValidHeaderMediaUrl(resolvedHeaderContent)) {
+                    resolvedHeaderExample = [resolvedHeaderContent];
+                }
+            }
             const saved = await crmRepository.saveTemplateDraft({
+                id: typeof id === 'string' && id.trim() ? id.trim() : undefined,
                 name: cleanName,
                 category: cat,
                 language: language || 'en',
-                headerType: headerType || 'NONE',
-                headerContent: headerContent || null,
-                headerExample: headerExample || [],
+                headerType: normHeaderType,
+                headerContent: resolvedHeaderContent,
+                headerExample: resolvedHeaderExample,
                 bodyText: bodyText.trim(),
                 bodyExampleValues: bodyExampleValues || [],
                 footerText: footerText ? footerText.trim() : null,
@@ -655,10 +862,65 @@ export class CrmController {
                 rawComponents: rawComponents || [],
                 status: status || 'DRAFT'
             }, companyId);
+            // Creating/saving a fresh template with this name clears any prior delete suppression
+            await crmRepository.clearDeletedTemplate(companyId, cleanName, language || 'en');
             res.status(200).json({ success: true, data: saved });
         }
         catch (err) {
             res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to save template draft' });
+        }
+    }
+    async updateTemplateHeaderMedia(req, res) {
+        try {
+            const companyId = req.user?.company_id || 'company-a';
+            const id = String(req.params.id || '').trim();
+            const { headerUrl, dataUrl, filename, mimeType } = req.body || {};
+            if (!id) {
+                res.status(400).json({ success: false, error: 'Template ID is required' });
+                return;
+            }
+            const existing = await crmRepository.getTemplateById(id, companyId);
+            if (!existing) {
+                res.status(404).json({ success: false, error: 'Template not found' });
+                return;
+            }
+            let finalUrl = typeof headerUrl === 'string' ? headerUrl.trim() : '';
+            if (typeof dataUrl === 'string' && dataUrl.trim().startsWith('data:')) {
+                const decoded = decodeMediaDataUrl(dataUrl, typeof mimeType === 'string' ? mimeType : undefined);
+                const ext = ALLOWED_HEADER_MEDIA_MIMES[decoded.mimeType]?.defaultExt || 'png';
+                const safeFilename = (typeof filename === 'string' && filename.trim())
+                    ? filename.trim()
+                    : `${existing.name}-header.${ext}`;
+                const asset = await crmRepository.saveMediaAsset({
+                    companyId,
+                    filename: safeFilename,
+                    mimeType: decoded.mimeType,
+                    buffer: decoded.buffer,
+                });
+                finalUrl = buildPublicMediaUrls(req, asset.id).publicUrl;
+            }
+            if (!finalUrl || !isValidHeaderMediaUrl(finalUrl)) {
+                res.status(400).json({
+                    success: false,
+                    error: 'A valid public image/media URL or uploaded image file is required.',
+                });
+                return;
+            }
+            const updated = await crmRepository.updateTemplateHeaderMedia(id, companyId, finalUrl);
+            if (!updated) {
+                res.status(404).json({ success: false, error: 'Template not found' });
+                return;
+            }
+            res.status(200).json({
+                success: true,
+                message: 'Template header image updated successfully.',
+                data: updated,
+            });
+        }
+        catch (err) {
+            const msg = err instanceof Error ? err.message : 'Failed to update template header image';
+            const isClientErr = /invalid|unsupported|exceeds|empty|required/i.test(msg);
+            res.status(isClientErr ? 400 : 500).json({ success: false, error: msg });
         }
     }
     async submitTemplateToMeta(req, res) {
@@ -767,23 +1029,38 @@ export class CrmController {
     async syncMetaTemplates(req, res) {
         try {
             const companyId = req.user?.company_id || 'company-a';
-            const metaRes = await metaApiClient.getTemplates(companyId);
+            const [metaRes, deletedMap] = await Promise.all([
+                metaApiClient.getTemplates(companyId),
+                crmRepository.getDeletedTemplatesMap(companyId),
+            ]);
             if (!metaRes.success) {
                 res.status(400).json({ success: false, error: metaRes.error });
                 return;
             }
-            const metaTemplates = metaRes.data || [];
+            const rawMetaTemplates = metaRes.data || [];
+            const activeMetaTemplates = [];
             let syncedCount = 0;
-            for (const tmpl of metaTemplates) {
+            for (const tmpl of rawMetaTemplates) {
+                if (isSuppressedMetaTemplate(tmpl, deletedMap)) {
+                    continue;
+                }
                 await crmRepository.upsertMetaTemplate(tmpl, companyId);
+                activeMetaTemplates.push(tmpl);
                 syncedCount++;
             }
-            const prunedCount = await crmRepository.pruneMissingMetaTemplates(companyId, metaTemplates.map((tmpl) => ({
+            // Clean up non-localOnly tombstones once Meta itself stops returning those deleted templates
+            await crmRepository.pruneObsoleteDeletedTemplates(companyId, rawMetaTemplates.map((tmpl) => ({
+                id: tmpl.id,
+                name: String(tmpl.name || '').toLowerCase().trim(),
+                language: String(tmpl.language || 'en').trim()
+            })));
+            const prunedCount = await crmRepository.pruneMissingMetaTemplates(companyId, activeMetaTemplates.map((tmpl) => ({
                 name: String(tmpl.name || '').toLowerCase().trim(),
                 language: String(tmpl.language || 'en').trim()
             })));
             const allTemplates = await crmRepository.getTemplates(companyId);
             const removedNote = prunedCount > 0 ? ` Removed ${prunedCount} deleted template(s).` : '';
+            res.setHeader('Cache-Control', 'no-store');
             res.status(200).json({
                 success: true,
                 message: `Successfully synchronized ${syncedCount} template(s) from Meta Cloud API.${removedNote}`,
@@ -847,14 +1124,17 @@ export class CrmController {
             const isMetaTemplate = Boolean(template.metaTemplateId || (template.status && template.status !== 'DRAFT'));
             let metaDeleted = false;
             let metaAlreadyMissing = false;
+            let deletedByName = false;
             // Delete on Meta Cloud API first for synced/submitted templates unless user explicitly chose local-only removal
             if (isMetaTemplate && !localOnly) {
                 const metaRes = await metaApiClient.deleteTemplate(template.name, companyId, template.metaTemplateId);
                 if (metaRes.success) {
                     metaDeleted = true;
+                    deletedByName = Boolean(metaRes.deletedByName);
                 }
                 else if (metaRes.notFoundOnMeta) {
                     metaAlreadyMissing = true;
+                    deletedByName = Boolean(metaRes.deletedByName);
                 }
                 else {
                     console.warn('[CrmController] Meta template deletion failed:', metaRes);
@@ -867,7 +1147,11 @@ export class CrmController {
                     return;
                 }
             }
-            const deleted = await crmRepository.deleteTemplate(id, companyId);
+            const deleted = await crmRepository.deleteTemplate(id, companyId, {
+                name: template.name,
+                language: template.language,
+                deleteAllLanguagesByName: deletedByName,
+            });
             if (!deleted) {
                 res.status(500).json({
                     success: false,
@@ -875,17 +1159,30 @@ export class CrmController {
                 });
                 return;
             }
+            // Persist tombstone so Meta eventual consistency or subsequent Sync Meta never resurrects deleted templates
+            if (isMetaTemplate) {
+                await crmRepository.recordDeletedTemplate({
+                    companyId,
+                    name: template.name,
+                    language: template.language,
+                    metaTemplateId: template.metaTemplateId,
+                    localOnly,
+                    allLanguages: deletedByName,
+                });
+            }
             const message = localOnly
-                ? `Template "${template.name}" removed from HRMS database (Meta Cloud API untouched).`
+                ? `Template "${template.name}" permanently removed from HRMS.`
                 : metaDeleted
                     ? `Template "${template.name}" deleted from Meta Cloud API and HRMS database.`
                     : metaAlreadyMissing
                         ? `Template "${template.name}" was already absent on Meta and has been deleted from HRMS.`
                         : `Template draft "${template.name}" deleted successfully.`;
+            res.setHeader('Cache-Control', 'no-store');
             res.status(200).json({
                 success: true,
                 metaDeleted,
                 localOnly,
+                deletedByName,
                 message
             });
         }

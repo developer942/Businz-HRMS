@@ -25,11 +25,28 @@ class HrmsRepository {
       _payrollRecordsCache = {};
   final Map<String, ({Map<String, dynamic> data, DateTime at})>
       _leaveBalanceCache = {};
+  final Map<String, ({Map<String, dynamic> data, DateTime at})>
+      _shiftStatusCache = {};
+  Map<String, dynamic>? _attendanceSummaryCache;
+  DateTime? _attendanceSummaryCacheAt;
+  final Map<String, Future<dynamic>> _inFlight = {};
+  String? _resolvedAttendanceColumns;
 
   static const _cacheTtl = Duration(minutes: 2);
   static const _longCacheTtl = Duration(minutes: 10);
   static const _payrollCacheTtl = Duration(seconds: 60);
   static const _leaveBalanceCacheTtl = Duration(seconds: 45);
+  static const _shortHomeCacheTtl = Duration(seconds: 15);
+
+  Future<T> _dedupe<T>(String key, Future<T> Function() loader) {
+    final existing = _inFlight[key];
+    if (existing != null) return existing as Future<T>;
+    final future = loader().whenComplete(() {
+      _inFlight.remove(key);
+    });
+    _inFlight[key] = future;
+    return future;
+  }
 
   // Tier-1 photo-free columns (includes optional OT/late duration columns).
   static const _attendancePayrollColumnsRich =
@@ -53,17 +70,27 @@ class HrmsRepository {
     final dir = descending ? 'desc' : 'asc';
     final rangeFilter =
         'date=gte.$fromIso&date=lte.$toIso&order=date.$dir&limit=$limit';
-    for (final cols in const [
-      _attendancePayrollColumnsRich,
-      _attendancePayrollColumnsWeb,
-      _attendancePayrollColumnsCore,
-    ]) {
+    final tiers = <String>[
+      if (_resolvedAttendanceColumns != null) _resolvedAttendanceColumns!,
+      for (final cols in const [
+        _attendancePayrollColumnsRich,
+        _attendancePayrollColumnsWeb,
+        _attendancePayrollColumnsCore,
+      ])
+        if (cols != _resolvedAttendanceColumns) cols,
+    ];
+    for (final cols in tiers) {
       try {
-        return await gatewayList(
+        final rows = await gatewayList(
           'attendance_records',
           query: 'select=$cols&$rangeFilter',
         );
+        _resolvedAttendanceColumns = cols;
+        return rows;
       } catch (_) {
+        if (_resolvedAttendanceColumns == cols) {
+          _resolvedAttendanceColumns = null;
+        }
         // Retry with the narrower verified column list if an optional column
         // (such as calculated_ot_hours) is absent on this PostgreSQL instance.
       }
@@ -89,6 +116,10 @@ class HrmsRepository {
     _holidaysCache = null;
     _holidaysCacheAt = null;
     _leaveBalanceCache.clear();
+    _shiftStatusCache.clear();
+    _attendanceSummaryCache = null;
+    _attendanceSummaryCacheAt = null;
+    _inFlight.clear();
     invalidatePayrollCache();
   }
 
@@ -146,11 +177,37 @@ class HrmsRepository {
   // Attendance & Corrections
   // ---------------------------------------------------------------------------
 
-  Future<Map<String, dynamic>> attendanceSummary() =>
-      _api.get('/attendance/summary');
+  Future<Map<String, dynamic>> attendanceSummary() {
+    if (_attendanceSummaryCache != null &&
+        _attendanceSummaryCacheAt != null &&
+        DateTime.now().difference(_attendanceSummaryCacheAt!) <
+            _shortHomeCacheTtl) {
+      return Future<Map<String, dynamic>>.value(_attendanceSummaryCache!);
+    }
+    return _dedupe<Map<String, dynamic>>('attendance_summary', () async {
+      final data = await _api.get('/attendance/summary');
+      _attendanceSummaryCache = data;
+      _attendanceSummaryCacheAt = DateTime.now();
+      return data;
+    });
+  }
 
-  Future<Map<String, dynamic>> shiftStatus(String employeeId) =>
-      _api.get('/attendance/shift-status', query: {'employeeId': employeeId});
+  Future<Map<String, dynamic>> shiftStatus(String employeeId) {
+    final key = employeeId.trim().toLowerCase();
+    final hit = _shiftStatusCache[key];
+    if (hit != null &&
+        DateTime.now().difference(hit.at) < _shortHomeCacheTtl) {
+      return Future<Map<String, dynamic>>.value(hit.data);
+    }
+    return _dedupe<Map<String, dynamic>>('shift_status:$key', () async {
+      final data = await _api.get(
+        '/attendance/shift-status',
+        query: {'employeeId': employeeId},
+      );
+      _shiftStatusCache[key] = (data: data, at: DateTime.now());
+      return data;
+    });
+  }
 
   Future<List<Map<String, dynamic>>> attendance({
     String? employeeId,
@@ -397,8 +454,13 @@ class HrmsRepository {
   Future<List<Map<String, dynamic>>> overtimeRecords() =>
       _list('/overtime').catchError((_) => <Map<String, dynamic>>[]);
 
-  Future<Map<String, dynamic>> punch(Map<String, dynamic> payload) =>
-      _api.post('/attendance/punch', body: payload);
+  Future<Map<String, dynamic>> punch(Map<String, dynamic> payload) async {
+    final res = await _api.post('/attendance/punch', body: payload);
+    _shiftStatusCache.clear();
+    _attendanceSummaryCache = null;
+    _attendanceSummaryCacheAt = null;
+    return res;
+  }
 
   Future<Map<String, dynamic>> verifyFace(
           String employeeId, String photoBase64) =>
@@ -408,8 +470,13 @@ class HrmsRepository {
       });
 
   Future<Map<String, dynamic>> correctAttendance(
-          Map<String, dynamic> payload) =>
-      _api.post('/attendance/correct', body: payload);
+          Map<String, dynamic> payload) async {
+    final res = await _api.post('/attendance/correct', body: payload);
+    _shiftStatusCache.clear();
+    _attendanceSummaryCache = null;
+    _attendanceSummaryCacheAt = null;
+    return res;
+  }
 
   // ---------------------------------------------------------------------------
   // Leaves & Holidays

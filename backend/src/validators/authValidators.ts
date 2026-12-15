@@ -7,6 +7,7 @@ export const loginSchema = z.union([
       z.string().min(1, 'User ID or Email is required')
     ),
     password: z.string().min(1, 'Password is required'),
+    companyId: z.string().trim().min(1).optional(),
   }),
   z.object({
     email: z.preprocess(
@@ -18,8 +19,18 @@ export const loginSchema = z.union([
         })
     ),
     password: z.string().min(1, 'Password is required'),
+    companyId: z.string().trim().min(1).optional(),
   }),
 ]);
+
+export const selectCompanySchema = z.object({
+  companySelectionToken: z.string().trim().min(1, 'Company selection token is required'),
+  companyId: z.string().trim().min(1, 'Target company ID is required'),
+});
+
+export const switchCompanySchema = z.object({
+  companyId: z.string().trim().min(1, 'Target company ID is required'),
+});
 
 export const changePasswordSchema = z
   .object({

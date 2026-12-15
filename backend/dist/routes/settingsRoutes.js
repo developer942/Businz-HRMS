@@ -5,11 +5,10 @@ import { requireRoles } from '../middleware/rbacMiddleware.js';
 import { parseGoogleMapsLink } from '../utils/googleMapsParser.js';
 import { ssrfSafeMapFetch, validateSafeMapUrl, SsrfBlockedError, } from '../utils/ssrfSafeFetch.js';
 export const settingsRouter = Router();
-// Public read access for canonical office geofence boundaries so Face Attendance and HRMSContext
-// always validate against the authoritative PostgreSQL office coordinates.
-settingsRouter.get('/geofence', getGeofenceSettings);
-// All remaining settings endpoints require authentication
+// All settings endpoints require authentication
 settingsRouter.use(authenticateToken);
+// Canonical office geofence boundaries scoped strictly by verified session tenant
+settingsRouter.get('/geofence', getGeofenceSettings);
 // Resolve Google Maps link (protected against SSRF, unsafe schemes, private IPs, and untrusted redirects)
 settingsRouter.post('/resolve-map-link', requireRoles([
     'Super Admin',

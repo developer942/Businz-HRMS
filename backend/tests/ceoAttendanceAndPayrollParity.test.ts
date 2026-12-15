@@ -74,7 +74,7 @@ describe('CEO Dashboard Active Headcount & Attendance Summary Parity', () => {
 
     const summary = await attendanceRepository.getTodaySummary('2026-11-30');
 
-    expect(empSpy).toHaveBeenCalledWith({ includeInactive: false });
+    expect(empSpy).toHaveBeenCalledWith(expect.objectContaining({ includeInactive: false, companyId: 'company-a' }));
     expect(summary.totalEmployees).toBe(36);
     expect(summary.presentCount).toBe(27);
     expect(summary.lateCount).toBe(4);

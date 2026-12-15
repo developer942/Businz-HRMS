@@ -242,7 +242,7 @@ describe('BUSINZ HRMS — Employee Directory Permanent Data Integrity Regression
         const found = state.employees.find(e => String(e.employee_id || '').trim().toLowerCase() === code);
         return { rows: found ? [{ id: found.id }] : [], rowCount: found ? 1 : 0 };
       }
-      if (norm === 'SELECT employee_id FROM public.employees') {
+      if (norm.startsWith('SELECT employee_id FROM public.employees')) {
         return { rows: state.employees.map(e => ({ employee_id: e.employee_id })), rowCount: state.employees.length };
       }
       if (norm.includes('SELECT id, first_name, last_name FROM public.employees WHERE id::text = $1 OR LOWER(employee_id) = LOWER($1)')) {
@@ -290,9 +290,10 @@ describe('BUSINZ HRMS — Employee Directory Permanent Data Integrity Regression
 
       // SELECT ... FROM public.employees ... FOR UPDATE (strict row lookup)
       if (norm.includes('FROM public.employees') && norm.includes('FOR UPDATE')) {
-        const ident = String(params.length >= 2 ? params[1] : params[0] || '').trim().toLowerCase();
+        // Tenant-scoped lookups may also bind company_id; resolve the identifier param that matches an employee
+        const candidates = params.map((p: any) => String(p || '').trim().toLowerCase()).filter(Boolean);
         const found = state.employees.find(
-          e => String(e.id).toLowerCase() === ident || String(e.employee_id).toLowerCase() === ident
+          e => candidates.includes(String(e.id).toLowerCase()) || candidates.includes(String(e.employee_id).toLowerCase())
         );
         if (!found) return { rows: [], rowCount: 0 };
         const dept = state.departments.find(d => d.id === found.department_id);

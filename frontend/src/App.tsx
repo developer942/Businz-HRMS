@@ -3,12 +3,19 @@ import React, { Suspense, useEffect, useState } from 'react';
 import { HRMSProvider, useHRMS } from './context/HRMSContext';
 import { AppLayout } from './components/layout/AppLayout';
 import { LoginPage } from './components/auth/LoginPage';
-import { authService, toAppUser } from './services/authService';
+import { authService, clearTenantLocalStorageCaches, toAppUser } from './services/authService';
+import { saasService, type WorkspaceEntitlements } from './services/saasService';
 import { initGlobalKeyboardGuard } from './utils/keyboardUtils';
 import type { PublicPolicyRoute } from './components/public/PublicPolicyPages';
 
 const PublicPolicyPages = React.lazy(() =>
   import('./components/public/PublicPolicyPages').then((m) => ({ default: m.PublicPolicyPages }))
+);
+const SuperAdminPortal = React.lazy(() =>
+  import('./components/platform/SuperAdminPortal').then((m) => ({ default: m.SuperAdminPortal }))
+);
+const SubscriptionExpiredView = React.lazy(() =>
+  import('./components/billing/SubscriptionExpiredView').then((m) => ({ default: m.SubscriptionExpiredView }))
 );
 
 function resolvePublicPolicyRoute(pathname: string): PublicPolicyRoute | null {
@@ -30,7 +37,7 @@ const getRestoredModuleName = (): string => {
 };
 
 const AuthenticatedApp: React.FC = () => {
-  const { updateCurrentUser, setActiveModule, resetToDashboard, syncAllWithCloud } = useHRMS();
+  const { currentUser, updateCurrentUser, setActiveModule, resetToDashboard, syncAllWithCloud } = useHRMS();
   const [authState, setAuthState] = useState<'checking' | 'authenticated' | 'anonymous'>(() => {
     const cached = authService.getCachedSessionUser(false);
     if (cached) return 'authenticated';
@@ -38,6 +45,7 @@ const AuthenticatedApp: React.FC = () => {
     return hasAnyLocal ? 'checking' : 'anonymous';
   });
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+  const [workspaceEntitlements, setWorkspaceEntitlements] = useState<WorkspaceEntitlements | null>(null);
 
   useEffect(() => {
     // Install global keyboard protection across entire HRMS
@@ -127,20 +135,54 @@ const AuthenticatedApp: React.FC = () => {
     };
   }, []); // Run only once on mount to restore initial session
 
+  useEffect(() => {
+    let mounted = true;
+    if (authState !== 'authenticated' || currentUser?.isPlatformSuperAdmin) {
+      setWorkspaceEntitlements(null);
+      return;
+    }
+    void saasService.getWorkspaceEntitlements()
+      .then((ent) => {
+        if (!mounted) return;
+        setWorkspaceEntitlements(ent);
+        if (ent && Array.isArray(ent.enabledModules)) {
+          updateCurrentUser({
+            enabledModules: ent.enabledModules,
+            isGrandfathered: ent.isGrandfathered,
+          });
+        }
+      })
+      .catch(() => {
+        // Ignore if running in pre-migration environment
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [authState, currentUser?.companyId, currentUser?.isPlatformSuperAdmin]);
+
   const logout = () => {
+    const prevCompanyId = currentUser?.companyId || currentUser?.company_id;
     void authService.logout();
+    clearTenantLocalStorageCaches(prevCompanyId);
+    setWorkspaceEntitlements(null);
     resetToDashboard?.();
     setActiveModule('dashboard');
     setSessionNotice(null);
     updateCurrentUser({
-      id: 'USR-001',
-      name: 'Admin',
-      email: 'developer@businz.com',
-      role: 'Super Admin',
+      id: '',
+      name: '',
+      email: '',
+      role: 'Employee',
       avatar: '',
-      department: 'Management',
-      designation: 'CEO',
-      employeeId: 'EMP-000'
+      department: '',
+      designation: '',
+      employeeId: '',
+      companyId: undefined,
+      company_id: undefined,
+      isPlatformSuperAdmin: false,
+      platformRole: null,
+      isGrandfathered: false,
+      enabledModules: [],
     });
     setAuthState('anonymous');
   };
@@ -150,6 +192,38 @@ const AuthenticatedApp: React.FC = () => {
       <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', color: '#475569' }}>
         Verifying secure session…
       </div>
+    );
+  }
+
+  const isPlatformAdmin = Boolean(
+    currentUser?.isPlatformSuperAdmin && currentUser?.platformRole === 'PLATFORM_SUPER_ADMIN'
+  );
+  const isSubscriptionBlocked = Boolean(
+    authState === 'authenticated' &&
+      !isPlatformAdmin &&
+      !currentUser?.isGrandfathered &&
+      workspaceEntitlements &&
+      !workspaceEntitlements.isGrandfathered &&
+      workspaceEntitlements.accessAllowed === false
+  );
+
+  if (authState === 'authenticated' && isPlatformAdmin) {
+    return (
+      <Suspense fallback={<div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', color: '#475569' }}>Loading Platform Portal…</div>}>
+        <SuperAdminPortal onLogout={logout} />
+      </Suspense>
+    );
+  }
+
+  if (isSubscriptionBlocked) {
+    return (
+      <Suspense fallback={<div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', color: '#475569' }}>Loading Billing Status…</div>}>
+        <SubscriptionExpiredView
+          companyName={workspaceEntitlements?.companyName}
+          statusCode={workspaceEntitlements?.subscriptionStatus}
+          onLogout={logout}
+        />
+      </Suspense>
     );
   }
 

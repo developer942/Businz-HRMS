@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../app/providers.dart';
+import '../../../core/models/permission_matrix.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../../core/widgets/businz_design_system.dart';
@@ -43,39 +45,38 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
     }
     final scheme = Theme.of(context).colorScheme;
 
-    return permissions.when(
-      loading: () => const BusinzLoadingSkeleton(itemCount: 6, height: 68),
-      error: (_, __) => const SizedBox.shrink(),
-      data: (matrix) {
-        final allowedModules = modulesForUser(user, matrix);
-        final q = _query.trim().toLowerCase();
-        final filtered = q.isEmpty
-            ? allowedModules
-            : allowedModules.where((item) {
-                return item.resolveTitle(user).toLowerCase().contains(q) ||
-                    item.resolveSubtitle(user).toLowerCase().contains(q) ||
-                    item.section.label.toLowerCase().contains(q);
-              }).toList(growable: false);
+    // Render immediately with role-safe fallback permissions so switching to More
+    // never flashes a loading skeleton while server RBAC finishes hydrating.
+    final matrix = permissions.value ?? PermissionMatrix.fallback(user.role);
+    final allowedModules = modulesForUser(user, matrix);
+    final q = _query.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? allowedModules
+        : allowedModules.where((item) {
+            return item.resolveTitle(user).toLowerCase().contains(q) ||
+                item.resolveSubtitle(user).toLowerCase().contains(q) ||
+                item.section.label.toLowerCase().contains(q);
+          }).toList(growable: false);
 
-        final grouped = <ModuleSection, List<ModuleDefinition>>{};
-        for (final item in filtered) {
-          grouped.putIfAbsent(item.section, () => []).add(item);
-        }
+    final grouped = <ModuleSection, List<ModuleDefinition>>{};
+    for (final item in filtered) {
+      grouped.putIfAbsent(item.section, () => []).add(item);
+    }
 
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(
-            16,
-            10,
-            16,
-            AppTokens.floatingNavClearance + 20,
-          ),
-          children: [
-            // Apple Liquid Glass Profile Hero Card
-            BusinzGlossCard(
-              blur: true,
-              blurSigma: 20,
-              borderRadius: AppTokens.radiusCardLg,
-              glossStrength: 1.1,
+    return ListView(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(500),
+      padding: const EdgeInsets.fromLTRB(
+        16,
+        10,
+        16,
+        AppTokens.floatingNavClearance + 20,
+      ),
+      children: [
+        // Crisp Glossy Profile Hero Card (zero scrolling BackdropFilter jank)
+        BusinzGlossCard(
+          blur: false,
+          borderRadius: AppTokens.radiusCardLg,
+          glossStrength: 1.1,
               onTap: () =>
                   GoRouter.maybeOf(context)?.push('/module/profile'),
               padding: const EdgeInsets.all(16),
@@ -248,8 +249,6 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
             ),
           ],
         );
-      },
-    );
   }
 }
 

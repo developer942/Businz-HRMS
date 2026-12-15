@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { query } from '../config/database.js';
+import { hasDatabaseColumn, query } from '../config/database.js';
 import { env } from '../config/env.js';
 export const REFRESH_COOKIE_NAME = 'businz_hrms_rt';
 const SLIDING_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days sliding window
@@ -64,6 +64,9 @@ async function ensureRefreshTable() {
 const mapRow = (row) => ({
     id: String(row.id),
     userId: String(row.user_id),
+    platformUserId: row.platform_user_id ? String(row.platform_user_id) : null,
+    activeCompanyId: row.active_company_id ? String(row.active_company_id) : null,
+    membershipId: row.membership_id ? String(row.membership_id) : null,
     employeeCode: String(row.employee_code),
     tokenHash: String(row.token_hash),
     tokenFamily: String(row.token_family),
@@ -98,6 +101,9 @@ export class RefreshSessionRepository {
             const rec = {
                 id: crypto.randomUUID(),
                 userId: params.userId,
+                platformUserId: params.platformUserId || null,
+                activeCompanyId: params.activeCompanyId || null,
+                membershipId: params.membershipId || null,
                 employeeCode: params.employeeCode,
                 tokenHash,
                 tokenFamily,
@@ -115,19 +121,40 @@ export class RefreshSessionRepository {
             memorySessionsByHash.set(tokenHash, rec);
             return { refreshToken: rawToken, expiresAt, tokenFamily };
         }
-        await query(`INSERT INTO public.auth_refresh_tokens
-         (user_id, employee_code, token_hash, token_family, auth_method, user_agent, ip_address, absolute_expires_at, expires_at)
-       VALUES ($1, $2, $3, $4::uuid, $5, $6, $7, $8, $9)`, [
-            params.userId,
-            params.employeeCode,
-            tokenHash,
-            tokenFamily,
-            authMethod,
-            params.userAgent ? params.userAgent.slice(0, 250) : null,
-            params.ipAddress ? params.ipAddress.slice(0, 64) : null,
-            absoluteExpiresAt.toISOString(),
-            expiresAt.toISOString(),
-        ]);
+        const hasTenantCols = await hasDatabaseColumn('auth_refresh_tokens', 'active_company_id').catch(() => false);
+        if (hasTenantCols) {
+            await query(`INSERT INTO public.auth_refresh_tokens
+           (user_id, platform_user_id, active_company_id, membership_id, employee_code, token_hash, token_family, auth_method, user_agent, ip_address, absolute_expires_at, expires_at)
+         VALUES ($1, $2::uuid, $3, $4::uuid, $5, $6, $7::uuid, $8, $9, $10, $11, $12)`, [
+                params.userId,
+                params.platformUserId || null,
+                params.activeCompanyId || null,
+                params.membershipId || null,
+                params.employeeCode,
+                tokenHash,
+                tokenFamily,
+                authMethod,
+                params.userAgent ? params.userAgent.slice(0, 250) : null,
+                params.ipAddress ? params.ipAddress.slice(0, 64) : null,
+                absoluteExpiresAt.toISOString(),
+                expiresAt.toISOString(),
+            ]);
+        }
+        else {
+            await query(`INSERT INTO public.auth_refresh_tokens
+           (user_id, employee_code, token_hash, token_family, auth_method, user_agent, ip_address, absolute_expires_at, expires_at)
+         VALUES ($1, $2, $3, $4::uuid, $5, $6, $7, $8, $9)`, [
+                params.userId,
+                params.employeeCode,
+                tokenHash,
+                tokenFamily,
+                authMethod,
+                params.userAgent ? params.userAgent.slice(0, 250) : null,
+                params.ipAddress ? params.ipAddress.slice(0, 64) : null,
+                absoluteExpiresAt.toISOString(),
+                expiresAt.toISOString(),
+            ]);
+        }
         // Opportunistic expired token pruning (~2% of logins)
         if (Math.random() < 0.02) {
             void query(`DELETE FROM public.auth_refresh_tokens WHERE expires_at < NOW() - INTERVAL '7 days' OR revoked_at < NOW() - INTERVAL '7 days'`).catch(() => { });
@@ -224,20 +251,39 @@ export class RefreshSessionRepository {
             }
             return { status: 'REVOKED' };
         }
-        const insertRes = await query(`INSERT INTO public.auth_refresh_tokens
-         (user_id, employee_code, token_hash, token_family, auth_method, user_agent, ip_address, absolute_expires_at, expires_at)
-       VALUES ($1, $2, $3, $4::uuid, $5, $6, $7, $8, $9)
-       RETURNING *`, [
-            existing.userId,
-            existing.employeeCode,
-            newHash,
-            existing.tokenFamily,
-            existing.authMethod,
-            (meta?.userAgent || existing.userAgent || '').slice(0, 250) || null,
-            (meta?.ipAddress || existing.ipAddress || '').slice(0, 64) || null,
-            existing.absoluteExpiresAt.toISOString(),
-            nextExpiry.toISOString(),
-        ]);
+        const hasTenantCols = await hasDatabaseColumn('auth_refresh_tokens', 'active_company_id').catch(() => false);
+        const insertRes = hasTenantCols
+            ? await query(`INSERT INTO public.auth_refresh_tokens
+             (user_id, platform_user_id, active_company_id, membership_id, employee_code, token_hash, token_family, auth_method, user_agent, ip_address, absolute_expires_at, expires_at)
+           VALUES ($1, $2::uuid, $3, $4::uuid, $5, $6, $7::uuid, $8, $9, $10, $11, $12)
+           RETURNING *`, [
+                existing.userId,
+                existing.platformUserId || null,
+                existing.activeCompanyId || null,
+                existing.membershipId || null,
+                existing.employeeCode,
+                newHash,
+                existing.tokenFamily,
+                existing.authMethod,
+                (meta?.userAgent || existing.userAgent || '').slice(0, 250) || null,
+                (meta?.ipAddress || existing.ipAddress || '').slice(0, 64) || null,
+                existing.absoluteExpiresAt.toISOString(),
+                nextExpiry.toISOString(),
+            ])
+            : await query(`INSERT INTO public.auth_refresh_tokens
+             (user_id, employee_code, token_hash, token_family, auth_method, user_agent, ip_address, absolute_expires_at, expires_at)
+           VALUES ($1, $2, $3, $4::uuid, $5, $6, $7, $8, $9)
+           RETURNING *`, [
+                existing.userId,
+                existing.employeeCode,
+                newHash,
+                existing.tokenFamily,
+                existing.authMethod,
+                (meta?.userAgent || existing.userAgent || '').slice(0, 250) || null,
+                (meta?.ipAddress || existing.ipAddress || '').slice(0, 64) || null,
+                existing.absoluteExpiresAt.toISOString(),
+                nextExpiry.toISOString(),
+            ]);
         return {
             status: 'ROTATED',
             session: insertRes.rows[0] ? mapRow(insertRes.rows[0]) : existing,

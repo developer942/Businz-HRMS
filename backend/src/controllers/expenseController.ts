@@ -40,8 +40,9 @@ export const listExpenses = async (req: Request, res: Response, next: NextFuncti
       return;
     }
     const includeInlineBlobs = req.query.includeReceipts === 'true';
+    const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
     const expenses = await expenseRepository.list(
-      req.user?.company_id || req.user?.companyId || 'company-a',
+      companyId,
       ownEmployeeId,
       isAccounts,
       { includeInlineBlobs }
@@ -67,9 +68,10 @@ export const getExpenseReceipt = async (req: Request, res: Response, next: NextF
     );
     const isEmployee = role === 'Employee' && !isAccounts;
     const ownEmployeeId = (isEmployee || isAccounts) ? req.user?.employeeId : undefined;
+    const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
     const receipt = await expenseRepository.getReceiptById(
       id,
-      req.user?.company_id || req.user?.companyId || 'company-a',
+      companyId,
       ownEmployeeId,
       isAccounts
     );
@@ -106,7 +108,8 @@ export const createExpense = async (req: Request, res: Response, next: NextFunct
       return;
     }
 
-    const expense = await expenseRepository.create(req.user?.company_id || req.user?.companyId || 'company-a', { ...input, employeeId });
+    const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
+    const expense = await expenseRepository.create(companyId, { ...input, employeeId });
     res.status(201).json({ success: true, data: expense });
   } catch (error) {
     next(error);
@@ -123,7 +126,8 @@ export const approveExpenseClaim = async (req: Request, res: Response, next: Nex
 
     const approvedById = req.user?.id || req.user?.employeeId;
     const { display, roleLabel } = formatApproverWithRole(req.user);
-    const expense = await expenseRepository.approve(id, approvedById, display, roleLabel);
+    const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
+    const expense = await expenseRepository.approve(id, approvedById, display, roleLabel, companyId);
     res.json({ success: true, data: expense, message: 'Expense claim approved.' });
   } catch (error: any) {
     res.status(400).json({ success: false, error: { code: 'APPROVAL_FAILED', message: error.message || 'Approval failed.', details: [] } });
@@ -145,7 +149,8 @@ export const rejectExpenseClaim = async (req: Request, res: Response, next: Next
 
     const approvedById = req.user?.id || req.user?.employeeId;
     const { display, roleLabel } = formatApproverWithRole(req.user);
-    const expense = await expenseRepository.reject(id, rejectionReason.trim(), approvedById, display, roleLabel);
+    const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
+    const expense = await expenseRepository.reject(id, rejectionReason.trim(), approvedById, display, roleLabel, companyId);
     res.json({ success: true, data: expense, message: 'Expense claim rejected.' });
   } catch (error: any) {
     res.status(400).json({ success: false, error: { code: 'REJECTION_FAILED', message: error.message || 'Rejection failed.', details: [] } });
@@ -176,6 +181,7 @@ export const disburseExpenseClaim = async (req: Request, res: Response, next: Ne
     }
 
     const { display } = formatApproverWithRole(req.user);
+    const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
     const expense = await expenseRepository.disburse(id, {
       amountPaid: Number(amountPaid),
       paymentMode,
@@ -184,7 +190,7 @@ export const disburseExpenseClaim = async (req: Request, res: Response, next: Ne
       paymentProofPath: paymentProofPath ? String(paymentProofPath).trim() : undefined,
       remarks: remarks ? remarks.trim() : undefined,
       disbursedBy: display,
-    });
+    }, companyId);
 
     res.json({ success: true, data: expense, message: 'Payment disbursement recorded successfully by Accounts.' });
   } catch (error: any) {

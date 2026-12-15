@@ -1,10 +1,13 @@
 import { Router } from 'express';
 import { authenticateToken } from '../middleware/authMiddleware.js';
+import { requireActiveSubscription, requireModuleEntitlement } from '../middleware/tenantContext.js';
 import { advanceSalaryController } from '../controllers/advanceSalaryController.js';
 
 export const advanceSalaryRouter = Router();
 
 advanceSalaryRouter.use(authenticateToken);
+advanceSalaryRouter.use(requireActiveSubscription());
+advanceSalaryRouter.use(requireModuleEntitlement('advance_salary'));
 
 advanceSalaryRouter.get('/', (req, res) => advanceSalaryController.list(req, res));
 advanceSalaryRouter.get('/:id', (req, res) => advanceSalaryController.getById(req, res));

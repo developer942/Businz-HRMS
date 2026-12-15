@@ -508,28 +508,30 @@ function mapLegacySettingEntry(raw) {
         idempotencyKey: raw.idempotencyKey,
     });
 }
-async function readLegacySettingRecords() {
+async function readLegacySettingRecords(companyId = 'company-a') {
+    const cleanCompany = normalizeCompanyId(companyId);
     try {
-        const res = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = 'loan_records_data' LIMIT 1`);
+        const res = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = 'loan_records_data' AND company_id = $1 LIMIT 1`, [cleanCompany]);
         const val = res.rows[0]?.setting_val;
         if (!Array.isArray(val))
             return [];
-        return val.map(mapLegacySettingEntry).filter((r) => Boolean(r));
+        return val
+            .map((entry) => mapLegacySettingEntry({ ...entry, companyId: entry?.companyId || entry?.company_id || cleanCompany }))
+            .filter((r) => Boolean(r));
     }
     catch {
         return [];
     }
 }
-async function syncLegacySettingRecords(allRecords) {
+async function syncLegacySettingRecords(allRecords, companyId = 'company-a') {
+    const cleanCompany = normalizeCompanyId(companyId);
+    const companyRecords = allRecords.filter((r) => normalizeCompanyId(r.companyId) === cleanCompany);
     try {
-        const existingRes = await query(`SELECT id FROM public.company_settings WHERE setting_key = 'loan_records_data' LIMIT 1`);
-        const serialized = JSON.stringify(allRecords);
-        if (existingRes.rows.length > 0) {
-            await query(`UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE setting_key = 'loan_records_data'`, [serialized]);
-        }
-        else {
-            await query(`INSERT INTO public.company_settings (setting_key, setting_val) VALUES ('loan_records_data', $1::jsonb)`, [serialized]);
-        }
+        const serialized = JSON.stringify(companyRecords);
+        await query(`INSERT INTO public.company_settings (company_id, setting_key, setting_val, updated_at)
+       VALUES ($1, 'loan_records_data', $2::jsonb, NOW())
+       ON CONFLICT (company_id, setting_key) DO UPDATE
+       SET setting_val = $2::jsonb, updated_at = NOW()`, [cleanCompany, serialized]);
     }
     catch (err) {
         // Non-fatal compatibility sync: relational tables remain authoritative
@@ -537,9 +539,10 @@ async function syncLegacySettingRecords(allRecords) {
     }
 }
 export class AdvanceSalaryRepository {
-    async getActivePolicy() {
+    async getActivePolicy(companyId = 'company-a') {
+        const cleanCompany = normalizeCompanyId(companyId);
         try {
-            const res = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = 'loan_policies_data' LIMIT 1`);
+            const res = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = 'loan_policies_data' AND company_id = $1 LIMIT 1`, [cleanCompany]);
             const val = res.rows[0]?.setting_val;
             if (Array.isArray(val) && val.length > 0) {
                 return val.find((p) => String(p?.status || '').toLowerCase() === 'active') || val[0];
@@ -557,15 +560,10 @@ export class AdvanceSalaryRepository {
     async listAll(companyId) {
         const hasRelational = await hasRelationalAdvanceTable();
         if (!hasRelational) {
-            const legacy = await readLegacySettingRecords();
-            if (!companyId)
-                return legacy;
-            const target = normalizeCompanyId(companyId).toLowerCase();
-            return legacy.filter((r) => normalizeCompanyId(r.companyId).toLowerCase() === target);
+            return readLegacySettingRecords(companyId || 'company-a');
         }
-        // Continuously sync any records written via legacy company_settings.loan_records_data
-        // (e.g. older installed mobile APKs writing via /api/v1/data/proxy) so they never vanish.
-        await this.syncLegacySettingsIntoRelational();
+        // Continuously sync any records written via legacy company_settings.loan_records_data for this tenant
+        await this.syncLegacySettingsIntoRelational(undefined, { companyId });
         const params = [];
         const whereClause = companyId ? `WHERE LOWER(r.company_id) = LOWER($1)` : '';
         if (companyId)
@@ -733,16 +731,16 @@ export class AdvanceSalaryRepository {
                 ]);
             }
         });
-        await this.mirrorAllToLegacySettings();
+        await this.mirrorAllToLegacySettings(reconciled.companyId);
         return (await this.findById(reconciled.id, reconciled.companyId)) || reconciled;
     }
     async updateReview(record, auditLog) {
         const reconciled = reconcileAdvanceRecord(record);
         const hasRelational = await hasRelationalAdvanceTable();
         if (!hasRelational) {
-            const existing = await readLegacySettingRecords();
+            const existing = await readLegacySettingRecords(reconciled.companyId);
             const updated = existing.map((r) => (r.id === reconciled.id ? reconciled : r));
-            await syncLegacySettingRecords(updated);
+            await syncLegacySettingRecords(updated, reconciled.companyId);
             return reconciled;
         }
         await withTransaction(async (client) => {
@@ -790,7 +788,7 @@ export class AdvanceSalaryRepository {
                 auditLog.notes ?? null,
             ]);
         });
-        await this.mirrorAllToLegacySettings();
+        await this.mirrorAllToLegacySettings(reconciled.companyId);
         return (await this.findById(reconciled.id, reconciled.companyId)) || reconciled;
     }
     async recordDisbursement(record, disbursement, auditLog) {
@@ -853,13 +851,13 @@ export class AdvanceSalaryRepository {
                 auditLog.notes ?? null,
             ]);
         });
-        await this.mirrorAllToLegacySettings();
+        await this.mirrorAllToLegacySettings(reconciled.companyId);
         return (await this.findById(reconciled.id, reconciled.companyId)) || reconciled;
     }
     async addRepayment(record, repayment, auditLog) {
         const hasRelational = await hasRelationalAdvanceTable();
         if (!hasRelational) {
-            const existing = await readLegacySettingRecords();
+            const existing = await readLegacySettingRecords(record.companyId);
             const target = existing.find((r) => r.id === record.id);
             if (!target)
                 return { record, alreadyRecorded: false };
@@ -872,7 +870,7 @@ export class AdvanceSalaryRepository {
                 repayments: [...target.repayments, repayment],
                 auditLogs: [...target.auditLogs, auditLog],
             });
-            await syncLegacySettingRecords(existing.map((r) => (r.id === updatedRec.id ? updatedRec : r)));
+            await syncLegacySettingRecords(existing.map((r) => (r.id === updatedRec.id ? updatedRec : r)), record.companyId);
             return { record: updatedRec, alreadyRecorded: false };
         }
         let inserted = false;
@@ -950,7 +948,7 @@ export class AdvanceSalaryRepository {
             ]);
         });
         if (inserted) {
-            await this.mirrorAllToLegacySettings();
+            await this.mirrorAllToLegacySettings(record.companyId);
         }
         const fresh = (await this.findById(record.id, record.companyId)) || record;
         return { record: fresh, alreadyRecorded: !inserted };
@@ -965,13 +963,23 @@ export class AdvanceSalaryRepository {
         const hasRelational = await hasRelationalAdvanceTable();
         if (!hasRelational)
             return { imported: [], updated: 0 };
+        const scopedCompany = options.companyId ? normalizeCompanyId(options.companyId) : undefined;
         const legacy = Array.isArray(rawLegacyEntries)
-            ? rawLegacyEntries.map(mapLegacySettingEntry).filter((r) => Boolean(r))
-            : await readLegacySettingRecords();
+            ? rawLegacyEntries
+                .map((entry) => mapLegacySettingEntry({
+                ...entry,
+                companyId: scopedCompany || entry?.companyId || entry?.company_id || 'company-a',
+            }))
+                .filter((r) => Boolean(r))
+            : await readLegacySettingRecords(scopedCompany || 'company-a');
         if (legacy.length === 0)
             return { imported: [], updated: 0 };
-        const existingRes = await query(`SELECT id, status, employee_id, employee_uuid, basic_salary, monthly_ctc, eligible_limit_amount
-         FROM public.advance_salary_requests`);
+        const existingRes = scopedCompany
+            ? await query(`SELECT id, status, employee_id, employee_uuid, basic_salary, monthly_ctc, eligible_limit_amount
+             FROM public.advance_salary_requests
+            WHERE LOWER(company_id) = LOWER($1)`, [scopedCompany])
+            : await query(`SELECT id, status, employee_id, employee_uuid, basic_salary, monthly_ctc, eligible_limit_amount
+             FROM public.advance_salary_requests`);
         const existingById = new Map();
         for (const row of existingRes.rows) {
             existingById.set(String(row.id), row);
@@ -996,7 +1004,7 @@ export class AdvanceSalaryRepository {
         if (missing.length === 0 && upgradable.length === 0 && unenrichedExisting.length === 0) {
             return { imported: [], updated: 0 };
         }
-        const policy = await this.getActivePolicy();
+        const policy = await this.getActivePolicy(scopedCompany || 'company-a');
         const empLookupKeys = Array.from(new Set([...missing, ...unenrichedExisting]
             .flatMap((r) => [r.employeeId, r.employeeUuid])
             .map((v) => String(v || '').trim().toLowerCase())
@@ -1302,11 +1310,24 @@ export class AdvanceSalaryRepository {
         }
         return { imported, updated: updatedCount };
     }
-    async mirrorAllToLegacySettings() {
-        // listAll() first syncs any newly arrived legacy mobile records into relational storage,
-        // ensuring mirroring NEVER overwrites or drops concurrent mobile submissions.
+    async mirrorAllToLegacySettings(companyId) {
+        if (companyId) {
+            const cleanCompany = normalizeCompanyId(companyId);
+            const companyRecords = await this.listAll(cleanCompany);
+            await syncLegacySettingRecords(companyRecords, cleanCompany);
+            return;
+        }
         const all = await this.listAll();
-        await syncLegacySettingRecords(all);
+        const byCompany = new Map();
+        for (const rec of all) {
+            const cid = normalizeCompanyId(rec.companyId);
+            if (!byCompany.has(cid))
+                byCompany.set(cid, []);
+            byCompany.get(cid).push(rec);
+        }
+        for (const [cid, list] of byCompany.entries()) {
+            await syncLegacySettingRecords(list, cid);
+        }
     }
     mapDbRow(row, repayments, auditLogs) {
         const companyId = normalizeCompanyId(row.company_id);

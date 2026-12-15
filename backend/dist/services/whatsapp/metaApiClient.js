@@ -7,6 +7,15 @@
  */
 import { query } from '../../config/database.js';
 import { decryptCredential } from '../../utils/crypto.js';
+import { crmRepository } from '../../repositories/crmRepository.js';
+const PUBLIC_MEDIA_ASSET_REGEX = /\/api(?:\/v1)?\/crm\/public-media\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+export function extractPublicMediaAssetId(url) {
+    const clean = String(url || '').trim();
+    if (!clean)
+        return null;
+    const match = clean.match(PUBLIC_MEDIA_ASSET_REGEX);
+    return match?.[1] || null;
+}
 const META_MEDIA_ID_REGEX = /^[A-Za-z0-9._-]{4,128}$/;
 const ALLOWED_META_MEDIA_HOST_SUFFIXES = [
     '.fbsbx.com',
@@ -203,8 +212,18 @@ export class MetaApiClient {
                 if (trimmed.startsWith('4::') || (trimmed.startsWith('upload:') && !trimmed.startsWith('data:'))) {
                     return { success: true, handle: trimmed };
                 }
-                // Data URL format: data:<mime>;base64,<data>
-                if (trimmed.startsWith('data:')) {
+                // If it points to a locally persisted CRM public-media asset, load bytes straight from PostgreSQL
+                const localAssetId = extractPublicMediaAssetId(trimmed);
+                if (localAssetId) {
+                    const asset = await crmRepository.getMediaAssetById(localAssetId);
+                    if (!asset || !asset.buffer || asset.buffer.length === 0) {
+                        return { success: false, error: 'Uploaded header media file could not be found in storage.' };
+                    }
+                    detectedMime = asset.mimeType || mimeType;
+                    fileBuffer = asset.buffer;
+                }
+                else if (trimmed.startsWith('data:')) {
+                    // Data URL format: data:<mime>;base64,<data>
                     const match = trimmed.match(/^data:([^;]+);base64,(.+)$/s);
                     if (!match) {
                         return { success: false, error: 'Invalid data URL format for header media.' };
@@ -269,6 +288,49 @@ export class MetaApiClient {
             return {
                 success: false,
                 error: `Meta Media Upload Exception: ${err.message || 'Unknown network error'}`
+            };
+        }
+    }
+    /**
+     * Uploads a media binary directly to Meta Cloud API Media endpoint (`POST /{phoneNumberId}/media`)
+     * and returns a Meta Media ID suitable for template message header `image: { id }` delivery.
+     */
+    async uploadMediaBuffer(buffer, mimeType = 'image/png', filename = 'header-image.png', companyId = 'company-a') {
+        const config = await this.getConfig(companyId);
+        if (!config || !config.phoneNumberId || !config.accessToken) {
+            return { success: false, error: 'WhatsApp Meta credentials not configured.' };
+        }
+        if (!buffer || buffer.length === 0) {
+            return { success: false, error: 'Media binary is empty.' };
+        }
+        try {
+            const cleanMime = String(mimeType || 'image/png').split(';')[0].trim().toLowerCase();
+            const normalizedMime = cleanMime === 'image/jpg' ? 'image/jpeg' : cleanMime;
+            const form = new FormData();
+            form.append('messaging_product', 'whatsapp');
+            form.append('type', normalizedMime);
+            form.append('file', new Blob([new Uint8Array(buffer)], { type: normalizedMime }), filename || 'header-image.png');
+            const url = `${this.baseUrl}/${config.phoneNumberId}/media`;
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${config.accessToken}`,
+                },
+                body: form,
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data?.id) {
+                const errMsg = data?.error?.error_user_msg ||
+                    data?.error?.message ||
+                    `Meta Media Upload failed (HTTP ${res.status})`;
+                return { success: false, error: errMsg };
+            }
+            return { success: true, mediaId: String(data.id) };
+        }
+        catch (err) {
+            return {
+                success: false,
+                error: err instanceof Error ? err.message : 'Network error uploading media to Meta',
             };
         }
     }
@@ -470,9 +532,14 @@ export class MetaApiClient {
             return { res, data };
         };
         try {
+            let usedNameOnly = !cleanHsmId;
             let { res, data } = await executeDelete(Boolean(cleanHsmId));
-            // If Meta rejected the hsm_id parameter specifically, retry once by template name alone
-            if (!res.ok && cleanHsmId && data?.error?.code === 100 && /hsm_id/i.test(String(data?.error?.message || ''))) {
+            // If deleting with a stored hsm_id fails for any non-auth reason (stale hsm_id,
+            // parameter error, or template ID mismatch), retry once by template name alone
+            // so Meta actually deletes the template cleanly.
+            const isAuthFailure = res.status === 401 || data?.error?.code === 190;
+            if (!res.ok && cleanHsmId && !isAuthFailure) {
+                usedNameOnly = true;
                 ({ res, data } = await executeDelete(false));
             }
             if (!res.ok) {
@@ -493,12 +560,13 @@ export class MetaApiClient {
                 return {
                     success: false,
                     notFoundOnMeta,
+                    deletedByName: usedNameOnly,
                     error: details || `Failed to delete template (${res.status})`,
                     errorCode: errCode,
                     errorSubcode: errSubcode
                 };
             }
-            return { success: true };
+            return { success: true, deletedByName: usedNameOnly };
         }
         catch (err) {
             return {
@@ -509,25 +577,39 @@ export class MetaApiClient {
     }
     /**
      * Fetches official message templates registered on Meta WABA
+     * Paginates across pages and excludes DELETED / PENDING_DELETION templates.
      */
     async getTemplates(companyId = 'company-a') {
         const config = await this.getConfig(companyId);
         if (!config || !config.wabaId) {
             return { success: false, error: 'WhatsApp WABA ID not configured' };
         }
-        const url = `${this.baseUrl}/${config.wabaId}/message_templates?fields=id,name,status,category,language,components,quality_score,rejected_reason&limit=100`;
+        let nextUrl = `${this.baseUrl}/${config.wabaId}/message_templates?fields=id,name,status,category,language,components,quality_score,rejected_reason&limit=100`;
+        const collected = [];
         try {
-            const res = await fetch(url, {
-                method: 'GET',
-                headers: {
-                    'Authorization': `Bearer ${config.accessToken}`
+            for (let page = 0; page < 10 && nextUrl; page++) {
+                const res = await fetch(nextUrl, {
+                    method: 'GET',
+                    headers: {
+                        'Authorization': `Bearer ${config.accessToken}`
+                    }
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    return { success: false, error: data?.error?.message || 'Failed to fetch templates' };
                 }
-            });
-            const data = await res.json();
-            if (!res.ok) {
-                return { success: false, error: data?.error?.message || 'Failed to fetch templates' };
+                const rows = Array.isArray(data?.data) ? data.data : [];
+                for (const row of rows) {
+                    const normStatus = String(row?.status || '').toUpperCase();
+                    if (normStatus === 'DELETED' || normStatus === 'PENDING_DELETION') {
+                        continue;
+                    }
+                    collected.push(row);
+                }
+                const candidateNext = typeof data?.paging?.next === 'string' ? data.paging.next : null;
+                nextUrl = candidateNext && candidateNext.startsWith('https://graph.facebook.com/') ? candidateNext : null;
             }
-            return { success: true, data: data?.data || [] };
+            return { success: true, data: collected };
         }
         catch (err) {
             return { success: false, error: err instanceof Error ? err.message : 'Failed to fetch templates' };

@@ -1,10 +1,13 @@
 import { Router } from 'express';
 import { payrollController } from '../controllers/payrollController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
+import { requireActiveSubscription, requireModuleEntitlement } from '../middleware/tenantContext.js';
 import { requireRoles, requirePermission, requireSpecialPermission } from '../middleware/rbacMiddleware.js';
 export const payrollRouter = Router();
 // Apply auth to all payroll routes
 payrollRouter.use(authenticateToken);
+payrollRouter.use(requireActiveSubscription());
+payrollRouter.use(requireModuleEntitlement('payroll'));
 // Settings & Components
 payrollRouter.get('/settings', requirePermission('payroll', 'view'), (req, res, next) => payrollController.getSettings(req, res, next));
 payrollRouter.put('/settings', requirePermission('payroll', 'edit'), (req, res, next) => payrollController.updateSettings(req, res, next));

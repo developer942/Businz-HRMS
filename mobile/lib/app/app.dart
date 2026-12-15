@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../core/config/app_config.dart';
+import '../core/models/permission_matrix.dart';
 import '../core/theme/app_theme.dart';
 import '../core/theme/theme_controller.dart';
 import '../core/widgets/adaptive_components.dart';
@@ -64,9 +65,10 @@ class _ProtectedModule extends ConsumerWidget {
     if (user == null) return const LoginScreen();
     if (user.mustChangePassword) return const RequiredPasswordChangeScreen();
     final permission = ref.watch(permissionProvider);
-    if (permission.isLoading) return const _LaunchScreen();
+    final effectiveMatrix =
+        permission.value ?? PermissionMatrix.fallback(user.role);
     final definition = definitionFor(moduleKey, user: user);
-    final allowed = permission.value?.canAccessModule(moduleKey, user) ?? false;
+    final allowed = effectiveMatrix.canAccessModule(moduleKey, user);
     if (!allowed) {
       return Scaffold(
         appBar: AppBar(title: Text(definition.title)),

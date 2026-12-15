@@ -46,11 +46,11 @@ async function executeMockSql(sqlRaw: string, params: any[] = []): Promise<{ row
     return { rows: [{ tbl: 'public.advance_salary_requests' }] };
   }
 
-  if (sql.includes(`FROM public.company_settings WHERE setting_key = 'loan_policies_data'`)) {
+  if (sql.includes(`setting_key = 'loan_policies_data'`)) {
     return { rows: [{ setting_val: mockState.loanPolicies }] };
   }
 
-  if (sql.includes(`FROM public.company_settings WHERE setting_key = 'loan_records_data'`)) {
+  if (sql.startsWith(`SELECT`) && sql.includes(`setting_key = 'loan_records_data'`)) {
     if (sql.startsWith('SELECT id')) {
       return { rows: [{ id: 'setting-loan-1' }] };
     }
@@ -63,7 +63,8 @@ async function executeMockSql(sqlRaw: string, params: any[] = []): Promise<{ row
   }
 
   if (sql.startsWith(`INSERT INTO public.company_settings`)) {
-    mockState.legacyLoanRecords = JSON.parse(String(params[0] || '[]'));
+    const jsonRaw = params.length >= 2 ? params[1] : params[0];
+    mockState.legacyLoanRecords = JSON.parse(String(jsonRaw || '[]'));
     return { rows: [] };
   }
 

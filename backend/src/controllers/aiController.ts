@@ -8,38 +8,40 @@ import { rbacRepository } from '../repositories/rbacRepository.js';
 const CONFIG_PREFIX = 'gemini_ai_config:';
 const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 const DEFAULT_OCR_MODEL = process.env.GEMINI_OCR_MODEL || 'gemini-3.5-flash-lite';
-let runtimeKey = (process.env.GEMINI_API_KEY || '').trim();
-let runtimeModel = DEFAULT_MODEL;
-let runtimeOcrModel = DEFAULT_OCR_MODEL;
+const DEFAULT_ENV_KEY = (process.env.GEMINI_API_KEY || '').trim();
+const tenantRuntimeConfig = new Map<string, { apiKey: string; model: string; ocrModel: string }>();
 const configCache = new Map<string, { value: AiConfig; expiresAt: number }>();
 
 type AiConfig = { apiKey: string; model: string; ocrModel: string; source: 'database' | 'server_env' | 'none' };
 const cleanKey = (value?: string) => (value || '').trim().replace(/^['"]|['"]$/g, '').replace(/^Bearer\s+/i, '').trim();
 const configKey = (companyId: string) => `${CONFIG_PREFIX}${companyId}`;
-const companyIdFor = (req: Request) => req.user?.company_id || req.user?.companyId || '';
+const companyIdFor = (req: Request) => req.tenant?.companyId || req.user?.company_id || req.user?.companyId || '';
 
 const loadConfig = async (companyId: string): Promise<AiConfig> => {
-  const cached = configCache.get(companyId);
+  const cleanCompany = String(companyId || '').trim();
+  const cached = configCache.get(cleanCompany);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
-  if (companyId) {
+  if (cleanCompany) {
     const result = await query<{ setting_val: any }>(
-      `SELECT setting_val FROM public.company_settings WHERE setting_key = $1 ORDER BY updated_at DESC LIMIT 1`,
-      [configKey(companyId)]
+      `SELECT setting_val FROM public.company_settings
+        WHERE company_id = $1 AND setting_key = $2
+        ORDER BY updated_at DESC LIMIT 1`,
+      [cleanCompany, configKey(cleanCompany)]
     );
     const stored = result.rows[0]?.setting_val;
     if (stored) {
       const apiKey = decryptCredential(String(stored.encryptedApiKey || ''));
-      runtimeKey = apiKey || runtimeKey;
-      runtimeModel = String(stored.chatModel || DEFAULT_MODEL);
-      runtimeOcrModel = String(stored.ocrModel || DEFAULT_OCR_MODEL);
-      if (['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'].includes(runtimeModel)) {
-        runtimeModel = 'gemini-3.5-flash-lite';
+      let model = String(stored.chatModel || DEFAULT_MODEL);
+      let ocrModel = String(stored.ocrModel || DEFAULT_OCR_MODEL);
+      if (['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'].includes(model)) {
+        model = 'gemini-3.5-flash-lite';
       }
-      if (['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'].includes(runtimeOcrModel)) {
-        runtimeOcrModel = 'gemini-3.5-flash-lite';
+      if (['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'].includes(ocrModel)) {
+        ocrModel = 'gemini-3.5-flash-lite';
       }
-      const value: AiConfig = { apiKey, model: runtimeModel, ocrModel: runtimeOcrModel, source: 'database' };
-      configCache.set(companyId, { value, expiresAt: Date.now() + 60_000 });
+      tenantRuntimeConfig.set(cleanCompany, { apiKey: apiKey || DEFAULT_ENV_KEY, model, ocrModel });
+      const value: AiConfig = { apiKey, model, ocrModel, source: 'database' };
+      configCache.set(cleanCompany, { value, expiresAt: Date.now() + 60_000 });
       return value;
     }
   }
@@ -47,8 +49,13 @@ const loadConfig = async (companyId: string): Promise<AiConfig> => {
   return { apiKey, model: DEFAULT_MODEL, ocrModel: DEFAULT_OCR_MODEL, source: apiKey ? 'server_env' : 'none' };
 };
 
-export const getEffectiveKey = (requestKey?: string): string => cleanKey(requestKey) || runtimeKey;
-export const getEffectiveOcrModel = (): string => runtimeOcrModel;
+export const getEffectiveKey = (requestKey?: string, companyId = 'company-a'): string => {
+  const direct = cleanKey(requestKey);
+  if (direct) return direct;
+  return tenantRuntimeConfig.get(companyId)?.apiKey || DEFAULT_ENV_KEY;
+};
+export const getEffectiveOcrModel = (companyId = 'company-a'): string =>
+  tenantRuntimeConfig.get(companyId)?.ocrModel || DEFAULT_OCR_MODEL;
 
 const googleModels = async (apiKey: string, timeoutMs = 10_000) => {
   const controller = new AbortController();
@@ -64,9 +71,10 @@ const googleModels = async (apiKey: string, timeoutMs = 10_000) => {
 };
 
 const can = (req: Request, module: string, action: string): boolean => {
+  const companyId = companyIdFor(req) || 'company-a';
   if (!req.user) return false;
   if (req.user.role === 'Super Admin' || req.user.role === 'CEO') return true;
-  const config = rbacRepository.getRolePermissions(req.user.role);
+  const config = rbacRepository.getRolePermissions(req.user.role, companyId);
   return Boolean(config?.modulePermissions[module]?.includes(action as any));
 };
 
@@ -155,10 +163,10 @@ export const saveAiConfig = async (req: Request, res: Response): Promise<void> =
       updatedBy: req.user?.employeeId || req.user?.id,
       updatedAt: new Date().toISOString()
     });
-    await query(`INSERT INTO public.company_settings (setting_key, setting_val, created_at, updated_at)
-      VALUES ($1, $2::jsonb, NOW(), NOW()) ON CONFLICT (setting_key)
-      DO UPDATE SET setting_val = EXCLUDED.setting_val, updated_at = NOW()`, [configKey(companyId), value]);
-    runtimeKey = apiKey; runtimeModel = chatModel; runtimeOcrModel = ocrModel;
+    await query(`INSERT INTO public.company_settings (company_id, setting_key, setting_val, created_at, updated_at)
+      VALUES ($1, $2, $3::jsonb, NOW(), NOW()) ON CONFLICT (company_id, setting_key)
+      DO UPDATE SET setting_val = EXCLUDED.setting_val, updated_at = NOW()`, [companyId, configKey(companyId), value]);
+    tenantRuntimeConfig.set(companyId, { apiKey, model: chatModel, ocrModel });
     configCache.delete(companyId);
     res.json({ success: true, data: { hasKey: true, model: chatModel, ocrModel } });
   } catch (error: any) {
@@ -234,10 +242,11 @@ Guidelines:
     });
   } catch (error: any) {
     const timedOut = error?.name === 'AbortError';
+    const companyRuntimeModel = tenantRuntimeConfig.get(companyIdFor(req))?.model || DEFAULT_MODEL;
     res.status(timedOut ? 504 : 502).json({
       success: false, error: {
         code: timedOut ? 'GEMINI_TIMEOUT' : 'GENERATION_FAILED',
-        message: error.message || 'Gemini generation failed.', modelUsed: runtimeModel, fallbackUsed: false
+        message: error.message || 'Gemini generation failed.', modelUsed: companyRuntimeModel, fallbackUsed: false
       }
     });
   }

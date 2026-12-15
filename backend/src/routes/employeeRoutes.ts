@@ -16,12 +16,15 @@ import {
   sendEmployeeOfferLetter,
 } from '../controllers/employeeController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
+import { requireActiveSubscription, requireModuleEntitlement } from '../middleware/tenantContext.js';
 import { requireRoles, requirePermission, scopeDataAccess } from '../middleware/rbacMiddleware.js';
 import { credentialDispatchRateLimiter } from '../middleware/rateLimiter.js';
 
 export const employeeRouter = Router();
 
 employeeRouter.use(authenticateToken);
+employeeRouter.use(requireActiveSubscription());
+employeeRouter.use(requireModuleEntitlement('employees'));
 
 // Automated Credential Email Dispatch (Strictly authorized HR/Admin roles with rate limiting)
 employeeRouter.post(

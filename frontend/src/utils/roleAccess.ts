@@ -167,6 +167,52 @@ export function isAccountsRole(user?: { role?: string; employeeId?: string } | n
   );
 }
 
+const FRONTEND_TO_SAAS_MODULE_KEY: Record<string, string> = {
+  dashboard: 'dashboard',
+  employees: 'employees',
+  face_attendance: 'face_attendance',
+  attendance_log: 'attendance_log',
+  attendance: 'attendance',
+  reports: 'reports',
+  leaves: 'leave',
+  shifts: 'shift',
+  overtime: 'overtime',
+  tasks: 'tasks',
+  tracking: 'tracking',
+  customer_data: 'customer_data',
+  whatsapp_crm: 'whatsapp_crm',
+  performance: 'performance',
+  recruitment: 'recruitment',
+  accounts_payment: 'accounts_payment',
+  field_allowance: 'finance_claims',
+  finance: 'finance_claims',
+  payroll: 'payroll',
+  advance_salary: 'advance_salary',
+  petty_cash: 'petty_cash',
+  assets: 'assets',
+  ai_chatbot: 'ai_chatbot',
+  notifications: 'notifications',
+  settings: 'settings',
+  organization: 'settings',
+};
+
+/**
+ * Checks whether a frontend HRMS module is enabled for the user's active company subscription.
+ * Grandfathered VRM ('company-a') always retains full access to all modules.
+ */
+export function isModuleEntitledForUser(
+  moduleId: string,
+  user?: { companyId?: string; company_id?: string; isGrandfathered?: boolean; enabledModules?: string[] } | null
+): boolean {
+  if (!user) return true;
+  if (moduleId === 'profile') return true;
+  const activeCompanyId = user.companyId || user.company_id || 'company-a';
+  if (user.isGrandfathered || activeCompanyId === 'company-a') return true;
+  if (!Array.isArray(user.enabledModules) || user.enabledModules.length === 0) return true;
+  const backendKey = FRONTEND_TO_SAAS_MODULE_KEY[moduleId] || moduleId;
+  return user.enabledModules.includes(backendKey);
+}
+
 export function isCeoOrHrRole(user?: { role?: string; employeeId?: string } | null): boolean {
   return isCeoRole(user) || isHrRole(user);
 }

@@ -77,6 +77,7 @@ export const createShiftRequest = async (req: Request, res: Response, next: Next
   try {
     const validated = createShiftRequestSchema.parse(req.body);
     const employeeId = req.user?.employeeId || req.user?.id;
+    const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
     if (!employeeId) {
       res.status(422).json({
         success: false,
@@ -89,7 +90,7 @@ export const createShiftRequest = async (req: Request, res: Response, next: Next
       ...validated,
       employeeId,
       employeeName: req.user?.name || validated.employeeName,
-    });
+    }, companyId);
     res.status(201).json({ success: true, data: request });
   } catch (err) {
     next(err);
@@ -100,6 +101,7 @@ export const updateShiftRequestReason = async (req: Request, res: Response, next
   try {
     const validated = updateShiftRequestSchema.parse(req.body);
     const employeeId = req.user?.employeeId || req.user?.id;
+    const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
     if (!employeeId) {
       res.status(422).json({
         success: false,
@@ -108,7 +110,7 @@ export const updateShiftRequestReason = async (req: Request, res: Response, next
       return;
     }
 
-    const request = await shiftRepository.updateShiftRequestReason(String(req.params.id), employeeId, validated.reason);
+    const request = await shiftRepository.updateShiftRequestReason(String(req.params.id), employeeId, validated.reason, companyId);
     if (!request) {
       res.status(404).json({
         success: false,

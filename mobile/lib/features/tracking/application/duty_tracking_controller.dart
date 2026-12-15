@@ -34,6 +34,7 @@ extension TrackingRecoveryActionLabel on TrackingRecoveryAction {
 
 class DutyTrackingState {
   const DutyTrackingState({
+    this.companyId,
     this.activeTripId,
     this.employeeId,
     this.assignmentId = '',
@@ -61,6 +62,7 @@ class DutyTrackingState {
     this.totalKm = 0.0,
   });
 
+  final String? companyId;
   final String? activeTripId;
   final String? employeeId;
   final String assignmentId;
@@ -110,6 +112,7 @@ class DutyTrackingState {
   }
 
   DutyTrackingState copyWith({
+    String? companyId,
     String? activeTripId,
     bool clearTrip = false,
     String? employeeId,
@@ -139,6 +142,7 @@ class DutyTrackingState {
     double? totalKm,
   }) {
     return DutyTrackingState(
+      companyId: clearTrip ? null : (companyId ?? this.companyId),
       activeTripId: clearTrip ? null : (activeTripId ?? this.activeTripId),
       employeeId: clearTrip ? null : (employeeId ?? this.employeeId),
       assignmentId: clearTrip ? '' : (assignmentId ?? this.assignmentId),
@@ -459,9 +463,31 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     _lastAcceptedPosition = null;
   }
 
-  String _queueKey(String empId) => '${_queueKeyPrefix}_$empId';
-  String _gapQueueKey(String empId) => '${_gapQueueKeyPrefix}_$empId';
-  String _sessionKey(String empId) => '${_sessionKeyPrefix}_$empId';
+  String _activeCompanyId = 'company-a';
+
+  Future<String> _resolveActiveCompanyId() async {
+    try {
+      final userMap = await _store.readUser();
+      final cid = (userMap?['companyId'] ?? userMap?['company_id'] ?? '')
+          .toString()
+          .trim();
+      if (cid.isNotEmpty) {
+        _activeCompanyId = cid;
+        return cid;
+      }
+    } catch (_) {}
+    return _activeCompanyId;
+  }
+
+  String _queueKey(String empId, [String? companyId]) =>
+      '${_queueKeyPrefix}_${(companyId ?? _activeCompanyId).trim()}_$empId';
+  String _gapQueueKey(String empId, [String? companyId]) =>
+      '${_gapQueueKeyPrefix}_${(companyId ?? _activeCompanyId).trim()}_$empId';
+  String _sessionKey(String empId, [String? companyId]) =>
+      '${_sessionKeyPrefix}_${(companyId ?? _activeCompanyId).trim()}_$empId';
+  String _legacyQueueKey(String empId) => '${_queueKeyPrefix}_$empId';
+  String _legacyGapQueueKey(String empId) => '${_gapQueueKeyPrefix}_$empId';
+  String _legacySessionKey(String empId) => '${_sessionKeyPrefix}_$empId';
 
   static String canonicalCauseFor({
     required TrackingRecoveryAction recoveryAction,
@@ -605,7 +631,9 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
       return;
     }
     try {
+      final companyId = await _resolveActiveCompanyId();
       final payload = <String, dynamic>{
+        'companyId': companyId,
         'tripId': tripId,
         'employeeId': empId,
         'assignmentId': state.assignmentId,
@@ -639,7 +667,10 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
               .toList(growable: false),
         'savedAt': _clock().toUtc().toIso8601String(),
       };
-      await _store.writeProtectedValue(_sessionKey(empId), jsonEncode(payload));
+      await _store.writeProtectedValue(
+        _sessionKey(empId, payload['companyId'] as String?),
+        jsonEncode(payload),
+      );
     } catch (_) {
       // Non-fatal local persistence error
     }
@@ -648,7 +679,11 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
   Future<void> _clearPersistedSession(String? employeeId) async {
     if (employeeId == null || employeeId.isEmpty) return;
     try {
-      await _store.deleteProtectedValue(_sessionKey(employeeId));
+      final companyId = await _resolveActiveCompanyId();
+      await _store.deleteProtectedValue(_sessionKey(employeeId, companyId));
+      if (companyId == 'company-a') {
+        await _store.deleteProtectedValue(_legacySessionKey(employeeId));
+      }
     } catch (_) {
       // Non-fatal
     }
@@ -664,24 +699,37 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     if (!mounted) return false;
     final empId = employeeId.trim();
     if (empId.isEmpty) return false;
+    final companyId = await _resolveActiveCompanyId();
     if (state.hasSession &&
-        state.employeeId != null &&
-        state.employeeId!.trim().toLowerCase() != empId.toLowerCase()) {
-      // Never bleed another employee's in-memory active session into the current user.
+        ((state.employeeId != null &&
+                state.employeeId!.trim().toLowerCase() != empId.toLowerCase()) ||
+            (state.companyId != null &&
+                state.companyId!.trim().toLowerCase() !=
+                    companyId.trim().toLowerCase()))) {
+      // Never bleed another employee's or another company's active session into the current user.
       await _cancelAllActiveResources();
       if (!mounted) return false;
       state = const DutyTrackingState();
     }
     if (state.hasSession &&
         state.employeeId == empId &&
+        (state.companyId == null || state.companyId == companyId) &&
         state.isActivelyCollecting &&
         _subscription != null) {
       return true;
     }
     try {
-      final raw = await _store.readProtectedValue(_sessionKey(empId));
+      var raw = await _store.readProtectedValue(_sessionKey(empId, companyId));
+      if ((raw == null || raw.isEmpty) && companyId == 'company-a') {
+        raw = await _store.readProtectedValue(_legacySessionKey(empId));
+      }
       if (!mounted || raw == null || raw.isEmpty) return false;
       final saved = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      final savedCompanyId =
+          (saved['companyId'] ?? saved['company_id'] ?? '').toString().trim();
+      if (savedCompanyId.isNotEmpty && savedCompanyId != companyId) {
+        return false;
+      }
       final tripId = (saved['tripId'] ?? '').toString().trim();
       if (tripId.isEmpty) return false;
       final lastFixAtRaw = saved['lastFixAt']?.toString();
@@ -899,6 +947,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
       return;
     }
 
+    final activeCompany = await _resolveActiveCompanyId();
     final queuedCount = await _readQueuedCount(cleanEmpId);
     if (!mounted) return;
 
@@ -919,6 +968,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     // If already actively collecting the exact same session, reconcile any fresher
     // server totals and route metadata without restarting the GPS stream or losing local telemetry.
     if (state.activeTripId == cleanTripId &&
+        (state.companyId == null || state.companyId == activeCompany) &&
         state.isActivelyCollecting &&
         _subscription != null) {
       final reconciledValidCount = initialValidFixCount != null
@@ -1028,6 +1078,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     final serviceEnabled = await _isLocationServiceEnabled();
     if (!serviceEnabled) {
       state = DutyTrackingState(
+        companyId: activeCompany,
         activeTripId: cleanTripId,
         employeeId: cleanEmpId,
         assignmentId: assignmentId,
@@ -1071,6 +1122,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     }
     if (permission == LocationPermission.denied) {
       state = DutyTrackingState(
+        companyId: activeCompany,
         activeTripId: cleanTripId,
         employeeId: cleanEmpId,
         assignmentId: assignmentId,
@@ -1108,6 +1160,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     }
     if (permission == LocationPermission.deniedForever) {
       state = DutyTrackingState(
+        companyId: activeCompany,
         activeTripId: cleanTripId,
         employeeId: cleanEmpId,
         assignmentId: assignmentId,
@@ -1152,6 +1205,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     }
 
     state = DutyTrackingState(
+      companyId: activeCompany,
       activeTripId: cleanTripId,
       employeeId: cleanEmpId,
       assignmentId: assignmentId,
@@ -1912,7 +1966,11 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
   }
 
   Future<List<Map<String, dynamic>>> _readGapQueue(String employeeId) async {
-    final raw = await _store.readProtectedValue(_gapQueueKey(employeeId));
+    final companyId = await _resolveActiveCompanyId();
+    var raw = await _store.readProtectedValue(_gapQueueKey(employeeId, companyId));
+    if ((raw == null || raw.isEmpty) && companyId == 'company-a') {
+      raw = await _store.readProtectedValue(_legacyGapQueueKey(employeeId));
+    }
     if (raw == null || raw.isEmpty) return <Map<String, dynamic>>[];
     final decoded = jsonDecode(raw) as List;
     final list = <Map<String, dynamic>>[];
@@ -1921,6 +1979,9 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
       final map = item is String
           ? Map<String, dynamic>.from(jsonDecode(item) as Map)
           : Map<String, dynamic>.from(item as Map);
+      final itemCid =
+          (map['companyId'] ?? map['company_id'] ?? '').toString().trim();
+      if (itemCid.isNotEmpty && itemCid != companyId) continue;
       final id = (map['eventId'] ?? '').toString().trim();
       if (id.isNotEmpty && !seen.add(id)) continue;
       list.add(map);
@@ -1932,16 +1993,24 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     String employeeId,
     List<Map<String, dynamic>> items,
   ) async {
-    final key = _gapQueueKey(employeeId);
+    final companyId = await _resolveActiveCompanyId();
+    final key = _gapQueueKey(employeeId, companyId);
     if (items.isEmpty) {
       await _store.deleteProtectedValue(key);
+      if (companyId == 'company-a') {
+        await _store.deleteProtectedValue(_legacyGapQueueKey(employeeId));
+      }
       return;
     }
     final trimmed =
         items.length > 100 ? items.sublist(items.length - 100) : items;
+    final stamped = trimmed
+        .map((e) => <String, dynamic>{...e, 'companyId': e['companyId'] ?? companyId})
+        .map(jsonEncode)
+        .toList(growable: false);
     await _store.writeProtectedValue(
       key,
-      jsonEncode(trimmed.map(jsonEncode).toList(growable: false)),
+      jsonEncode(stamped),
     );
   }
 
@@ -2002,7 +2071,8 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
           if (evId.isNotEmpty) acknowledged.add(evId);
         } catch (err) {
           if (AttendanceDayEngine.isSessionExpiredTrackingError(err)) {
-            await _store.deleteProtectedValue(_gapQueueKey(empId));
+            final companyId = await _resolveActiveCompanyId();
+            await _store.deleteProtectedValue(_gapQueueKey(empId, companyId));
             return;
           }
           break; // Still offline; keep exact eventId for next retry
@@ -2021,7 +2091,11 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
   }
 
   Future<List<Map<String, dynamic>>> _readQueue(String employeeId) async {
-    final raw = await _store.readProtectedValue(_queueKey(employeeId));
+    final companyId = await _resolveActiveCompanyId();
+    var raw = await _store.readProtectedValue(_queueKey(employeeId, companyId));
+    if ((raw == null || raw.isEmpty) && companyId == 'company-a') {
+      raw = await _store.readProtectedValue(_legacyQueueKey(employeeId));
+    }
     if (raw == null || raw.isEmpty) return <Map<String, dynamic>>[];
     final decoded = jsonDecode(raw) as List;
     final points = <Map<String, dynamic>>[];
@@ -2030,6 +2104,9 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
       final map = item is String
           ? Map<String, dynamic>.from(jsonDecode(item) as Map)
           : Map<String, dynamic>.from(item as Map);
+      final itemCid =
+          (map['companyId'] ?? map['company_id'] ?? '').toString().trim();
+      if (itemCid.isNotEmpty && itemCid != companyId) continue;
       final id = (map['id'] ?? '').toString().trim();
       if (id.isNotEmpty && !seenIds.add(id)) continue;
       points.add(map);
@@ -2049,23 +2126,31 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     String employeeId,
     List<Map<String, dynamic>> points,
   ) async {
-    final key = _queueKey(employeeId);
+    final companyId = await _resolveActiveCompanyId();
+    final key = _queueKey(employeeId, companyId);
     if (points.isEmpty) {
       await _store.deleteProtectedValue(key);
+      if (companyId == 'company-a') {
+        await _store.deleteProtectedValue(_legacyQueueKey(employeeId));
+      }
       if (mounted) state = state.copyWith(queuedOfflineCount: 0);
       return;
     }
     final trimmed =
         points.length > 500 ? points.sublist(points.length - 500) : points;
-    final encoded = trimmed.map(jsonEncode).toList(growable: false);
+    final stamped = trimmed
+        .map((p) => <String, dynamic>{...p, 'companyId': p['companyId'] ?? companyId})
+        .toList(growable: false);
+    final encoded = stamped.map(jsonEncode).toList(growable: false);
     await _store.writeProtectedValue(key, jsonEncode(encoded));
-    if (mounted) state = state.copyWith(queuedOfflineCount: trimmed.length);
+    if (mounted) state = state.copyWith(queuedOfflineCount: stamped.length);
   }
 
   Future<void> _enqueueOfflinePoint(
     String employeeId,
     Map<String, dynamic> point,
   ) async {
+    final companyId = await _resolveActiveCompanyId();
     final existing = await _readQueue(employeeId);
     final id = (point['id'] ?? '').toString().trim();
     if (id.isNotEmpty &&
@@ -2073,7 +2158,7 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
       state = state.copyWith(queuedOfflineCount: existing.length);
       return;
     }
-    existing.add(point);
+    existing.add(<String, dynamic>{...point, 'companyId': companyId});
     await _writeQueue(employeeId, existing);
   }
 
@@ -2126,7 +2211,8 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
       _syncOfflineRetryTimer();
     } catch (err) {
       if (AttendanceDayEngine.isSessionExpiredTrackingError(err)) {
-        await _store.deleteProtectedValue(_queueKey(empId));
+        final companyId = await _resolveActiveCompanyId();
+        await _store.deleteProtectedValue(_queueKey(empId, companyId));
         await _stopForSessionExpiredInternal();
         return;
       }
@@ -2150,8 +2236,13 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     final empId = state.employeeId;
     await _cancelAllActiveResources();
     if (empId != null && empId.isNotEmpty) {
-      await _store.deleteProtectedValue(_queueKey(empId));
-      await _store.deleteProtectedValue(_gapQueueKey(empId));
+      final companyId = await _resolveActiveCompanyId();
+      await _store.deleteProtectedValue(_queueKey(empId, companyId));
+      await _store.deleteProtectedValue(_gapQueueKey(empId, companyId));
+      if (companyId == 'company-a') {
+        await _store.deleteProtectedValue(_legacyQueueKey(empId));
+        await _store.deleteProtectedValue(_legacyGapQueueKey(empId));
+      }
       await _clearPersistedSession(empId);
     }
     if (!mounted) return;

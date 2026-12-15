@@ -91,6 +91,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, sessionNot
   }, [authMode, otpStep, otpExpirySeconds]);
 
   // First Login Forced Password Change States
+  const [companySelection, setCompanySelection] = useState<{
+    token: string;
+    companies: Array<{ companyId: string; companyCode: string; companyName: string; role: string }>;
+  } | null>(null);
   const [showForceChangeModal, setShowForceChangeModal] = useState(false);
   const [pendingEmployee, setPendingEmployee] = useState<Employee | null>(null);
   const [pendingRole, setPendingRole] = useState<Role>('Employee');
@@ -209,8 +213,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, sessionNot
     }
 
     try {
-      const { user: userData } = await authService.login(cleanIdentifier, password);
-      completeAuthenticatedSession(userData, password);
+      const loginRes = await authService.login(cleanIdentifier, password);
+      const selectableCompanies = loginRes.availableCompanies || [];
+      if (loginRes.requiresCompanySelection && loginRes.companySelectionToken && selectableCompanies.length > 0) {
+        setIsLoading(false);
+        setCompanySelection({
+          token: loginRes.companySelectionToken,
+          companies: selectableCompanies,
+        });
+        return;
+      }
+      if (loginRes.user) {
+        completeAuthenticatedSession(loginRes.user, password);
+      } else {
+        setIsLoading(false);
+        setLoginError('Authentication response was incomplete.');
+      }
     } catch (error) {
       setIsLoading(false);
       authService.clearSession();
@@ -694,6 +712,46 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, sessionNot
             <form onSubmit={handleSubmit} autoComplete="off">
               <input type="text" name="fake_user_field" style={{ display: 'none' }} tabIndex={-1} aria-hidden="true" autoComplete="off" />
               <input type="password" name="fake_pwd_field" style={{ display: 'none' }} tabIndex={-1} aria-hidden="true" autoComplete="new-password" />
+
+              {companySelection && (
+                <div style={{ marginBottom: 16, padding: 14, borderRadius: 12, background: '#ECFEFF', border: '1px solid #0E7490' }}>
+                  <div style={{ fontSize: '0.85rem', fontWeight: 700, color: '#0E7490', marginBottom: 8 }}>
+                    Select Company Workspace
+                  </div>
+                  <div style={{ display: 'grid', gap: 8 }}>
+                    {companySelection.companies.map((c) => (
+                      <button
+                        key={c.companyId}
+                        type="button"
+                        onClick={async () => {
+                          setIsLoading(true);
+                          setLoginError(null);
+                          try {
+                            const sel = await authService.selectCompany(companySelection.token, c.companyId);
+                            setCompanySelection(null);
+                            completeAuthenticatedSession(sel.user, password);
+                          } catch (err: any) {
+                            setIsLoading(false);
+                            setLoginError(err?.message || 'Unable to open company workspace.');
+                          }
+                        }}
+                        style={{
+                          textAlign: 'left',
+                          padding: '10px 12px',
+                          borderRadius: 10,
+                          border: '1px solid #CBD5E1',
+                          background: '#FFFFFF',
+                          cursor: 'pointer',
+                          fontWeight: 600,
+                          color: '#0F172A',
+                        }}
+                      >
+                        {c.companyName} ({c.companyCode}) — {c.role}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div style={{ marginBottom: '16px' }}>
                 <label

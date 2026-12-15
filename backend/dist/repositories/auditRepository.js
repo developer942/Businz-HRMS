@@ -1,4 +1,4 @@
-import { query } from '../config/database.js';
+import { getActiveTenantContext, query, runWithTenantContext } from '../config/database.js';
 const SENSITIVE_KEYS = new Set([
     'password',
     'portalpassword',
@@ -55,9 +55,12 @@ export class AuditRepository {
             };
         }
         try {
-            const result = await query(`INSERT INTO auth_audit_logs (action, employee_id, performed_by, performed_at, metadata)
-         VALUES ($1, $2, $3, NOW(), $4::jsonb)
-         RETURNING id::text, action, employee_id, performed_by, performed_at::text, metadata`, [action, employeeId, performedBy || 'System', JSON.stringify(sanitized || {})]);
+            const activeCtx = getActiveTenantContext();
+            const targetCompanyId = String(sanitized?.toCompanyId || sanitized?.companyId || activeCtx?.companyId || 'company-a').trim() || 'company-a';
+            const isPlatform = Boolean(activeCtx?.isPlatformSuperAdmin || targetCompanyId === 'platform');
+            const result = await runWithTenantContext(isPlatform ? null : targetCompanyId, isPlatform, () => query(`INSERT INTO auth_audit_logs (action, employee_id, performed_by, performed_at, metadata, company_id)
+           VALUES ($1, $2, $3, NOW(), $4::jsonb, $5)
+           RETURNING id::text, action, employee_id, performed_by, performed_at::text, metadata`, [action, employeeId, performedBy || 'System', JSON.stringify(sanitized || {}), targetCompanyId]));
             return result.rows[0];
         }
         catch (err) {

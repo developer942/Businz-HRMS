@@ -2409,7 +2409,11 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                       onChange={e => handleRoleSelectionChange(e.target.value as Role)}
                       required
                     >
-                      {ASSIGNABLE_ROLE_OPTIONS.map(opt => (
+                      {ASSIGNABLE_ROLE_OPTIONS.filter(opt => {
+                        const callerRole = String(currentUser?.role || '').trim().toLowerCase();
+                        const isCallerCeo = callerRole === 'ceo' || callerRole === 'super admin' || callerRole === 'super_admin' || callerRole === 'management';
+                        return isCallerCeo ? true : opt.value !== 'CEO';
+                      }).map(opt => (
                         <option key={opt.value} value={opt.value}>{opt.label}</option>
                       ))}
                     </select>

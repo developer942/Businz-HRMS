@@ -281,6 +281,7 @@ export interface CalculationBreakdownItem {
 
 export interface FullPayrollCalculationResult {
   employeeId: string;
+  companyId?: string;
   status?: 'DRAFT' | 'PROCESSED' | 'APPROVED' | 'PAID';
   payrollMonth: number;
   payrollYear: number;
@@ -368,6 +369,7 @@ export type PayrollRunStatus = 'DRAFT' | 'PROCESSING' | 'PROCESSED' | 'APPROVED'
 
 export interface PayrollRunModel {
   id: string;
+  companyId?: string;
   payrollMonth: number;
   payrollYear: number;
   status: PayrollRunStatus;

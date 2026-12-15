@@ -202,8 +202,12 @@ describe('BUSINZ HRMS — Employee Profile Save & PostgreSQL Persistence Suite',
             return { rows: [], rowCount: 0 };
           }
           if (norm.includes('FROM public.employees e') && norm.includes('FOR UPDATE OF e')) {
-            const targetId = params[params.length - 1];
-            if (targetId === dbEmployeeRow.id || String(targetId).toLowerCase() === dbEmployeeRow.employee_id.toLowerCase()) {
+            const targetId = params[0];
+            const companyId = params[1];
+            if (
+              (!companyId || companyId === dbEmployeeRow.company_id) &&
+              (targetId === dbEmployeeRow.id || String(targetId).toLowerCase() === dbEmployeeRow.employee_id.toLowerCase())
+            ) {
               return { rows: [{ ...dbEmployeeRow }], rowCount: 1 };
             }
             return { rows: [], rowCount: 0 };

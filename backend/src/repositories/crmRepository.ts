@@ -6,7 +6,7 @@
  */
 
 import crypto from 'crypto';
-import { getSupabaseAdmin } from '../config/supabase.js';
+import { getSupabaseAdmin, isRealSupabaseConfigured } from '../config/supabase.js';
 import { query } from '../config/database.js';
 import {
   CrmContact,
@@ -535,7 +535,7 @@ export class CrmRepository {
       console.warn('[CrmRepository] SQL upsertContact check failed:', err);
     }
 
-    if (!existing) {
+    if (!existing && isRealSupabaseConfigured()) {
       const { data: pExisting } = await supabase.from('crm_contacts')
         .select('*')
         .eq('company_id', data.companyId || 'company-a')
@@ -569,8 +569,38 @@ export class CrmRepository {
 
     if (existing?.id) {
       // Do not overwrite existing human name if incoming is just fallback
-      if (existing.name && existing.name !== existing.phone && (!data.name || data.name.startsWith('Customer '))) {
+      const keepName = existing.name && existing.name !== existing.phone && (!data.name || data.name.startsWith('Customer '));
+      if (keepName) {
         delete record.name;
+      }
+      try {
+        const sqlUpd = await query(
+          `UPDATE public.crm_contacts
+              SET name = COALESCE($2, name),
+                  email = COALESCE($3, email),
+                  company_name = COALESCE($4, company_name),
+                  designation = COALESCE($5, designation),
+                  consent_status = COALESCE($6, consent_status),
+                  consent_source = COALESCE($7, consent_source),
+                  consent_timestamp = COALESCE($8::timestamptz, consent_timestamp),
+                  updated_at = NOW()
+            WHERE id = $1::uuid AND company_id = $9
+            RETURNING *`,
+          [
+            existing.id,
+            keepName ? null : record.name,
+            record.email,
+            record.company_name,
+            record.designation,
+            record.consent_status,
+            record.consent_source,
+            record.consent_timestamp,
+            record.company_id,
+          ]
+        );
+        if (sqlUpd.rows[0]) return this.mapContactRow(sqlUpd.rows[0]);
+      } catch {
+        // Fallback to Supabase client
       }
       const { data: updated, error } = await supabase.from('crm_contacts')
         .update(record)
@@ -580,6 +610,36 @@ export class CrmRepository {
       if (error) throw new Error(error.message);
       return this.mapContactRow(updated);
     } else {
+      try {
+        const sqlIns = await query(
+          `INSERT INTO public.crm_contacts (
+             company_id, phone, name, email, company_name, designation, category,
+             source_type, source_id, consent_status, consent_source, consent_timestamp,
+             avatar_url, visiting_card_url, notes
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::timestamptz,$13,$14,$15)
+           RETURNING *`,
+          [
+            record.company_id,
+            record.phone,
+            record.name,
+            record.email,
+            record.company_name,
+            record.designation,
+            record.category,
+            record.source_type,
+            record.source_id,
+            record.consent_status,
+            record.consent_source,
+            record.consent_timestamp,
+            record.avatar_url,
+            record.visiting_card_url,
+            record.notes,
+          ]
+        );
+        if (sqlIns.rows[0]) return this.mapContactRow(sqlIns.rows[0]);
+      } catch {
+        // Fallback to Supabase client
+      }
       const { data: created, error } = await supabase.from('crm_contacts')
         .insert(record)
         .select()
@@ -749,13 +809,53 @@ export class CrmRepository {
     };
   }
 
-  async assignTagToContact(contactId: string, tagId: string): Promise<void> {
+  async assignTagToContact(contactId: string, tagId: string, companyId = 'company-a'): Promise<void> {
+    const cleanCompany = String(companyId || '').trim() || 'company-a';
+    const checkRes = await query<{ contact_ok: boolean; tag_ok: boolean }>(
+      `SELECT EXISTS(SELECT 1 FROM public.crm_contacts WHERE id = $1::uuid AND company_id = $3) AS contact_ok,
+              EXISTS(SELECT 1 FROM public.crm_tags WHERE id = $2::uuid AND company_id = $3) AS tag_ok`,
+      [contactId, tagId, cleanCompany]
+    ).catch(() => ({ rows: [] as Array<{ contact_ok: boolean; tag_ok: boolean }> }));
+    if (checkRes.rows[0] && (!checkRes.rows[0].contact_ok || !checkRes.rows[0].tag_ok)) {
+      throw new Error('Contact or tag not found for this company');
+    }
+    try {
+      await query(
+        `INSERT INTO public.crm_contact_tags (contact_id, tag_id) VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING`,
+        [contactId, tagId]
+      );
+      return;
+    } catch {
+      // Fallback to Supabase client if direct PG insert failed
+    }
     const supabase = getSupabaseAdmin();
     await supabase.from('crm_contact_tags').insert({ contact_id: contactId, tag_id: tagId });
   }
 
-  async removeTagFromContact(contactId: string, tagId: string): Promise<void> {
+  async removeTagFromContact(contactId: string, tagId: string, companyId = 'company-a'): Promise<void> {
+    const cleanCompany = String(companyId || '').trim() || 'company-a';
+    try {
+      await query(
+        `DELETE FROM public.crm_contact_tags ct
+          USING public.crm_contacts c
+          WHERE ct.contact_id = c.id
+            AND ct.contact_id = $1::uuid
+            AND ct.tag_id = $2::uuid
+            AND c.company_id = $3`,
+        [contactId, tagId, cleanCompany]
+      );
+      return;
+    } catch {
+      // Fallback to Supabase client
+    }
     const supabase = getSupabaseAdmin();
+    const { data: contactRow } = await supabase
+      .from('crm_contacts')
+      .select('id')
+      .eq('id', contactId)
+      .eq('company_id', cleanCompany)
+      .maybeSingle();
+    if (!contactRow) return;
     await supabase.from('crm_contact_tags').delete().eq('contact_id', contactId).eq('tag_id', tagId);
   }
 
@@ -1031,6 +1131,28 @@ export class CrmRepository {
   }
 
   async getOrCreateConversation(contactId: string, companyId = 'company-a'): Promise<CrmConversation> {
+    try {
+      const existingSql = await query(
+        `SELECT * FROM public.crm_conversations WHERE company_id = $1 AND contact_id = $2::uuid LIMIT 1`,
+        [companyId, contactId]
+      );
+      if (existingSql.rows[0]) {
+        return this.mapConversationRow(existingSql.rows[0]);
+      }
+      const createdSql = await query(
+        `INSERT INTO public.crm_conversations (company_id, contact_id, status, last_message_at, unread_count)
+         VALUES ($1, $2::uuid, 'open', NOW(), 0)
+         ON CONFLICT (company_id, contact_id) DO UPDATE SET updated_at = NOW()
+         RETURNING *`,
+        [companyId, contactId]
+      );
+      if (createdSql.rows[0]) {
+        return this.mapConversationRow(createdSql.rows[0]);
+      }
+    } catch {
+      // Fallback to Supabase client
+    }
+
     const supabase = getSupabaseAdmin();
     const { data: existing } = await supabase.from('crm_conversations')
       .select(`*, crm_contacts(${CRM_CONTACT_LIST_COLUMNS})`)
@@ -1225,26 +1347,59 @@ export class CrmRepository {
       }
     }
 
-    const { data: created, error } = await supabase.from('crm_messages')
-      .insert({
-        conversation_id: data.conversationId,
-        company_id: data.companyId || 'company-a',
-        sender_type: data.senderType,
-        sender_id: data.senderId || (data.senderType === 'customer' ? 'CUSTOMER' : 'AGENT'),
-        content_type: data.contentType,
-        content_text: data.contentText || null,
-        media_url: data.mediaUrl || null,
-        template_name: data.templateName || null,
-        template_variables: data.templateVariables || null,
-        interactive_payload: data.interactivePayload || null,
-        wamid: data.wamid || null,
-        status: data.status || 'sent',
-        failure_reason: data.failureReason || null
-      })
-      .select()
-      .single();
+    let created: any = null;
+    try {
+      const insSql = await query(
+        `INSERT INTO public.crm_messages (
+           conversation_id, company_id, sender_type, sender_id, content_type,
+           content_text, media_url, template_name, template_variables,
+           interactive_payload, wamid, status, failure_reason
+         ) VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11,$12,$13)
+         RETURNING *`,
+        [
+          data.conversationId,
+          data.companyId || 'company-a',
+          data.senderType,
+          data.senderId || (data.senderType === 'customer' ? 'CUSTOMER' : 'AGENT'),
+          data.contentType,
+          data.contentText || null,
+          data.mediaUrl || null,
+          data.templateName || null,
+          data.templateVariables ? JSON.stringify(data.templateVariables) : null,
+          data.interactivePayload ? JSON.stringify(data.interactivePayload) : null,
+          data.wamid || null,
+          data.status || 'sent',
+          data.failureReason || null,
+        ]
+      );
+      created = insSql.rows[0] || null;
+    } catch {
+      // Fallback to Supabase client
+    }
 
-    if (error) throw new Error(error.message);
+    if (!created) {
+      const { data: sbCreated, error } = await supabase.from('crm_messages')
+        .insert({
+          conversation_id: data.conversationId,
+          company_id: data.companyId || 'company-a',
+          sender_type: data.senderType,
+          sender_id: data.senderId || (data.senderType === 'customer' ? 'CUSTOMER' : 'AGENT'),
+          content_type: data.contentType,
+          content_text: data.contentText || null,
+          media_url: data.mediaUrl || null,
+          template_name: data.templateName || null,
+          template_variables: data.templateVariables || null,
+          interactive_payload: data.interactivePayload || null,
+          wamid: data.wamid || null,
+          status: data.status || 'sent',
+          failure_reason: data.failureReason || null
+        })
+        .select()
+        .single();
+
+      if (error) throw new Error(error.message);
+      created = sbCreated;
+    }
 
     // Update conversation: last message, timestamp, reopen if customer message, and increment unread count
     const isCustomer = data.senderType === 'customer';

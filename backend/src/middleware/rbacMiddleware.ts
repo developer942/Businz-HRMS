@@ -10,6 +10,7 @@ declare global {
         level: DataAccessLevel;
         employeeId?: string;
         department?: string;
+        companyId?: string;
       };
     }
   }
@@ -79,8 +80,9 @@ export const requirePermission = (moduleName: string | string[], action: Permiss
     }
 
     const modules = Array.isArray(moduleName) ? moduleName : [moduleName];
+    const companyId = req.tenant?.companyId || req.user.company_id || req.user.companyId || 'company-a';
 
-    const roleConfig = rbacRepository.getRolePermissions(userRole);
+    const roleConfig = rbacRepository.getRolePermissions(userRole, companyId);
     if (!roleConfig) {
       // Fallback: check standard roles
       if (['Admin', 'HR', 'HR Manager', 'HR Admin'].includes(userRole)) {
@@ -142,7 +144,8 @@ export const requireSpecialPermission = (specialPermissionKey: string) => {
       return next();
     }
 
-    const roleConfig = rbacRepository.getRolePermissions(userRole);
+    const companyId = req.tenant?.companyId || req.user.company_id || req.user.companyId || 'company-a';
+    const roleConfig = rbacRepository.getRolePermissions(userRole, companyId);
     if (!roleConfig) {
       res.status(403).json({
         success: false,
@@ -183,23 +186,26 @@ export const scopeDataAccess = (req: Request, _res: Response, next: NextFunction
     return next();
   }
 
+  const companyId = req.tenant?.companyId || req.user.company_id || req.user.companyId || 'company-a';
   const userRole = req.user.role;
   if (userRole === 'Super Admin' || userRole === 'CEO') {
     req.dataAccessScope = {
       level: 'all',
       employeeId: req.user.employeeId,
       department: req.user.department,
+      companyId,
     };
     return next();
   }
 
-  const roleConfig = rbacRepository.getRolePermissions(userRole);
+  const roleConfig = rbacRepository.getRolePermissions(userRole, companyId);
   const level: DataAccessLevel = roleConfig ? roleConfig.dataAccess : 'own';
 
   req.dataAccessScope = {
     level,
     employeeId: req.user.employeeId,
     department: req.user.department,
+    companyId,
   };
 
   next();

@@ -1,0 +1,349 @@
+import { query, withTransaction } from '../config/database.js';
+import { tenantRepository } from '../repositories/tenantRepository.js';
+
+export interface PlanRecord {
+  id: string;
+  code: string;
+  name: string;
+  description: string | null;
+  maxEmployees: number | null;
+  monthlyPrice: number;
+  annualPrice: number;
+  currency: string;
+  defaultTrialDays: number;
+  defaultGraceDays: number;
+  isCustom: boolean;
+  isSystem: boolean;
+  isActive: boolean;
+  sortOrder: number;
+  modules: string[];
+}
+
+export interface UpsertPlanInput {
+  code: string;
+  name: string;
+  description?: string;
+  maxEmployees?: number | null;
+  monthlyPrice?: number;
+  annualPrice?: number;
+  currency?: string;
+  defaultTrialDays?: number;
+  defaultGraceDays?: number;
+  isCustom?: boolean;
+  isActive?: boolean;
+  moduleKeys?: string[];
+}
+
+export interface ChangeCompanyPlanInput {
+  planCode: string;
+  billingCycle?: 'MONTHLY' | 'ANNUAL' | 'CUSTOM';
+  customMaxEmployees?: number | null;
+  customPrice?: number | null;
+  customDurationDays?: number | null;
+  moduleOverrides?: Array<{ moduleKey: string; isEnabled: boolean }>;
+  preserveExistingOverrides?: boolean;
+  actorUserId?: string | null;
+  actorEmail?: string;
+  reason?: string;
+}
+
+export class SubscriptionPlanService {
+  async listPlans(includeInactive = false): Promise<PlanRecord[]> {
+    const res = await query(
+      `SELECT sp.*,
+              COALESCE(
+                ARRAY(
+                  SELECT pmm.module_key
+                  FROM public.plan_module_mappings pmm
+                  JOIN public.modules_catalog mc ON mc.module_key = pmm.module_key AND mc.is_active = TRUE
+                  WHERE pmm.plan_id = sp.id AND pmm.is_enabled = TRUE
+                  ORDER BY mc.sort_order ASC, pmm.module_key ASC
+                ),
+                '{}'::text[]
+              ) AS modules
+       FROM public.subscription_plans sp
+       ${includeInactive ? '' : 'WHERE sp.is_active = TRUE'}
+       ORDER BY sp.sort_order ASC, sp.code ASC`
+    );
+
+    return res.rows.map((r: any) => ({
+      id: String(r.id),
+      code: String(r.code),
+      name: String(r.name),
+      description: r.description ? String(r.description) : null,
+      maxEmployees: r.max_employees !== null && r.max_employees !== undefined ? Number(r.max_employees) : null,
+      monthlyPrice: Number(r.monthly_price || 0),
+      annualPrice: Number(r.annual_price || 0),
+      currency: String(r.currency || 'INR'),
+      defaultTrialDays: Number(r.default_trial_days ?? 3),
+      defaultGraceDays: Number(r.default_grace_days ?? 7),
+      isCustom: Boolean(r.is_custom),
+      isSystem: Boolean(r.is_system),
+      isActive: Boolean(r.is_active),
+      sortOrder: Number(r.sort_order ?? 100),
+      modules: Array.isArray(r.modules) ? r.modules.map(String) : [],
+    }));
+  }
+
+  async getPlanByCode(code: string): Promise<PlanRecord | null> {
+    const clean = String(code || '').trim().toUpperCase();
+    if (!clean) return null;
+    const all = await this.listPlans(true);
+    return all.find((p) => p.code.toUpperCase() === clean) || null;
+  }
+
+  async upsertPlan(
+    input: UpsertPlanInput,
+    actor: { userId?: string | null; email: string; reason?: string }
+  ): Promise<PlanRecord> {
+    const cleanCode = String(input.code || '').trim().toUpperCase();
+    if (!cleanCode) {
+      throw Object.assign(new Error('Plan code is required.'), { statusCode: 400, code: 'INVALID_PLAN_CODE' });
+    }
+
+    await withTransaction(async (client) => {
+      const planRes = await client.query(
+        `INSERT INTO public.subscription_plans (
+           code, name, description, max_employees, monthly_price, annual_price,
+           currency, default_trial_days, default_grace_days, is_custom, is_active
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (code) DO UPDATE SET
+           name = EXCLUDED.name,
+           description = COALESCE(EXCLUDED.description, public.subscription_plans.description),
+           max_employees = EXCLUDED.max_employees,
+           monthly_price = EXCLUDED.monthly_price,
+           annual_price = EXCLUDED.annual_price,
+           currency = EXCLUDED.currency,
+           default_trial_days = EXCLUDED.default_trial_days,
+           default_grace_days = EXCLUDED.default_grace_days,
+           is_active = EXCLUDED.is_active,
+           updated_at = NOW()
+         RETURNING id`,
+        [
+          cleanCode,
+          String(input.name || cleanCode).trim(),
+          input.description ?? null,
+          input.maxEmployees ?? null,
+          Number(input.monthlyPrice ?? 0),
+          Number(input.annualPrice ?? 0),
+          String(input.currency || 'INR').trim().toUpperCase(),
+          Number(input.defaultTrialDays ?? 3),
+          Number(input.defaultGraceDays ?? 7),
+          Boolean(input.isCustom ?? cleanCode === 'CUSTOM'),
+          input.isActive !== false,
+        ]
+      );
+
+      const planId = String(planRes.rows[0].id);
+
+      if (Array.isArray(input.moduleKeys)) {
+        const cleanModules = Array.from(new Set(input.moduleKeys.map((m) => String(m).trim()).filter(Boolean)));
+        await client.query(`DELETE FROM public.plan_module_mappings WHERE plan_id = $1::uuid`, [planId]);
+        for (const modKey of cleanModules) {
+          await client.query(
+            `INSERT INTO public.plan_module_mappings (plan_id, module_key, is_enabled)
+             SELECT $1::uuid, mc.module_key, TRUE
+             FROM public.modules_catalog mc
+             WHERE mc.module_key = $2
+             ON CONFLICT (plan_id, module_key) DO UPDATE SET is_enabled = TRUE`,
+            [planId, modKey]
+          );
+        }
+      }
+
+      await client.query(
+        `INSERT INTO public.super_admin_audit_logs (
+           actor_user_id, actor_email, action, target_entity_type, target_entity_id, new_values, reason
+         )
+         VALUES ($1::uuid, $2, 'UPSERT_SUBSCRIPTION_PLAN', 'subscription_plans', $3, $4::jsonb, $5)`,
+        [
+          actor.userId || null,
+          actor.email,
+          cleanCode,
+          JSON.stringify(input),
+          actor.reason || `Updated plan configuration for ${cleanCode}`,
+        ]
+      );
+    });
+
+    tenantRepository.invalidateEntitlementCache();
+    const updated = await this.getPlanByCode(cleanCode);
+    if (!updated) throw new Error('Failed to load updated subscription plan.');
+    return updated;
+  }
+
+  /**
+   * Changes a company's plan (upgrade, downgrade, or CUSTOM configuration) while
+   * strictly preserving all historical company data, employees, and audit trail.
+   */
+  async changeCompanyPlan(companyId: string, input: ChangeCompanyPlanInput): Promise<void> {
+    const cleanCompanyId = String(companyId || '').trim();
+    const cleanPlanCode = String(input.planCode || '').trim().toUpperCase();
+    if (!cleanCompanyId || !cleanPlanCode) {
+      throw Object.assign(new Error('companyId and planCode are required.'), { statusCode: 400, code: 'INVALID_INPUT' });
+    }
+
+    await withTransaction(async (client) => {
+      const compRes = await client.query(
+        `SELECT id, is_grandfathered FROM public.companies WHERE id = $1 FOR UPDATE`,
+        [cleanCompanyId]
+      );
+      if (!compRes.rows[0]) {
+        throw Object.assign(new Error(`Company "${cleanCompanyId}" not found.`), { statusCode: 404, code: 'COMPANY_NOT_FOUND' });
+      }
+      if (compRes.rows[0].is_grandfathered) {
+        throw Object.assign(
+          new Error('VRM Structures (company-a) is grandfathered and cannot be downgraded or restricted by plan changes.'),
+          { statusCode: 403, code: 'GRANDFATHERED_TENANT_PROTECTED' }
+        );
+      }
+
+      const planRes = await client.query(
+        `SELECT id, code, max_employees FROM public.subscription_plans WHERE code = $1 AND is_active = TRUE LIMIT 1`,
+        [cleanPlanCode]
+      );
+      if (!planRes.rows[0]) {
+        throw Object.assign(new Error(`Subscription plan "${cleanPlanCode}" not found or inactive.`), { statusCode: 404, code: 'PLAN_NOT_FOUND' });
+      }
+      const planId = String(planRes.rows[0].id);
+
+      const prevSubRes = await client.query(
+        `SELECT cs.*, sp.code AS prev_plan_code
+         FROM public.company_subscriptions cs
+         LEFT JOIN public.subscription_plans sp ON sp.id = cs.plan_id
+         WHERE cs.company_id = $1
+         FOR UPDATE OF cs`,
+        [cleanCompanyId]
+      );
+      const prevSub = prevSubRes.rows[0];
+
+      const billingCycle = input.billingCycle || (cleanPlanCode === 'CUSTOM' ? 'CUSTOM' : 'MONTHLY');
+      const customMax = input.customMaxEmployees !== undefined ? input.customMaxEmployees : null;
+      const customPrice = input.customPrice !== undefined ? input.customPrice : null;
+      const customDurationDays = input.customDurationDays !== undefined ? input.customDurationDays : null;
+
+      let subId: string;
+      if (prevSub) {
+        const upd = await client.query(
+          `UPDATE public.company_subscriptions
+           SET plan_id = $2::uuid,
+               billing_cycle = $3,
+               max_employees_override = COALESCE($4, CASE WHEN $5 THEN NULL ELSE max_employees_override END),
+               custom_price = COALESCE($6, custom_price),
+               custom_duration_days = COALESCE($7, custom_duration_days),
+               updated_at = NOW()
+           WHERE company_id = $1
+           RETURNING id`,
+          [
+            cleanCompanyId,
+            planId,
+            billingCycle,
+            customMax,
+            input.customMaxEmployees === null,
+            customPrice,
+            customDurationDays,
+          ]
+        );
+        subId = String(upd.rows[0].id);
+      } else {
+        const durationDays = customDurationDays || (billingCycle === 'ANNUAL' ? 365 : 30);
+        const ins = await client.query(
+          `INSERT INTO public.company_subscriptions (
+             company_id, plan_id, status, billing_cycle, current_period_start,
+             current_period_end, max_employees_override, custom_price, custom_duration_days
+           )
+           VALUES ($1, $2::uuid, 'ACTIVE', $3, NOW(), NOW() + ($4 || ' days')::interval, $5, $6, $7)
+           RETURNING id`,
+          [cleanCompanyId, planId, billingCycle, String(durationDays), customMax, customPrice, customDurationDays]
+        );
+        subId = String(ins.rows[0].id);
+      }
+
+      // Sync plan default module entitlements (preserving explicit OVERRIDE rows if requested)
+      if (!input.preserveExistingOverrides) {
+        await client.query(`DELETE FROM public.company_module_entitlements WHERE company_id = $1`, [cleanCompanyId]);
+      } else {
+        await client.query(`DELETE FROM public.company_module_entitlements WHERE company_id = $1 AND source = 'PLAN'`, [cleanCompanyId]);
+      }
+
+      await client.query(
+        `INSERT INTO public.company_module_entitlements (company_id, module_key, is_enabled, source, updated_by, reason)
+         SELECT $1, pmm.module_key, pmm.is_enabled, 'PLAN', $3, $4
+         FROM public.plan_module_mappings pmm
+         WHERE pmm.plan_id = $2::uuid
+         ON CONFLICT (company_id, module_key) DO UPDATE SET
+           is_enabled = CASE
+             WHEN public.company_module_entitlements.source = 'OVERRIDE' AND $5 THEN public.company_module_entitlements.is_enabled
+             ELSE EXCLUDED.is_enabled
+           END,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = NOW()`,
+        [
+          cleanCompanyId,
+          planId,
+          input.actorEmail || 'PLATFORM_ADMIN',
+          input.reason || `Plan changed to ${cleanPlanCode}`,
+          Boolean(input.preserveExistingOverrides),
+        ]
+      );
+
+      if (Array.isArray(input.moduleOverrides)) {
+        for (const ov of input.moduleOverrides) {
+          await client.query(
+            `INSERT INTO public.company_module_entitlements (company_id, module_key, is_enabled, source, updated_by, reason)
+             SELECT $1, mc.module_key, $3, 'OVERRIDE', $4, $5
+             FROM public.modules_catalog mc WHERE mc.module_key = $2
+             ON CONFLICT (company_id, module_key) DO UPDATE SET
+               is_enabled = EXCLUDED.is_enabled,
+               source = 'OVERRIDE',
+               updated_by = EXCLUDED.updated_by,
+               reason = EXCLUDED.reason,
+               updated_at = NOW()`,
+            [cleanCompanyId, ov.moduleKey, Boolean(ov.isEnabled), input.actorEmail || 'PLATFORM_ADMIN', input.reason || 'Custom plan module override']
+          );
+        }
+      }
+
+      await client.query(
+        `INSERT INTO public.subscription_history (
+           company_id, subscription_id, event_type, previous_status, new_status,
+           previous_plan_code, new_plan_code, actor_user_id, actor_email, reason, metadata
+         )
+         VALUES ($1, $2::uuid, 'PLAN_CHANGED', $3, $3, $4, $5, $6::uuid, $7, $8, $9::jsonb)`,
+        [
+          cleanCompanyId,
+          subId,
+          prevSub?.status || 'ACTIVE',
+          prevSub?.prev_plan_code || null,
+          cleanPlanCode,
+          input.actorUserId || null,
+          input.actorEmail || 'PLATFORM_ADMIN',
+          input.reason || `Changed plan to ${cleanPlanCode}`,
+          JSON.stringify({ billingCycle, customMaxEmployees: customMax, customPrice, customDurationDays }),
+        ]
+      );
+
+      await client.query(
+        `INSERT INTO public.super_admin_audit_logs (
+           actor_user_id, actor_email, action, target_company_id, target_entity_type,
+           target_entity_id, old_values, new_values, reason
+         )
+         VALUES ($1::uuid, $2, 'CHANGE_COMPANY_PLAN', $3, 'company_subscriptions', $4, $5::jsonb, $6::jsonb, $7)`,
+        [
+          input.actorUserId || null,
+          input.actorEmail || 'PLATFORM_ADMIN',
+          cleanCompanyId,
+          subId,
+          JSON.stringify({ planCode: prevSub?.prev_plan_code || null, maxEmployeesOverride: prevSub?.max_employees_override ?? null }),
+          JSON.stringify({ planCode: cleanPlanCode, billingCycle, customMaxEmployees: customMax, customPrice, customDurationDays }),
+          input.reason || `Changed company plan to ${cleanPlanCode}`,
+        ]
+      );
+    });
+
+    tenantRepository.invalidateEntitlementCache(cleanCompanyId);
+  }
+}
+
+export const subscriptionPlanService = new SubscriptionPlanService();

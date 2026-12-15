@@ -56,7 +56,8 @@ export const requirePermission = (moduleName, action) => {
             return next();
         }
         const modules = Array.isArray(moduleName) ? moduleName : [moduleName];
-        const roleConfig = rbacRepository.getRolePermissions(userRole);
+        const companyId = req.tenant?.companyId || req.user.company_id || req.user.companyId || 'company-a';
+        const roleConfig = rbacRepository.getRolePermissions(userRole, companyId);
         if (!roleConfig) {
             // Fallback: check standard roles
             if (['Admin', 'HR', 'HR Manager', 'HR Admin'].includes(userRole)) {
@@ -111,7 +112,8 @@ export const requireSpecialPermission = (specialPermissionKey) => {
         if (userRole === 'Super Admin' || userRole === 'CEO') {
             return next();
         }
-        const roleConfig = rbacRepository.getRolePermissions(userRole);
+        const companyId = req.tenant?.companyId || req.user.company_id || req.user.companyId || 'company-a';
+        const roleConfig = rbacRepository.getRolePermissions(userRole, companyId);
         if (!roleConfig) {
             res.status(403).json({
                 success: false,
@@ -148,21 +150,24 @@ export const scopeDataAccess = (req, _res, next) => {
     if (!req.user) {
         return next();
     }
+    const companyId = req.tenant?.companyId || req.user.company_id || req.user.companyId || 'company-a';
     const userRole = req.user.role;
     if (userRole === 'Super Admin' || userRole === 'CEO') {
         req.dataAccessScope = {
             level: 'all',
             employeeId: req.user.employeeId,
             department: req.user.department,
+            companyId,
         };
         return next();
     }
-    const roleConfig = rbacRepository.getRolePermissions(userRole);
+    const roleConfig = rbacRepository.getRolePermissions(userRole, companyId);
     const level = roleConfig ? roleConfig.dataAccess : 'own';
     req.dataAccessScope = {
         level,
         employeeId: req.user.employeeId,
         department: req.user.department,
+        companyId,
     };
     next();
 };

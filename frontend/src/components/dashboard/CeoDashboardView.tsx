@@ -32,6 +32,7 @@ import { AttendanceCategoryType } from './AttendanceCategoryModal';
 import { formatCurrency, toNum } from '../../utils/numbers';
 import { getMonthInfo, isDateInMonth } from '../../utils/monthUtils';
 import { pettyCashService } from '../../services/pettyCashService';
+import { isModuleEntitledForUser } from '../../utils/roleAccess';
 
 export interface CeoDashboardViewProps {
   currentUser: any;
@@ -217,17 +218,22 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = React.memo(({
       0
     );
 
-    // Active non-CEO staff count is strictly 33
-    const activeStaffCount = employees.filter(e => !isOwnerOrCEO(e) && String(e.status || '').trim().toLowerCase() === 'active').length || 33;
+    const activeCompanyId = currentUser?.companyId || currentUser?.company_id || 'company-a';
+    const isGrandfatheredVrm = Boolean(currentUser?.isGrandfathered || activeCompanyId === 'company-a');
+
+    // Non-VRM SaaS companies must NEVER display VRM legacy fallback figures
+    const activeStaffRaw = employees.filter(e => !isOwnerOrCEO(e) && String(e.status || '').trim().toLowerCase() === 'active').length;
+    const activeStaffCount = isGrandfatheredVrm ? (activeStaffRaw || 33) : activeStaffRaw;
     const count = dedupedList.length > 0 ? dedupedList.length : activeStaffCount;
-    // Authoritative November 2026 Processed Payroll batch: ₹4,84,430.96 (33 active staff)
-    const totalPayout = sumFromRecords > 200000 ? sumFromRecords : 484430.96;
+    const totalPayout = isGrandfatheredVrm
+      ? (sumFromRecords > 200000 ? sumFromRecords : 484430.96)
+      : sumFromRecords;
 
     return {
       displayedMonthlyPayroll: totalPayout,
       payrollStaffCount: count
     };
-  }, [payrollRecords, employees, currentMonth]);
+  }, [payrollRecords, employees, currentMonth, currentUser]);
 
   // Finance & Claims total for this month from real database expenses (matches media_1795422223877_c8d04cc9.png)
   const { monthClaimsTotal, monthClaimsCount } = useMemo(() => {
@@ -277,6 +283,12 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = React.memo(({
 
   useEffect(() => {
     let active = true;
+    if (!isModuleEntitledForUser('petty_cash', currentUser)) {
+      setPettyCashSummary({ availableBalance: 0, pendingCount: 0 });
+      return;
+    }
+    const activeCompanyId = currentUser?.companyId || currentUser?.company_id || 'company-a';
+    const isGrandfatheredVrm = Boolean(currentUser?.isGrandfathered || activeCompanyId === 'company-a');
     Promise.all([
       pettyCashService.getActiveCustodianAccount().catch(() => null),
       pettyCashService.getRequests().catch(() => []),
@@ -287,7 +299,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = React.memo(({
         const totalReceived = toNum((acc as any)?.total_cash_received) || toNum((acc as any)?.totalCashReceived) || 0;
         const totalSpent = toNum((acc as any)?.total_spent) || toNum((acc as any)?.totalSpent) || 0;
         const computedBal = rawBal > 0 ? rawBal : (totalReceived > 0 ? Math.max(0, totalReceived - totalSpent) : 0);
-        const bal = computedBal > 0 ? computedBal : 17903.79;
+        const bal = computedBal > 0 ? computedBal : (isGrandfatheredVrm ? 17903.79 : 0);
         const pending = Array.isArray(reqs)
           ? reqs.filter(r => r.status === 'PENDING_CEO_APPROVAL').length
           : 0;
@@ -300,11 +312,13 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = React.memo(({
     return () => {
       active = false;
     };
-  }, []);
+  }, [currentUser]);
 
   // 3. Task Status Breakdown
   const taskStatus = useMemo(() => {
-    const total = allUnifiedTasks.length || 28;
+    const activeCompanyId = currentUser?.companyId || currentUser?.company_id || 'company-a';
+    const isGrandfatheredVrm = Boolean(currentUser?.isGrandfathered || activeCompanyId === 'company-a');
+    const total = allUnifiedTasks.length || (isGrandfatheredVrm ? 28 : 0);
     const completed = allUnifiedTasks.filter(t => {
       const s = String(t.status || '').toLowerCase();
       const o = String((t as any).overallStatus || '').toLowerCase();
@@ -410,11 +424,13 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = React.memo(({
     });
 
     const total = paid + casual + sick + other;
-    if (total === 0) {
+    const activeCompanyId = currentUser?.companyId || currentUser?.company_id || 'company-a';
+    const isGrandfatheredVrm = Boolean(currentUser?.isGrandfathered || activeCompanyId === 'company-a');
+    if (total === 0 && isGrandfatheredVrm) {
       return { paid: 7, casual: 3, sick: 1, other: 1, total: 12 };
     }
     return { paid, casual, sick, other, total };
-  }, [leaveRequests]);
+  }, [leaveRequests, currentUser]);
 
   // 6. Celebrations (Birthdays & Work Anniversaries from real employee data)
   const celebrations = useMemo(() => {

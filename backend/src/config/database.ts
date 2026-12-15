@@ -1,5 +1,12 @@
 import pg, { PoolClient, QueryResult, QueryResultRow } from 'pg';
 import { env } from './env.js';
+import {
+  tenantTxStorage,
+  runWithTenantContext,
+  getActiveTenantContext,
+} from './tenantTxContext.js';
+
+export { runWithTenantContext, getActiveTenantContext };
 
 const { Pool, types } = pg;
 
@@ -62,13 +69,40 @@ databasePool.on('error', (error) => {
   console.error('[PostgreSQL] Unexpected idle client error:', error.message);
 });
 
-export const query = <Row extends QueryResultRow = any>(text: string, values: unknown[] = []): Promise<QueryResult<Row>> =>
-  databasePool.query<Row>(text, values);
-
-export const withTransaction = async <T>(work: (client: PoolClient) => Promise<T>): Promise<T> => {
+export const query = async <Row extends QueryResultRow = any>(text: string, values: unknown[] = []): Promise<QueryResult<Row>> => {
+  const activeTenant = tenantTxStorage.getStore();
+  if (!activeTenant) {
+    return databasePool.query<Row>(text, values);
+  }
   const client = await databasePool.connect();
   try {
     await client.query('BEGIN');
+    await client.query(
+      `SELECT set_config('app.current_company_id', $1, true), set_config('app.is_platform_super_admin', $2, true)`,
+      [activeTenant.companyId || '', activeTenant.isPlatformSuperAdmin ? 'true' : 'false']
+    );
+    const result = await client.query<Row>(text, values);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
+export const withTransaction = async <T>(work: (client: PoolClient) => Promise<T>): Promise<T> => {
+  const activeTenant = tenantTxStorage.getStore();
+  const client = await databasePool.connect();
+  try {
+    await client.query('BEGIN');
+    if (activeTenant) {
+      await client.query(
+        `SELECT set_config('app.current_company_id', $1, true), set_config('app.is_platform_super_admin', $2, true)`,
+        [activeTenant.companyId || '', activeTenant.isPlatformSuperAdmin ? 'true' : 'false']
+      );
+    }
     const result = await work(client);
     await client.query('COMMIT');
     return result;
@@ -78,6 +112,57 @@ export const withTransaction = async <T>(work: (client: PoolClient) => Promise<T
   } finally {
     client.release();
   }
+};
+
+/**
+ * Executes work inside a PostgreSQL transaction with transaction-local (SET LOCAL)
+ * multi-tenant session settings used by staged RLS policies.
+ */
+export const withTenantTransaction = async <T>(
+  companyId: string | null,
+  isPlatformSuperAdmin: boolean,
+  work: (client: PoolClient) => Promise<T>
+): Promise<T> => {
+  const client = await databasePool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `SELECT set_config('app.current_company_id', $1, true), set_config('app.is_platform_super_admin', $2, true)`,
+      [companyId || '', isPlatformSuperAdmin ? 'true' : 'false']
+    );
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
+const tableCache = new Map<string, boolean>();
+
+export const hasDatabaseTable = async (table: string): Promise<boolean> => {
+  const clean = String(table || '').trim().toLowerCase();
+  if (!clean) return false;
+  const cached = tableCache.get(clean);
+  if (cached !== undefined) return cached;
+  const result = await query<{ exists: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM information_schema.tables
+       WHERE table_schema = 'public' AND table_name = $1
+     ) AS exists`,
+    [clean]
+  );
+  const exists = Boolean(result.rows[0]?.exists);
+  tableCache.set(clean, exists);
+  return exists;
+};
+
+export const resetSchemaMetadataCacheForTests = (): void => {
+  tableCache.clear();
+  columnCache.clear();
 };
 
 const columnCache = new Map<string, boolean>();

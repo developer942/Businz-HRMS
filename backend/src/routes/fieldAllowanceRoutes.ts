@@ -1,10 +1,13 @@
 import { Router } from 'express';
 import { fieldAllowanceController } from '../controllers/fieldAllowanceController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
+import { requireActiveSubscription, requireModuleEntitlement } from '../middleware/tenantContext.js';
 import { requireRoles } from '../middleware/rbacMiddleware.js';
 
 export const fieldAllowanceRouter = Router();
 fieldAllowanceRouter.use(authenticateToken);
+fieldAllowanceRouter.use(requireActiveSubscription());
+fieldAllowanceRouter.use(requireModuleEntitlement('finance_claims'));
 
 // Summary & completed transaction history authorize Management and department-based Accounts users inside the service.
 fieldAllowanceRouter.get('/summary', (req, res, next) => fieldAllowanceController.summary(req, res, next));

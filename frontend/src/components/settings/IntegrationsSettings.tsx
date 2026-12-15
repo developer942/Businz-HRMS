@@ -75,7 +75,7 @@ export interface IntegrationDefinition {
 }
 
 export const IntegrationsSettings: React.FC = () => {
-  const { integrationsConfig, updateIntegrationsConfig } = useHRMS();
+  const { integrationsConfig, updateIntegrationsConfig, currentUser } = useHRMS();
 
   // Toast Feedback State
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null);
@@ -2191,8 +2191,30 @@ export const IntegrationsSettings: React.FC = () => {
       {/* ======================================================== */}
       {/* INTEGRATIONS DIRECTORY (CLEAN MINIMAL CARDS)             */}
       {/* ======================================================== */}
+      {(() => {
+        const isGrandfatheredTenant = Boolean(currentUser?.isGrandfathered || (currentUser?.companyId || currentUser?.company_id || 'company-a') === 'company-a');
+        const enabledModSet = Array.isArray(currentUser?.enabledModules) ? new Set(currentUser.enabledModules) : null;
+        const visibleIntegrations =
+          isGrandfatheredTenant || !enabledModSet
+            ? INTEGRATIONS
+            : INTEGRATIONS.filter((item) => enabledModSet.has(`integration_${item.id}`));
+
+        if (visibleIntegrations.length === 0) {
+          return (
+            <div style={{ background: '#FFFFFF', borderRadius: 16, border: '1px solid #E7ECF3', padding: '32px 24px', textAlign: 'center', color: '#64748B' }}>
+              <div style={{ fontWeight: 700, fontSize: '0.96rem', color: '#1E293B', marginBottom: 6 }}>
+                No Integrations Enabled on Current Plan
+              </div>
+              <div style={{ fontSize: '0.84rem' }}>
+                Contact your BUSINZ Platform Administrator to enable integrations for this workspace.
+              </div>
+            </div>
+          );
+        }
+
+        return (
       <div className="intg-grid">
-        {INTEGRATIONS.map(item => {
+        {visibleIntegrations.map(item => {
           const IconComponent = item.icon;
           const isConnected = item.status === 'connected';
           const compactSync = item.lastSynced
@@ -2252,6 +2274,8 @@ export const IntegrationsSettings: React.FC = () => {
           );
         })}
       </div>
+        );
+      })()}
 
       {/* ======================================================== */}
       {/* UNIVERSAL CONFIGURATION MODAL DIALOG                     */}

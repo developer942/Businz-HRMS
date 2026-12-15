@@ -1,0 +1,403 @@
+import { tenantRepository } from '../repositories/tenantRepository.js';
+import { subscriptionPlanService } from '../services/subscriptionPlanService.js';
+import { moduleEntitlementService } from '../services/moduleEntitlementService.js';
+import { employeeLimitService } from '../services/employeeLimitService.js';
+import { subscriptionLifecycleService } from '../services/subscriptionLifecycleService.js';
+import { renewalAlertService } from '../services/renewalAlertService.js';
+import { subscriptionPaymentService } from '../services/subscriptionPaymentService.js';
+import { platformPortalService } from '../services/platformPortalService.js';
+function actorFromReq(req) {
+    return {
+        userId: req.user?.platformUserId || null,
+        email: req.user?.email || 'platform-admin@businz.com',
+    };
+}
+export class SaasController {
+    // ---- Public / Authenticated Workspace Entitlements ----
+    async getWorkspaceEntitlements(req, res, next) {
+        try {
+            const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+            const [snapshot, usage, modules] = await Promise.all([
+                tenantRepository.getCompanyEntitlementSnapshot(companyId),
+                employeeLimitService.getUsageSummary(companyId),
+                moduleEntitlementService.getCompanyEffectiveModules(companyId),
+            ]);
+            if (!snapshot) {
+                res.status(404).json({
+                    success: false,
+                    error: { code: 'COMPANY_NOT_FOUND', message: 'Company entitlement snapshot not found.', details: [] },
+                });
+                return;
+            }
+            const access = tenantRepository.evaluateSubscriptionAccess(snapshot, { allowRenewalRoutes: false });
+            res.json({
+                success: true,
+                data: {
+                    companyId: snapshot.companyId,
+                    companyName: snapshot.displayName || snapshot.companyName,
+                    isGrandfathered: snapshot.isGrandfathered,
+                    planCode: snapshot.planCode,
+                    planName: snapshot.planName,
+                    subscriptionStatus: access.effectiveStatus,
+                    accessAllowed: access.allowed,
+                    inGracePeriod: access.inGracePeriod,
+                    daysRemaining: access.daysRemaining ?? null,
+                    trialStartAt: snapshot.trialStartAt,
+                    trialEndAt: snapshot.trialEndAt,
+                    currentPeriodStart: snapshot.currentPeriodStart,
+                    currentPeriodEnd: snapshot.currentPeriodEnd,
+                    gracePeriodDays: snapshot.gracePeriodDays,
+                    employeeUsage: usage,
+                    enabledModules: snapshot.enabledModules,
+                    modules,
+                },
+            });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    // ---- Company Billing / Manual Renewal Submission ----
+    async getBillingStatus(req, res, next) {
+        try {
+            const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+            const [snapshot, payments, plans] = await Promise.all([
+                tenantRepository.getCompanyEntitlementSnapshot(companyId),
+                subscriptionPaymentService.listPayments(companyId),
+                subscriptionPlanService.listPlans(false),
+            ]);
+            res.json({
+                success: true,
+                data: {
+                    companyId,
+                    subscription: snapshot,
+                    payments,
+                    availablePlans: plans.filter((p) => p.code !== 'GRANDFATHERED_VRM'),
+                },
+            });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async submitBillingPayment(req, res, next) {
+        try {
+            const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+            const role = String(req.user?.role || '').toUpperCase();
+            const isPrivileged = role === 'CEO' || role === 'SUPER ADMIN' || role === 'HR MANAGER' || role === 'FINANCE MANAGER' || req.user?.isPlatformSuperAdmin;
+            if (!isPrivileged) {
+                res.status(403).json({
+                    success: false,
+                    error: { code: 'BILLING_PERMISSION_REQUIRED', message: 'Only authorized billing administrators, CEO, or HR/Finance managers may submit renewal payments.', details: [] },
+                });
+                return;
+            }
+            const { planCode, billingPeriod, amount, currency, paymentMethod, paymentReference, durationDays, idempotencyKey } = req.body || {};
+            const payment = await subscriptionPaymentService.submitManualPayment(companyId, {
+                planCode,
+                billingPeriod: billingPeriod || 'MONTHLY',
+                amount: Number(amount),
+                currency,
+                paymentMethod: paymentMethod || 'BANK_TRANSFER',
+                paymentReference,
+                durationDays: durationDays ? Number(durationDays) : undefined,
+                idempotencyKey,
+                submittedBy: req.user?.email || req.user?.employeeId || 'company-billing-admin',
+            });
+            res.status(201).json({
+                success: true,
+                message: 'Renewal payment recorded as PAYMENT_PENDING. Workspace access will reactivate once verified by a BUSINZ Platform Super Administrator.',
+                data: payment,
+            });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    // ---- Platform Super Admin: Plans ----
+    async listPlans(req, res, next) {
+        try {
+            const includeInactive = req.query.includeInactive === 'true';
+            const plans = await subscriptionPlanService.listPlans(includeInactive);
+            res.json({ success: true, data: plans });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async upsertPlan(req, res, next) {
+        try {
+            const actor = actorFromReq(req);
+            const plan = await subscriptionPlanService.upsertPlan(req.body || {}, {
+                userId: actor.userId,
+                email: actor.email,
+                reason: req.body?.reason,
+            });
+            res.json({ success: true, data: plan });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async changeCompanyPlan(req, res, next) {
+        try {
+            const actor = actorFromReq(req);
+            const companyId = String(req.params.companyId);
+            await subscriptionPlanService.changeCompanyPlan(companyId, {
+                ...(req.body || {}),
+                actorUserId: actor.userId,
+                actorEmail: actor.email,
+            });
+            const snapshot = await tenantRepository.getCompanyEntitlementSnapshot(companyId);
+            res.json({ success: true, data: snapshot });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    // ---- Platform Super Admin: Dynamic Modules ----
+    async getModuleCatalog(_req, res, next) {
+        try {
+            const catalog = await moduleEntitlementService.getCatalog();
+            res.json({ success: true, data: catalog });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async getCompanyModules(req, res, next) {
+        try {
+            const modules = await moduleEntitlementService.getCompanyEffectiveModules(String(req.params.companyId));
+            res.json({ success: true, data: modules });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async setCompanyModule(req, res, next) {
+        try {
+            const actor = actorFromReq(req);
+            const { moduleKey, isEnabled, reason, autoEnableDependencies } = req.body || {};
+            const modules = await moduleEntitlementService.setCompanyModule(String(req.params.companyId), moduleKey, Boolean(isEnabled), {
+                userId: actor.userId,
+                email: actor.email,
+                reason,
+                autoEnableDependencies: Boolean(autoEnableDependencies),
+            });
+            res.json({ success: true, data: modules });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async restoreCompanyModuleDefaults(req, res, next) {
+        try {
+            const actor = actorFromReq(req);
+            const modules = await moduleEntitlementService.restorePlanDefaults(String(req.params.companyId), {
+                userId: actor.userId,
+                email: actor.email,
+                reason: req.body?.reason,
+            });
+            res.json({ success: true, data: modules });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    // ---- Platform Super Admin: Employee Limit Override ----
+    async setEmployeeLimitOverride(req, res, next) {
+        try {
+            const actor = actorFromReq(req);
+            const { maxEmployeesOverride, overrideExpiresAt, reason } = req.body || {};
+            const summary = await employeeLimitService.setEmployeeLimitOverride(String(req.params.companyId), {
+                maxEmployeesOverride: maxEmployeesOverride === null ? null : Number(maxEmployeesOverride),
+                overrideExpiresAt: overrideExpiresAt || null,
+                reason: reason || 'Super Admin employee limit override',
+                actorUserId: actor.userId,
+                actorEmail: actor.email,
+            });
+            res.json({ success: true, data: summary });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    // ---- Platform Super Admin: Free Trial & Lifecycle ----
+    async startCompanyTrial(req, res, next) {
+        try {
+            const actor = actorFromReq(req);
+            const trial = await subscriptionLifecycleService.startCompanyTrial(String(req.params.companyId), {
+                ...(req.body || {}),
+                actorUserId: actor.userId,
+                actorEmail: actor.email,
+            });
+            res.status(201).json({ success: true, data: trial });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async extendCompanyTrial(req, res, next) {
+        try {
+            const actor = actorFromReq(req);
+            const trial = await subscriptionLifecycleService.extendTrial(String(req.params.companyId), {
+                extraDays: Number(req.body?.extraDays),
+                reason: String(req.body?.reason || ''),
+                actorUserId: actor.userId,
+                actorEmail: actor.email,
+            });
+            res.json({ success: true, data: trial });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async suspendOrReactivateCompany(req, res, next) {
+        try {
+            const actor = actorFromReq(req);
+            const companyId = String(req.params.companyId);
+            const action = req.path.endsWith('/suspend') ? 'SUSPEND' : 'REACTIVATE';
+            await subscriptionLifecycleService.suspendOrReactivateCompany(companyId, action, {
+                userId: actor.userId,
+                email: actor.email,
+                reason: String(req.body?.reason || `${action} via Super Admin`),
+            });
+            res.json({ success: true, companyId, action });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async runLifecycleSweep(req, res, next) {
+        try {
+            const nowUtc = req.body?.nowUtc ? new Date(req.body.nowUtc) : new Date();
+            const result = await subscriptionLifecycleService.evaluateAndTransitionSubscriptions(nowUtc);
+            res.json({ success: true, data: result });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    // ---- Platform Super Admin: Renewal Alerts ----
+    async listAlertRules(_req, res, next) {
+        try {
+            const rules = await renewalAlertService.listAlertRules();
+            res.json({ success: true, data: rules });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async updateAlertRules(req, res, next) {
+        try {
+            const actor = actorFromReq(req);
+            const rules = await renewalAlertService.updateAlertRules(req.body?.rules || [], {
+                userId: actor.userId,
+                email: actor.email,
+                reason: req.body?.reason,
+            });
+            res.json({ success: true, data: rules });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async runRenewalAlertsSweep(req, res, next) {
+        try {
+            const nowUtc = req.body?.nowUtc ? new Date(req.body.nowUtc) : new Date();
+            const result = await renewalAlertService.processDueRenewalAlerts(nowUtc);
+            res.json({ success: true, data: result });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    // ---- Platform Super Admin: Payments & Reactivation ----
+    async listPayments(req, res, next) {
+        try {
+            const companyId = typeof req.query.companyId === 'string' ? req.query.companyId : undefined;
+            const payments = await subscriptionPaymentService.listPayments(companyId);
+            res.json({ success: true, data: payments });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async verifyPayment(req, res, next) {
+        try {
+            const actor = actorFromReq(req);
+            const action = req.body?.action === 'REJECT' ? 'REJECT' : 'VERIFY';
+            const updated = await subscriptionPaymentService.verifyPaymentAndReactivate(String(req.params.paymentId), {
+                action,
+                verifiedBy: actor.email,
+                verifiedUserId: actor.userId,
+                reason: req.body?.reason,
+            });
+            res.json({ success: true, data: updated });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async listAuditLogs(req, res, next) {
+        try {
+            const companyId = typeof req.query.companyId === 'string' ? req.query.companyId : undefined;
+            const logs = await platformPortalService.listAuditLogs(companyId);
+            res.json({ success: true, data: logs });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async getDashboard(_req, res, next) {
+        try {
+            const metrics = await platformPortalService.getDashboardMetrics();
+            res.json({ success: true, data: metrics });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async listCompanies(req, res, next) {
+        try {
+            const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+            const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+            const companies = await platformPortalService.listCompanies(search, status);
+            res.json({ success: true, data: companies });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async getCompanyDetail(req, res, next) {
+        try {
+            const detail = await platformPortalService.getCompanyDetail(String(req.params.companyId));
+            res.json({ success: true, data: detail });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async registerCompany(req, res, next) {
+        try {
+            const actor = actorFromReq(req);
+            const detail = await platformPortalService.registerNewCompany(req.body || {}, actor);
+            res.status(201).json({ success: true, data: detail });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+    async updateCompanyDetails(req, res, next) {
+        try {
+            const actor = actorFromReq(req);
+            const detail = await platformPortalService.updateCompanyDetails(String(req.params.companyId), req.body || {}, actor);
+            res.json({ success: true, data: detail });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
+}
+export const saasController = new SaasController();
+//# sourceMappingURL=saasController.js.map

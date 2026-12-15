@@ -3,8 +3,8 @@ import { SalaryStructureInput } from '../types/payroll.js';
 import { computeSalaryStructure } from './calculationEngine.js';
 
 export class SalaryStructureService {
-  async getStructure(employeeId: string): Promise<EmployeeSalaryStructureRecord> {
-    const structure = await employeeRepository.getSalaryStructure(employeeId);
+  async getStructure(employeeId: string, companyId = 'company-a'): Promise<EmployeeSalaryStructureRecord> {
+    const structure = await employeeRepository.getSalaryStructure(employeeId, companyId);
     if (!structure) {
       throw new Error(`Salary structure for employee ${employeeId} not found`);
     }
@@ -13,11 +13,12 @@ export class SalaryStructureService {
 
   async saveStructure(
     employeeId: string,
-    input: SalaryStructureInput & { effectiveFrom?: string; effectiveTo?: string | null }
+    input: SalaryStructureInput & { effectiveFrom?: string; effectiveTo?: string | null },
+    companyId = 'company-a'
   ): Promise<EmployeeSalaryStructureRecord> {
     // Validate that the structure satisfies the 100% percentage rule
     computeSalaryStructure(input);
-    return employeeRepository.saveSalaryStructure(employeeId, input);
+    return employeeRepository.saveSalaryStructure(employeeId, input, companyId);
   }
 }
 

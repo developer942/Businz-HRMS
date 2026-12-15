@@ -1,6 +1,9 @@
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { authRepository } from '../repositories/authRepository.js';
+import { tenantRepository } from '../repositories/tenantRepository.js';
+import { buildTenantContext } from './tenantContext.js';
+import { runWithTenantContext } from '../config/tenantTxContext.js';
 export const authenticateToken = async (req, res, next) => {
     const authHeader = req.headers['authorization'];
     const queryToken = typeof req.query?.token === 'string' ? req.query.token : null;
@@ -80,7 +83,10 @@ export const authenticateToken = async (req, res, next) => {
         return;
     }
     try {
-        const currentAccount = await authRepository.findByIdentifierCached(verifiedUser.employeeId || verifiedUser.email);
+        const tokenCompanyId = verifiedUser.company_id || verifiedUser.companyId || verifiedUser.activeCompanyId;
+        const isTokenPlatformAdmin = Boolean(verifiedUser.isPlatformSuperAdmin || verifiedUser.platformRole === 'PLATFORM_SUPER_ADMIN');
+        const lookupKey = verifiedUser.employeeId || verifiedUser.email;
+        const currentAccount = await runWithTenantContext(tokenCompanyId || (isTokenPlatformAdmin ? null : 'company-a'), isTokenPlatformAdmin, () => authRepository.findByIdentifierCached(lookupKey, tokenCompanyId));
         if (currentAccount) {
             if (!currentAccount.isActive || currentAccount.accountStatus === 'DEACTIVATED' || currentAccount.accountStatus === 'DISABLED') {
                 res.status(401).json({
@@ -102,6 +108,7 @@ export const authenticateToken = async (req, res, next) => {
                 });
                 return;
             }
+            const activeCompany = currentAccount.company_id || tokenCompanyId || 'company-a';
             verifiedUser = {
                 ...verifiedUser,
                 id: currentAccount.id,
@@ -111,18 +118,30 @@ export const authenticateToken = async (req, res, next) => {
                 name: currentAccount.name,
                 department: currentAccount.department,
                 designation: currentAccount.designation,
-                company_id: currentAccount.company_id || 'company-a',
+                company_id: activeCompany,
+                companyId: activeCompany,
+                activeCompanyId: activeCompany,
+                platformUserId: currentAccount.platformUserId || verifiedUser.platformUserId,
+                membershipId: currentAccount.membershipId || verifiedUser.membershipId,
+                isGrandfathered: currentAccount.isGrandfathered ?? verifiedUser.isGrandfathered,
+                isPlatformSuperAdmin: currentAccount.isPlatformSuperAdmin ?? verifiedUser.isPlatformSuperAdmin,
+                platformRole: currentAccount.platformRole ?? verifiedUser.platformRole ?? null,
+                subscriptionStatus: currentAccount.subscriptionStatus || verifiedUser.subscriptionStatus,
+                enabledModules: currentAccount.enabledModules || verifiedUser.enabledModules,
                 mustChangePassword: currentAccount.mustChangePassword,
                 accountStatus: currentAccount.accountStatus,
+                roleExplicitlySet: currentAccount.roleExplicitlySet,
             };
         }
-        else if (env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
-            // In automated test suite, permit authentic signed JWT tokens for isolated testing
+        else if ((env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') &&
+            !(verifiedUser.platformUserId || verifiedUser.membershipId) &&
+            !(await tenantRepository.isSaaSIdentityReady().catch(() => false))) {
+            // In isolated non-DB unit tests without SaaS tables, permit signed synthetic JWT claims
         }
         else {
             res.status(401).json({
                 success: false,
-                error: { code: 'HRMS_TOKEN_INVALID', message: 'User account not found. Please sign in again.', details: [] },
+                error: { code: 'HRMS_TOKEN_INVALID', message: 'User account not found or membership revoked. Please sign in again.', details: [] },
             });
             return;
         }
@@ -160,6 +179,28 @@ export const authenticateToken = async (req, res, next) => {
         return;
     }
     req.user = verifiedUser;
-    next();
+    const resolvedCompanyForCtx = verifiedUser.company_id || verifiedUser.companyId || verifiedUser.activeCompanyId || 'company-a';
+    const resolvedIsPlatformAdmin = Boolean(verifiedUser.isPlatformSuperAdmin || verifiedUser.platformRole === 'PLATFORM_SUPER_ADMIN');
+    const resolvedTenant = await runWithTenantContext(resolvedCompanyForCtx === 'platform' ? null : resolvedCompanyForCtx, resolvedIsPlatformAdmin, () => buildTenantContext(req));
+    if (resolvedTenant) {
+        req.tenant = resolvedTenant;
+    }
+    // Reject client-supplied x-company-id spoofing on authenticated company requests
+    const headerCompanyId = typeof req.headers['x-company-id'] === 'string' ? req.headers['x-company-id'].trim() : '';
+    const verifiedCompanyId = resolvedTenant?.companyId || verifiedUser.company_id || 'company-a';
+    if (headerCompanyId &&
+        !(verifiedUser.isPlatformSuperAdmin || verifiedUser.platformRole === 'PLATFORM_SUPER_ADMIN') &&
+        headerCompanyId !== verifiedCompanyId) {
+        res.status(403).json({
+            success: false,
+            error: {
+                code: 'TENANT_CONTEXT_MISMATCH',
+                message: 'The requested company context does not match your authenticated session.',
+                details: [],
+            },
+        });
+        return;
+    }
+    runWithTenantContext(verifiedCompanyId, Boolean(resolvedTenant?.isPlatformSuperAdmin || verifiedUser.isPlatformSuperAdmin), () => next());
 };
 //# sourceMappingURL=authMiddleware.js.map

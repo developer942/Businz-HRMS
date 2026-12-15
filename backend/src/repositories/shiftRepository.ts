@@ -194,36 +194,31 @@ export class ShiftRepository {
     return summaryRows;
   }
 
-  private async getShiftRequests(): Promise<ShiftChangeRequestRecord[]> {
+  private async getShiftRequests(companyId = 'company-a'): Promise<ShiftChangeRequestRecord[]> {
     if (!isRealSupabaseConfigured()) return [];
-    const supabase = getSupabaseAdmin();
-    const { data, error } = await supabase
-      .from('company_settings')
-      .select('setting_val')
-      .eq('setting_key', SHIFT_REQUESTS_KEY)
-      .maybeSingle();
-    if (error) throw new Error(`Could not load shift requests: ${error.message}`);
-    return Array.isArray(data?.setting_val) ? (data.setting_val as ShiftChangeRequestRecord[]) : [];
+    const res = await query<{ setting_val: any }>(
+      `SELECT setting_val FROM public.company_settings WHERE company_id = $1 AND setting_key = $2 LIMIT 1`,
+      [companyId, SHIFT_REQUESTS_KEY]
+    );
+    const val = res.rows?.[0]?.setting_val;
+    return Array.isArray(val) ? (val as ShiftChangeRequestRecord[]) : [];
   }
 
-  private async saveShiftRequests(requests: ShiftChangeRequestRecord[]): Promise<void> {
+  private async saveShiftRequests(requests: ShiftChangeRequestRecord[], companyId = 'company-a'): Promise<void> {
     if (!isRealSupabaseConfigured()) throw new Error('Database is not configured');
-    const supabase = getSupabaseAdmin();
-    const { data: existing, error: lookupError } = await supabase
-      .from('company_settings')
-      .select('id')
-      .eq('setting_key', SHIFT_REQUESTS_KEY)
-      .maybeSingle();
-    if (lookupError) throw new Error(`Could not locate shift request storage: ${lookupError.message}`);
-
-    const operation = existing?.id
-      ? supabase.from('company_settings').update({ setting_val: requests, updated_at: new Date().toISOString() }).eq('id', existing.id)
-      : supabase.from('company_settings').insert({ setting_key: SHIFT_REQUESTS_KEY, setting_val: requests });
-    const { error } = await operation;
-    if (error) throw new Error(`Could not persist shift request: ${error.message}`);
+    await query(
+      `INSERT INTO public.company_settings (company_id, setting_key, setting_val, created_at, updated_at)
+       VALUES ($1, $2, $3::jsonb, NOW(), NOW())
+       ON CONFLICT (company_id, setting_key)
+       DO UPDATE SET setting_val = EXCLUDED.setting_val, updated_at = NOW()`,
+      [companyId, SHIFT_REQUESTS_KEY, JSON.stringify(requests)]
+    );
   }
 
-  async createShiftRequest(data: Omit<ShiftChangeRequestRecord, 'id' | 'status' | 'createdAt' | 'updatedAt'>): Promise<ShiftChangeRequestRecord> {
+  async createShiftRequest(
+    data: Omit<ShiftChangeRequestRecord, 'id' | 'status' | 'createdAt' | 'updatedAt'>,
+    companyId = 'company-a'
+  ): Promise<ShiftChangeRequestRecord> {
     const reasonValidation = validateRequestReason(data.reason);
     if (!reasonValidation.valid) throw new Error(reasonValidation.error || REQUEST_REASON_ERROR_MESSAGE);
 
@@ -236,20 +231,25 @@ export class ShiftRepository {
       createdAt: now,
       updatedAt: now,
     };
-    const requests = await this.getShiftRequests();
-    await this.saveShiftRequests([request, ...requests]);
+    const requests = await this.getShiftRequests(companyId);
+    await this.saveShiftRequests([request, ...requests], companyId);
     return request;
   }
 
-  async updateShiftRequestReason(id: string, employeeId: string, reason: string): Promise<ShiftChangeRequestRecord | null> {
+  async updateShiftRequestReason(
+    id: string,
+    employeeId: string,
+    reason: string,
+    companyId = 'company-a'
+  ): Promise<ShiftChangeRequestRecord | null> {
     const reasonValidation = validateRequestReason(reason);
     if (!reasonValidation.valid) throw new Error(reasonValidation.error || REQUEST_REASON_ERROR_MESSAGE);
 
-    const requests = await this.getShiftRequests();
+    const requests = await this.getShiftRequests(companyId);
     const index = requests.findIndex((request) => request.id === id && request.employeeId === employeeId && request.status === 'Pending');
     if (index < 0) return null;
     requests[index] = { ...requests[index], reason: reasonValidation.value!, updatedAt: new Date().toISOString() };
-    await this.saveShiftRequests(requests);
+    await this.saveShiftRequests(requests, companyId);
     return requests[index];
   }
 
@@ -279,7 +279,7 @@ export class ShiftRepository {
         query<any>(
           `SELECT id, shift_name, start_time, end_time, break_duration_mins, working_hours, grace_period_mins, color
            FROM public.shifts
-           WHERE company_id = $1 OR company_id IS NULL
+           WHERE company_id = $1
            ORDER BY created_at ASC`,
           [companyId]
         ),
@@ -287,7 +287,7 @@ export class ShiftRepository {
           `SELECT sa.shift_id, sa.employee_id AS emp_uuid, e.employee_id AS emp_code, sa.effective_from, sa.effective_to
            FROM public.shift_assignments sa
            LEFT JOIN public.employees e ON e.id = sa.employee_id
-           WHERE (sa.company_id = $1 OR sa.company_id IS NULL)
+           WHERE sa.company_id = $1
              AND sa.effective_from <= $2::date
              AND (sa.effective_to IS NULL OR sa.effective_to >= $2::date)
            ORDER BY sa.effective_from DESC, sa.updated_at DESC NULLS LAST`,
@@ -377,8 +377,10 @@ export class ShiftRepository {
       const settingsRes = await query<any>(
         `SELECT setting_key, setting_val
          FROM public.company_settings
-         WHERE setting_key IN ('shifts_vps_data', 'shifts_data')
-         ORDER BY CASE WHEN setting_key = 'shifts_vps_data' THEN 0 ELSE 1 END`
+         WHERE company_id = $1
+           AND setting_key IN ('shifts_vps_data', 'shifts_data')
+         ORDER BY CASE WHEN setting_key = 'shifts_vps_data' THEN 0 ELSE 1 END`,
+        [companyId]
       );
       for (const row of settingsRes.rows) {
         const settingKey = String(row?.setting_key || '');
@@ -586,7 +588,7 @@ export class ShiftRepository {
       const empRowsRes = await client.query<{ id: string; employee_id: string }>(
         `SELECT id::text, employee_id
            FROM public.employees
-          WHERE (company_id = $1 OR company_id IS NULL)
+          WHERE company_id = $1
             AND (LOWER(id::text) = ANY($2::text[]) OR LOWER(employee_id) = ANY($2::text[]))`,
         [companyId, targetKeys]
       );

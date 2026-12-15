@@ -10,6 +10,7 @@ import { sendCredentialEmail, sendOfferLetterEmail } from '../services/emailServ
 import { createEmployeeSchema, updateEmployeeSchema } from '../validators/employeeValidators.js';
 import { employeeProfileSyncService } from '../services/employeeProfileSyncService.js';
 import { updateAccountStatusSchema } from '../validators/authValidators.js';
+import { env } from '../config/env.js';
 const sendOfferLetterSchema = z.object({
     to: z.string().email(),
     candidateName: z.string().trim().min(1),
@@ -28,8 +29,20 @@ const sendOfferLetterSchema = z.object({
         base64: z.string().min(1),
     }).optional(),
 });
+const resolveScopedCompanyId = (req) => {
+    const tenantCompany = req.tenant?.companyId || req.user?.company_id || 'company-a';
+    if (req.user?.isPlatformSuperAdmin) {
+        const requested = (typeof req.query?.companyId === 'string' && req.query.companyId.trim()) ||
+            (typeof req.body?.companyId === 'string' && req.body.companyId.trim()) ||
+            (typeof req.body?.company_id === 'string' && req.body.company_id.trim());
+        if (requested)
+            return requested;
+    }
+    return tenantCompany;
+};
 export const getEmployees = async (req, res, next) => {
     try {
+        const companyId = resolveScopedCompanyId(req);
         const { department, status, search, includeInactive } = req.query;
         const shouldIncludeInactive = includeInactive !== undefined
             ? String(includeInactive).toLowerCase() !== 'false'
@@ -38,6 +51,7 @@ export const getEmployees = async (req, res, next) => {
             department: department,
             status: status,
             search: search,
+            companyId,
             includeInactive: shouldIncludeInactive,
         });
         // Enforce data access scoping based on user's role configuration
@@ -80,14 +94,16 @@ export const getEmployees = async (req, res, next) => {
 export const getAssignableEmployeeDirectory = async (req, res, next) => {
     try {
         const { department, search } = req.query;
-        const callerCompanyId = String(req.user?.company_id || '').trim().toLowerCase();
+        const callerCompanyId = resolveScopedCompanyId(req);
         const list = await employeeRepository.getEmployees({
             department: typeof department === 'string' && department.trim() && department.trim().toUpperCase() !== 'ALL'
                 ? department.trim()
                 : undefined,
             search: typeof search === 'string' && search.trim() ? search.trim() : undefined,
+            companyId: callerCompanyId,
             includeInactive: false,
         });
+        const normalizedCallerCompany = callerCompanyId.trim().toLowerCase();
         const directory = list
             .filter((emp) => {
             const statusLower = String(emp.status || 'Active').trim().toLowerCase();
@@ -96,7 +112,7 @@ export const getAssignableEmployeeDirectory = async (req, res, next) => {
                 return false;
             if (acctUpper === 'DEACTIVATED' || acctUpper === 'DISABLED')
                 return false;
-            if (callerCompanyId && emp.companyId && String(emp.companyId).trim().toLowerCase() !== callerCompanyId) {
+            if (normalizedCallerCompany && emp.companyId && String(emp.companyId).trim().toLowerCase() !== normalizedCallerCompany) {
                 return false;
             }
             return true;
@@ -127,7 +143,8 @@ export const getAssignableEmployeeDirectory = async (req, res, next) => {
 export const getEmployeeById = async (req, res, next) => {
     try {
         const id = String(req.params.id);
-        const emp = await employeeRepository.getEmployeeById(id);
+        const companyId = resolveScopedCompanyId(req);
+        const emp = await employeeRepository.getEmployeeById(id, companyId);
         if (!emp) {
             res.status(404).json({
                 success: false,
@@ -216,17 +233,73 @@ export const createEmployee = async (req, res, next) => {
         const validated = createEmployeeSchema.parse(req.body);
         const cleanEmail = validated.email.toLowerCase().trim();
         const performer = req.user?.email || 'HR Department';
-        const companyId = req.user?.company_id || req.body.companyId || req.body.company_id || 'company-a';
+        const companyId = resolveScopedCompanyId(req);
         // Generate or accept provided temporary password (hashed once inside the atomic DB transaction)
         const temporaryPassword = (req.body.password || validated.password)?.trim() || generateTemporaryPassword();
-        // Determine role dynamically
-        const userRole = req.body.role || ((validated.designation || '').toLowerCase().includes('ceo') || (validated.department || '').toLowerCase() === 'management'
-            ? 'CEO'
-            : (validated.designation || '').toLowerCase().includes('hr') || (validated.department || '').toLowerCase() === 'hr'
-                ? 'HR Manager'
-                : (validated.designation || '').toLowerCase().includes('account') || (validated.designation || '').toLowerCase().includes('finance') || (validated.department || '').toLowerCase() === 'accounts' || (validated.department || '').toLowerCase() === 'finance'
-                    ? 'Finance Manager'
-                    : 'Employee');
+        // Determine role strictly from explicit role selection when provided (CEO, HR, Accounts, Employee)
+        const rawExplicitRole = String(req.body.role || req.body.systemAccess?.role || '').trim();
+        const hasExplicitRole = rawExplicitRole.length > 0;
+        const normalizeExplicitRole = (raw) => {
+            const lower = raw.trim().toLowerCase();
+            if (lower === 'ceo')
+                return 'CEO';
+            if (lower === 'super admin' || lower === 'super_admin')
+                return 'Super Admin';
+            if (lower === 'hr' || lower === 'hr manager' || lower === 'hr admin' || lower === 'hr_admin' || lower === 'admin') {
+                return 'HR Manager';
+            }
+            if (lower === 'accounts' || lower === 'accountant' || lower === 'finance' || lower === 'finance manager' || lower === 'finance_manager') {
+                return 'Finance Manager';
+            }
+            if (lower === 'department manager' || lower === 'dept manager' || lower === 'dept_manager' || lower === 'department head') {
+                return 'Department Manager';
+            }
+            if (lower === 'employee')
+                return 'Employee';
+            return raw.trim();
+        };
+        const userRole = hasExplicitRole
+            ? normalizeExplicitRole(rawExplicitRole)
+            : ((validated.designation || '').toLowerCase().includes('ceo') || (validated.department || '').toLowerCase() === 'management'
+                ? 'CEO'
+                : (validated.designation || '').toLowerCase().includes('hr') || (validated.department || '').toLowerCase() === 'hr'
+                    ? 'HR Manager'
+                    : (validated.designation || '').toLowerCase().includes('account') || (validated.designation || '').toLowerCase().includes('finance') || (validated.department || '').toLowerCase() === 'accounts' || (validated.department || '').toLowerCase() === 'finance'
+                        ? 'Finance Manager'
+                        : 'Employee');
+        // Prevent privilege escalation: only Company CEO / Super Admin may assign CEO or Super Admin roles
+        const callerRoleLower = String(req.user?.role || '').trim().toLowerCase();
+        const isCallerExecutive = Boolean(req.user?.isPlatformSuperAdmin) ||
+            callerRoleLower === 'ceo' ||
+            callerRoleLower === 'super admin' ||
+            callerRoleLower === 'super_admin' ||
+            callerRoleLower === 'management';
+        if (!isCallerExecutive && (userRole === 'CEO' || userRole === 'Super Admin')) {
+            res.status(403).json({
+                success: false,
+                error: {
+                    code: 'ROLE_ESCALATION_FORBIDDEN',
+                    message: 'Only the Company CEO can assign the CEO role. HR can onboard HR, Accounts, Manager, and Employee accounts within this company.',
+                    details: [],
+                },
+            });
+            return;
+        }
+        if (cleanEmail === env.SYSTEM_SUPER_ADMIN_EMAIL.trim().toLowerCase()) {
+            res.status(400).json({
+                success: false,
+                error: {
+                    code: 'PLATFORM_ADMIN_EMAIL_FORBIDDEN',
+                    message: 'Cannot assign a Platform Super Admin email to a company employee account.',
+                    details: [],
+                },
+            });
+            return;
+        }
+        const incomingSystemAccess = req.body.systemAccess && typeof req.body.systemAccess === 'object' ? { ...req.body.systemAccess } : {};
+        delete incomingSystemAccess.password;
+        delete incomingSystemAccess.portalPassword;
+        delete incomingSystemAccess.plainPassword;
         // ATOMIC CREATE: employee master row + bcrypt login + role + shift + salary structure + CREATE audit log
         const newEmp = await employeeRepository.createEmployee({
             ...validated,
@@ -234,6 +307,11 @@ export const createEmployee = async (req, res, next) => {
             email: cleanEmail,
             companyId,
             role: userRole,
+            systemAccess: {
+                ...incomingSystemAccess,
+                role: userRole,
+                roleExplicitlySet: hasExplicitRole || Boolean(incomingSystemAccess.roleExplicitlySet),
+            },
             mustChangePassword: true,
             accountStatus: 'ACTIVE',
             status: 'Active',
@@ -328,6 +406,27 @@ export const updateEmployee = async (req, res, next) => {
             delete safeBody.systemAccess.portalPassword;
         }
         const validated = updateEmployeeSchema.parse(safeBody);
+        const requestedUpdateRole = String(safeBody.role || safeBody.systemAccess?.role || '').trim().toLowerCase();
+        if (requestedUpdateRole === 'ceo' || requestedUpdateRole === 'super admin' || requestedUpdateRole === 'super_admin') {
+            const callerRoleLower = String(req.user?.role || '').trim().toLowerCase();
+            const isCallerExecutive = Boolean(req.user?.isPlatformSuperAdmin) ||
+                callerRoleLower === 'ceo' ||
+                callerRoleLower === 'super admin' ||
+                callerRoleLower === 'super_admin' ||
+                callerRoleLower === 'management';
+            if (!isCallerExecutive) {
+                res.status(403).json({
+                    success: false,
+                    error: {
+                        code: 'ROLE_ESCALATION_FORBIDDEN',
+                        message: 'Only the Company CEO can assign or promote the CEO role.',
+                        details: [],
+                    },
+                });
+                return;
+            }
+        }
+        const companyId = resolveScopedCompanyId(req);
         const updated = await employeeRepository.updateEmployee(id, validated, {
             actor: {
                 id: req.user?.id,
@@ -335,6 +434,7 @@ export const updateEmployee = async (req, res, next) => {
                 employeeId: req.user?.employeeId,
             },
             requestId,
+            companyId,
         });
         if (!updated) {
             res.status(404).json({
@@ -386,9 +486,10 @@ export const syncEmployeeProfile = async (req, res, next) => {
             delete safePayload.systemAccess.plainPassword;
         }
         const validated = updateEmployeeSchema.parse(safePayload);
+        const companyId = resolveScopedCompanyId(req);
         if (validated.email) {
             const cleanEmail = validated.email.toLowerCase().trim();
-            const existing = await employeeRepository.findByEmail(cleanEmail);
+            const existing = await employeeRepository.findByEmail(cleanEmail, companyId);
             if (existing && existing.id.toLowerCase() !== id.toLowerCase() && existing.employeeId.toLowerCase() !== id.toLowerCase()) {
                 res.status(409).json({
                     success: false,
@@ -414,7 +515,11 @@ export const syncEmployeeProfile = async (req, res, next) => {
             res.status(403).json({ success: false, error: { code: 'SENSITIVE_PROFILE_FORBIDDEN', message: 'Salary and bank changes require an authorized HR, payroll, finance, or administrator role.', details: [] } });
             return;
         }
-        const result = await employeeProfileSyncService.save(id, mergedPayload, options, req.user || {});
+        const actorContext = {
+            ...(req.user || {}),
+            company_id: companyId,
+        };
+        const result = await employeeProfileSyncService.save(id, mergedPayload, options, actorContext);
         res.status(200).json({ success: true, data: result.employee, dependencies: result.dependencies });
     }
     catch (err) {
@@ -433,6 +538,7 @@ export const deleteEmployee = async (req, res, next) => {
     const requestId = String(req.headers['x-request-id'] || crypto.randomUUID());
     try {
         const id = String(req.params.id);
+        const companyId = resolveScopedCompanyId(req);
         const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
         const deactivated = await employeeRepository.deactivateEmployee(id, {
             actor: {
@@ -442,6 +548,7 @@ export const deleteEmployee = async (req, res, next) => {
             },
             requestId,
             reason,
+            companyId,
         });
         if (!deactivated) {
             res.status(404).json({
@@ -473,7 +580,8 @@ export const getEmployeeAuditHistory = async (req, res, next) => {
     try {
         const id = String(req.params.id || '').trim();
         const limit = req.query.limit ? Number(req.query.limit) : 50;
-        const history = await employeeRepository.getEmployeeAuditHistory(id, limit);
+        const companyId = resolveScopedCompanyId(req);
+        const history = await employeeRepository.getEmployeeAuditHistory(id, limit, companyId);
         res.status(200).json({
             success: true,
             data: history,
@@ -488,7 +596,7 @@ export const getEmployeeAuditHistory = async (req, res, next) => {
  */
 export const getEmployeeIntegritySummary = async (req, res, next) => {
     try {
-        const companyId = typeof req.query.companyId === 'string' ? req.query.companyId.trim() : undefined;
+        const companyId = resolveScopedCompanyId(req);
         const summary = await employeeRepository.getDirectoryIntegritySummary(companyId || undefined);
         res.status(200).json({
             success: true,
@@ -503,7 +611,7 @@ export const sendEmployeeOfferLetter = async (req, res, next) => {
     try {
         const validated = sendOfferLetterSchema.parse(req.body);
         const performer = req.user?.email || 'HR Department';
-        const companyId = req.user?.company_id || validated.companyId || req.headers['x-company-id'] || 'company-a';
+        const companyId = resolveScopedCompanyId(req);
         const result = await sendOfferLetterEmail({
             ...validated,
             companyId,
@@ -544,7 +652,8 @@ export const sendEmployeeOfferLetter = async (req, res, next) => {
 export const resetEmployeeLogin = async (req, res, next) => {
     try {
         const id = String(req.params.id);
-        const emp = await employeeRepository.getEmployeeById(id);
+        const companyId = resolveScopedCompanyId(req);
+        const emp = await employeeRepository.getEmployeeById(id, companyId);
         if (!emp) {
             res.status(404).json({
                 success: false,
@@ -557,7 +666,7 @@ export const resetEmployeeLogin = async (req, res, next) => {
             return;
         }
         const performer = req.user?.email || 'HR Department';
-        const result = await authRepository.resetLoginCredentials(emp.employeeId, performer);
+        const result = await authRepository.resetLoginCredentials(emp.employeeId, performer, companyId);
         if (!result.success) {
             res.status(400).json({
                 success: false,
@@ -591,8 +700,9 @@ export const resetEmployeeLogin = async (req, res, next) => {
 export const updateEmployeeLoginStatus = async (req, res, next) => {
     try {
         const id = String(req.params.id);
+        const companyId = resolveScopedCompanyId(req);
         const validated = updateAccountStatusSchema.parse(req.body);
-        const emp = await employeeRepository.getEmployeeById(id);
+        const emp = await employeeRepository.getEmployeeById(id, companyId);
         if (!emp) {
             res.status(404).json({
                 success: false,
@@ -605,7 +715,7 @@ export const updateEmployeeLoginStatus = async (req, res, next) => {
             return;
         }
         const performer = req.user?.email || 'HR Department';
-        const result = await authRepository.updateAccountStatus(emp.employeeId, validated.status, performer);
+        const result = await authRepository.updateAccountStatus(emp.employeeId, validated.status, performer, companyId);
         if (!result.success) {
             res.status(400).json({
                 success: false,
@@ -636,7 +746,8 @@ export const updateEmployeeLoginStatus = async (req, res, next) => {
 export const getEmployeeLoginAccount = async (req, res, next) => {
     try {
         const id = String(req.params.id);
-        const emp = await employeeRepository.getEmployeeById(id);
+        const companyId = resolveScopedCompanyId(req);
+        const emp = await employeeRepository.getEmployeeById(id, companyId);
         if (!emp) {
             res.status(404).json({
                 success: false,
@@ -648,7 +759,7 @@ export const getEmployeeLoginAccount = async (req, res, next) => {
             });
             return;
         }
-        const authUser = await authRepository.findByIdentifier(emp.employeeId);
+        const authUser = await authRepository.findByIdentifier(emp.employeeId, companyId);
         const auditLogs = await auditRepository.getLogs({ employeeId: emp.employeeId, limit: 15 });
         const passwordStatus = authUser?.mustChangePassword
             ? 'Temporary Password Active'
@@ -687,8 +798,9 @@ export const sendEmployeeCredentials = async (req, res, next) => {
             });
             return;
         }
+        const companyId = resolveScopedCompanyId(req);
         const cleanEmpCode = String(employeeCode).trim();
-        const emp = await employeeRepository.findByEmployeeId(cleanEmpCode);
+        const emp = await employeeRepository.findByEmployeeId(cleanEmpCode, companyId);
         if (!emp) {
             res.status(404).json({
                 success: false,

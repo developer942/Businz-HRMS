@@ -316,4 +316,173 @@ describe('dataGatewayController — Asset permissions & Advance Salary persisten
       fetchMock.mockRestore();
     });
   });
+
+  describe('Phase 3 Data Gateway — Full 34 ALLOWED_TABLES Tenant Enforcement', () => {
+    const ALL_ALLOWED_TABLES = [
+      'employees',
+      'departments',
+      'roles',
+      'leave_requests',
+      'attendance_records',
+      'expenses',
+      'payroll_records',
+      'enterprise_tasks',
+      'employee_documents',
+      'shifts',
+      'shift_assignments',
+      'company_settings',
+      'customers',
+      'customer_visits',
+      'company_assets',
+      'announcements',
+      'assets',
+      'candidates',
+      'designations',
+      'face_logs',
+      'field_duty_assignments',
+      'field_trip_sessions',
+      'field_location_points',
+      'field_tracking_alerts',
+      'job_openings',
+      'notification_recipients',
+      'performance_scores',
+      'shift_requests',
+      'tasks',
+      'task_assignees',
+      'task_updates',
+      'salary_structures',
+      'payroll_runs',
+      'payroll_settings',
+    ];
+
+    it('rejects non-allowlisted / platform tables with 403 FORBIDDEN_TABLE', async () => {
+      for (const forbiddenTable of ['users', 'company_memberships', 'companies', 'super_admin_audit_logs']) {
+        const req = {
+          user: { id: 'ceo-a', employeeId: 'VRM-001', email: 'ceo@vrm.in', name: 'CEO', role: 'CEO', company_id: 'company-a' },
+          tenant: { companyId: 'company-a' },
+          body: { path: `/${forbiddenTable}?select=*`, method: 'GET' },
+        } as unknown as Request;
+        const jsonMock = vi.fn();
+        const statusMock = vi.fn(() => ({ json: jsonMock }));
+        await proxyDataGatewayRequest(req, { status: statusMock } as unknown as Response, vi.fn() as NextFunction);
+        expect(statusMock).toHaveBeenCalledWith(403);
+        expect(jsonMock).toHaveBeenCalledWith(expect.objectContaining({
+          success: false,
+          error: expect.objectContaining({ code: 'FORBIDDEN_TABLE' }),
+        }));
+      }
+    });
+
+    it('enforces tenant filter injection and blocks cross-tenant query spoofing across every ALLOWED_TABLE', async () => {
+      vi.mocked(query).mockResolvedValue({ rows: [] } as any);
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify([]),
+      }) as any);
+
+      try {
+        for (const table of ALL_ALLOWED_TABLES) {
+          // 1. Authorized company-a GET must inject company_id=eq.company-a for all tenant-owned tables (roles is shared lookup)
+          const reqOk = {
+            user: { id: 'ceo-a', employeeId: 'VRM-001', email: 'ceo@vrm.in', name: 'CEO', role: 'CEO', company_id: 'company-a' },
+            tenant: { companyId: 'company-a' },
+            body: { path: `/${table}?select=*`, method: 'GET' },
+          } as unknown as Request;
+          const jsonOk = vi.fn();
+          const statusOk = vi.fn(() => ({ json: jsonOk }));
+          await proxyDataGatewayRequest(reqOk, { status: statusOk } as unknown as Response, vi.fn() as NextFunction);
+          expect(statusOk).toHaveBeenCalledWith(200);
+          const calledUrl = String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0]);
+          if (table !== 'roles') {
+            expect(calledUrl).toContain('company_id=eq.company-a');
+          }
+
+          // 2. Spoofing company_id=eq.company-b on GET must be rejected with 403 TENANT_CONTEXT_MISMATCH
+          if (table !== 'roles') {
+            const reqSpoof = {
+              user: { id: 'ceo-a', employeeId: 'VRM-001', email: 'ceo@vrm.in', name: 'CEO', role: 'CEO', company_id: 'company-a' },
+              tenant: { companyId: 'company-a' },
+              body: { path: `/${table}?company_id=eq.company-b`, method: 'GET' },
+            } as unknown as Request;
+            const jsonSpoof = vi.fn();
+            const statusSpoof = vi.fn(() => ({ json: jsonSpoof }));
+            await proxyDataGatewayRequest(reqSpoof, { status: statusSpoof } as unknown as Response, vi.fn() as NextFunction);
+            expect(statusSpoof).toHaveBeenCalledWith(403);
+            expect(jsonSpoof).toHaveBeenCalledWith(expect.objectContaining({
+              success: false,
+              error: expect.objectContaining({ code: 'TENANT_CONTEXT_MISMATCH' }),
+            }));
+          }
+        }
+      } finally {
+        fetchMock.mockRestore();
+      }
+    });
+
+    it('filters company_assets and field_location_points rows to caller ownership for standard employees', async () => {
+      vi.mocked(query).mockResolvedValue({
+        rows: [{ id: 'uuid-emp-1', employee_id: 'VRM-101', first_name: 'Arjun', last_name: 'K', designation: 'Engineer', department_name: 'Ops' }],
+      } as any);
+      vi.spyOn(rbacRepository, 'getRolePermissions').mockReturnValue({
+        roleId: 'role-employee',
+        roleName: 'Employee',
+        dataAccess: 'own',
+        modulePermissions: { assets: [], gps_tracking: ['view'] },
+        specialPermissions: [],
+        updatedAt: new Date().toISOString(),
+        updatedBy: 'Test',
+      } as any);
+
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify([
+          { id: 'ca-1', employee_id: 'uuid-emp-1', asset_name: 'Own Device' },
+          { id: 'ca-2', employee_id: 'uuid-other', asset_name: 'Other Device' },
+        ]),
+      } as any).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify([
+          { id: 'pt-1', employee_id: 'uuid-emp-1', latitude: 13.0 },
+          { id: 'pt-2', employee_id: 'uuid-other', latitude: 13.1 },
+        ]),
+      } as any);
+
+      try {
+        const resAssetsJson = vi.fn();
+        await proxyDataGatewayRequest(
+          {
+            user: { id: 'uuid-emp-1', employeeId: 'VRM-101', email: 'arjun@vrm.in', name: 'Arjun K', role: 'Employee', company_id: 'company-a' },
+            tenant: { companyId: 'company-a' },
+            body: { path: '/company_assets?select=*', method: 'GET' },
+          } as unknown as Request,
+          { status: vi.fn(() => ({ json: resAssetsJson })) } as unknown as Response,
+          vi.fn() as NextFunction
+        );
+        expect(resAssetsJson).toHaveBeenCalledWith({
+          success: true,
+          data: [{ id: 'ca-1', employee_id: 'uuid-emp-1', asset_name: 'Own Device' }],
+        });
+
+        const resPtsJson = vi.fn();
+        await proxyDataGatewayRequest(
+          {
+            user: { id: 'uuid-emp-1', employeeId: 'VRM-101', email: 'arjun@vrm.in', name: 'Arjun K', role: 'Employee', company_id: 'company-a' },
+            tenant: { companyId: 'company-a' },
+            body: { path: '/field_location_points?select=*', method: 'GET' },
+          } as unknown as Request,
+          { status: vi.fn(() => ({ json: resPtsJson })) } as unknown as Response,
+          vi.fn() as NextFunction
+        );
+        expect(resPtsJson).toHaveBeenCalledWith({
+          success: true,
+          data: [{ id: 'pt-1', employee_id: 'uuid-emp-1', latitude: 13.0 }],
+        });
+      } finally {
+        fetchMock.mockRestore();
+      }
+    });
+  });
 });

@@ -8,6 +8,7 @@ import { ModuleName } from '../../types/hrms';
 import { Dashboard } from '../dashboard/Dashboard';
 import { MobileBottomNav } from './MobileBottomNav';
 import { isCeoOrHrUser } from '../../services/authService';
+import { isModuleEntitledForUser } from '../../utils/roleAccess';
 import { lazyWithRetry } from '../../utils/lazyWithRetry';
 import { ErrorBoundary } from '../common/ErrorBoundary';
 import { ModuleLoadingFallback } from '../common/ModuleLoadingFallback';
@@ -52,6 +53,7 @@ interface ModuleViewportProps {
     quickAddModal: QuickAddModalType;
     onCloseQuickAdd: () => void;
     onLogout?: () => void;
+    currentUser: any;
     hasPermission: (module: ModuleName, action: 'view' | 'create' | 'edit' | 'delete' | 'approve') => boolean;
 }
 
@@ -61,8 +63,21 @@ const MemoizedModuleViewport: React.FC<ModuleViewportProps> = React.memo(({
     quickAddModal,
     onCloseQuickAdd,
     onLogout,
+    currentUser,
     hasPermission
 }) => {
+    if (!isModuleEntitledForUser(activeModule, currentUser)) {
+        return (
+            <div className="card" style={{ textAlign: 'center', padding: '60px 24px', maxWidth: 560, margin: '40px auto' }}>
+                <h2 style={{ fontSize: '1.35rem', color: '#0E7490', marginBottom: '10px' }}>Module Not Included in Your Plan</h2>
+                <p style={{ color: '#64748B', fontSize: '0.92rem' }}>
+                    The <strong>{activeModule.replace(/_/g, ' ')}</strong> module is currently disabled for your company workspace.
+                    Contact your BUSINZ administrator to enable this module on your subscription plan.
+                </p>
+            </div>
+        );
+    }
+
     if (!hasPermission(activeModule, 'view')) {
         return (
             <div className="card" style={{ textAlign: 'center', padding: '60px 20px' }}>
@@ -159,9 +174,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
         }
     }, [activeModule, pendingModule]);
 
-    // AI Assistant restricted strictly to HR / CEO roles (Super Admin, CEO, HR)
+    // AI Assistant restricted strictly to HR / CEO roles AND enabled ai_chatbot module entitlement
     const isHrOrCeo = isCeoOrHrUser(currentUser);
-    const showChatBot = isHrOrCeo;
+    const showChatBot = isHrOrCeo && isModuleEntitledForUser('ai_chatbot', currentUser);
 
     // Quick Add modal states
     const [quickAddModal, setQuickAddModal] = useState<QuickAddModalType>(null);
@@ -287,6 +302,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
                                 quickAddModal={quickAddModal}
                                 onCloseQuickAdd={handleCloseQuickAdd}
                                 onLogout={onLogout}
+                                currentUser={currentUser}
                                 hasPermission={hasPermission}
                             />
                         </Suspense>

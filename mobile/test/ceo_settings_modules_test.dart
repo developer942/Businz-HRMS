@@ -6,7 +6,6 @@ import 'package:businz_hrms_mobile/features/auth/application/auth_controller.dar
 import 'package:businz_hrms_mobile/features/auth/data/auth_repository.dart';
 import 'package:businz_hrms_mobile/features/modules/presentation/module_catalog.dart';
 import 'package:businz_hrms_mobile/features/settings/presentation/ceo_attendance_time_screen.dart';
-import 'package:businz_hrms_mobile/features/settings/presentation/ceo_integrations_screen.dart';
 import 'package:businz_hrms_mobile/features/settings/presentation/ceo_leave_settings_screen.dart';
 import 'package:businz_hrms_mobile/features/settings/presentation/ceo_ot_management_screen.dart';
 import 'package:businz_hrms_mobile/features/settings/presentation/ceo_payroll_settings_screen.dart';
@@ -412,14 +411,13 @@ Widget _wrapScreen(Widget screen, AppUser user, HrmsRepository repo) {
 void main() {
   const ceoSettingKeys = [
     'ceo_ot_management',
-    'ceo_integrations',
     'ceo_leave_settings',
     'ceo_payroll_settings',
     'ceo_attendance_time',
   ];
 
-  group('Strict CEO-only RBAC for all 5 Settings Modules', () {
-    test('Only CEO can access the 5 enterprise settings modules', () {
+  group('Strict CEO-only RBAC for Mobile CEO Settings Modules', () {
+    test('Only CEO can access the 4 mobile settings modules and Integrations is hidden on mobile', () {
       final ceoMatrix = PermissionMatrix.fallback('CEO');
       final hrMatrix = PermissionMatrix.fallback('HR');
       final accMatrix = PermissionMatrix.fallback('Accounts');
@@ -431,6 +429,9 @@ void main() {
           modulesForUser(_hr, hrMatrix).map((m) => m.key).toSet();
       final empCatalogKeys =
           modulesForUser(_employee, empMatrix).map((m) => m.key).toSet();
+
+      expect(ceoMatrix.canAccessModule('ceo_integrations', _ceo), isFalse);
+      expect(ceoCatalogKeys, isNot(contains('ceo_integrations')));
 
       for (final key in ceoSettingKeys) {
         expect(ceoMatrix.canAccessModule(key, _ceo), isTrue);
@@ -470,31 +471,6 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Executive Access Only'), findsOneWidget);
-    });
-
-    testWidgets(
-        'Integrations matches Web connected count (3/7) and displays saved credential banner',
-        (tester) async {
-      final repo = _CeoSettingsStubRepo();
-      await tester.pumpWidget(
-        _wrapScreen(const CeoIntegrationsScreen(), _ceo, repo),
-      );
-      await tester.pumpAndSettle();
-
-      // Tally returns default accountingProvider with isConfigured:false -> must still be 3/7
-      expect(find.text('3 / 7'), findsOneWidget);
-      expect(find.text('WhatsApp Cloud API'), findsOneWidget);
-      expect(find.text('Google Gemini AI'), findsOneWidget);
-      expect(find.text('Gmail / SMTP Mail'), findsOneWidget);
-
-      // Open WhatsApp Manage & Test sheet -> saved encrypted credentials banner shown
-      await tester.tap(find.text('Manage & Test').first);
-      await tester.pumpAndSettle();
-      expect(find.text('Connected · Encrypted on Server'), findsOneWidget);
-      expect(
-        find.text('Access Token: •••••••••••••••• (Encrypted)'),
-        findsOneWidget,
-      );
     });
 
     testWidgets('Leave Management renders policies and saves Sandwich Leave rule',

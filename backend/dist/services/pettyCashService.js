@@ -138,6 +138,7 @@ export class PettyCashService {
     }
     async approveRequest(params) {
         const request = await pettyCashRepository.approveRequest({
+            companyId: params.companyId,
             requestId: params.requestId,
             approvedAmount: params.approvedAmount,
             ceoId: params.ceoId,
@@ -164,6 +165,7 @@ export class PettyCashService {
     }
     async rejectRequest(params) {
         const request = await pettyCashRepository.rejectRequest({
+            companyId: params.companyId,
             requestId: params.requestId,
             ceoId: params.ceoId,
             ceoName: params.ceoName,
@@ -190,6 +192,7 @@ export class PettyCashService {
     // ============================================================
     async disburseCash(params) {
         const disbursement = await pettyCashRepository.createDisbursement({
+            companyId: params.companyId,
             requestId: params.requestId,
             disbursedById: params.disbursedById,
             disbursedByName: params.disbursedByName,
@@ -226,6 +229,7 @@ export class PettyCashService {
     // ============================================================
     async confirmCashReceipt(params) {
         const result = await pettyCashRepository.confirmReceipt({
+            companyId: params.companyId,
             disbursementId: params.disbursementId,
             custodianId: params.custodianId,
             custodianCode: params.custodianEmployeeCode,
@@ -321,6 +325,7 @@ export class PettyCashService {
     }
     async reverseExpense(params) {
         const result = await pettyCashRepository.reverseExpense({
+            companyId: params.companyId,
             expenseId: params.expenseId,
             reversedById: params.reversedById,
             reversedByName: params.reversedByName,
@@ -381,6 +386,7 @@ export class PettyCashService {
     }
     async flagExpense(params) {
         const expense = await pettyCashRepository.flagExpense({
+            companyId: params.companyId,
             expenseId: params.expenseId,
             flaggedById: params.flaggedById,
             flaggedByName: params.flaggedByName,

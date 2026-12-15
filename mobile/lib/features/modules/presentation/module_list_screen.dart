@@ -1,5 +1,3 @@
-import 'dart:ui' show ImageFilter;
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -22,7 +20,6 @@ import '../../petty_cash/presentation/petty_cash_screen.dart';
 import '../../profile/presentation/profile_settings_screen.dart';
 import '../../recruitment/presentation/recruitment_screen.dart';
 import '../../settings/presentation/ceo_attendance_time_screen.dart';
-import '../../settings/presentation/ceo_integrations_screen.dart';
 import '../../settings/presentation/ceo_leave_settings_screen.dart';
 import '../../settings/presentation/ceo_ot_management_screen.dart';
 import '../../settings/presentation/ceo_payroll_settings_screen.dart';
@@ -90,7 +87,6 @@ class _ModuleListScreenState extends ConsumerState<ModuleListScreen> {
     final customBody = switch (widget.moduleKey) {
       'approvals' => const ApprovalsScreen(),
       'ceo_ot_management' => const CeoOtManagementScreen(),
-      'ceo_integrations' => const CeoIntegrationsScreen(),
       'ceo_leave_settings' => const CeoLeaveSettingsScreen(),
       'ceo_payroll_settings' => const CeoPayrollSettingsScreen(),
       'ceo_attendance_time' => const CeoAttendanceTimeScreen(),
@@ -121,29 +117,24 @@ class _ModuleListScreenState extends ConsumerState<ModuleListScreen> {
     PreferredSizeWidget glassAppBar(String title) => AppBar(
           title: Text(title),
           backgroundColor: Colors.transparent,
-          flexibleSpace: ClipRect(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-              child: Container(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: isDark
-                        ? const [Color(0xD80D1B28), Color(0xB809141F)]
-                        : [
-                            Colors.white.withValues(alpha: 0.78),
-                            const Color(0xFFEAF5F9).withValues(alpha: 0.62),
-                          ],
-                  ),
-                  border: Border(
-                    bottom: BorderSide(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: 0.08)
-                          : Colors.white.withValues(alpha: 0.85),
-                      width: 0.9,
-                    ),
-                  ),
+          flexibleSpace: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: isDark
+                    ? const [Color(0xF20D1B28), Color(0xEB09141F)]
+                    : [
+                        Colors.white.withValues(alpha: 0.94),
+                        const Color(0xFFEAF5F9).withValues(alpha: 0.90),
+                      ],
+              ),
+              border: Border(
+                bottom: BorderSide(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.08)
+                      : const Color(0xFFE2E8F0),
+                  width: 0.9,
                 ),
               ),
             ),
@@ -203,7 +194,6 @@ class _ModuleListScreenState extends ConsumerState<ModuleListScreen> {
 const _customModuleKeys = <String>{
   'approvals',
   'ceo_ot_management',
-  'ceo_integrations',
   'ceo_leave_settings',
   'ceo_payroll_settings',
   'ceo_attendance_time',

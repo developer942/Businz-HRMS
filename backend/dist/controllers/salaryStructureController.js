@@ -38,7 +38,8 @@ export class SalaryStructureController {
                 });
                 return;
             }
-            const structure = await salaryStructureService.getStructure(requestedId);
+            const companyId = req.tenant?.companyId || user.company_id || 'company-a';
+            const structure = await salaryStructureService.getStructure(requestedId, companyId);
             res.json({ success: true, data: structure });
         }
         catch (err) {
@@ -48,7 +49,8 @@ export class SalaryStructureController {
     async saveStructure(req, res, next) {
         try {
             const validated = salaryStructureSchema.parse(req.body);
-            const saved = await salaryStructureService.saveStructure(req.params.employeeId, validated);
+            const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+            const saved = await salaryStructureService.saveStructure(req.params.employeeId, validated, companyId);
             res.status(201).json({ success: true, data: saved });
         }
         catch (err) {

@@ -368,35 +368,38 @@ export class AttendanceRepository {
     } as any;
   }
 
-  private cachedCompanyTimezone: { tz: string; expiresAt: number } | null = null;
+  private cachedCompanyTimezone = new Map<string, { tz: string; expiresAt: number }>();
 
   /**
    * Resolves the company-configured timezone from PostgreSQL company_settings,
    * defaulting to 'Asia/Kolkata'.
    */
-  async getCompanyTimezone(): Promise<string> {
-    if (this.cachedCompanyTimezone && Date.now() < this.cachedCompanyTimezone.expiresAt) {
-      return this.cachedCompanyTimezone.tz;
+  async getCompanyTimezone(companyId = 'company-a'): Promise<string> {
+    const cid = String(companyId || 'company-a').trim() || 'company-a';
+    const cachedTz = this.cachedCompanyTimezone.get(cid);
+    if (cachedTz && Date.now() < cachedTz.expiresAt) {
+      return cachedTz.tz;
     }
     try {
       const res = await query<{ tz: string | null }>(
         `SELECT COALESCE(setting_val->>'timezone', setting_val->>'timeZone') AS tz
          FROM public.company_settings
-         WHERE setting_key IN ('company_info', 'attendance_rules')
-         LIMIT 2`
+         WHERE company_id = $1 AND setting_key IN ('company_info', 'attendance_rules')
+         LIMIT 2`,
+        [cid]
       );
       for (const row of res.rows) {
         const tz = row?.tz;
         if (typeof tz === 'string' && tz.trim()) {
           const resolved = tz.trim();
-          this.cachedCompanyTimezone = { tz: resolved, expiresAt: Date.now() + 60_000 };
+          this.cachedCompanyTimezone.set(cid, { tz: resolved, expiresAt: Date.now() + 60_000 });
           return resolved;
         }
       }
     } catch {
       // Fallback to Asia/Kolkata
     }
-    this.cachedCompanyTimezone = { tz: DEFAULT_COMPANY_TIMEZONE, expiresAt: Date.now() + 60_000 };
+    this.cachedCompanyTimezone.set(cid, { tz: DEFAULT_COMPANY_TIMEZONE, expiresAt: Date.now() + 60_000 });
     return DEFAULT_COMPANY_TIMEZONE;
   }
 
@@ -406,7 +409,8 @@ export class AttendanceRepository {
   private async getHolidayAndLeaveContext(
     employeeUuid: string | undefined,
     employeeCode: string,
-    dateStr: string
+    dateStr: string,
+    companyId = 'company-a'
   ): Promise<{
     holidayInfo: { isHoliday: boolean; holidayName?: string };
     leaveInfo: { isOnApprovedLeave: boolean; leaveType?: string };
@@ -418,7 +422,8 @@ export class AttendanceRepository {
 
     try {
       const hRes = await query<{ setting_val: any }>(
-        `SELECT setting_val FROM public.company_settings WHERE setting_key IN ('holidays_data', 'holidays') LIMIT 1`
+        `SELECT setting_val FROM public.company_settings WHERE company_id = $1 AND setting_key IN ('holidays_data', 'holidays') LIMIT 1`,
+        [companyId]
       );
       const list = hRes.rows[0]?.setting_val;
       if (Array.isArray(list)) {
@@ -437,11 +442,12 @@ export class AttendanceRepository {
         const lRes = await query<{ leave_type: string }>(
           `SELECT leave_type FROM public.leave_requests
            WHERE employee_id = $1
+             AND company_id = $3
              AND status::text = 'Approved'
              AND start_date <= $2::date
              AND end_date >= $2::date
            LIMIT 1`,
-          [employeeUuid, dateStr]
+          [employeeUuid, dateStr, companyId]
         );
         if (lRes.rows[0]) {
           isOnApprovedLeave = true;
@@ -458,14 +464,15 @@ export class AttendanceRepository {
     };
   }
 
-  async getAttendanceLogs(filters?: { date?: string; employeeId?: string; status?: string }): Promise<AttendanceLogRecord[]> {
+  async getAttendanceLogs(filters?: { date?: string; employeeId?: string; status?: string; companyId?: string }): Promise<AttendanceLogRecord[]> {
     return this.getAll(filters);
   }
 
   async getTodayFieldDutyAssignment(
     employeeId: string,
     employeeUuid?: string,
-    dateStr?: string
+    dateStr?: string,
+    companyId = 'company-a'
   ): Promise<{
     authorized: boolean;
     locationName?: string;
@@ -473,7 +480,7 @@ export class AttendanceRepository {
     longitude?: number;
     radiusMeters?: number;
   }> {
-    const timeZone = await this.getCompanyTimezone();
+    const timeZone = await this.getCompanyTimezone(companyId);
     const targetDate = dateStr || toDateStr(toTimezoneWallClockDate(new Date(), timeZone));
 
     // 1. Check PostgreSQL field_duty_assignments table
@@ -491,6 +498,7 @@ export class AttendanceRepository {
                     allowed_radius_meters AS radius_meters, status
              FROM public.field_duty_assignments
              WHERE employee_id::text = $1
+               AND company_id = $3
                AND $2::date BETWEEN start_date AND end_date
                AND LOWER(status) NOT IN ('cancelled', 'rejected')
              ORDER BY created_at DESC
@@ -501,11 +509,12 @@ export class AttendanceRepository {
              FROM public.field_duty_assignments f
              JOIN public.employees e ON e.id = f.employee_id
              WHERE (LOWER(e.employee_id) = LOWER($1) OR e.id::text = $1)
+               AND f.company_id = $3
                AND $2::date BETWEEN f.start_date AND f.end_date
                AND LOWER(f.status) NOT IN ('cancelled', 'rejected')
              ORDER BY f.created_at DESC
              LIMIT 1`,
-        [employeeUuid || String(employeeId || '').trim(), targetDate]
+        [employeeUuid || String(employeeId || '').trim(), targetDate, companyId]
       );
       if (res.rows[0]) {
         return {
@@ -523,7 +532,8 @@ export class AttendanceRepository {
     // 2. Check company_settings ('field_assignments_data', 'field_assignments')
     try {
       const sRes = await query<{ setting_val: any }>(
-        `SELECT setting_val FROM public.company_settings WHERE setting_key IN ('field_assignments_data', 'field_assignments') LIMIT 2`
+        `SELECT setting_val FROM public.company_settings WHERE company_id = $1 AND setting_key IN ('field_assignments_data', 'field_assignments') LIMIT 2`,
+        [companyId]
       );
       for (const row of sRes.rows) {
         const list = row?.setting_val;
@@ -553,11 +563,13 @@ export class AttendanceRepository {
     return { authorized: false };
   }
 
-  async getAll(filters?: { date?: string; sinceDate?: string; employeeId?: string; status?: string }): Promise<AttendanceLogRecord[]> {
+  async getAll(filters?: { date?: string; sinceDate?: string; employeeId?: string; status?: string; companyId?: string }): Promise<AttendanceLogRecord[]> {
     // 1. Fast direct PostgreSQL query (avoids pulling entire attendance_records table with base64 photos over PostgREST)
     try {
       const conditions: string[] = [];
       const params: any[] = [];
+
+      const scopedCompanyId = String(filters?.companyId || 'company-a').trim() || 'company-a';
 
       if (filters?.date) {
         params.push(filters.date);
@@ -577,6 +589,8 @@ export class AttendanceRepository {
           `(LOWER(e.employee_id) = LOWER($${params.length}) OR ar.employee_id::text = $${params.length} OR ar.id::text = $${params.length})`
         );
       }
+      params.push(scopedCompanyId);
+      conditions.push(`ar.company_id = $${params.length}`);
 
       const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
       const [hasLocCols, hasGapCols, hasCorrCols, hasOtCols] = await Promise.all([
@@ -674,6 +688,12 @@ export class AttendanceRepository {
     }
 
     if (!isRealSupabaseConfigured()) return [];
+    // Unscoped PostgREST fallback is retired for tenant isolation (Phase 3): direct SQL is authoritative.
+    return [];
+  }
+
+  private async legacyPostgrestGetAllUnused(filters?: { date?: string; employeeId?: string; status?: string }): Promise<AttendanceLogRecord[]> {
+    if (!isRealSupabaseConfigured()) return [];
 
     try {
       const supabase = getSupabaseAdmin();
@@ -709,12 +729,12 @@ export class AttendanceRepository {
     return [];
   }
 
-  async getTodaySummary(dateStr?: string): Promise<AttendanceTodaySummary> {
-    const timeZone = await this.getCompanyTimezone();
+  async getTodaySummary(dateStr?: string, companyId = 'company-a'): Promise<AttendanceTodaySummary> {
+    const timeZone = await this.getCompanyTimezone(companyId);
     const today = dateStr || toDateStr(toTimezoneWallClockDate(new Date(), timeZone));
     const [rawRecords, activeEmpsRaw] = await Promise.all([
-      this.getAll({ date: today }),
-      employeeRepository.getAllEmployees({ includeInactive: false }),
+      this.getAll({ date: today, companyId }),
+      employeeRepository.getAllEmployees({ includeInactive: false, companyId }),
     ]);
 
     const activeEmps = activeEmpsRaw.filter((e) => {
@@ -789,11 +809,11 @@ export class AttendanceRepository {
    * - Dynamic Late Policy from PostgreSQL (company_settings.master_attendance_policies_data)
    * - 3-hour pre-shift check-in opening rule
    */
-  async getShiftAttendanceStatus(employeeId: string, nowInput?: Date): Promise<ShiftWindowEvaluation> {
+  async getShiftAttendanceStatus(employeeId: string, nowInput?: Date, companyId = 'company-a'): Promise<ShiftWindowEvaluation> {
     const nowInstant = nowInput || new Date();
     const [configuredTz, attCfg] = await Promise.all([
-      this.getCompanyTimezone(),
-      settingsRepository.getAttendanceConfig().catch(() => ({
+      this.getCompanyTimezone(companyId),
+      settingsRepository.getAttendanceConfig(companyId).catch(() => ({
         attendanceDayStartTime: DEFAULT_ATTENDANCE_DAY_START_TIME,
         attendanceTimezone: DEFAULT_COMPANY_TIMEZONE,
       })),
@@ -805,8 +825,8 @@ export class AttendanceRepository {
     const todayStr = dayWindow.attendanceDate;
 
     const emp =
-      (await employeeRepository.getEmployeeById(employeeId)) ||
-      (await employeeRepository.findByEmployeeId(employeeId));
+      (await employeeRepository.getEmployeeById(employeeId, companyId)) ||
+      (await employeeRepository.findByEmployeeId(employeeId, companyId));
 
     const canonicalEmpCode = emp?.employeeId || employeeId;
 
@@ -814,6 +834,7 @@ export class AttendanceRepository {
     if (emp?.id) {
       await expireOverdueAttendanceSessions({
         employeeUuid: emp.id,
+        companyId,
         nowInstant,
         dayStartTime,
         timeZone,
@@ -829,11 +850,12 @@ export class AttendanceRepository {
           employeeId: canonicalEmpCode,
           workShift: emp?.workShift,
         },
-        todayStr
+        todayStr,
+        companyId
       ),
-      loadActiveLatePoliciesFromDb(),
-      this.getAll({ employeeId: canonicalEmpCode, sinceDate: recentSinceDate }),
-      this.getHolidayAndLeaveContext(emp?.id, canonicalEmpCode, todayStr),
+      loadActiveLatePoliciesFromDb(undefined, companyId),
+      this.getAll({ employeeId: canonicalEmpCode, sinceDate: recentSinceDate, companyId }),
+      this.getHolidayAndLeaveContext(emp?.id, canonicalEmpCode, todayStr, companyId),
     ]);
 
     const effectivePolicy = resolveEffectiveLatePolicyForEmployee(
@@ -917,14 +939,14 @@ export class AttendanceRepository {
                     ORDER BY fp.recorded_at DESC LIMIT 1
                   ) AS latest_accuracy
            FROM public.field_trip_sessions ts
-           WHERE ts.employee_id = $1 AND ts.status = 'Active'
+           WHERE ts.employee_id = $1 AND ts.company_id = $4 AND ts.status = 'Active'
              AND (
                ($2::uuid IS NOT NULL AND ts.attendance_record_id = $2::uuid)
                OR ts.trip_start_time >= $3::timestamptz
              )
            ORDER BY ts.trip_start_time DESC
            LIMIT 1`,
-          [emp.id, activeAttId, dayWindow.dayStartInstant.toISOString()]
+          [emp.id, activeAttId, dayWindow.dayStartInstant.toISOString(), companyId]
         );
         const row = tripRes.rows[0];
         if (row) {
@@ -1008,6 +1030,7 @@ export class AttendanceRepository {
     idempotencyKey?: string;
     now?: Date;
     bypassShiftWindow?: boolean;
+    companyId?: string;
   }): Promise<AttendanceLogRecord> {
     if (isCeoOrOwnerEmployee({ employeeId: params.employeeId })) {
       throw new AttendancePunchError(
@@ -1035,11 +1058,13 @@ export class AttendanceRepository {
     idempotencyKey?: string;
     now?: Date;
     bypassShiftWindow?: boolean;
+    companyId?: string;
   }): Promise<AttendanceLogRecord> {
     // Note: Schema DDL migrations (018_attendance_concurrency_and_shift_lookup.sql) are executed
     // out-of-band via migration scripts and NEVER inside normal attendance API requests.
+    const punchCompanyId = String(params.companyId || 'company-a').trim() || 'company-a';
     const serverInstant = params.now || new Date();
-    const timeZone = await this.getCompanyTimezone();
+    const timeZone = await this.getCompanyTimezone(punchCompanyId);
     const wallClockNow = toTimezoneWallClockDate(serverInstant, timeZone);
     const calendarTodayStr = toDateStr(wallClockNow);
 
@@ -1069,10 +1094,11 @@ export class AttendanceRepository {
                 d.name AS department_name
          FROM public.employees e
          LEFT JOIN public.departments d ON d.id = e.department_id
-         WHERE LOWER(e.employee_id) = LOWER($1) OR e.id::text = $1
+         WHERE (LOWER(e.employee_id) = LOWER($1) OR e.id::text = $1)
+           AND e.company_id = $2
          LIMIT 1
          FOR UPDATE OF e`,
-        [params.employeeId.trim()]
+        [params.employeeId.trim(), punchCompanyId]
       );
       const employee = empResult.rows[0];
       if (!employee) {
@@ -1126,7 +1152,7 @@ export class AttendanceRepository {
       }
 
       // 3. Load Attendance Day Cycle config (default 05:00 AM Asia/Kolkata) & expire any overdue previous-day open session
-      const attCfg = await settingsRepository.getAttendanceConfig().catch(() => ({
+      const attCfg = await settingsRepository.getAttendanceConfig(punchCompanyId).catch(() => ({
         attendanceDayStartTime: DEFAULT_ATTENDANCE_DAY_START_TIME,
         attendanceTimezone: timeZone,
       }));
@@ -1137,6 +1163,7 @@ export class AttendanceRepository {
 
       await expireOverdueAttendanceSessions({
         employeeUuid: employee.id,
+        companyId: punchCompanyId,
         nowInstant: serverInstant,
         dayStartTime,
         timeZone,
@@ -1151,9 +1178,10 @@ export class AttendanceRepository {
             employeeId: employee.employee_id,
             workShift: employee.work_shift || undefined,
           },
-          attendanceDayStr
+          attendanceDayStr,
+          punchCompanyId
         ),
-        loadActiveLatePoliciesFromDb(client),
+        loadActiveLatePoliciesFromDb(client, punchCompanyId),
       ]);
       const effectivePolicy = resolveEffectiveLatePolicyForEmployee(
         activePolicies,
@@ -1344,8 +1372,8 @@ export class AttendanceRepository {
             `INSERT INTO public.attendance_records
               (employee_id, date, shift_id, shift_date, check_in, working_hours, status, late_status,
                late_duration_minutes, method, in_geofence, face_verified, location_lat, location_lng,
-               location_address, check_in_photo, notes)
-             VALUES ($1, $2::date, $3, $2::date, $4, 0, $5, $6, $7, $8, $9, true, $10, $11, $12, $13, $14)
+               location_address, check_in_photo, notes, company_id)
+             VALUES ($1, $2::date, $3, $2::date, $4, 0, $5, $6, $7, $8, $9, true, $10, $11, $12, $13, $14, $15)
              ON CONFLICT (employee_id, shift_id, shift_date)
              DO UPDATE SET
                check_in = COALESCE(public.attendance_records.check_in, EXCLUDED.check_in),
@@ -1374,6 +1402,7 @@ export class AttendanceRepository {
               resolvedInAddress,
               normalizedPhotoBase64 || null,
               finalNotes,
+              punchCompanyId,
             ]
           );
           savedRow = inserted.rows[0];
@@ -1466,8 +1495,8 @@ export class AttendanceRepository {
                    tracking_status = 'Auto Closed (Missing Punch Out)',
                    gps_status = 'GPS Off',
                    updated_at = NOW()
-               WHERE employee_id = $1 AND status = 'Active' AND trip_start_time < $2::timestamptz`,
-              [employee.id, dayWindow.dayStartInstant.toISOString()]
+               WHERE employee_id = $1 AND company_id = $3 AND status = 'Active' AND trip_start_time < $2::timestamptz`,
+              [employee.id, dayWindow.dayStartInstant.toISOString(), punchCompanyId]
             );
 
             // 1. Check for any scheduled client/site visit for this employee today
@@ -1521,11 +1550,11 @@ export class AttendanceRepository {
                   id, assignment_id, employee_id, attendance_record_id, is_permanent_field,
                   trip_start_time, start_lat, start_lng, start_address,
                   total_km, recorded_distance_meters, road_matched_distance_meters, unverified_distance_meters,
-                  status, tracking_status, gps_status, gps_quality, last_gps_update, raw_points_count, accepted_points_count, check_in_time
+                  status, tracking_status, gps_status, gps_quality, last_gps_update, raw_points_count, accepted_points_count, check_in_time, company_id
                 ) VALUES ($1, $2, $3, $4, TRUE,
                   $5, $6, $7, $8,
                   0.0, 0.0, 0.0, 0.0,
-                  'Active', 'Travelling', 'GPS Active', $9, $5, 1, 1, $5)
+                  'Active', 'Travelling', 'GPS Active', $9, $5, 1, 1, $5, $10)
                 ON CONFLICT (id) DO UPDATE SET
                   attendance_record_id = EXCLUDED.attendance_record_id,
                   status = 'Active',
@@ -1543,6 +1572,7 @@ export class AttendanceRepository {
                   startLng,
                   startAddr,
                   initialGpsQuality,
+                  punchCompanyId,
                 ]
               );
             }
@@ -1560,8 +1590,8 @@ export class AttendanceRepository {
             await client.query(
               `INSERT INTO public.field_location_points (
                 id, trip_id, assignment_id, employee_id, recorded_at, latitude, longitude,
-                accuracy, speed, heading, distance_from_prev_meters, is_rejected, source
-              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, 0, FALSE, 'face_punch_in')
+                accuracy, speed, heading, distance_from_prev_meters, is_rejected, source, company_id
+              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, 0, FALSE, 'face_punch_in', $9)
               ON CONFLICT (id) DO NOTHING`,
               [
                 startPointUuid,
@@ -1572,6 +1602,7 @@ export class AttendanceRepository {
                 startLat,
                 startLng,
                 params.accuracyMeters ?? 15,
+                punchCompanyId,
               ]
             );
 
@@ -1831,8 +1862,8 @@ export class AttendanceRepository {
                 await client.query(
                   `INSERT INTO public.field_location_points (
                     id, trip_id, assignment_id, employee_id, recorded_at, latitude, longitude,
-                    accuracy, speed, distance_from_prev_meters, is_rejected, rejection_reason, source
-                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'face_punch_out')
+                    accuracy, speed, distance_from_prev_meters, is_rejected, rejection_reason, source, company_id
+                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'face_punch_out', $13)
                   ON CONFLICT (id) DO NOTHING`,
                   [
                     outPointUuid,
@@ -1847,24 +1878,42 @@ export class AttendanceRepository {
                     finalValidation.distanceFromPrevMeters,
                     !finalValidation.accepted,
                     finalValidation.rejectionReason || null,
+                    punchCompanyId,
                   ]
                 );
 
                 if (finalValidation.accepted && finalValidation.isGap && prevAccepted) {
+                  const hasSegCompany = await hasDatabaseColumn('field_visit_distance_segments', 'company_id').catch(() => false);
                   await client.query(
-                    `INSERT INTO public.field_visit_distance_segments (
-                      trip_id, segment_type, start_lat, start_lng, end_lat, end_lng,
-                      distance_meters, duration_seconds
-                    ) VALUES ($1, 'unverified_gap', $2, $3, $4, $5, $6, $7)`,
-                    [
-                      activeTrip.id,
-                      prevAccepted.latitude,
-                      prevAccepted.longitude,
-                      endLat,
-                      endLng,
-                      finalValidation.distanceFromPrevMeters,
-                      finalValidation.gapDurationSeconds,
-                    ]
+                    hasSegCompany
+                      ? `INSERT INTO public.field_visit_distance_segments (
+                          trip_id, company_id, segment_type, start_lat, start_lng, end_lat, end_lng,
+                          distance_meters, duration_seconds
+                        ) VALUES ($1, $2, 'unverified_gap', $3, $4, $5, $6, $7, $8)`
+                      : `INSERT INTO public.field_visit_distance_segments (
+                          trip_id, segment_type, start_lat, start_lng, end_lat, end_lng,
+                          distance_meters, duration_seconds
+                        ) VALUES ($1, 'unverified_gap', $2, $3, $4, $5, $6, $7)`,
+                    hasSegCompany
+                      ? [
+                          activeTrip.id,
+                          punchCompanyId,
+                          prevAccepted.latitude,
+                          prevAccepted.longitude,
+                          endLat,
+                          endLng,
+                          finalValidation.distanceFromPrevMeters,
+                          finalValidation.gapDurationSeconds,
+                        ]
+                      : [
+                          activeTrip.id,
+                          prevAccepted.latitude,
+                          prevAccepted.longitude,
+                          endLat,
+                          endLng,
+                          finalValidation.distanceFromPrevMeters,
+                          finalValidation.gapDurationSeconds,
+                        ]
                   );
                 }
               }
@@ -1970,18 +2019,33 @@ export class AttendanceRepository {
                   [employee.id, serverInstant.toISOString(), activeTrip.id]
                 );
                 for (const alt of openAlertsRes.rows) {
+                  const hasAlertEvtCompany = await hasDatabaseColumn('field_tracking_alert_events', 'company_id').catch(() => false);
                   await client.query(
-                    `INSERT INTO public.field_tracking_alert_events (
-                       alert_id, trip_id, employee_id, event_kind, tracking_source, cause, reason, occurred_at
-                     ) VALUES ($1, $2, $3, 'session_closed', $4, $5, 'Duty session ended (Punch Out)', $6::timestamptz)`,
-                    [
-                      alt.id,
-                      alt.trip_id || activeTrip.id,
-                      alt.employee_id,
-                      alt.tracking_source || 'unknown',
-                      alt.cause || 'signal_interrupted',
-                      serverInstant.toISOString(),
-                    ]
+                    hasAlertEvtCompany
+                      ? `INSERT INTO public.field_tracking_alert_events (
+                           alert_id, trip_id, employee_id, company_id, event_kind, tracking_source, cause, reason, occurred_at
+                         ) VALUES ($1, $2, $3, $4, 'session_closed', $5, $6, 'Duty session ended (Punch Out)', $7::timestamptz)`
+                      : `INSERT INTO public.field_tracking_alert_events (
+                           alert_id, trip_id, employee_id, event_kind, tracking_source, cause, reason, occurred_at
+                         ) VALUES ($1, $2, $3, 'session_closed', $4, $5, 'Duty session ended (Punch Out)', $6::timestamptz)`,
+                    hasAlertEvtCompany
+                      ? [
+                          alt.id,
+                          alt.trip_id || activeTrip.id,
+                          alt.employee_id,
+                          punchCompanyId,
+                          alt.tracking_source || 'unknown',
+                          alt.cause || 'signal_interrupted',
+                          serverInstant.toISOString(),
+                        ]
+                      : [
+                          alt.id,
+                          alt.trip_id || activeTrip.id,
+                          alt.employee_id,
+                          alt.tracking_source || 'unknown',
+                          alt.cause || 'signal_interrupted',
+                          serverInstant.toISOString(),
+                        ]
                   );
                 }
                 await client.query('RELEASE SAVEPOINT sp_punchout_alerts');
@@ -2019,8 +2083,8 @@ export class AttendanceRepository {
         try {
           await client.query(
             `INSERT INTO public.attendance_punch_events
-              (idempotency_key, employee_id, attendance_record_id, punch_type, photo_fingerprint, location_lat, location_lng, location_accuracy, location_timestamp)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+              (idempotency_key, employee_id, attendance_record_id, punch_type, photo_fingerprint, location_lat, location_lng, location_accuracy, location_timestamp, company_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
              ON CONFLICT (idempotency_key) DO UPDATE SET
                attendance_record_id = EXCLUDED.attendance_record_id,
                punch_type = EXCLUDED.punch_type,
@@ -2040,6 +2104,7 @@ export class AttendanceRepository {
               params.locationLng ?? null,
               params.accuracyMeters ?? null,
               serverInstant.toISOString(),
+              punchCompanyId,
             ]
           );
           await client.query('RELEASE SAVEPOINT sp_idempotency_insert');

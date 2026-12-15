@@ -55,6 +55,7 @@ export const createApp = () => {
         'Authorization',
         'x-user-role',
         'x-employee-id',
+        'x-company-id',
         'x-internal-benchmark',
       ],
     })

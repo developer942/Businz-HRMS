@@ -41,6 +41,7 @@ export const getAttendanceLogs = async (req, res, next) => {
             date: date,
             employeeId,
             status: status,
+            companyId: req.tenant?.companyId || user.company_id || 'company-a',
         });
         res.status(200).json({
             success: true,
@@ -124,10 +125,11 @@ export const recordPunch = async (req, res, next) => {
         // SECURITY: Never trust client-supplied `method` or `fieldDutyAuthorized` flags to bypass geofence!
         let isInsideGeofence = false;
         const normalizedType = validated.type === 'OUT' || validated.type === 'Check-Out' ? 'OUT' : 'IN';
+        const punchCompanyId = req.tenant?.companyId || user.company_id || 'company-a';
         const [geofence, preloadedEmployee, dbFieldDuty] = await Promise.all([
-            !isCeo ? settingsRepository.getGeofenceSettings() : Promise.resolve(null),
-            employeeRepository.getEmployeeById(targetEmpId),
-            attendanceRepository.getTodayFieldDutyAssignment(targetEmpId),
+            !isCeo ? settingsRepository.getGeofenceSettings(punchCompanyId) : Promise.resolve(null),
+            employeeRepository.getEmployeeById(targetEmpId, punchCompanyId),
+            attendanceRepository.getTodayFieldDutyAssignment(targetEmpId, undefined, undefined, punchCompanyId),
         ]);
         if (preloadedEmployee && isCeoOrOwnerEmployee(preloadedEmployee)) {
             res.status(403).json({
@@ -315,6 +317,7 @@ export const recordPunch = async (req, res, next) => {
             // Never allow a client-supplied clock or attendance method to override server authority.
             type: normalizedType,
             employeeId: targetEmpId,
+            companyId: punchCompanyId,
             method: isAuthorizedNonGpsPunch && requestedMethodLower === 'manual'
                 ? 'Manual'
                 : isBiometricWorker && requestedMethodLower.includes('biometric')
@@ -414,9 +417,9 @@ export const verifyFace = async (req, res, next) => {
         next(err);
     }
 };
-export const getTodaySummary = async (_req, res, next) => {
+export const getTodaySummary = async (req, res, next) => {
     try {
-        const summary = await attendanceRepository.getTodaySummary();
+        const summary = await attendanceRepository.getTodaySummary(undefined, req.tenant?.companyId || req.user?.company_id || 'company-a');
         res.status(200).json({
             success: true,
             data: summary,
@@ -460,7 +463,7 @@ export const getShiftStatus = async (req, res, next) => {
             });
             return;
         }
-        const status = await attendanceRepository.getShiftAttendanceStatus(employeeId);
+        const status = await attendanceRepository.getShiftAttendanceStatus(employeeId, undefined, req.tenant?.companyId || user?.company_id || 'company-a');
         res.status(200).json({
             success: true,
             data: status,
@@ -580,7 +583,7 @@ export const correctAttendance = async (req, res, next) => {
             return;
         }
         const validated = attendanceCorrectionSchema.parse(req.body);
-        const emp = await employeeRepository.getEmployeeById(validated.employeeId);
+        const emp = await employeeRepository.getEmployeeById(validated.employeeId, req.tenant?.companyId || user.company_id || 'company-a');
         if (!emp) {
             res.status(404).json({
                 success: false,

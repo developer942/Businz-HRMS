@@ -57,14 +57,6 @@ final moduleCatalog = <ModuleDefinition>[
     section: ModuleSection.ceoSettings,
   ),
   const ModuleDefinition(
-    key: 'ceo_integrations',
-    title: 'Integrations',
-    subtitle: 'WhatsApp, Gemini AI, SMTP, SMS OTP, Meta, Tally & Biometrics',
-    icon: Icons.hub_outlined,
-    permission: 'settings',
-    section: ModuleSection.ceoSettings,
-  ),
-  const ModuleDefinition(
     key: 'ceo_leave_settings',
     title: 'Leave Management Settings',
     subtitle: 'Leave policies, quotas, sandwich rule & approvals',

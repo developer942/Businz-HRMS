@@ -21,31 +21,42 @@ class BusinzGlassBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: isDark
-              ? const [
-                  Color(0xFF071018),
-                  Color(0xFF0B1622),
-                  Color(0xFF08131D),
-                ]
-              : const [
-                  Color(0xFFEAF5F8),
-                  Color(0xFFF3F8FC),
-                  Color(0xFFECF4FA),
-                ],
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // Cache static gradient + 4 ambient radial shaders in their own GPU layer
+        // so scrolling and tap ripples NEVER repaint the full-screen background.
+        RepaintBoundary(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: isDark
+                    ? const [
+                        Color(0xFF071018),
+                        Color(0xFF0B1622),
+                        Color(0xFF08131D),
+                      ]
+                    : const [
+                        Color(0xFFEAF5F8),
+                        Color(0xFFF3F8FC),
+                        Color(0xFFECF4FA),
+                      ],
+              ),
+            ),
+            child: CustomPaint(
+              isComplex: true,
+              willChange: false,
+              painter: _AppleAmbientMeshPainter(
+                isDark: isDark,
+                intensity: intensity,
+              ),
+            ),
+          ),
         ),
-      ),
-      child: CustomPaint(
-        painter: _AppleAmbientMeshPainter(
-          isDark: isDark,
-          intensity: intensity,
-        ),
-        child: child,
-      ),
+        child,
+      ],
     );
   }
 }

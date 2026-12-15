@@ -6,10 +6,55 @@
  */
 
 import { Request, Response } from 'express';
+import crypto from 'crypto';
+import { query } from '../config/database.js';
 import { metaApiClient } from '../services/whatsapp/metaApiClient.js';
 import { crmRepository } from '../repositories/crmRepository.js';
 
 export class CrmWebhookController {
+  private async resolveCompanyIdForPhoneNumberId(phoneNumberId?: string): Promise<string | null> {
+    const cleanPhoneId = String(phoneNumberId || '').trim();
+    if (!cleanPhoneId) {
+      return 'company-a';
+    }
+    try {
+      const res = await query<{ company_id: string | null; setting_key: string; setting_val: any }>(
+        `SELECT company_id, setting_key, setting_val
+           FROM public.company_settings
+          WHERE setting_key LIKE 'whatsapp_integration%'
+             OR setting_key = 'whatsapp_config'`
+      );
+      const rows = res.rows || [];
+      let configuredCount = 0;
+      for (const row of rows) {
+        let val = row.setting_val;
+        if (typeof val === 'string') {
+          try { val = JSON.parse(val); } catch { val = {}; }
+        }
+        const rowPhoneId = String(val?.phoneNumberId || val?.phone_number_id || '').trim();
+        if (rowPhoneId) configuredCount += 1;
+        if (rowPhoneId && rowPhoneId === cleanPhoneId) {
+          if (row.company_id && String(row.company_id).trim()) {
+            return String(row.company_id).trim();
+          }
+          if (row.setting_key.startsWith('whatsapp_integration_')) {
+            return row.setting_key.slice('whatsapp_integration_'.length) || 'company-a';
+          }
+          return 'company-a';
+        }
+      }
+      if (process.env.WHATSAPP_PHONE_NUMBER_ID && process.env.WHATSAPP_PHONE_NUMBER_ID.trim() === cleanPhoneId) {
+        return 'company-a';
+      }
+      if (configuredCount > 0) {
+        return null; // Unrecognized phone_number_id when tenants are explicitly configured
+      }
+    } catch {
+      // Fallback for isolated tests without PostgreSQL
+    }
+    return 'company-a';
+  }
+
   /**
    * Meta Webhook Handshake Verification (GET)
    */
@@ -18,7 +63,7 @@ export class CrmWebhookController {
     const token = req.query['hub.verify_token'];
     const challenge = req.query['hub.challenge'];
 
-    const companyId = String(req.query['companyId'] || 'company-a');
+    const companyId = String(req.query['companyId'] || 'company-a').trim() || 'company-a';
     const config = await metaApiClient.getConfig(companyId);
 
     const expectedToken = config?.webhookSecret || process.env.WHATSAPP_WEBHOOK_SECRET || 'businz_hrms_webhook_secret';
@@ -36,6 +81,21 @@ export class CrmWebhookController {
    * Inbound WhatsApp Webhook Processor (POST)
    */
   async handleWebhookPayload(req: Request, res: Response): Promise<void> {
+    const appSecret = (process.env.META_APP_SECRET || process.env.WHATSAPP_APP_SECRET || '').trim();
+    const signatureHeader = String(req.headers['x-hub-signature-256'] || '').trim();
+    if (appSecret && signatureHeader) {
+      const rawBody = typeof (req as any).rawBody === 'string' || Buffer.isBuffer((req as any).rawBody)
+        ? (req as any).rawBody
+        : JSON.stringify(req.body || {});
+      const expected = 'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBody).digest('hex');
+      const sigBuf = Buffer.from(signatureHeader);
+      const expBuf = Buffer.from(expected);
+      if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+        res.status(401).json({ success: false, error: 'Invalid webhook signature' });
+        return;
+      }
+    }
+
     // Immediate 200 OK acknowledgment to Meta to prevent retry loops
     res.status(200).json({ success: true });
     try {
@@ -82,6 +142,13 @@ export class CrmWebhookController {
             }
           }
 
+          // Resolve target tenant companyId securely from Meta metadata.phone_number_id
+          const resolvedCompanyId = await this.resolveCompanyIdForPhoneNumberId(value?.metadata?.phone_number_id);
+          if (!resolvedCompanyId) {
+            console.warn('[CrmWebhook] Dropping inbound webhook event for unmapped phone_number_id:', value?.metadata?.phone_number_id);
+            continue;
+          }
+
           // 2. Process Inbound Messages from Customers
           // Processed independently from statuses
           const messages = value.messages || [];
@@ -94,14 +161,14 @@ export class CrmWebhookController {
               const contactMeta = contactsMeta.find((c: any) => c.wa_id === senderPhone);
               const customerName = contactMeta?.profile?.name || `Customer ${senderPhone}`;
 
-              console.log(`[CrmWebhook] Inbound customer message from ${customerName} (${senderPhone}), wamid: ${wamid}`);
+              console.log(`[CrmWebhook] Inbound customer message from ${customerName} (${senderPhone}), company=${resolvedCompanyId}, wamid: ${wamid}`);
 
-              // Find or create contact using normalized matching across phone formats
-              let contact = await crmRepository.getContactById(senderPhone, 'company-a');
+              // Find or create contact using normalized matching across phone formats within resolvedCompanyId
+              let contact = await crmRepository.getContactById(senderPhone, resolvedCompanyId);
               if (!contact) {
                 console.log(`[CrmWebhook] No existing contact found for ${senderPhone}. Upserting new contact...`);
                 contact = await crmRepository.upsertContact({
-                  companyId: 'company-a',
+                  companyId: resolvedCompanyId,
                   phone: senderPhone,
                   name: customerName,
                   category: 'Customers',
@@ -115,7 +182,7 @@ export class CrmWebhookController {
               }
 
               // Get or create conversation thread
-              const conv = await crmRepository.getOrCreateConversation(contact.id, 'company-a');
+              const conv = await crmRepository.getOrCreateConversation(contact.id, resolvedCompanyId);
               console.log(`[CrmWebhook] Conversation ID: ${conv.id} for contact: ${contact.id}`);
 
               // Determine message content
@@ -183,7 +250,7 @@ export class CrmWebhookController {
               // Save inbound message
               const saved = await crmRepository.insertMessage({
                 conversationId: conv.id,
-                companyId: 'company-a',
+                companyId: resolvedCompanyId,
                 senderType: 'customer',
                 contentType,
                 contentText,

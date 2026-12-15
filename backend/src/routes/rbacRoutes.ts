@@ -17,9 +17,9 @@ export const rbacRouter = Router();
 // Apply auth to all RBAC routes
 rbacRouter.use(authenticateToken);
 
-// Read RBAC schema and settings (Accessible to Admin, CEO, HR, Manager for role checks)
+// Read RBAC schema and settings
 rbacRouter.get('/', getRBACData);
-rbacRouter.get('/audit-logs', getAuditLogs);
+rbacRouter.get('/audit-logs', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'Admin' as any]), getAuditLogs);
 
 // Role & Permissions modifications restricted to Super Admin, CEO, Admin, HR Manager
 rbacRouter.post('/roles', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'Admin' as any]), createRole);

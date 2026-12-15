@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { isAccountsRole, isCeoRole, isHrRole } from '../../utils/roleAccess';
+import { authService } from '../../services/authService';
 
 export type QuickAddType = 'employee' | 'leave' | 'task' | 'expense' | 'overtime' | 'shift' | 'advance_salary';
 
@@ -52,6 +53,20 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showQuickAddMenu, setShowQuickAddMenu] = useState(false);
+  const [availableCompanies, setAvailableCompanies] = useState<Array<{ companyId: string; name?: string; roleKey?: string }>>([]);
+
+  useEffect(() => {
+    let active = true;
+    if (!currentUser || currentUser.isPlatformSuperAdmin) return;
+    void authService.listCompanies()
+      .then((list) => {
+        if (active && Array.isArray(list)) setAvailableCompanies(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.email, currentUser?.companyId]);
 
   const notificationsRef = useRef<HTMLDivElement>(null);
   const profileMenuRef = useRef<HTMLDivElement>(null);
@@ -134,7 +149,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
       case 'payroll': return isEmployeeOrAccounts ? 'My Payslip' : 'Payroll';
       case 'advance_salary': return isEmployeeOrAccounts ? 'My Advance Salary' : 'Advance Salary Management';
       case 'petty_cash': return isEmployeeOrAccounts ? 'My Petty Cash Desk' : 'Petty Cash Management';
-      case 'reports': return 'Attendance Reports';
+      case 'reports': return 'Reports';
       case 'assets': return isEmployeeOrAccounts ? 'My Assets' : 'Asset Management';
       case 'settings': return 'Settings';
       case 'profile': return 'My Profile';
@@ -674,6 +689,29 @@ export const Header: React.FC<HeaderProps> = React.memo(({
                   <div style={{ fontSize: '0.74rem', color: '#0E7490', fontWeight: 700 }}>{currentUser.designation || (currentUser.role === 'Super Admin' ? 'CEO' : currentUser.role)}</div>
                   <div style={{ fontSize: '0.72rem', color: '#64748B' }}>{currentUser.email}</div>
                 </div>
+
+                {availableCompanies.length > 1 && (
+                  <div style={{ padding: '4px 10px 8px', borderBottom: '1px solid #E2E8F0', marginBottom: '6px' }}>
+                    <label style={{ display: 'block', fontSize: '0.7rem', color: '#64748B', fontWeight: 700, marginBottom: 4 }}>
+                      Switch Workspace
+                    </label>
+                    <select
+                      aria-label="Switch Company Workspace"
+                      value={currentUser.companyId || currentUser.company_id || 'company-a'}
+                      onChange={(e) => {
+                        hrmsCtx.switchCompany(e.target.value);
+                        setShowProfileMenu(false);
+                      }}
+                      style={{ width: '100%', padding: '6px 8px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: '0.8rem' }}
+                    >
+                      {availableCompanies.map((c) => (
+                        <option key={c.companyId} value={c.companyId}>
+                          {c.name || c.companyId}{c.roleKey ? ` (${c.roleKey})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 <button
                   type="button"

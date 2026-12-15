@@ -82,8 +82,8 @@ export function normalizeLatePolicyRecord(raw) {
 }
 export async function loadActiveLatePoliciesFromDb(client, companyId) {
     try {
-        const cleanCompany = String(companyId || '').trim();
-        const keys = cleanCompany && cleanCompany !== 'company-a'
+        const cleanCompany = String(companyId || '').trim() || 'company-a';
+        const keys = cleanCompany !== 'company-a'
             ? [
                 `master_attendance_policies_data:${cleanCompany}`,
                 `master_attendance_policies:${cleanCompany}`,
@@ -91,16 +91,17 @@ export async function loadActiveLatePoliciesFromDb(client, companyId) {
                 'master_attendance_policies',
             ]
             : [
-                ...(cleanCompany ? [`master_attendance_policies_data:${cleanCompany}`] : []),
+                `master_attendance_policies_data:${cleanCompany}`,
                 'master_attendance_policies_data',
                 'master_attendance_policies',
             ];
         const sql = `
       SELECT setting_key, setting_val
       FROM public.company_settings
-      WHERE setting_key = ANY($1::text[])
+      WHERE company_id = $2
+        AND setting_key = ANY($1::text[])
     `;
-        const res = client ? await client.query(sql, [keys]) : await query(sql, [keys]);
+        const res = client ? await client.query(sql, [keys, cleanCompany]) : await query(sql, [keys, cleanCompany]);
         const rowsByKey = new Map();
         for (const row of res.rows || []) {
             rowsByKey.set(row.setting_key, row.setting_val);

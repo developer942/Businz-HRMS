@@ -141,12 +141,13 @@ const resolveEffectiveDaysCount = (sqlDays, metaDays) => {
     return 1;
 };
 export class LeaveRepository {
-    async readLeaveSettingsBlob() {
+    async readLeaveSettingsBlob(companyId = 'company-a') {
         try {
             const res = await query(`SELECT setting_val
            FROM public.company_settings
-          WHERE setting_key = 'leave_requests_data'
-          LIMIT 1`);
+          WHERE company_id = $1
+            AND setting_key = 'leave_requests_data'
+          LIMIT 1`, [companyId]);
             const val = res.rows?.[0]?.setting_val;
             return Array.isArray(val) ? [...val] : [];
         }
@@ -155,13 +156,13 @@ export class LeaveRepository {
             return [];
         }
     }
-    async saveLeaveSettingsBlob(list) {
-        await query(`INSERT INTO public.company_settings (setting_key, setting_val, updated_at)
-       VALUES ('leave_requests_data', $1::jsonb, NOW())
-       ON CONFLICT (setting_key)
-       DO UPDATE SET setting_val = EXCLUDED.setting_val, updated_at = NOW()`, [JSON.stringify(list)]);
+    async saveLeaveSettingsBlob(list, companyId = 'company-a') {
+        await query(`INSERT INTO public.company_settings (company_id, setting_key, setting_val, updated_at)
+       VALUES ($2, 'leave_requests_data', $1::jsonb, NOW())
+       ON CONFLICT (company_id, setting_key)
+       DO UPDATE SET setting_val = EXCLUDED.setting_val, updated_at = NOW()`, [JSON.stringify(list), companyId]);
     }
-    async syncApprovedWfhAttendance(employeeUuid, startDate, endDate) {
+    async syncApprovedWfhAttendance(employeeUuid, startDate, endDate, companyId = 'company-a') {
         const start = normalizeDateStr(startDate);
         const end = normalizeDateStr(endDate) || start;
         if (!employeeUuid || !start)
@@ -176,20 +177,20 @@ export class LeaveRepository {
             try {
                 const existing = await query(`SELECT id::text AS id
              FROM public.attendance_records
-            WHERE employee_id = $1::uuid AND date = $2::date
-            LIMIT 1`, [employeeUuid, iso]);
+            WHERE company_id = $1 AND employee_id = $2::uuid AND date = $3::date
+            LIMIT 1`, [companyId, employeeUuid, iso]);
                 if (existing.rows?.[0]?.id) {
                     await query(`UPDATE public.attendance_records
                 SET status = 'Work From Home'::hr_attendance_status,
                     late_status = 'N/A',
                     late_duration_minutes = 0,
                     updated_at = NOW()
-              WHERE id = $1::uuid`, [existing.rows[0].id]);
+              WHERE id = $1::uuid AND company_id = $2`, [existing.rows[0].id, companyId]);
                 }
                 else {
                     await query(`INSERT INTO public.attendance_records
-               (employee_id, date, shift_date, status, late_status, method)
-             VALUES ($1::uuid, $2::date, $2::date, 'Work From Home'::hr_attendance_status, 'N/A', 'Manual Punch')`, [employeeUuid, iso]);
+               (company_id, employee_id, date, shift_date, status, late_status, method)
+             VALUES ($1, $2::uuid, $3::date, $3::date, 'Work From Home'::hr_attendance_status, 'N/A', 'Manual Punch')`, [companyId, employeeUuid, iso]);
                 }
             }
             catch (err) {
@@ -201,6 +202,7 @@ export class LeaveRepository {
     }
     async getLeaves(filters) {
         try {
+            const companyId = filters?.companyId ? String(filters.companyId).trim() : 'company-a';
             const [sqlRes, csList] = await Promise.all([
                 query(`SELECT
              l.id::text AS id,
@@ -223,8 +225,9 @@ export class LeaveRepository {
            FROM public.leave_requests l
            LEFT JOIN public.employees e ON e.id = l.employee_id
            LEFT JOIN public.departments d ON d.id = e.department_id
-           ORDER BY l.created_at DESC`),
-                this.readLeaveSettingsBlob(),
+          WHERE l.company_id = $1
+          ORDER BY l.created_at DESC`, [companyId]),
+                this.readLeaveSettingsBlob(companyId),
             ]);
             const sqlRows = sqlRes.rows || [];
             const csById = new Map();
@@ -341,7 +344,7 @@ export class LeaveRepository {
                 }));
             }
             if (filters?.employeeId) {
-                const emp = await employeeRepository.getEmployeeById(filters.employeeId).catch(() => null);
+                const emp = await employeeRepository.getEmployeeById(filters.employeeId, companyId).catch(() => null);
                 const targetIds = new Set([
                     filters.employeeId,
                     emp?.employeeId,
@@ -374,7 +377,12 @@ export class LeaveRepository {
         if (!reasonValidation.valid) {
             throw new Error(reasonValidation.error || REQUEST_REASON_ERROR_MESSAGE);
         }
-        const emp = await employeeRepository.getEmployeeById(data.employeeId).catch(() => null);
+        const companyId = data.companyId ? String(data.companyId).trim() : 'company-a';
+        const emp = await employeeRepository.getEmployeeById(data.employeeId, companyId).catch(() => null);
+        if (isRealSupabaseConfigured() && !emp) {
+            throw Object.assign(new Error('Employee not found in the active company.'), { statusCode: 404, code: 'EMPLOYEE_NOT_FOUND' });
+        }
+        const effectiveCompanyId = emp?.companyId || companyId;
         const empName = emp ? `${emp.firstName} ${emp.lastName}`.trim() : data.employeeId;
         const canonicalEmpCode = emp?.employeeId || data.employeeId;
         const todayStr = getTodayKolkata();
@@ -402,12 +410,13 @@ export class LeaveRepository {
             if (emp?.id) {
                 const sqlDaysCount = Math.max(1, Math.round(Number(newRecord.daysCount) || 1));
                 const insertRes = await query(`INSERT INTO public.leave_requests
-             (employee_id, leave_type, start_date, end_date, days_count, reason, status, applied_date)
+             (company_id, employee_id, leave_type, start_date, end_date, days_count, reason, status, applied_date)
            VALUES
-             ($1::uuid, $2::hr_leave_type, $3::date, $4::date, $5::integer, $6, 'Pending'::hr_request_status, $7::date)
+             ($1, $2::uuid, $3::hr_leave_type, $4::date, $5::date, $6::integer, $7, 'Pending'::hr_request_status, $8::date)
            RETURNING
              id::text AS id,
              TO_CHAR(applied_date, 'YYYY-MM-DD') AS applied_date`, [
+                    effectiveCompanyId,
                     emp.id,
                     toDatabaseLeaveType(newRecord.leaveType),
                     newRecord.startDate,
@@ -425,10 +434,10 @@ export class LeaveRepository {
             }
             // 2. Mirror the exact UUID record into company_settings.leave_requests_data for Web rich metadata sync.
             try {
-                const currentList = await this.readLeaveSettingsBlob();
+                const currentList = await this.readLeaveSettingsBlob(effectiveCompanyId);
                 const filtered = currentList.filter((item) => String(item?.id || '').trim() !== newRecord.id);
                 filtered.unshift(newRecord);
-                await this.saveLeaveSettingsBlob(filtered);
+                await this.saveLeaveSettingsBlob(filtered, effectiveCompanyId);
             }
             catch (err) {
                 console.warn('[LeaveRepository] Could not mirror new leave to company_settings:', err);
@@ -436,7 +445,7 @@ export class LeaveRepository {
         }
         return newRecord;
     }
-    async updateLeaveStatus(id, status, approverName, comment) {
+    async updateLeaveStatus(id, status, approverName, comment, companyId = 'company-a') {
         const cleanId = String(id || '').trim();
         if (!cleanId || !isRealSupabaseConfigured()) {
             return null;
@@ -444,7 +453,7 @@ export class LeaveRepository {
         const approvedAt = new Date().toISOString();
         const cleanComment = typeof comment === 'string' && comment.trim().length > 0 ? comment.trim() : null;
         // 1. Read company_settings.leave_requests_data to capture rich metadata & legacy LV-... IDs.
-        const csList = await this.readLeaveSettingsBlob();
+        const csList = await this.readLeaveSettingsBlob(companyId);
         const csTarget = csList.find((l) => String(l?.id || '').trim() === cleanId);
         // 2. ALWAYS update authoritative public.leave_requests table (never early-return before SQL update).
         let sqlRow = null;
@@ -470,6 +479,7 @@ export class LeaveRepository {
                 comment = COALESCE($4, comment),
                 updated_at = NOW()
           WHERE id = $5::uuid
+            AND company_id = $6
         RETURNING
           id::text AS id,
           employee_id::text AS employee_uuid,
@@ -482,7 +492,7 @@ export class LeaveRepository {
           TO_CHAR(COALESCE(applied_date, created_at::date), 'YYYY-MM-DD') AS applied_date,
           approved_by,
           approved_at,
-          comment`, [status, approverName, approvedAt, cleanComment, cleanId]);
+          comment`, [status, approverName, approvedAt, cleanComment, cleanId, companyId]);
             sqlRow = sqlRes.rows?.[0] || null;
         }
         else if (csTarget) {
@@ -491,7 +501,7 @@ export class LeaveRepository {
             const targetStart = normalizeDateStr(csTarget.startDate || csTarget.start_date);
             const targetEnd = normalizeDateStr(csTarget.endDate || csTarget.end_date) || targetStart;
             if (targetEmpRef && targetStart) {
-                const emp = await employeeRepository.getEmployeeById(targetEmpRef).catch(() => null);
+                const emp = await employeeRepository.getEmployeeById(targetEmpRef, companyId).catch(() => null);
                 if (emp?.id) {
                     const sqlRes = await runLeaveSqlUpdate(`UPDATE public.leave_requests
                 SET status = $1::hr_request_status,
@@ -502,6 +512,7 @@ export class LeaveRepository {
               WHERE employee_id = $5::uuid
                 AND start_date = $6::date
                 AND end_date = $7::date
+                AND company_id = $8
             RETURNING
               id::text AS id,
               employee_id::text AS employee_uuid,
@@ -514,7 +525,7 @@ export class LeaveRepository {
               TO_CHAR(COALESCE(applied_date, created_at::date), 'YYYY-MM-DD') AS applied_date,
               approved_by,
               approved_at,
-              comment`, [status, approverName, approvedAt, cleanComment, emp.id, targetStart, targetEnd]);
+              comment`, [status, approverName, approvedAt, cleanComment, emp.id, targetStart, targetEnd, companyId]);
                     sqlRow = sqlRes.rows?.[0] || null;
                 }
             }
@@ -531,8 +542,8 @@ export class LeaveRepository {
                   COALESCE(d.name, 'General') AS department
              FROM public.employees e
              LEFT JOIN public.departments d ON d.id = e.department_id
-            WHERE e.id = $1::uuid
-            LIMIT 1`, [sqlRow.employee_uuid]);
+            WHERE e.id = $1::uuid AND e.company_id = $2
+            LIMIT 1`, [sqlRow.employee_uuid, companyId]);
                 empMeta = empRes.rows?.[0] || null;
             }
             catch (err) {
@@ -586,21 +597,21 @@ export class LeaveRepository {
             if (!matchedAny) {
                 nextList.unshift(updatedRecord);
             }
-            await this.saveLeaveSettingsBlob(nextList);
+            await this.saveLeaveSettingsBlob(nextList, companyId);
         }
         catch (err) {
             console.warn('[LeaveRepository] Could not mirror leave status to company_settings:', err);
         }
         // 5. If approving a Work From Home leave, mirror Web's automatic WFH attendance upsert.
         if (status === 'Approved' && isWfhLeaveType(updatedRecord.leaveType) && sqlRow?.employee_uuid) {
-            await this.syncApprovedWfhAttendance(sqlRow.employee_uuid, updatedRecord.startDate, updatedRecord.endDate);
+            await this.syncApprovedWfhAttendance(sqlRow.employee_uuid, updatedRecord.startDate, updatedRecord.endDate, companyId);
         }
         return updatedRecord;
     }
-    async getLeaveBalances(employeeId) {
-        const emp = await employeeRepository.getEmployeeById(employeeId).catch(() => null);
+    async getLeaveBalances(employeeId, companyId = 'company-a') {
+        const emp = await employeeRepository.getEmployeeById(employeeId, companyId).catch(() => null);
         const canonicalEmpCode = emp?.employeeId || employeeId;
-        const empLeavesAll = await this.getLeaves({ employeeId: canonicalEmpCode });
+        const empLeavesAll = await this.getLeaves({ employeeId: canonicalEmpCode, companyId });
         let masterPolicies = [];
         let legacyPolicies = [];
         let holidays = [];
@@ -609,7 +620,8 @@ export class LeaveRepository {
             try {
                 const settingsRes = await query(`SELECT setting_key, setting_val
              FROM public.company_settings
-            WHERE setting_key IN ('master_leave_policies_data', 'leave_policies_data', 'holiday_policies_data', 'holidays_data', 'holidays')`);
+            WHERE company_id = $1
+              AND setting_key IN ('master_leave_policies_data', 'leave_policies_data', 'holiday_policies_data', 'holidays_data', 'holidays')`, [companyId]);
                 for (const row of settingsRes.rows || []) {
                     if (row.setting_key === 'master_leave_policies_data' && Array.isArray(row.setting_val)) {
                         masterPolicies = row.setting_val;
@@ -631,9 +643,9 @@ export class LeaveRepository {
                 if (emp?.id) {
                     const attRes = await query(`SELECT date, shift_date, status, check_in, check_out
                FROM public.attendance_records
-              WHERE employee_id = $1::uuid
+              WHERE company_id = $1 AND employee_id = $2::uuid
               ORDER BY date DESC
-              LIMIT 400`, [emp.id]);
+              LIMIT 400`, [companyId, emp.id]);
                     attendanceRows = attRes.rows || [];
                 }
             }

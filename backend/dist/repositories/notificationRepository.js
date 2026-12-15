@@ -15,19 +15,20 @@ export class NotificationRepository {
      */
     getUserAudienceRoles(user) {
         const role = normalized(user.role);
-        const department = normalized(user.department);
-        const designation = normalized(user.designation);
+        const explicit = Boolean(user.roleExplicitlySet);
+        const department = explicit ? '' : normalized(user.department);
+        const designation = explicit ? '' : normalized(user.designation);
         const roles = new Set(['ALL']);
-        if (role === 'ceo' || role === 'super admin' || designation.includes('ceo') || designation.includes('managing director')) {
+        if (role === 'ceo' || role === 'super admin' || (!explicit && (designation.includes('ceo') || designation.includes('managing director')))) {
             roles.add('CEO');
         }
-        if (role === 'hr' || role === 'hr manager' || role === 'hr admin' || department.includes('human resource') || department === 'hr' || /\bhr\b/.test(designation)) {
+        if (role === 'hr' || role === 'hr manager' || role === 'hr admin' || (!explicit && (department.includes('human resource') || department === 'hr' || /\bhr\b/.test(designation)))) {
             roles.add('HR');
         }
-        if (role.includes('finance') || role.includes('account') || department.includes('account') || department.includes('finance') || designation.includes('account') || designation.includes('finance')) {
+        if (role.includes('finance') || role.includes('account') || (!explicit && (department.includes('account') || department.includes('finance') || designation.includes('account') || designation.includes('finance')))) {
             roles.add('ACCOUNTS');
         }
-        if (role.includes('manager') || designation.includes('manager') || designation.includes('lead') || designation.includes('head')) {
+        if (role.includes('manager') || (!explicit && (designation.includes('manager') || designation.includes('lead') || designation.includes('head')))) {
             roles.add('MANAGER');
         }
         return [...roles];
@@ -61,7 +62,7 @@ export class NotificationRepository {
             // 2. Resolve sender UUID if senderId is employee code
             let senderUuid = null;
             if (params.senderId) {
-                const senderRes = await client.query('SELECT id FROM public.employees WHERE id::text = $1 OR employee_id = $1 OR email = $1 LIMIT 1', [params.senderId]);
+                const senderRes = await client.query('SELECT id FROM public.employees WHERE (id::text = $1 OR employee_id = $1 OR email = $1) AND company_id = $2 LIMIT 1', [params.senderId, companyId]);
                 senderUuid = senderRes.rows[0]?.id || null;
             }
             // 3. Insert notification
@@ -99,16 +100,17 @@ export class NotificationRepository {
             }
             // 4. Resolve recipient employee UUIDs
             const recipientUuids = new Set();
-            // A. Specific employee targets
+            // A. Specific employee targets (scoped strictly to companyId)
             if (params.targetEmployeeIds && params.targetEmployeeIds.length > 0) {
                 const empRes = await client.query(`SELECT id FROM public.employees 
-           WHERE employee_id = ANY($1) OR id::text = ANY($1) OR email = ANY($1)`, [params.targetEmployeeIds]);
+           WHERE (employee_id = ANY($1) OR id::text = ANY($1) OR email = ANY($1))
+             AND company_id = $2`, [params.targetEmployeeIds, companyId]);
                 empRes.rows.forEach(r => recipientUuids.add(r.id));
             }
-            // B. Role targets
+            // B. Role targets (scoped strictly to companyId)
             if (targetRoles.length > 0) {
                 const roleClauses = [];
-                const roleParams = [];
+                const roleParams = [companyId];
                 if (targetRoles.includes('CEO')) {
                     roleParams.push(['CEO', 'Super Admin']);
                     roleClauses.push(`COALESCE(r.name, e.profile_data->>'role', '') = ANY($${roleParams.length}::text[]) OR e.designation ILIKE '%CEO%' OR e.designation ILIKE '%Managing Director%'`);
@@ -129,7 +131,8 @@ export class NotificationRepository {
              FROM public.employees e
              LEFT JOIN public.roles r ON r.id = e.role_id
              LEFT JOIN public.departments d ON d.id = e.department_id
-             WHERE (${roleClauses.join(' OR ')})
+             WHERE e.company_id = $1
+               AND (${roleClauses.join(' OR ')})
                AND LOWER(COALESCE(e.status::text, 'active')) = 'active'`, roleParams);
                     roleEmpRes.rows.forEach(r => recipientUuids.add(r.id));
                 }
@@ -140,9 +143,9 @@ export class NotificationRepository {
             }
             // 5. Insert rows into notification_recipients
             for (const empId of recipientUuids) {
-                await client.query(`INSERT INTO public.notification_recipients (notification_id, employee_id, is_read, created_at)
-           VALUES ($1, $2, FALSE, NOW())
-           ON CONFLICT (notification_id, employee_id) DO NOTHING`, [notificationId, empId]);
+                await client.query(`INSERT INTO public.notification_recipients (notification_id, employee_id, company_id, is_read, created_at)
+           VALUES ($1, $2, $3, FALSE, NOW())
+           ON CONFLICT (notification_id, employee_id) DO NOTHING`, [notificationId, empId, companyId]);
             }
             // 6. Synchronize with legacy company_settings.shared_notifications_data for seamless backward compatibility
             try {
@@ -177,7 +180,7 @@ export class NotificationRepository {
              )
            ),
            updated_at = NOW()
-           WHERE setting_key = $2`, [JSON.stringify(legacyItem), SETTING_KEY]);
+           WHERE setting_key = $2 AND company_id = $3`, [JSON.stringify(legacyItem), SETTING_KEY, companyId]);
             }
             catch (legacyErr) {
                 // Non-blocking fallback
@@ -191,20 +194,21 @@ export class NotificationRepository {
     async getNotificationsForUser(user, options = {}) {
         const limit = Math.min(100, Math.max(1, options.limit || 50));
         const offset = Math.max(0, options.offset || 0);
+        const companyId = user.company_id || user.companyId || 'company-a';
         const audienceRoles = this.getUserAudienceRoles(user);
         const identities = this.getUserIdentities(user);
-        // Resolve user's employee UUID
+        // Resolve user's employee UUID within their active company
         let userUuid = user.id;
         if (user.employeeId) {
-            const uRes = await query('SELECT id FROM public.employees WHERE employee_id = $1 OR id::text = $1 OR email = $2 LIMIT 1', [user.employeeId, user.email]);
+            const uRes = await query('SELECT id FROM public.employees WHERE (employee_id = $1 OR id::text = $1 OR email = $2) AND company_id = $3 LIMIT 1', [user.employeeId, user.email, companyId]);
             if (uRes.rows[0]?.id) {
                 userUuid = uRes.rows[0].id;
             }
         }
         // Build filter condition
         let filterClause = '';
-        const queryParams = [userUuid, audienceRoles, identities];
-        let paramIdx = 4;
+        const queryParams = [userUuid, audienceRoles, identities, companyId];
+        let paramIdx = 5;
         if (options.filter === 'unread') {
             filterClause += ' AND COALESCE(nr.is_read, FALSE) = FALSE';
         }
@@ -250,8 +254,9 @@ export class NotificationRepository {
         LEFT JOIN public.notification_recipients nr 
           ON nr.notification_id = n.id AND nr.employee_id = $1
         WHERE 
+          n.company_id = $4
           -- Match explicit recipient or target role
-          (nr.employee_id = $1 OR n.target_roles && $2::text[])
+          AND (nr.employee_id = $1 OR n.target_roles && $2::text[])
           -- Exclude sender
           AND (n.sender_id IS NULL OR n.sender_id != $1)
           AND (n.sender_name IS NULL OR NOT (LOWER(n.sender_name) = ANY($3::text[])))
@@ -308,20 +313,26 @@ export class NotificationRepository {
      * Mark a notification as read by the user
      */
     async markNotificationRead(notificationId, user) {
+        const companyId = user.company_id || user.companyId || 'company-a';
         const identities = this.getUserIdentities(user);
         const readKey = identities[0] || user.id;
         // Resolve employee UUID
         let empUuid = user.id;
-        const empRes = await query('SELECT id FROM public.employees WHERE employee_id = $1 OR id::text = $1 OR email = $2 LIMIT 1', [user.employeeId || user.id, user.email]);
+        const empRes = await query('SELECT id FROM public.employees WHERE (employee_id = $1 OR id::text = $1 OR email = $2) AND company_id = $3 LIMIT 1', [user.employeeId || user.id, user.email, companyId]);
         if (empRes.rows[0]?.id) {
             empUuid = empRes.rows[0].id;
         }
         return withTransaction(async (client) => {
+            // Verify notification belongs to caller's company
+            const notifCheck = await client.query('SELECT id FROM public.notifications WHERE id = $1 AND company_id = $2 LIMIT 1', [notificationId, companyId]);
+            if (!notifCheck.rows[0]?.id) {
+                return false;
+            }
             // Upsert notification_recipients row
-            await client.query(`INSERT INTO public.notification_recipients (notification_id, employee_id, is_read, read_at)
-         VALUES ($1, $2, TRUE, NOW())
+            await client.query(`INSERT INTO public.notification_recipients (notification_id, employee_id, company_id, is_read, read_at)
+         VALUES ($1, $2, $3, TRUE, NOW())
          ON CONFLICT (notification_id, employee_id) 
-         DO UPDATE SET is_read = TRUE, read_at = NOW()`, [notificationId, empUuid]);
+         DO UPDATE SET is_read = TRUE, read_at = NOW()`, [notificationId, empUuid, companyId]);
             // Also update legacy setting readBy array
             try {
                 await client.query(`UPDATE public.company_settings
@@ -340,7 +351,7 @@ export class NotificationRepository {
              FROM jsonb_array_elements(setting_val) AS item
            ),
            updated_at = NOW()
-           WHERE setting_key = $3`, [notificationId, readKey, SETTING_KEY]);
+           WHERE setting_key = $3 AND company_id = $4`, [notificationId, readKey, SETTING_KEY, companyId]);
             }
             catch { }
             return true;
@@ -350,27 +361,29 @@ export class NotificationRepository {
      * Mark all notifications visible to user as read
      */
     async markAllNotificationsRead(user) {
+        const companyId = user.company_id || user.companyId || 'company-a';
         const identities = this.getUserIdentities(user);
         const readKey = identities[0] || user.id;
         const audienceRoles = this.getUserAudienceRoles(user);
         let empUuid = user.id;
-        const empRes = await query('SELECT id FROM public.employees WHERE employee_id = $1 OR id::text = $1 OR email = $2 LIMIT 1', [user.employeeId || user.id, user.email]);
+        const empRes = await query('SELECT id FROM public.employees WHERE (employee_id = $1 OR id::text = $1 OR email = $2) AND company_id = $3 LIMIT 1', [user.employeeId || user.id, user.email, companyId]);
         if (empRes.rows[0]?.id) {
             empUuid = empRes.rows[0].id;
         }
         return withTransaction(async (client) => {
-            // Find all visible unread notifications
+            // Find all visible unread notifications within caller's company
             const visible = await client.query(`SELECT n.id 
          FROM public.notifications n
          LEFT JOIN public.notification_recipients nr 
            ON nr.notification_id = n.id AND nr.employee_id = $1
-         WHERE (nr.employee_id = $1 OR n.target_roles && $2::text[])
-           AND COALESCE(nr.is_read, FALSE) = FALSE`, [empUuid, audienceRoles]);
+         WHERE n.company_id = $3
+           AND (nr.employee_id = $1 OR n.target_roles && $2::text[])
+           AND COALESCE(nr.is_read, FALSE) = FALSE`, [empUuid, audienceRoles, companyId]);
             for (const row of visible.rows) {
-                await client.query(`INSERT INTO public.notification_recipients (notification_id, employee_id, is_read, read_at)
-           VALUES ($1, $2, TRUE, NOW())
+                await client.query(`INSERT INTO public.notification_recipients (notification_id, employee_id, company_id, is_read, read_at)
+           VALUES ($1, $2, $3, TRUE, NOW())
            ON CONFLICT (notification_id, employee_id)
-           DO UPDATE SET is_read = TRUE, read_at = NOW()`, [row.id, empUuid]);
+           DO UPDATE SET is_read = TRUE, read_at = NOW()`, [row.id, empUuid, companyId]);
             }
             // Also update legacy setting readBy
             try {
@@ -386,7 +399,7 @@ export class NotificationRepository {
              FROM jsonb_array_elements(setting_val) AS item
            ),
            updated_at = NOW()
-           WHERE setting_key = $2`, [readKey, SETTING_KEY]);
+           WHERE setting_key = $2 AND company_id = $3`, [readKey, SETTING_KEY, companyId]);
             }
             catch { }
             return visible.rows.length;
@@ -395,10 +408,15 @@ export class NotificationRepository {
     /**
      * Mark action item as handled (e.g. Leave approved, Correction approved, etc.)
      */
-    async markActionHandled(module, recordId, handledByUuid) {
-        const result = await query(`UPDATE public.notifications
-       SET action_status = 'Handled', handled_at = NOW(), handled_by = $1
-       WHERE module = $2 AND record_id = $3 AND action_required = TRUE AND action_status = 'Pending'`, [handledByUuid || null, module, recordId]);
+    async markActionHandled(module, recordId, handledByUuid, companyId) {
+        const sql = companyId
+            ? `UPDATE public.notifications
+         SET action_status = 'Handled', handled_at = NOW(), handled_by = $1
+         WHERE module = $2 AND record_id = $3 AND company_id = $4 AND action_required = TRUE AND action_status = 'Pending'`
+            : `UPDATE public.notifications
+         SET action_status = 'Handled', handled_at = NOW(), handled_by = $1
+         WHERE module = $2 AND record_id = $3 AND action_required = TRUE AND action_status = 'Pending'`;
+        const result = await query(sql, companyId ? [handledByUuid || null, module, recordId, companyId] : [handledByUuid || null, module, recordId]);
         return result.rowCount || 0;
     }
 }

@@ -1,4 +1,4 @@
-import 'dart:ui' show ImageFilter;
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_tokens.dart';
@@ -36,8 +36,16 @@ class _HomeShellState extends ConsumerState<HomeShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Defer background field-duty session check briefly so Home paints first with zero contention.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _resumeActiveTrackingFieldIfNeeded();
+      unawaited(Future<void>.delayed(
+        const Duration(milliseconds: 250),
+        () {
+          if (mounted) {
+            _resumeActiveTrackingFieldIfNeeded();
+          }
+        },
+      ));
     });
   }
 
@@ -257,7 +265,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
     final pages = [
       for (var i = 0; i < tabs.length; i++)
         _visitedTabs.contains(i)
-            ? _buildPage(tabs[i].key, navigateByKey)
+            ? RepaintBoundary(child: _buildPage(tabs[i].key, navigateByKey))
             : const SizedBox.shrink(),
     ];
 
@@ -266,38 +274,33 @@ class _HomeShellState extends ConsumerState<HomeShell>
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
     // Home dashboard uses the custom clean BusinzAppHeader inside SafeArea.
-    // Inner tabs display a frosted Apple Liquid Glass AppBar.
+    // Inner tabs display a crisp, GPU-light frosted glass AppBar (zero scroll blur stall).
     final PreferredSizeWidget? appBar = _index == 0
         ? null
         : AppBar(
             titleSpacing: 20,
             backgroundColor: Colors.transparent,
-            flexibleSpace: ClipRect(
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                child: Container(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: isDark
-                          ? [
-                              const Color(0xD80D1B28),
-                              const Color(0xB809141F),
-                            ]
-                          : [
-                              Colors.white.withValues(alpha: 0.78),
-                              const Color(0xFFEAF5F9).withValues(alpha: 0.62),
-                            ],
-                    ),
-                    border: Border(
-                      bottom: BorderSide(
-                        color: isDark
-                            ? Colors.white.withValues(alpha: 0.08)
-                            : Colors.white.withValues(alpha: 0.85),
-                        width: 0.9,
-                      ),
-                    ),
+            flexibleSpace: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: isDark
+                      ? const [
+                          Color(0xF20D1B28),
+                          Color(0xEB09141F),
+                        ]
+                      : [
+                          Colors.white.withValues(alpha: 0.94),
+                          const Color(0xFFEAF5F9).withValues(alpha: 0.90),
+                        ],
+                ),
+                border: Border(
+                  bottom: BorderSide(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.08)
+                        : const Color(0xFFE2E8F0),
+                    width: 0.9,
                   ),
                 ),
               ),
@@ -349,6 +352,51 @@ class _HomeShellState extends ConsumerState<HomeShell>
             ],
           );
 
+    if (user.isSubscriptionRestricted) {
+      return Scaffold(
+        backgroundColor: const Color(0xFFF7F9FC),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: const Color(0xFFE7ECF3)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.lock_clock_rounded,
+                      size: 44, color: Color(0xFFD97706)),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Subscription Access Restricted',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Workspace subscription status: ${user.subscriptionStatus ?? 'EXPIRED'}. All employee records and history remain safely preserved. Please contact your company billing administrator or BUSINZ support to renew.',
+                    style: const TextStyle(color: Color(0xFF64748B)),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 20),
+                  FilledButton.icon(
+                    onPressed: () =>
+                        ref.read(authControllerProvider.notifier).logout(),
+                    icon: const Icon(Icons.logout_rounded),
+                    label: const Text('Sign Out'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return BusinzAppShell(
       appBar: appBar,
       tabs: tabs,
@@ -364,36 +412,37 @@ class _HomeShellState extends ConsumerState<HomeShell>
   /// - CEO: Home | Tasks | Chat Bot | Reports | More (STRICTLY NO Attendance tab or Punch In/Out)
   List<BusinzNavItem> _tabsForUser(AppUser user) {
     if (user.isCeo) {
-      return const [
-        BusinzNavItem(
+      return [
+        const BusinzNavItem(
           key: 'home',
           label: 'Home',
           pageTitle: 'Executive Dashboard',
           icon: Icons.home_outlined,
           selectedIcon: Icons.home_rounded,
         ),
-        BusinzNavItem(
+        const BusinzNavItem(
           key: 'tasks',
           label: 'Tasks',
           pageTitle: 'Task Management',
           icon: Icons.task_alt_outlined,
           selectedIcon: Icons.task_alt_rounded,
         ),
-        BusinzNavItem(
-          key: 'chatbot',
-          label: 'Chat Bot',
-          pageTitle: 'BUSINZ Chat Bot',
-          icon: Icons.smart_toy_outlined,
-          selectedIcon: Icons.smart_toy_rounded,
-        ),
-        BusinzNavItem(
+        if (user.hasModule('ai_chatbot'))
+          const BusinzNavItem(
+            key: 'chatbot',
+            label: 'Chat Bot',
+            pageTitle: 'BUSINZ Chat Bot',
+            icon: Icons.smart_toy_outlined,
+            selectedIcon: Icons.smart_toy_rounded,
+          ),
+        const BusinzNavItem(
           key: 'reports',
           label: 'Reports',
           pageTitle: 'Report',
           icon: Icons.bar_chart_outlined,
           selectedIcon: Icons.bar_chart_rounded,
         ),
-        BusinzNavItem(
+        const BusinzNavItem(
           key: 'more',
           label: 'More',
           pageTitle: 'Workspace',

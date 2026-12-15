@@ -36,9 +36,11 @@ export const getLeaves = async (req: Request, res: Response, next: NextFunction)
       employeeId = user.employeeId;
     }
 
+    const companyId = req.tenant?.companyId || user.company_id || 'company-a';
     const leaves = await leaveRepository.getLeaves({
       employeeId,
       status: status as string,
+      companyId,
     });
 
     res.status(200).json({
@@ -114,8 +116,9 @@ export const createLeave = async (req: Request, res: Response, next: NextFunctio
       return;
     }
 
+    const companyId = req.tenant?.companyId || user.company_id || 'company-a';
     // Rule 2: Prevent duplicate active requests (Pending/Approved) with overlapping dates
-    const existingLeaves = await leaveRepository.getLeaves({ employeeId: targetEmpId });
+    const existingLeaves = await leaveRepository.getLeaves({ employeeId: targetEmpId, companyId });
     const hasDuplicate = existingLeaves.some(l => {
       if (!isActiveRequestStatus(l.status)) return false;
       return rangesOverlap(validated.startDate, validated.endDate, l.startDate, l.endDate);
@@ -136,6 +139,7 @@ export const createLeave = async (req: Request, res: Response, next: NextFunctio
     const leave = await leaveRepository.createLeave({
       ...validated,
       employeeId: targetEmpId,
+      companyId,
     });
 
     res.status(201).json({
@@ -160,7 +164,8 @@ export const reviewLeave = async (req: Request, res: Response, next: NextFunctio
       ? validated.comment.trim()
       : undefined;
 
-    const updated = await leaveRepository.updateLeaveStatus(id, normalizedDecision, approverName, comment);
+    const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+    const updated = await leaveRepository.updateLeaveStatus(id, normalizedDecision, approverName, comment, companyId);
 
     if (!updated) {
       res.status(404).json({
@@ -214,8 +219,9 @@ export const getLeaveBalances = async (req: Request, res: Response, next: NextFu
       return;
     }
 
+    const companyId = req.tenant?.companyId || user.company_id || 'company-a';
     const employeeId = isHrOrAdmin ? requestedEmpId : (user.employeeId || requestedEmpId);
-    const balances = await leaveRepository.getLeaveBalances(employeeId);
+    const balances = await leaveRepository.getLeaveBalances(employeeId, companyId);
 
     res.status(200).json({
       success: true,

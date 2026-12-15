@@ -20,6 +20,9 @@ class AppUser {
     this.mustChangePassword = false,
     this.attendanceMethod,
     this.canonicalAttendanceMethod,
+    this.isGrandfathered,
+    this.subscriptionStatus,
+    this.enabledModules = const <String>[],
   });
 
   final String id;
@@ -34,6 +37,26 @@ class AppUser {
   final bool mustChangePassword;
   final String? attendanceMethod;
   final String? canonicalAttendanceMethod;
+  final bool? isGrandfathered;
+  final String? subscriptionStatus;
+  final List<String> enabledModules;
+
+  bool get effectiveGrandfathered =>
+      isGrandfathered ?? (companyId == null || companyId == 'company-a');
+
+  bool get isSubscriptionRestricted {
+    if (effectiveGrandfathered) return false;
+    final st = (subscriptionStatus ?? 'ACTIVE').trim().toUpperCase();
+    return st == 'TRIAL_EXPIRED' ||
+        st == 'SUSPENDED' ||
+        st == 'REACTIVATION_PENDING' ||
+        st == 'SUBSCRIPTION_EXPIRED';
+  }
+
+  bool hasModule(String moduleKey) {
+    if (effectiveGrandfathered || enabledModules.isEmpty) return true;
+    return enabledModules.contains(moduleKey);
+  }
 
   String get _methodLower =>
       (attendanceMethod ?? canonicalAttendanceMethod ?? '').trim().toLowerCase();
@@ -182,6 +205,12 @@ class AppUser {
     final canonMethod =
         first(['canonicalAttendanceMethod', 'canonical_attendance_method']);
 
+    final rawMods = json['enabledModules'] ?? json['enabled_modules'];
+    final parsedMods = rawMods is List
+        ? rawMods.map((e) => e.toString()).where((e) => e.isNotEmpty).toList(growable: false)
+        : const <String>[];
+    final subStatus = first(['subscriptionStatus', 'subscription_status']);
+
     return AppUser(
       id: first(['id', 'userId', 'user_id']),
       employeeId: first(['employeeId', 'employee_id', 'employeeCode']),
@@ -196,6 +225,11 @@ class AppUser {
           json['must_change_password'] == true,
       attendanceMethod: attMethod.isEmpty ? null : attMethod,
       canonicalAttendanceMethod: canonMethod.isEmpty ? null : canonMethod,
+      isGrandfathered: json['isGrandfathered'] is bool
+          ? json['isGrandfathered'] as bool
+          : (json['is_grandfathered'] is bool ? json['is_grandfathered'] as bool : null),
+      subscriptionStatus: subStatus.isEmpty ? null : subStatus,
+      enabledModules: parsedMods,
     );
   }
 
@@ -213,6 +247,9 @@ class AppUser {
         if (attendanceMethod != null) 'attendanceMethod': attendanceMethod,
         if (canonicalAttendanceMethod != null)
           'canonicalAttendanceMethod': canonicalAttendanceMethod,
+        if (isGrandfathered != null) 'isGrandfathered': isGrandfathered,
+        if (subscriptionStatus != null) 'subscriptionStatus': subscriptionStatus,
+        if (enabledModules.isNotEmpty) 'enabledModules': enabledModules,
       };
 
   AppUser copyWith({
@@ -220,6 +257,9 @@ class AppUser {
     String? avatarUrl,
     String? attendanceMethod,
     String? canonicalAttendanceMethod,
+    bool? isGrandfathered,
+    String? subscriptionStatus,
+    List<String>? enabledModules,
   }) =>
       AppUser(
         id: id,
@@ -235,5 +275,8 @@ class AppUser {
         attendanceMethod: attendanceMethod ?? this.attendanceMethod,
         canonicalAttendanceMethod:
             canonicalAttendanceMethod ?? this.canonicalAttendanceMethod,
+        isGrandfathered: isGrandfathered ?? this.isGrandfathered,
+        subscriptionStatus: subscriptionStatus ?? this.subscriptionStatus,
+        enabledModules: enabledModules ?? this.enabledModules,
       );
 }

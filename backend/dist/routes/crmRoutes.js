@@ -14,6 +14,8 @@ export const crmRouter = Router();
 // ============================================================
 crmRouter.get('/webhook', (req, res) => crmWebhookController.verifyWebhook(req, res));
 crmRouter.post('/webhook', (req, res) => crmWebhookController.handleWebhookPayload(req, res));
+// Public read-only media asset serving (UUID-addressed uploaded template header images/media)
+crmRouter.get('/public-media/:id', (req, res) => crmController.getPublicMediaAsset(req, res));
 // ============================================================
 // Authenticated CRM API Endpoints (Requires valid JWT & RBAC)
 // ============================================================
@@ -39,12 +41,15 @@ crmRouter.get('/conversations', requirePermission('whatsapp_crm', 'view'), (req,
 crmRouter.post('/conversations', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.startOrGetConversation(req, res));
 crmRouter.get('/conversations/:id', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.getConversationById(req, res));
 crmRouter.put('/conversations/:id/assign', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.assignConversation(req, res));
+crmRouter.patch('/conversations/:id/status', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.updateConversationStatus(req, res));
 crmRouter.post('/conversations/:id/read', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.markAsRead(req, res));
+crmRouter.post('/conversations/:id/unread', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.markAsUnread(req, res));
 // 5. Messages
 crmRouter.get('/conversations/:id/messages', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.getMessages(req, res));
 crmRouter.post('/conversations/:id/messages', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.sendMessage(req, res));
 crmRouter.post('/messages/template', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.sendTemplateMessage(req, res));
 crmRouter.get('/media/:mediaId', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.getMedia(req, res));
+crmRouter.post('/media/upload', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.uploadHeaderMedia(req, res));
 // 6. Broadcasts (Accessible to all authorized HRMS users: Employee, HR, Accounts, CEO)
 crmRouter.get('/broadcasts', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.getBroadcasts(req, res));
 crmRouter.get('/broadcasts/:id', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.getBroadcastById(req, res));
@@ -54,6 +59,7 @@ crmRouter.patch('/broadcasts/:id/status', requirePermission('whatsapp_crm', 'edi
 crmRouter.get('/templates', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.getTemplates(req, res));
 crmRouter.get('/templates/:id', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.getTemplateById(req, res));
 crmRouter.post('/templates/draft', requirePermission('whatsapp_crm', 'create'), (req, res) => crmController.saveTemplateDraft(req, res));
+crmRouter.patch('/templates/:id/header-media', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.updateTemplateHeaderMedia(req, res));
 crmRouter.post('/templates/sync', requirePermission('whatsapp_crm', 'edit'), (req, res) => crmController.syncMetaTemplates(req, res));
 crmRouter.post('/templates/:id/submit', requirePermission('whatsapp_crm', 'create'), (req, res) => crmController.submitTemplateToMeta(req, res));
 crmRouter.post('/templates/:id/duplicate', requirePermission('whatsapp_crm', 'create'), (req, res) => crmController.duplicateTemplate(req, res));

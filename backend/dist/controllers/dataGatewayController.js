@@ -211,22 +211,26 @@ function isSecretCompanySettingKey(key) {
     return SECRET_COMPANY_SETTING_PATTERNS.some((re) => re.test(normalized));
 }
 async function resolveCallerIdentifiers(req) {
+    const callerCompanyId = String(req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a').trim() || 'company-a';
     let callerEmpCode = String(req.user?.employeeId || '').trim().toLowerCase();
     let callerUuid = String(req.user?.id || '').trim().toLowerCase();
     const callerEmail = String(req.user?.email || '').trim().toLowerCase();
     let callerName = String(req.user?.name || '').trim().toLowerCase();
     let callerDepartment = String(req.user?.department || '').trim().toLowerCase();
     let callerDesignation = String(req.user?.designation || '').trim().toLowerCase();
-    const cacheKey = `dg_caller_${callerUuid}_${callerEmpCode}_${callerEmail}`;
+    let roleExplicitlySet = false;
+    const cacheKey = `dg_caller_${callerCompanyId}_${callerUuid}_${callerEmpCode}_${callerEmail}`;
     const cached = memoryCache.get(cacheKey);
     if (cached)
         return cached;
     try {
-        const res = await query(`SELECT e.id, e.employee_id, e.first_name, e.last_name, e.designation, d.name AS department_name
+        const res = await query(`SELECT e.id, e.employee_id, e.first_name, e.last_name, e.designation, d.name AS department_name,
+              COALESCE((e.profile_data->'systemAccess'->>'roleExplicitlySet')::boolean, FALSE) AS role_explicitly_set
        FROM public.employees e
        LEFT JOIN public.departments d ON d.id = e.department_id
-       WHERE (LOWER(e.employee_id) = $1 AND $1 <> '') OR (LOWER(e.email) = $2 AND $2 <> '') OR e.id::text = $3
-       LIMIT 1`, [callerEmpCode, callerEmail, callerUuid]);
+       WHERE e.company_id = $4
+         AND ((LOWER(e.employee_id) = $1 AND $1 <> '') OR (LOWER(e.email) = $2 AND $2 <> '') OR e.id::text = $3)
+       LIMIT 1`, [callerEmpCode, callerEmail, callerUuid, callerCompanyId]);
         if (res.rows[0]?.id) {
             callerUuid = String(res.rows[0].id).toLowerCase();
         }
@@ -243,12 +247,15 @@ async function resolveCallerIdentifiers(req) {
             if (res.rows[0].designation) {
                 callerDesignation = String(res.rows[0].designation).trim().toLowerCase();
             }
+            if (res.rows[0].role_explicitly_set === true) {
+                roleExplicitlySet = true;
+            }
         }
     }
     catch {
         // Ignore lookup fallback errors in mock/test environments
     }
-    const resolved = { callerEmpCode, callerUuid, callerName, callerDepartment, callerDesignation };
+    const resolved = { callerCompanyId, callerEmpCode, callerUuid, callerName, callerDepartment, callerDesignation, roleExplicitlySet };
     memoryCache.set(cacheKey, resolved, 120);
     return resolved;
 }
@@ -258,6 +265,17 @@ export function resolveEffectiveGatewayRoles(params) {
     const empUpper = String(params.callerEmpCode || '').trim().toUpperCase();
     const deptLower = String(params.callerDepartment || '').trim().toLowerCase();
     const desigLower = String(params.callerDesignation || '').trim().toLowerCase();
+    if (params.roleExplicitlySet) {
+        const isCeoUser = roleLower === 'ceo' ||
+            roleLower === 'super admin' ||
+            roleLower === 'management' ||
+            roleLower === 'erp administrator' ||
+            empUpper === 'EMP-000';
+        const isHrAdmin = isCeoUser || HR_ADMIN_ROLES.has(roleTrim) || roleLower === 'hr';
+        const isFinanceAdmin = isHrAdmin || FINANCE_ADMIN_ROLES.has(roleTrim) || roleLower === 'accounts';
+        const isPrivileged = isCompanyWideGatewayRole(roleTrim) || isCeoUser || isHrAdmin;
+        return { isCeoUser, isHrAdmin, isFinanceAdmin, isPrivileged };
+    }
     const isCeoUser = roleLower === 'ceo' ||
         roleLower === 'super admin' ||
         roleLower === 'management' ||
@@ -350,18 +368,19 @@ export function mergeLoanRecordsSetting(params) {
     return [...newlySubmittedByCaller, ...existingList];
 }
 function matchesCallerName(raw, callerName) {
-    if (!callerName)
+    const cleanCaller = String(callerName || '').trim().toLowerCase();
+    if (!cleanCaller)
         return false;
     const normalized = String(raw || '').trim().toLowerCase();
     if (!normalized)
         return false;
-    if (normalized === callerName)
+    if (normalized === cleanCaller)
         return true;
     // Web TaskManagement stores assigned_by as "First Last (Role)"
-    if (normalized.startsWith(`${callerName} (`))
+    if (normalized.startsWith(`${cleanCaller} (`))
         return true;
     const stripped = normalized.replace(/\s*\([^)]*\)\s*$/, '').trim();
-    return stripped === callerName;
+    return stripped === cleanCaller;
 }
 function isRowOwnedByCaller(row, callerEmpCode, callerUuid) {
     if (!row || typeof row !== 'object')
@@ -384,6 +403,8 @@ export function isTaskCreatorCaller(row, callerEmpCode, callerUuid, callerName =
         taskData.assignedBy,
         taskData.assignedById,
         taskData.assignedByName,
+        taskData.assigned_by_name,
+        taskData.createdBy,
         taskData.createdById,
     ];
     return creatorValues.some((value) => {
@@ -551,7 +572,7 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
             });
             return;
         }
-        const [pathname, queryString = ''] = rawPath.split('?');
+        const [pathname, rawQueryString = ''] = rawPath.split('?');
         const table = pathname.replace(/^\/+/, '').split('/')[0].trim();
         if (!table || !ALLOWED_TABLES.has(table) || pathname.includes('..')) {
             res.status(403).json({
@@ -564,18 +585,58 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
             return;
         }
         const userRole = req.user.role;
-        const { callerEmpCode, callerUuid, callerName, callerDepartment, callerDesignation, } = await resolveCallerIdentifiers(req);
+        const { callerCompanyId, callerEmpCode, callerUuid, callerName, callerDepartment, callerDesignation, roleExplicitlySet, } = await resolveCallerIdentifiers(req);
         const { isCeoUser, isHrAdmin, isFinanceAdmin, isPrivileged } = resolveEffectiveGatewayRoles({
             userRole,
             callerEmpCode,
             callerDepartment,
             callerDesignation,
+            roleExplicitlySet,
         });
-        const rolePermissions = rbacRepository.getRolePermissions(userRole);
+        const rolePermissions = rbacRepository.getRolePermissions(userRole, callerCompanyId);
+        // Tenant isolation enforcement across ALL tenant-owned tables in ALLOWED_TABLES
+        const TENANT_GLOBAL_LOOKUP_TABLES = new Set(['roles']);
+        const searchParams = new URLSearchParams(rawQueryString);
+        if (!TENANT_GLOBAL_LOOKUP_TABLES.has(table)) {
+            const requestedCompanyFilters = searchParams.getAll('company_id');
+            for (const f of requestedCompanyFilters) {
+                const expected = `eq.${callerCompanyId}`;
+                if (f.trim() !== expected) {
+                    res.status(403).json({
+                        success: false,
+                        error: {
+                            code: 'TENANT_CONTEXT_MISMATCH',
+                            message: 'Cross-tenant query filters are prohibited on the data gateway.',
+                        },
+                    });
+                    return;
+                }
+            }
+            searchParams.delete('company_id');
+            searchParams.set('company_id', `eq.${callerCompanyId}`);
+        }
+        const queryString = searchParams.toString();
+        if (method !== 'GET' && !TENANT_GLOBAL_LOOKUP_TABLES.has(table)) {
+            if (Array.isArray(payload)) {
+                payload = payload.map((item) => item && typeof item === 'object' ? { ...item, company_id: callerCompanyId } : item);
+            }
+            else if (payload && typeof payload === 'object') {
+                payload = { ...payload, company_id: callerCompanyId };
+            }
+        }
+        if (method === 'GET' && (table === 'payroll_runs' || table === 'payroll_settings')) {
+            if (!isFinanceAdmin && !isHrAdmin && !isCeoUser) {
+                res.status(403).json({
+                    success: false,
+                    error: { code: 'FORBIDDEN', message: 'Insufficient permission to access payroll configuration or batch runs.' },
+                });
+                return;
+            }
+        }
         // Every authenticated user is permitted to GET /assets (company-wide for CEO/HR,
         // row-scoped to assigned assets for standard staff below). Only write operations
         // require HR/CEO authority or explicit RBAC write permissions.
-        if (table === 'assets' && method !== 'GET' && !isHrAdmin && !isCeoUser) {
+        if ((table === 'assets' || table === 'company_assets') && method !== 'GET' && !isHrAdmin && !isCeoUser) {
             const assetActions = rolePermissions?.modulePermissions.assets || [];
             const requiredAction = method === 'POST'
                 ? 'create'
@@ -702,13 +763,88 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
                     return;
                 }
             }
-            else if (table === 'shifts' || table === 'departments' || table === 'roles') {
-                if (!isHrAdmin) {
+            else if (table === 'roles') {
+                res.status(403).json({
+                    success: false,
+                    error: { code: 'FORBIDDEN', message: 'Direct modifications to roles through the data gateway are disabled. Use /api/v1/rbac.' },
+                });
+                return;
+            }
+            else if (table === 'shifts' || table === 'departments' || table === 'designations' || table === 'job_openings' || table === 'announcements' || table === 'shift_assignments' || table === 'field_duty_assignments') {
+                if (!isHrAdmin && !isCeoUser) {
                     res.status(403).json({
                         success: false,
-                        error: { code: 'FORBIDDEN', message: 'Only HR/CEO administrators can modify organization master data.' },
+                        error: { code: 'FORBIDDEN', message: `Only HR/CEO administrators can modify ${table}.` },
                     });
                     return;
+                }
+            }
+            else if (table === 'candidates') {
+                if (method !== 'POST' && !isHrAdmin && !isCeoUser) {
+                    res.status(403).json({
+                        success: false,
+                        error: { code: 'FORBIDDEN', message: 'Only HR/CEO administrators can update or delete recruitment candidates.' },
+                    });
+                    return;
+                }
+            }
+            else if (table === 'performance_scores') {
+                if (!isHrAdmin && !isCeoUser && !(rolePermissions?.modulePermissions.performance || []).includes('edit')) {
+                    res.status(403).json({
+                        success: false,
+                        error: { code: 'FORBIDDEN', message: 'Insufficient permission to modify performance scorecards.' },
+                    });
+                    return;
+                }
+            }
+            else if (table === 'tasks' || table === 'task_assignees' || table === 'task_updates') {
+                if (!isPrivileged) {
+                    const taskActions = rolePermissions?.modulePermissions.tasks || [];
+                    const canMutateTask = (method === 'POST' && (taskActions.includes('create') || taskActions.includes('edit'))) ||
+                        (method === 'PATCH' && taskActions.includes('edit'));
+                    if (!canMutateTask) {
+                        res.status(403).json({
+                            success: false,
+                            error: { code: 'FORBIDDEN', message: `Insufficient permission to ${method} ${table}.` },
+                        });
+                        return;
+                    }
+                }
+            }
+            else if (table === 'face_logs' || table === 'shift_requests' || table === 'field_trip_sessions' || table === 'field_location_points' || table === 'field_tracking_alerts') {
+                if (!isHrAdmin && !isCeoUser) {
+                    if (method === 'DELETE' || method === 'PUT') {
+                        res.status(403).json({
+                            success: false,
+                            error: { code: 'FORBIDDEN', message: `Only HR/CEO administrators can perform ${method} on ${table}.` },
+                        });
+                        return;
+                    }
+                    if (payload && typeof payload === 'object' && !Array.isArray(payload) && callerUuid) {
+                        payload.employee_id = callerUuid;
+                    }
+                }
+            }
+            else if (table === 'notification_recipients') {
+                if (!isHrAdmin && !isCeoUser && method !== 'PATCH') {
+                    res.status(403).json({
+                        success: false,
+                        error: { code: 'FORBIDDEN', message: 'You can only mark your own notification read status.' },
+                    });
+                    return;
+                }
+            }
+            else if (table === 'customers' || table === 'customer_visits') {
+                if (!isHrAdmin && !isCeoUser) {
+                    const custActions = rolePermissions?.modulePermissions.customer_data || [];
+                    const reqAction = method === 'DELETE' ? 'delete' : method === 'POST' ? 'create' : 'edit';
+                    if (!custActions.includes(reqAction)) {
+                        res.status(403).json({
+                            success: false,
+                            error: { code: 'FORBIDDEN', message: `Role lacks '${reqAction}' permission on ${table}.` },
+                        });
+                        return;
+                    }
                 }
             }
             else if (table === 'leave_requests' && !isHrAdmin) {
@@ -760,35 +896,36 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
                     payload.working_hours = 0;
                 }
             }
+            else if (table === 'enterprise_tasks' && method === 'DELETE') {
+                // Strictly ONLY the person who assigned/created the task may delete it (regardless of role).
+                const taskIdFilter = new URLSearchParams(queryString).get('id') || '';
+                const taskId = taskIdFilter.startsWith('eq.') ? taskIdFilter.slice(3) : '';
+                if (!taskId) {
+                    res.status(400).json({
+                        success: false,
+                        error: { code: 'TASK_ID_REQUIRED', message: 'A single task ID is required for task deletion.' },
+                    });
+                    return;
+                }
+                const currentTaskResult = await query(`SELECT * FROM public.enterprise_tasks WHERE id::text = $1 AND company_id = $2 LIMIT 1`, [taskId, callerCompanyId]);
+                const currentTask = currentTaskResult.rows[0];
+                if (!currentTask || !isTaskCreatorCaller(currentTask, callerEmpCode, callerUuid, callerName)) {
+                    res.status(403).json({
+                        success: false,
+                        error: { code: 'FORBIDDEN', message: 'Only the person who assigned this task can delete it.' },
+                    });
+                    return;
+                }
+            }
             else if (table === 'enterprise_tasks' && !isPrivileged) {
-                const taskPermissions = rbacRepository.getRolePermissions(userRole);
-                const moduleActions = taskPermissions?.modulePermissions.tasks || [];
-                const specialPermissions = taskPermissions?.specialPermissions || [];
+                const rolePerms = rbacRepository.getRolePermissions(userRole, callerCompanyId);
+                const moduleActions = rolePerms?.modulePermissions.tasks || [];
+                const specialPermissions = rolePerms?.specialPermissions || [];
                 const canCreateTask = moduleActions.includes('create') ||
                     specialPermissions.includes('create_tasks') ||
                     specialPermissions.includes('assign_tasks');
                 if (method === 'POST' && canCreateTask) {
                     // Authorized task creators may insert through the compatibility gateway.
-                }
-                else if (method === 'DELETE') {
-                    const taskIdFilter = new URLSearchParams(queryString).get('id') || '';
-                    const taskId = taskIdFilter.startsWith('eq.') ? taskIdFilter.slice(3) : '';
-                    if (!taskId) {
-                        res.status(400).json({
-                            success: false,
-                            error: { code: 'TASK_ID_REQUIRED', message: 'A single task ID is required for task deletion.' },
-                        });
-                        return;
-                    }
-                    const currentTaskResult = await query(`SELECT * FROM public.enterprise_tasks WHERE id::text = $1 LIMIT 1`, [taskId]);
-                    const currentTask = currentTaskResult.rows[0];
-                    if (!currentTask || !isTaskCreatorCaller(currentTask, callerEmpCode, callerUuid, callerName)) {
-                        res.status(403).json({
-                            success: false,
-                            error: { code: 'FORBIDDEN', message: 'You can only delete tasks you created.' },
-                        });
-                        return;
-                    }
                 }
                 else if (method !== 'PATCH') {
                     res.status(403).json({
@@ -807,7 +944,7 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
                         });
                         return;
                     }
-                    const currentTaskResult = await query(`SELECT * FROM public.enterprise_tasks WHERE id::text = $1 LIMIT 1`, [taskId]);
+                    const currentTaskResult = await query(`SELECT * FROM public.enterprise_tasks WHERE id::text = $1 AND company_id = $2 LIMIT 1`, [taskId, callerCompanyId]);
                     const currentTask = currentTaskResult.rows[0];
                     const isCreator = currentTask ? isTaskCreatorCaller(currentTask, callerEmpCode, callerUuid, callerName) : false;
                     if (!currentTask || (!isCreator && !isTaskVisibleToCaller(currentTask, callerEmpCode, callerUuid, callerName))) {
@@ -883,7 +1020,7 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
                     if (incomingVal && typeof incomingVal === 'object' && !Array.isArray(incomingVal)) {
                         let existingMap = {};
                         try {
-                            const existingRes = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = 'employee_profiles_data' LIMIT 1`);
+                            const existingRes = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = 'employee_profiles_data' AND company_id = $1 LIMIT 1`, [callerCompanyId]);
                             const rawExisting = existingRes.rows[0]?.setting_val;
                             if (rawExisting && typeof rawExisting === 'object' && !Array.isArray(rawExisting)) {
                                 existingMap = { ...rawExisting };
@@ -948,7 +1085,7 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
                 if (isLoanRecordsSetting && payload && typeof payload === 'object' && Array.isArray(payload.setting_val)) {
                     let existingLoans = [];
                     try {
-                        const existingRes = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = 'loan_records_data' LIMIT 1`);
+                        const existingRes = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = 'loan_records_data' AND company_id = $1 LIMIT 1`, [callerCompanyId]);
                         const rawExisting = existingRes.rows[0]?.setting_val;
                         if (Array.isArray(rawExisting)) {
                             existingLoans = rawExisting;
@@ -1019,9 +1156,10 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
                 const syncResult = await advanceSalaryRepository.syncLegacySettingsIntoRelational(mergedLoanRecordsForRelationalSync, {
                     allowPrivilegedUpdates: isHrAdmin || isFinanceAdmin || isCeoUser,
                     emitNotifications: true,
+                    companyId: callerCompanyId,
                 });
                 if (syncResult.imported.length > 0 || syncResult.updated > 0) {
-                    await advanceSalaryRepository.mirrorAllToLegacySettings();
+                    await advanceSalaryRepository.mirrorAllToLegacySettings(callerCompanyId);
                 }
             }
             catch (syncErr) {
@@ -1059,9 +1197,16 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
                 table === 'leave_requests' ||
                 table === 'attendance_records' ||
                 table === 'expenses' ||
-                table === 'employee_documents')) {
+                table === 'employee_documents' ||
+                table === 'face_logs' ||
+                table === 'field_trip_sessions' ||
+                table === 'field_location_points' ||
+                table === 'field_tracking_alerts')) {
             if (Array.isArray(data)) {
                 data = data.filter((row) => isRowOwnedByCaller(row, callerEmpCode, callerUuid));
+            }
+            else if (data && !isRowOwnedByCaller(data, callerEmpCode, callerUuid)) {
+                data = null;
             }
         }
         else if (!isPrivileged && table === 'enterprise_tasks') {
@@ -1072,7 +1217,7 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
                 data = null;
             }
         }
-        else if (table === 'assets' && !isHrAdmin && rolePermissions?.dataAccess !== 'all') {
+        else if ((table === 'assets' || table === 'company_assets') && !isHrAdmin && rolePermissions?.dataAccess !== 'all') {
             if (Array.isArray(data)) {
                 data = data.filter((row) => isAssetVisibleToCaller(row, callerEmpCode, callerUuid, callerName));
             }

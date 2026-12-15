@@ -72,6 +72,19 @@ export interface User {
   employeeId: string;
   company_id?: string;
   companyId?: string;
+  isPlatformSuperAdmin?: boolean;
+  platformRole?: string | null;
+  isGrandfathered?: boolean;
+  subscriptionStatus?: string;
+  enabledModules?: string[];
+  availableCompanies?: Array<{
+    companyId: string;
+    companyCode: string;
+    companyName: string;
+    role: string;
+    subscriptionStatus?: string;
+    planCode?: string;
+  }>;
   attendanceMethod?: Employee['attendanceMethod'];
   canonicalAttendanceMethod?: string;
 }

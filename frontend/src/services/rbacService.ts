@@ -8,9 +8,11 @@ import {
   DataAccessLevel,
 } from '../types/rbac';
 import { API_BASE_URL } from '../config/api';
+import { authService } from './authService';
 
 const API_BASE = `${API_BASE_URL}/rbac`;
-const STORAGE_KEY = 'vrm_hrms_rbac_store_v1';
+const STORAGE_KEY_PREFIX = 'vrm_hrms_rbac_store_v2';
+const getScopedStorageKey = (): string => `${STORAGE_KEY_PREFIX}_${authService.getActiveCompanyId()}`;
 
 // Standard 16 core modules
 export const DEFAULT_CORE_MODULES: ModuleDefinition[] = [
@@ -147,7 +149,7 @@ export const INITIAL_DEFAULT_ROLES: RoleDefinition[] = [
 
 const getStoredStore = (): RBACDataResponse | null => {
   try {
-    const item = localStorage.getItem(STORAGE_KEY);
+    const item = localStorage.getItem(getScopedStorageKey());
     return item ? JSON.parse(item) : null;
   } catch {
     return null;
@@ -156,7 +158,7 @@ const getStoredStore = (): RBACDataResponse | null => {
 
 const saveStoredStore = (data: RBACDataResponse): void => {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    localStorage.setItem(getScopedStorageKey(), JSON.stringify(data));
   } catch (err) {
     console.error('Failed to cache RBAC data in localStorage', err);
   }
@@ -409,9 +411,9 @@ export const getInitialRBACState = (): RBACDataResponse => {
 };
 
 const getAuthHeaders = (extraHeaders: Record<string, string> = {}) => {
-  const token = typeof window !== 'undefined'
+  const token = authService.getToken() || (typeof window !== 'undefined'
     ? (sessionStorage.getItem('vrm_auth_token') || localStorage.getItem('vrm_auth_token'))
-    : null;
+    : null);
   return {
     ...extraHeaders,
     ...(token ? { Authorization: `Bearer ${token}` } : {}),

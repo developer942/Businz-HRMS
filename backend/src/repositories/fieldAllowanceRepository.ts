@@ -401,7 +401,7 @@ export class FieldAllowanceRepository {
          LEFT JOIN public.roles r ON r.id = e.role_id
          LEFT JOIN public.departments d ON d.id = e.department_id
          WHERE (e.employee_id = $1 OR e.id::text = $1)
-           AND (e.company_id = $2 OR e.company_id IS NULL)
+           AND e.company_id = $2
          LIMIT 1`,
         [employeeId, companyId]
       );
@@ -512,8 +512,8 @@ export class FieldAllowanceRepository {
         if (!input.advance_required && input.initial_expense) {
           const expenseRes = await client.query(
             `INSERT INTO public.field_allowance_daily_reports
-             (request_id, employee_id, expense_date, category, amount, description, attachment_path, approval_status)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,'PENDING') RETURNING id`,
+             (request_id, employee_id, expense_date, category, amount, description, attachment_path, approval_status, company_id)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,'PENDING',$8) RETURNING id`,
             [
               id,
               input.employee_id,
@@ -522,6 +522,7 @@ export class FieldAllowanceRepository {
               roundMoney(input.initial_expense.amount),
               input.initial_expense.description,
               input.initial_expense.attachment_path,
+              input.company_id,
             ]
           );
           initialExpenseId = expenseRes.rows[0]?.id || null;
@@ -1078,8 +1079,8 @@ export class FieldAllowanceRepository {
 
       await client.query(
         `INSERT INTO public.field_allowance_approvals
-         (request_id, approved_by, approver_name, approval_stage, decision, approved_amount, remarks)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+         (request_id, approved_by, approver_name, approval_stage, decision, approved_amount, remarks, company_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
         [
           input.requestId,
           input.approvedBy,
@@ -1088,6 +1089,7 @@ export class FieldAllowanceRepository {
           input.decision,
           decisionLogAmount,
           input.remarks || null,
+          input.companyId,
         ]
       );
 
@@ -1190,8 +1192,8 @@ export class FieldAllowanceRepository {
         const created = await client.query(
           `INSERT INTO public.field_allowance_distributions
            (request_id, distributed_by, distributor_name, transaction_type, distributed_amount, distribution_date,
-            payment_method, reference_number, payment_proof_path, idempotency_key, status, remarks)
-           VALUES ($1,$2,$3,'ADVANCE_DISTRIBUTION',$4,$5,$6,$7,$8,$9,'CONFIRMED',$10) RETURNING *`,
+            payment_method, reference_number, payment_proof_path, idempotency_key, status, remarks, company_id)
+           VALUES ($1,$2,$3,'ADVANCE_DISTRIBUTION',$4,$5,$6,$7,$8,$9,'CONFIRMED',$10,$11) RETURNING *`,
           [
             input.requestId,
             input.distributedBy,
@@ -1203,6 +1205,7 @@ export class FieldAllowanceRepository {
             input.paymentProofPath || null,
             input.idempotencyKey || null,
             input.remarks || null,
+            input.companyId,
           ]
         );
 
@@ -1261,8 +1264,8 @@ export class FieldAllowanceRepository {
         const created = await client.query(
           `INSERT INTO public.field_allowance_distributions
            (request_id, distributed_by, distributor_name, transaction_type, distributed_amount, distribution_date,
-            payment_method, reference_number, payment_proof_path, idempotency_key, status, remarks)
-           VALUES ($1,$2,$3,'REIMBURSEMENT_PAYMENT',$4,$5,$6,$7,$8,$9,'CONFIRMED',$10) RETURNING *`,
+            payment_method, reference_number, payment_proof_path, idempotency_key, status, remarks, company_id)
+           VALUES ($1,$2,$3,'REIMBURSEMENT_PAYMENT',$4,$5,$6,$7,$8,$9,'CONFIRMED',$10,$11) RETURNING *`,
           [
             input.requestId,
             input.distributedBy,
@@ -1274,6 +1277,7 @@ export class FieldAllowanceRepository {
             input.paymentProofPath || null,
             input.idempotencyKey || null,
             input.remarks || null,
+            input.companyId,
           ]
         );
 
@@ -1330,8 +1334,8 @@ export class FieldAllowanceRepository {
     return withTransaction(async (client) => {
       const result = await client.query(
         `INSERT INTO public.field_allowance_daily_reports
-         (request_id, employee_id, expense_date, category, amount, description, attachment_path, approval_status)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,'PENDING') RETURNING *`,
+         (request_id, employee_id, expense_date, category, amount, description, attachment_path, approval_status, company_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'PENDING',$8) RETURNING *`,
         [
           input.request_id,
           input.employee_id,
@@ -1340,6 +1344,7 @@ export class FieldAllowanceRepository {
           roundMoney(input.amount),
           input.description,
           input.attachment_path,
+          input.company_id,
         ]
       );
       await client.query(
@@ -1347,8 +1352,8 @@ export class FieldAllowanceRepository {
          SET status = CASE WHEN status IN ('AMOUNT_DISTRIBUTED','ACTIVE_VISIT','APPROVED') THEN 'IN_PROGRESS' ELSE status END,
              trip_status = CASE WHEN status = 'CLAIM_SUBMITTED' THEN trip_status ELSE 'ACTIVE' END,
              updated_at = NOW()
-         WHERE id = $1`,
-        [input.request_id]
+         WHERE id = $1 AND company_id = $2`,
+        [input.request_id, input.company_id]
       );
       await writeAuditLog(client, {
         requestId: input.request_id,
@@ -1808,8 +1813,8 @@ export class FieldAllowanceRepository {
       await client.query(
         `INSERT INTO public.field_allowance_distributions
          (request_id, distributed_by, distributor_name, transaction_type, distributed_amount, distribution_date,
-          payment_method, reference_number, payment_proof_path, idempotency_key, status, remarks)
-         VALUES ($1,$2,$3,'BALANCE_RETURN_RECEIPT',$4,$5,$6,$7,$8,$9,'CONFIRMED',$10)`,
+          payment_method, reference_number, payment_proof_path, idempotency_key, status, remarks, company_id)
+         VALUES ($1,$2,$3,'BALANCE_RETURN_RECEIPT',$4,$5,$6,$7,$8,$9,'CONFIRMED',$10,$11)`,
         [
           input.requestId,
           input.receivedBy,
@@ -1821,6 +1826,7 @@ export class FieldAllowanceRepository {
           effectiveProof,
           input.idempotencyKey || null,
           input.remarks || 'Balance return received and confirmed by Accounts',
+          input.companyId,
         ]
       );
 

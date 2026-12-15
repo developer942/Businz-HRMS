@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { ModuleName } from '../../types/hrms';
-import { isAccountsRole, isCeoOrHrRole, isCeoRole } from '../../utils/roleAccess';
+import { isAccountsRole, isCeoOrHrRole, isCeoRole, isModuleEntitledForUser } from '../../utils/roleAccess';
 import {
   LayoutDashboard,
   Users,
@@ -147,12 +147,16 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   // Active Petty Cash Custodian detection for sidebar RBAC isolation
   const [activeCustodianId, setActiveCustodianId] = useState<string | null>(null);
   useEffect(() => {
+    if (!isModuleEntitledForUser('petty_cash', currentUser)) {
+      setActiveCustodianId(null);
+      return;
+    }
     pettyCashService.getActiveCustodianAccount().then((acc) => {
       if (acc) {
         setActiveCustodianId(acc.custodian_id || acc.custodian_employee_id);
       }
     }).catch(() => { });
-  }, []);
+  }, [currentUser]);
 
   // Keyboard shortcut (⌘K / Ctrl+K) to quickly focus sidebar search, Escape to close
   useEffect(() => {
@@ -314,11 +318,16 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     return null;
   };
 
-  // Filter menu items by search query and RBAC permissions (memoized)
+  // Filter menu items by company subscription entitlements, search query, and RBAC permissions (memoized)
   const filteredItems = useMemo(() => {
     const query = searchFilter.toLowerCase().trim();
     return menuStructure.filter(item => {
-      // CEO and Super Admin have unrestricted access to all modules except the employee face punching station
+      // Enforce SaaS company module entitlement (grandfathered VRM company-a is always exempt)
+      if (!isModuleEntitledForUser(item.id, currentUser)) {
+        return false;
+      }
+
+      // CEO and Super Admin have unrestricted access to all entitled modules except the employee face punching station
       // and the Accounts-only Payment Disbursement desk.
       if (isCEO) {
         if (item.id === 'face_attendance' || item.id === 'accounts_payment') return false;
@@ -331,10 +340,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         return false;
       }
 
-      // Accounts role: Normal employee features + payment disbursement desk + Contact Card Scanner & WhatsApp CRM.
-      // STRICTLY NO access to Employee Directory, Attendance Report, Executive Reports, or HRMS Settings
+      // Accounts role: Normal employee features + payment disbursement desk + Contact Card Scanner & WhatsApp CRM + scoped Reports Center.
+      // STRICTLY NO access to Employee Directory, Attendance Report, or HRMS Settings (backend strictly scopes Reports Center per role).
       if (isAccountsStaff && !isCEO) {
-        if (['employees', 'attendance', 'reports', 'settings'].includes(item.id)) {
+        if (['employees', 'attendance', 'settings'].includes(item.id)) {
           return false;
         }
       }
@@ -363,7 +372,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
       return item.label.toLowerCase().includes(query) || item.section.toLowerCase().includes(query);
     });
-  }, [menuStructure, searchFilter, isCEO, currentUser.role, currentUser.id, currentUser.employeeId, isAccountsStaff, isHRorAdmin, activeCustodianId, hasPermission]);
+  }, [menuStructure, searchFilter, isCEO, currentUser, isAccountsStaff, isHRorAdmin, activeCustodianId, hasPermission]);
 
   // Track sections to place thin divider lines between categories
   let renderedSections = new Set<string>();

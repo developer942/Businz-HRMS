@@ -9,9 +9,13 @@ import {
 import { PayrollSettingsModel } from '../types/payroll.js';
 
 export class PayrollController {
-  async getSettings(_req: Request, res: Response, next: NextFunction): Promise<void> {
+  private resolveCompanyId(req: Request): string {
+    return req.tenant?.companyId || req.user?.company_id || 'company-a';
+  }
+
+  async getSettings(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const settings = await payrollService.getSettings();
+      const settings = await payrollService.getSettings(this.resolveCompanyId(req));
       res.json({ success: true, data: settings });
     } catch (err) {
       next(err);
@@ -21,7 +25,7 @@ export class PayrollController {
   async updateSettings(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const validated = payrollSettingsUpdateSchema.parse(req.body);
-      const updated = await payrollService.updateSettings(validated as unknown as Partial<PayrollSettingsModel>);
+      const updated = await payrollService.updateSettings(validated as unknown as Partial<PayrollSettingsModel>, this.resolveCompanyId(req));
       res.json({ success: true, data: updated });
     } catch (err) {
       next(err);
@@ -30,7 +34,7 @@ export class PayrollController {
 
   async getComponents(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const companyId = req.user?.company_id || (req.query.company_id as string);
+      const companyId = this.resolveCompanyId(req);
       const components = await payrollService.getSalaryComponents(companyId);
       res.json({ success: true, data: components });
     } catch (err) {
@@ -45,7 +49,7 @@ export class PayrollController {
         res.status(400).json({ success: false, message: 'Invalid payload: components array expected' });
         return;
       }
-      const companyId = req.user?.company_id || (req.body?.company_id as string);
+      const companyId = this.resolveCompanyId(req);
       const updated = await payrollService.updateSalaryComponents(components, companyId);
       res.json({ success: true, data: updated });
     } catch (err: any) {
@@ -56,7 +60,7 @@ export class PayrollController {
   async previewFormula(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { formula, context, component } = req.body || {};
-      const companyId = req.user?.company_id || (req.body?.company_id as string);
+      const companyId = this.resolveCompanyId(req);
       const result = await payrollService.previewSettingsFormula({
         formula: String(formula || ''),
         context: context || {},
@@ -89,7 +93,8 @@ export class PayrollController {
       const employeeId = String(req.params.employeeId || '').trim();
       const month = Number(req.query.month) || (new Date().getMonth() + 1);
       const year = Number(req.query.year) || new Date().getFullYear();
-      const diagnostic = await payrollService.getCalculationDiagnostics(employeeId, month, year);
+      const companyId = this.resolveCompanyId(req);
+      const diagnostic = await payrollService.getCalculationDiagnostics(employeeId, month, year, companyId);
       res.json({ success: true, data: diagnostic });
     } catch (err) {
       next(err);
@@ -99,7 +104,7 @@ export class PayrollController {
   async evaluateEligibility(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { employee_id, monthly_ctc, basic_salary, gross_salary, with_pf, is_continuation } = req.body;
-      const components = await payrollService.getSalaryComponents();
+      const components = await payrollService.getSalaryComponents(this.resolveCompanyId(req));
       const ctx = {
         id: employee_id,
         employeeId: employee_id,
@@ -177,7 +182,8 @@ export class PayrollController {
           return;
         }
       }
-      const result = await payrollService.previewPayroll(validated);
+      const companyId = this.resolveCompanyId(req);
+      const result = await payrollService.previewPayroll({ ...validated, company_id: companyId });
 
       res.json({
         success: true,
@@ -271,7 +277,7 @@ export class PayrollController {
   async createRun(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const validated = payrollRunCreateSchema.parse(req.body);
-      const run = await payrollService.createPayrollRun(validated.payroll_month, validated.payroll_year);
+      const run = await payrollService.createPayrollRun(validated.payroll_month, validated.payroll_year, this.resolveCompanyId(req));
       res.status(201).json({ success: true, data: run });
     } catch (err) {
       next(err);
@@ -296,7 +302,7 @@ export class PayrollController {
         });
         return;
       }
-      const runs = await payrollService.getAllRuns();
+      const runs = await payrollService.getAllRuns(this.resolveCompanyId(req));
       res.json({ success: true, data: runs });
     } catch (err) {
       next(err);
@@ -321,7 +327,7 @@ export class PayrollController {
         });
         return;
       }
-      const run = await payrollService.getRunById(req.params.id as string);
+      const run = await payrollService.getRunById(req.params.id as string, this.resolveCompanyId(req));
       if (!run) {
         res.status(404).json({
           success: false,
@@ -338,7 +344,9 @@ export class PayrollController {
   async processRun(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const processor = req.user?.name || 'Finance Admin';
-      const run = await payrollService.processPayrollRun(req.params.id as string, processor);
+      const run = await payrollService.processPayrollRun(req.params.id as string, processor, {
+        companyId: this.resolveCompanyId(req),
+      });
       res.json({ success: true, data: run });
     } catch (err) {
       next(err);
@@ -349,7 +357,7 @@ export class PayrollController {
     try {
       const processor = req.user?.name || 'HR / Payroll Admin';
       const forceApproved = Boolean(req.body?.forceApproved);
-      const run = await payrollService.recalculatePayrollRun(req.params.id as string, processor, forceApproved);
+      const run = await payrollService.recalculatePayrollRun(req.params.id as string, processor, forceApproved, this.resolveCompanyId(req));
       res.json({ success: true, data: run });
     } catch (err) {
       next(err);
@@ -359,7 +367,7 @@ export class PayrollController {
   async approveRun(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const approver = req.user?.name || 'Authorized Signatory';
-      const run = await payrollService.approvePayrollRun(req.params.id as string, approver);
+      const run = await payrollService.approvePayrollRun(req.params.id as string, approver, this.resolveCompanyId(req));
       res.json({ success: true, data: run });
     } catch (err) {
       next(err);
@@ -368,7 +376,7 @@ export class PayrollController {
 
   async payRun(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const run = await payrollService.payPayrollRun(req.params.id as string);
+      const run = await payrollService.payPayrollRun(req.params.id as string, this.resolveCompanyId(req));
       res.json({ success: true, data: run });
     } catch (err) {
       next(err);
@@ -408,7 +416,12 @@ export class PayrollController {
         requestedEmployeeId = user.employeeId;
       }
 
-      const records = await payrollService.getRecords({ month, year, employeeId: requestedEmployeeId });
+      const records = await payrollService.getRecords({
+        month,
+        year,
+        employeeId: requestedEmployeeId,
+        companyId: this.resolveCompanyId(req),
+      });
       res.json({ success: true, data: records, total: records.length });
     } catch (err) {
       next(err);
@@ -450,7 +463,7 @@ export class PayrollController {
       const effectiveEmpId = isPrivilegedPayrollRole ? requestedEmpId : (user.employeeId || requestedEmpId);
       const month = req.query.month ? Number(req.query.month) : 8;
       const year = req.query.year ? Number(req.query.year) : 2026;
-      const companyId = user.company_id || (req.query.company_id as string) || (req.headers['x-company-id'] as string);
+      const companyId = this.resolveCompanyId(req);
 
       const payslip = await payrollService.getPayslip(effectiveEmpId, month, year, companyId);
       res.json({ success: true, data: payslip });
@@ -473,7 +486,7 @@ export class PayrollController {
         return;
       }
       const adjustments = await payrollService.getPayrollAdjustments({
-        companyId: user.company_id || (req.query.companyId as string) || undefined,
+        companyId: this.resolveCompanyId(req),
         employeeId: privileged ? requestedEmp : user.employeeId,
         month: req.query.month ? Number(req.query.month) : undefined,
         year: req.query.year ? Number(req.query.year) : undefined,
@@ -489,7 +502,7 @@ export class PayrollController {
     try {
       const id = String(req.params.id || '');
       const actor = req.user?.email || req.user?.name || 'CEO';
-      const updated = await payrollService.approvePayrollAdjustment(id, actor);
+      const updated = await payrollService.approvePayrollAdjustment(id, actor, this.resolveCompanyId(req));
       res.json({ success: true, data: updated });
     } catch (err: any) {
       if (err?.statusCode) {
@@ -504,10 +517,15 @@ export class PayrollController {
     try {
       const id = String(req.params.id || '');
       const actor = req.user?.email || req.user?.name || 'Accounts';
-      const updated = await payrollService.disbursePayrollAdjustment(id, actor, {
-        paymentReference: req.body?.paymentReference || req.body?.payment_reference,
-        paymentMode: req.body?.paymentMode || req.body?.payment_mode,
-      });
+      const updated = await payrollService.disbursePayrollAdjustment(
+        id,
+        actor,
+        {
+          paymentReference: req.body?.paymentReference || req.body?.payment_reference,
+          paymentMode: req.body?.paymentMode || req.body?.payment_mode,
+        },
+        this.resolveCompanyId(req)
+      );
       res.json({ success: true, data: updated });
     } catch (err: any) {
       if (err?.statusCode) {

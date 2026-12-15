@@ -1,7 +1,7 @@
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
-import { hasDatabaseColumn, query } from '../config/database.js';
+import { hasDatabaseColumn, query, runWithTenantContext } from '../config/database.js';
 import { AccountStatus, AuthenticatedUser, CredentialEmailStatus, UserRole } from '../types/auth.js';
 import { generateTemporaryPassword, validatePasswordComplexity } from '../services/passwordService.js';
 import { sendCredentialEmail } from '../services/emailService.js';
@@ -10,6 +10,10 @@ import { auditRepository } from './auditRepository.js';
 import { memoryCache } from '../services/cacheService.js';
 import { refreshSessionRepository } from './refreshSessionRepository.js';
 import { resolveAuthoritativeEmployeeAttendanceMethod } from '../services/attendanceMethodService.js';
+import { tenantRepository } from './tenantRepository.js';
+import { hasDatabaseTable } from '../config/database.js';
+import type { CompanyMembershipSummary } from '../types/saas.js';
+import type { PlatformRole } from '../types/auth.js';
 
 const AUTH_USER_CACHE_PREFIX = 'auth:user:';
 const AUTH_USER_CACHE_TTL_MS = 15_000; // 15s short TTL, invalidated immediately on mutations
@@ -105,6 +109,14 @@ export interface UserAccount {
   department: string;
   designation: string;
   company_id?: string;
+  platformUserId?: string;
+  membershipId?: string;
+  isGrandfathered?: boolean;
+  isPlatformSuperAdmin?: boolean;
+  platformRole?: PlatformRole | null;
+  subscriptionStatus?: string;
+  enabledModules?: string[];
+  memberships?: CompanyMembershipSummary[];
   isActive: boolean;
   mustChangePassword: boolean;
   accountStatus: AccountStatus;
@@ -141,7 +153,7 @@ export class AuthRepository {
   /**
    * Dual identifier search: Finds account by either registered email OR Employee Code (e.g. EMP-005)
    */
-  async findByIdentifier(identifier: string): Promise<UserAccount | null> {
+  async findByIdentifier(identifier: string, targetCompanyId?: string): Promise<UserAccount | null> {
     if (!identifier) return null;
     const clean = identifier.trim();
     const normalizedIdentifier = clean.toLowerCase();
@@ -166,7 +178,9 @@ export class AuthRepository {
         employeeId: 'EMP-000',
         department: 'Management',
         designation: 'Super Administrator',
-        company_id: 'company-a',
+        company_id: targetCompanyId || 'company-a',
+        isPlatformSuperAdmin: true,
+        platformRole: 'PLATFORM_SUPER_ADMIN',
         isActive: true,
         mustChangePassword: false,
         accountStatus: 'ACTIVE',
@@ -178,8 +192,9 @@ export class AuthRepository {
 
     const isTestEnv = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true' || (env.NODE_ENV as string) === 'test';
     const isQueryMocked = Boolean((query as any)?.mock);
+    const useRealDbInTest = process.env.USE_REAL_DB_IN_TEST === 'true' || Boolean(process.env.STAGING_PG_URL);
 
-    if (isTestEnv && !isQueryMocked) {
+    if (isTestEnv && !isQueryMocked && !useRealDbInTest) {
       if (normalizedIdentifier === 'pavithra@gmail.com' || normalizedIdentifier === 'hr@vrmstructures.com' || normalizedIdentifier === 'emp-001') {
         const passwordHash = await bcrypt.hash('Password@123', 10);
         return {
@@ -225,9 +240,129 @@ export class AuthRepository {
     }
 
     try {
+      // SaaS Identity & Membership resolution (Phase 2) when public.users + company_memberships exist
+      if (await tenantRepository.isSaaSIdentityReady()) {
+        const platformUser = await tenantRepository.findPlatformUserByIdentifier(clean, targetCompanyId);
+        if (platformUser) {
+          const memberships = await tenantRepository.getAuthorizedMemberships(platformUser.id);
+
+          if (platformUser.isPlatformSuperAdmin && (memberships.length === 0 || !targetCompanyId || targetCompanyId === 'platform')) {
+            return {
+              id: platformUser.id,
+              platformUserId: platformUser.id,
+              email: platformUser.email,
+              phone: platformUser.phone,
+              passwordHash: platformUser.passwordHash,
+              plainPassword: platformUser.legacyPlainPassword,
+              name: platformUser.fullName,
+              role: 'Super Admin',
+              employeeId: 'EMP-000',
+              department: 'Platform Control',
+              designation: 'BUSINZ Platform Super Admin',
+              company_id: 'platform',
+              isPlatformSuperAdmin: true,
+              platformRole: 'PLATFORM_SUPER_ADMIN',
+              isGrandfathered: false,
+              subscriptionStatus: 'ACTIVE',
+              enabledModules: [],
+              memberships,
+              isActive: platformUser.accountStatus === 'ACTIVE',
+              mustChangePassword: platformUser.mustChangePassword,
+              accountStatus: platformUser.accountStatus,
+              tokenVersion: platformUser.tokenVersion,
+              lastLoginAt: platformUser.lastLoginAt,
+              passwordChangedAt: platformUser.passwordChangedAt,
+            };
+          }
+
+          if (memberships.length === 0) {
+            // Identity exists in public.users, but all company memberships were revoked/suspended
+            return null;
+          }
+
+          const selected =
+            (targetCompanyId ? memberships.find((m) => m.companyId === targetCompanyId) : undefined)
+            || (!targetCompanyId ? memberships[0] : undefined);
+
+          if (targetCompanyId && !selected && !platformUser.isPlatformSuperAdmin) {
+            // User's membership in targetCompanyId is absent or revoked
+            return null;
+          }
+
+          if (selected) {
+              let empAccount: UserAccount | null = null;
+              if (selected.employeeRecordId) {
+                const empRes = await runWithTenantContext(selected.companyId, false, () =>
+                  query(
+                    `SELECT employee.id, employee.auth_id, employee.employee_id, employee.first_name, employee.last_name,
+                            employee.email, employee.phone, employee.designation, employee.status, employee.must_change_password,
+                            employee.account_status, employee.credential_email_status, employee.credential_email_sent_at,
+                            employee.last_login_at, employee.password, employee.company_id,
+                            employee.profile_data, employee.attendance_method,
+                            department.name AS department, role.key AS role_key, role.name AS role_name
+                     FROM employees employee
+                     LEFT JOIN departments department ON department.id = employee.department_id
+                     LEFT JOIN roles role ON role.id = employee.role_id
+                     WHERE employee.id = $1::uuid AND employee.company_id = $2
+                     LIMIT 1`,
+                    [selected.employeeRecordId, selected.companyId]
+                  )
+                ).catch(() => ({ rows: [] as any[] }));
+                if (empRes.rows[0]) {
+                  empAccount = await runWithTenantContext(selected.companyId, false, () =>
+                    this.mapDbRowToUserAccount(empRes.rows[0])
+                  );
+                }
+              }
+
+              return {
+                id: empAccount?.id || selected.employeeRecordId || platformUser.id,
+                platformUserId: platformUser.id,
+                membershipId: selected.membershipId,
+                email: platformUser.email,
+                phone: platformUser.phone || empAccount?.phone,
+                passwordHash: platformUser.passwordHash || empAccount?.passwordHash || '',
+                plainPassword: platformUser.legacyPlainPassword || empAccount?.plainPassword,
+                name: empAccount?.name || platformUser.fullName,
+                role: selected.role,
+                employeeId: selected.employeeCode || empAccount?.employeeId || 'STAFF',
+                department: empAccount?.department || selected.departmentAccess || 'General',
+                designation: empAccount?.designation || selected.roleLabel || 'Staff',
+                company_id: selected.companyId,
+                isGrandfathered: selected.isGrandfathered,
+                isPlatformSuperAdmin: platformUser.isPlatformSuperAdmin,
+                platformRole: platformUser.isPlatformSuperAdmin ? 'PLATFORM_SUPER_ADMIN' : null,
+                subscriptionStatus: selected.subscriptionStatus || 'ACTIVE',
+                enabledModules: selected.enabledModules || [],
+                memberships,
+                isActive:
+                  platformUser.accountStatus === 'ACTIVE' &&
+                  selected.status === 'ACTIVE' &&
+                  (empAccount ? empAccount.isActive : true),
+                mustChangePassword: platformUser.mustChangePassword || Boolean(empAccount?.mustChangePassword),
+                accountStatus: platformUser.accountStatus,
+                credentialEmailStatus: empAccount?.credentialEmailStatus || 'SENT',
+                credentialEmailSentAt: empAccount?.credentialEmailSentAt,
+                lastLoginAt: platformUser.lastLoginAt || empAccount?.lastLoginAt,
+                tokenVersion: Math.max(platformUser.tokenVersion || 1, empAccount?.tokenVersion || 1),
+                passwordChangedAt: platformUser.passwordChangedAt || empAccount?.passwordChangedAt,
+                roleExplicitlySet: empAccount?.roleExplicitlySet,
+                attendanceMethod: empAccount?.attendanceMethod || 'Face Attendance',
+                canonicalAttendanceMethod: empAccount?.canonicalAttendanceMethod || 'FACE_ATTENDANCE',
+              };
+          }
+        }
+      }
+
       const hasCompanyId = await hasDatabaseColumn('employees', 'company_id');
       const hasProfileData = await hasDatabaseColumn('employees', 'profile_data');
       const hasAttendanceMethod = await hasDatabaseColumn('employees', 'attendance_method');
+      const params: unknown[] = [clean];
+      let companyFilter = '';
+      if (targetCompanyId && hasCompanyId) {
+        params.push(targetCompanyId);
+        companyFilter = `AND employee.company_id = $2`;
+      }
       const result = await query(
         `SELECT employee.id, employee.auth_id, employee.employee_id, employee.first_name, employee.last_name,
                 employee.email, employee.phone, employee.designation, employee.status, employee.must_change_password,
@@ -241,8 +376,9 @@ export class AuthRepository {
          LEFT JOIN departments department ON department.id = employee.department_id
          LEFT JOIN roles role ON role.id = employee.role_id
          WHERE ${clean.includes('@') ? 'LOWER(TRIM(employee.email)) = LOWER($1)' : '(LOWER(TRIM(employee.employee_id)) = LOWER($1) OR employee.id::text = $1)'}
+           ${companyFilter}
          LIMIT 1`,
-        [clean]
+        params
       );
       const data = result.rows[0] as any;
       if (data) {
@@ -361,8 +497,9 @@ export class AuthRepository {
 
     const isTestEnv = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true' || (env.NODE_ENV as string) === 'test';
     const isQueryMocked = Boolean((query as any)?.mock);
+    const useRealDbInTest = process.env.USE_REAL_DB_IN_TEST === 'true' || Boolean(process.env.STAGING_PG_URL);
 
-    if (isTestEnv && !isQueryMocked) {
+    if (isTestEnv && !isQueryMocked && !useRealDbInTest) {
       if (normalizedPhone === '+919876543214') {
         const emp = await this.findByIdentifier('emp-004');
         if (emp) return { status: 'FOUND', user: emp, normalizedPhone };
@@ -425,47 +562,51 @@ export class AuthRepository {
   }
 
   invalidateUserCache(userOrIdentifier?: string | Partial<UserAccount> | null): void {
-    if (!userOrIdentifier) {
+    if (!userOrIdentifier || typeof userOrIdentifier === 'string') {
       memoryCache.invalidatePattern(AUTH_USER_CACHE_PREFIX);
       return;
     }
-    if (typeof userOrIdentifier === 'string') {
-      memoryCache.invalidate(`${AUTH_USER_CACHE_PREFIX}${userOrIdentifier.trim().toLowerCase()}`);
+    const baseKeys = [userOrIdentifier.email, userOrIdentifier.employeeId, userOrIdentifier.id]
+      .filter((k): k is string => Boolean(k && String(k).trim()))
+      .map((k) => String(k).trim().toLowerCase());
+    if (baseKeys.length === 0) {
+      memoryCache.invalidatePattern(AUTH_USER_CACHE_PREFIX);
       return;
     }
-    const keys = [userOrIdentifier.email, userOrIdentifier.employeeId, userOrIdentifier.id]
-      .filter((k): k is string => Boolean(k && String(k).trim()))
-      .map((k) => `${AUTH_USER_CACHE_PREFIX}${String(k).trim().toLowerCase()}`);
-    for (const k of keys) {
-      memoryCache.invalidate(k);
-    }
+    // Always invalidate unscoped and all tenant-scoped auth cache entries for this identity
+    memoryCache.invalidatePattern(AUTH_USER_CACHE_PREFIX);
   }
 
   /**
    * Short-TTL cached account lookup for hot-path authMiddleware validation.
-   * Eliminates repeated PostgreSQL queries on every API request while preserving
-   * instant invalidation on password change, deactivation, or profile updates.
+   * Scoped by targetCompanyId so multi-company identities never leak roles/memberships across companies.
    */
-  async findByIdentifierCached(identifier: string): Promise<UserAccount | null> {
+  async findByIdentifierCached(identifier: string, targetCompanyId?: string): Promise<UserAccount | null> {
     const clean = (identifier || '').trim().toLowerCase();
     if (!clean) return null;
 
     const isTestEnv = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true' || (env.NODE_ENV as string) === 'test';
     if (isTestEnv || inMemoryTestOverrides.size > 0) {
-      return this.findByIdentifier(identifier);
+      return this.findByIdentifier(identifier, targetCompanyId);
     }
 
-    const cacheKey = `${AUTH_USER_CACHE_PREFIX}${clean}`;
+    const companyBucket = (targetCompanyId || 'default').trim();
+    const cacheKey = `${AUTH_USER_CACHE_PREFIX}${companyBucket}:${clean}`;
     const cached = memoryCache.get<UserAccount | null>(cacheKey);
     if (cached !== undefined) {
       return cached;
     }
 
-    const fresh = await this.findByIdentifier(identifier);
+    const fresh = await this.findByIdentifier(identifier, targetCompanyId);
     if (fresh) {
-      memoryCache.set(cacheKey, fresh, AUTH_USER_CACHE_TTL_MS);
-      if (fresh.email) memoryCache.set(`${AUTH_USER_CACHE_PREFIX}${fresh.email.toLowerCase()}`, fresh, AUTH_USER_CACHE_TTL_MS);
-      if (fresh.employeeId) memoryCache.set(`${AUTH_USER_CACHE_PREFIX}${fresh.employeeId.toLowerCase()}`, fresh, AUTH_USER_CACHE_TTL_MS);
+      const activeBucket = (fresh.company_id || companyBucket).trim();
+      memoryCache.set(`${AUTH_USER_CACHE_PREFIX}${activeBucket}:${clean}`, fresh, AUTH_USER_CACHE_TTL_MS);
+      if (fresh.email) {
+        memoryCache.set(`${AUTH_USER_CACHE_PREFIX}${activeBucket}:${fresh.email.toLowerCase()}`, fresh, AUTH_USER_CACHE_TTL_MS);
+      }
+      if (fresh.employeeId) {
+        memoryCache.set(`${AUTH_USER_CACHE_PREFIX}${activeBucket}:${fresh.employeeId.toLowerCase()}`, fresh, AUTH_USER_CACHE_TTL_MS);
+      }
     }
     return fresh;
   }
@@ -603,32 +744,55 @@ export class AuthRepository {
       { email: user.email }
     );
 
+    // Sync unified platform identity password hash when public.users exists
     try {
-      await query(
-        `UPDATE employees 
-         SET password = $1, 
-             must_change_password = FALSE, 
-             profile_data = jsonb_set(
-               jsonb_set(
-                 (COALESCE(profile_data, '{}'::jsonb) - 'portalPassword' - 'password' - 'plainPassword'),
-                 '{tokenVersion}',
-                 to_jsonb($4::int)
-               ),
-               '{passwordChangedAt}',
-               to_jsonb($5::text)
-             ),
-             updated_at = NOW()
-         WHERE LOWER(email) = LOWER($2) OR LOWER(employee_id) = LOWER($3)`,
-        [user.passwordHash, user.email, user.employeeId, nextTokenVersion, changedAt]
-      );
+      if (await hasDatabaseTable('users')) {
+        await query(
+          `UPDATE public.users
+           SET password_hash = $1,
+               legacy_plain_password = NULL,
+               must_change_password = FALSE,
+               token_version = $2,
+               password_changed_at = $3::timestamptz,
+               updated_at = NOW()
+           WHERE LOWER(TRIM(email)) = LOWER($4)`,
+          [user.passwordHash, nextTokenVersion, changedAt, user.email]
+        );
+      }
     } catch {
-      // Fallback if profile_data column is absent in isolated test DB
-      await query(
-        `UPDATE employees SET password = $1, must_change_password = FALSE, updated_at = NOW()
-         WHERE LOWER(email) = LOWER($2) OR LOWER(employee_id) = LOWER($3)`,
-        [user.passwordHash, user.email, user.employeeId]
-      ).catch(() => {});
+      // Preserve compatibility if users table is absent or mocked
     }
+
+    const scopedCompany = user.company_id && user.company_id !== 'platform' ? user.company_id : 'company-a';
+    const runEmpUpdate = async () => {
+      try {
+        await query(
+          `UPDATE employees 
+           SET password = $1, 
+               must_change_password = FALSE, 
+               profile_data = jsonb_set(
+                 jsonb_set(
+                   (COALESCE(profile_data, '{}'::jsonb) - 'portalPassword' - 'password' - 'plainPassword'),
+                   '{tokenVersion}',
+                   to_jsonb($4::int)
+                 ),
+                 '{passwordChangedAt}',
+                 to_jsonb($5::text)
+               ),
+               updated_at = NOW()
+           WHERE LOWER(email) = LOWER($2) OR LOWER(employee_id) = LOWER($3)`,
+          [user.passwordHash, user.email, user.employeeId, nextTokenVersion, changedAt]
+        );
+      } catch {
+        // Fallback if profile_data column is absent in isolated test DB
+        await query(
+          `UPDATE employees SET password = $1, must_change_password = FALSE, updated_at = NOW()
+           WHERE LOWER(email) = LOWER($2) OR LOWER(employee_id) = LOWER($3)`,
+          [user.passwordHash, user.email, user.employeeId]
+        ).catch(() => {});
+      }
+    };
+    await runWithTenantContext(scopedCompany, false, runEmpUpdate);
 
     // Sync company_settings employee_profiles_data WITHOUT storing plaintext or hashed passwords
     try {
@@ -678,12 +842,14 @@ export class AuthRepository {
    */
   async resetLoginCredentials(
     employeeId: string,
-    performedBy: string
+    performedBy: string,
+    companyId?: string
   ): Promise<{ success: boolean; temporaryPassword?: string; emailStatus?: CredentialEmailStatus; message?: string }> {
-    const user = await this.findByIdentifier(employeeId);
+    const user = await this.findByIdentifier(employeeId, companyId);
     if (!user) {
       return { success: false, message: `No login account found for Employee ${employeeId}` };
     }
+    const targetCompanyId = companyId || user.company_id || 'company-a';
 
     const newTempPassword = generateTemporaryPassword();
     const nextTokenVersion = (user.tokenVersion || 1) + 1;
@@ -738,13 +904,14 @@ export class AuthRepository {
              to_jsonb($6::text)
            ),
            updated_at = NOW()
-       WHERE LOWER(employee_id) = LOWER($4) OR LOWER(email) = LOWER($4)`,
-      [user.passwordHash, emailResult.status, emailResult.sentAt, user.employeeId, nextTokenVersion, resetChangedAt]
+       WHERE company_id = $7 AND (LOWER(employee_id) = LOWER($4) OR LOWER(email) = LOWER($4))`,
+      [user.passwordHash, emailResult.status, emailResult.sentAt, user.employeeId, nextTokenVersion, resetChangedAt, targetCompanyId]
     );
 
     try {
       const csResult = await query(
-        `SELECT setting_val FROM company_settings WHERE setting_key = 'employee_profiles_data' LIMIT 1`
+        `SELECT setting_val FROM company_settings WHERE company_id = $1 AND setting_key = 'employee_profiles_data' LIMIT 1`,
+        [targetCompanyId]
       );
       if (csResult.rows.length > 0) {
         let profiles = csResult.rows[0].setting_val || {};
@@ -771,8 +938,8 @@ export class AuthRepository {
             };
           }
           await query(
-            `UPDATE company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE setting_key = 'employee_profiles_data'`,
-            [JSON.stringify(profiles)]
+            `UPDATE company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE company_id = $2 AND setting_key = 'employee_profiles_data'`,
+            [JSON.stringify(profiles), targetCompanyId]
           );
         }
       }
@@ -781,7 +948,7 @@ export class AuthRepository {
     }
 
     this.invalidateUserCache(user);
-    memoryCache.invalidatePattern('emp_');
+    memoryCache.invalidatePattern(`emp_${targetCompanyId.toLowerCase()}_`);
     memoryCache.invalidatePattern('employees_');
     await refreshSessionRepository.revokeAllForUser(user.employeeId);
 
@@ -924,12 +1091,14 @@ export class AuthRepository {
   async updateAccountStatus(
     employeeId: string,
     status: AccountStatus,
-    performedBy: string
+    performedBy: string,
+    companyId?: string
   ): Promise<{ success: boolean; message?: string }> {
-    const user = await this.findByIdentifier(employeeId);
+    const user = await this.findByIdentifier(employeeId, companyId);
     if (!user) {
       return { success: false, message: `No login account found for Employee ${employeeId}` };
     }
+    const targetCompanyId = companyId || user.company_id || 'company-a';
 
     user.accountStatus = status;
     user.isActive = status === 'ACTIVE';
@@ -958,15 +1127,30 @@ export class AuthRepository {
              to_jsonb($6::int)
            ),
            updated_at = NOW()
-       WHERE LOWER(employee_id) = LOWER($3) OR LOWER(email) = LOWER($4) OR id::text = $5`,
-      [status, status === 'ACTIVE' ? 'Active' : 'Inactive', user.employeeId || '', user.email || '', user.id || '', nextTokenVersion]
+       WHERE company_id = $7 AND (LOWER(employee_id) = LOWER($3) OR LOWER(email) = LOWER($4) OR id::text = $5)`,
+      [status, status === 'ACTIVE' ? 'Active' : 'Inactive', user.employeeId || '', user.email || '', user.id || '', nextTokenVersion, targetCompanyId]
     );
     if (!updateResult.rowCount) return { success: false, message: 'Database update failed: employee not found' };
+
+    try {
+      await query(
+        `UPDATE public.company_memberships
+            SET status = $1,
+                revoked_at = CASE WHEN $1 = 'ACTIVE' THEN NULL ELSE NOW() END,
+                updated_at = NOW()
+          WHERE company_id = $2
+            AND (employee_record_id::text = $3 OR LOWER(COALESCE(employee_code, '')) = LOWER($4))`,
+        [status === 'ACTIVE' ? 'ACTIVE' : 'SUSPENDED', targetCompanyId, user.id || '', user.employeeId || '']
+      );
+    } catch {
+      // Phase 1 table optional in legacy schemas
+    }
 
     // Sync company_settings employee_profiles_data
     try {
       const csResult = await query(
-        `SELECT setting_val FROM company_settings WHERE setting_key = 'employee_profiles_data' LIMIT 1`
+        `SELECT setting_val FROM company_settings WHERE company_id = $1 AND setting_key = 'employee_profiles_data' LIMIT 1`,
+        [targetCompanyId]
       );
       if (csResult.rows.length > 0) {
         let profiles = csResult.rows[0].setting_val || {};
@@ -992,8 +1176,8 @@ export class AuthRepository {
             };
           }
           await query(
-            `UPDATE company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE setting_key = 'employee_profiles_data'`,
-            [JSON.stringify(profiles)]
+            `UPDATE company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE company_id = $2 AND setting_key = 'employee_profiles_data'`,
+            [JSON.stringify(profiles), targetCompanyId]
           );
         }
       }
@@ -1058,6 +1242,17 @@ export class AuthRepository {
              WHERE LOWER(employee_id) = LOWER($3)`,
             [user.passwordHash, timestamp, user.employeeId]
           );
+          if (await hasDatabaseTable('users')) {
+            await query(
+              `UPDATE public.users
+               SET password_hash = $1,
+                   legacy_plain_password = NULL,
+                   last_login_at = $2::timestamptz,
+                   updated_at = NOW()
+               WHERE LOWER(TRIM(email)) = LOWER($3)`,
+              [user.passwordHash, timestamp, user.email]
+            ).catch(() => {});
+          }
           this.invalidateUserCache(user);
         } else {
           await query(
@@ -1065,6 +1260,13 @@ export class AuthRepository {
              WHERE LOWER(employee_id) = LOWER($2)`,
             [timestamp, user.employeeId]
           );
+          if (await hasDatabaseTable('users')) {
+            await query(
+              `UPDATE public.users SET last_login_at = $1::timestamptz, updated_at = NOW()
+               WHERE LOWER(TRIM(email)) = LOWER($2)`,
+              [timestamp, user.email]
+            ).catch(() => {});
+          }
         }
       } catch {
         // Ignore DB error in isolated unit test mode
@@ -1073,6 +1275,7 @@ export class AuthRepository {
   }
 
   generateToken(user: UserAccount, authMethod: 'password' | 'email_otp' | 'mobile_otp' = 'password'): string {
+    const activeCompanyId = user.company_id || 'company-a';
     const payload: AuthenticatedUser = {
       id: user.id,
       email: user.email,
@@ -1081,7 +1284,14 @@ export class AuthRepository {
       name: user.name,
       department: user.department,
       designation: user.designation,
-      company_id: user.company_id || 'company-a',
+      company_id: activeCompanyId,
+      companyId: activeCompanyId,
+      activeCompanyId,
+      platformUserId: user.platformUserId,
+      membershipId: user.membershipId,
+      isGrandfathered: user.isGrandfathered,
+      isPlatformSuperAdmin: Boolean(user.isPlatformSuperAdmin),
+      platformRole: user.platformRole || null,
       mustChangePassword: user.mustChangePassword,
       accountStatus: user.accountStatus,
       credentialEmailStatus: user.credentialEmailStatus,
@@ -1093,6 +1303,47 @@ export class AuthRepository {
     };
     const accessExpiresIn = (env.JWT_ACCESS_EXPIRES_IN || '12h') as jwt.SignOptions['expiresIn'];
     return jwt.sign(payload, env.JWT_SECRET, { expiresIn: accessExpiresIn });
+  }
+
+  /**
+   * Short-lived non-access token used strictly to select a workspace when a user
+   * belongs to multiple companies. Explicitly rejected by authenticateToken.
+   */
+  generateCompanySelectionToken(params: {
+    platformUserId: string;
+    email: string;
+    authMethod: 'password' | 'email_otp' | 'mobile_otp';
+  }): string {
+    return jwt.sign(
+      {
+        purpose: 'company_selection',
+        platformUserId: params.platformUserId,
+        email: params.email,
+        authMethod: params.authMethod,
+      },
+      env.JWT_SECRET,
+      { expiresIn: '5m' }
+    );
+  }
+
+  verifyCompanySelectionToken(token: string): {
+    platformUserId: string;
+    email: string;
+    authMethod: 'password' | 'email_otp' | 'mobile_otp';
+  } | null {
+    try {
+      const decoded = jwt.verify(token, env.JWT_SECRET) as any;
+      if (!decoded || decoded.purpose !== 'company_selection' || !decoded.platformUserId) {
+        return null;
+      }
+      return {
+        platformUserId: String(decoded.platformUserId),
+        email: String(decoded.email || ''),
+        authMethod: (decoded.authMethod || 'password') as 'password' | 'email_otp' | 'mobile_otp',
+      };
+    } catch {
+      return null;
+    }
   }
 
   async verifyPassword(

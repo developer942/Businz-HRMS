@@ -1,9 +1,12 @@
 import { Router } from 'express';
 import { createExpense, listExpenses, getExpenseReceipt, approveExpenseClaim, rejectExpenseClaim, disburseExpenseClaim } from '../controllers/expenseController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
+import { requireActiveSubscription, requireModuleEntitlement } from '../middleware/tenantContext.js';
 import { requireRoles } from '../middleware/rbacMiddleware.js';
 export const expenseRouter = Router();
 expenseRouter.use(authenticateToken);
+expenseRouter.use(requireActiveSubscription());
+expenseRouter.use(requireModuleEntitlement(['expenses', 'finance_claims']));
 expenseRouter.get('/', listExpenses);
 expenseRouter.get('/:id/receipt', getExpenseReceipt);
 expenseRouter.post('/', createExpense);

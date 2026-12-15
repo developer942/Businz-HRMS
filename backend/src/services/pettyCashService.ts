@@ -215,6 +215,7 @@ export class PettyCashService {
     remarks?: string;
   }): Promise<PettyCashRequest> {
     const request = await pettyCashRepository.approveRequest({
+      companyId: params.companyId,
       requestId: params.requestId,
       approvedAmount: params.approvedAmount,
       ceoId: params.ceoId,
@@ -251,6 +252,7 @@ export class PettyCashService {
     remarks: string;
   }): Promise<PettyCashRequest> {
     const request = await pettyCashRepository.rejectRequest({
+      companyId: params.companyId,
       requestId: params.requestId,
       ceoId: params.ceoId,
       ceoName: params.ceoName,
@@ -293,6 +295,7 @@ export class PettyCashService {
     paymentProofUrl?: string;
   }): Promise<PettyCashDisbursement> {
     const disbursement = await pettyCashRepository.createDisbursement({
+      companyId: params.companyId,
       requestId: params.requestId,
       disbursedById: params.disbursedById,
       disbursedByName: params.disbursedByName,
@@ -344,6 +347,7 @@ export class PettyCashService {
     idempotencyKey: string;
   }): Promise<{ receipt: PettyCashReceipt; newBalance: number }> {
     const result = await pettyCashRepository.confirmReceipt({
+      companyId: params.companyId,
       disbursementId: params.disbursementId,
       custodianId: params.custodianId,
       custodianCode: params.custodianEmployeeCode,
@@ -481,6 +485,7 @@ export class PettyCashService {
     reversalReason: string;
   }): Promise<{ expense: PettyCashExpense; newBalance: number }> {
     const result = await pettyCashRepository.reverseExpense({
+      companyId: params.companyId,
       expenseId: params.expenseId,
       reversedById: params.reversedById,
       reversedByName: params.reversedByName,
@@ -564,6 +569,7 @@ export class PettyCashService {
     flagReason: string;
   }): Promise<PettyCashExpense> {
     const expense = await pettyCashRepository.flagExpense({
+      companyId: params.companyId,
       expenseId: params.expenseId,
       flaggedById: params.flaggedById,
       flaggedByName: params.flaggedByName,

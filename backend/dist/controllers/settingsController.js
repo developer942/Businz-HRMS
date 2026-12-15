@@ -3,9 +3,27 @@ import { updateCompanySettingsSchema, updateGeofenceSettingsSchema, } from '../v
 import { smtpConfigSchema, metaAdsConfigSchema, biometricConfigSchema, accountingConfigSchema, } from '../validators/integrationValidators.js';
 import { integrationService } from '../services/integrationService.js';
 import { normalizeAttendanceDayStartTime } from '../services/attendanceDayEngine.js';
+const resolveSettingsCompanyId = (req, allowUnauthenticatedHeader = false) => {
+    const tenantCompany = req.tenant?.companyId || req.user?.company_id;
+    if (req.user?.isPlatformSuperAdmin) {
+        const requested = (typeof req.query?.company_id === 'string' && req.query.company_id.trim()) ||
+            (typeof req.query?.companyId === 'string' && req.query.companyId.trim()) ||
+            (typeof req.body?.company_id === 'string' && req.body.company_id.trim()) ||
+            (typeof req.body?.companyId === 'string' && req.body.companyId.trim()) ||
+            (typeof req.headers['x-company-id'] === 'string' && req.headers['x-company-id'].trim());
+        if (requested)
+            return requested;
+    }
+    if (tenantCompany)
+        return tenantCompany;
+    if (allowUnauthenticatedHeader && typeof req.headers['x-company-id'] === 'string' && req.headers['x-company-id'].trim()) {
+        return req.headers['x-company-id'].trim();
+    }
+    return 'company-a';
+};
 export const getCompanySettings = async (req, res, next) => {
     try {
-        const companyId = req.user?.company_id || req.query.company_id || req.headers['x-company-id'];
+        const companyId = resolveSettingsCompanyId(req);
         const company = await settingsRepository.getCompanySettings(companyId);
         res.status(200).json({
             success: true,
@@ -19,7 +37,7 @@ export const getCompanySettings = async (req, res, next) => {
 export const updateCompanySettings = async (req, res, next) => {
     try {
         const validated = updateCompanySettingsSchema.parse(req.body);
-        const companyId = req.user?.company_id || validated.company_id || req.headers['x-company-id'];
+        const companyId = resolveSettingsCompanyId(req);
         const updated = await settingsRepository.updateCompanySettings(validated, companyId);
         res.status(200).json({
             success: true,
@@ -30,9 +48,10 @@ export const updateCompanySettings = async (req, res, next) => {
         next(err);
     }
 };
-export const getGeofenceSettings = async (_req, res, next) => {
+export const getGeofenceSettings = async (req, res, next) => {
     try {
-        const geofence = await settingsRepository.getGeofenceSettings();
+        const companyId = resolveSettingsCompanyId(req, false);
+        const geofence = await settingsRepository.getGeofenceSettings(companyId);
         res.status(200).json({
             success: true,
             data: geofence,
@@ -45,6 +64,7 @@ export const getGeofenceSettings = async (_req, res, next) => {
 export const updateGeofenceSettings = async (req, res, next) => {
     try {
         const validated = updateGeofenceSettingsSchema.parse(req.body);
+        const companyId = resolveSettingsCompanyId(req);
         const actorName = validated.confirmedBy ||
             validated.updatedBy ||
             req.user?.name ||
@@ -55,7 +75,7 @@ export const updateGeofenceSettings = async (req, res, next) => {
             ...validated,
             updatedBy: actorName,
             confirmedBy: actorName,
-        });
+        }, companyId);
         res.status(200).json({
             success: true,
             data: updated,
@@ -65,9 +85,10 @@ export const updateGeofenceSettings = async (req, res, next) => {
         next(err);
     }
 };
-export const getAttendanceSettings = async (_req, res, next) => {
+export const getAttendanceSettings = async (req, res, next) => {
     try {
-        const config = await settingsRepository.getAttendanceConfig();
+        const companyId = resolveSettingsCompanyId(req);
+        const config = await settingsRepository.getAttendanceConfig(companyId);
         res.status(200).json({
             success: true,
             data: config,
@@ -96,11 +117,12 @@ export const updateAttendanceSettings = async (req, res, next) => {
             }
             body.attendanceDayStartTime = normalizeAttendanceDayStartTime(str);
         }
+        const companyId = resolveSettingsCompanyId(req);
         const actor = req.user?.name ||
             req.user?.email ||
             req.user?.role ||
             'Authorized Admin';
-        const updated = await settingsRepository.updateAttendanceConfig(body, actor);
+        const updated = await settingsRepository.updateAttendanceConfig(body, actor, companyId);
         res.status(200).json({
             success: true,
             data: updated,
@@ -115,7 +137,7 @@ export const updateAttendanceSettings = async (req, res, next) => {
  */
 export const getCompanySmtpConfig = async (req, res, next) => {
     try {
-        const companyId = req.user?.company_id || req.query.company_id || req.headers['x-company-id'] || 'company-a';
+        const companyId = resolveSettingsCompanyId(req);
         const config = await settingsRepository.getCompanySmtpConfig(companyId);
         if (!config) {
             res.status(200).json({
@@ -158,7 +180,7 @@ export const getCompanySmtpConfig = async (req, res, next) => {
  */
 export const saveCompanySmtpConfig = async (req, res, next) => {
     try {
-        const companyId = req.user?.company_id || req.body.companyId || req.headers['x-company-id'] || 'company-a';
+        const companyId = resolveSettingsCompanyId(req);
         // Strict Schema Validation
         const validation = smtpConfigSchema.safeParse(req.body);
         if (!validation.success) {
@@ -207,7 +229,7 @@ export const saveCompanySmtpConfig = async (req, res, next) => {
 export const testCompanySmtpConnection = async (req, res, next) => {
     try {
         const { verifySmtpConnection } = await import('../services/emailService.js');
-        const companyId = req.user?.company_id || req.body.companyId || req.headers['x-company-id'] || 'company-a';
+        const companyId = resolveSettingsCompanyId(req);
         // Strict Schema Validation
         const validation = smtpConfigSchema.safeParse(req.body);
         if (!validation.success) {
@@ -261,7 +283,7 @@ export const testCompanySmtpConnection = async (req, res, next) => {
 // ============================================================================
 export const getMetaAdsConfig = async (req, res, next) => {
     try {
-        const companyId = req.user?.company_id || req.query.company_id || 'company-a';
+        const companyId = resolveSettingsCompanyId(req);
         const config = await integrationService.getMetaAdsConfig(companyId);
         res.status(200).json({
             success: true,
@@ -281,7 +303,7 @@ export const getMetaAdsConfig = async (req, res, next) => {
 };
 export const saveMetaAdsConfig = async (req, res, next) => {
     try {
-        const companyId = req.user?.company_id || req.body.companyId || 'company-a';
+        const companyId = resolveSettingsCompanyId(req);
         const validation = metaAdsConfigSchema.safeParse(req.body);
         if (!validation.success) {
             res.status(400).json({
@@ -345,7 +367,7 @@ export const testMetaAdsConnection = async (req, res, next) => {
 // ============================================================================
 export const getBiometricsConfig = async (req, res, next) => {
     try {
-        const companyId = req.user?.company_id || req.query.company_id || 'company-a';
+        const companyId = resolveSettingsCompanyId(req);
         const config = await integrationService.getBiometricsConfig(companyId);
         res.status(200).json({
             success: true,
@@ -365,7 +387,7 @@ export const getBiometricsConfig = async (req, res, next) => {
 };
 export const saveBiometricsConfig = async (req, res, next) => {
     try {
-        const companyId = req.user?.company_id || req.body.companyId || 'company-a';
+        const companyId = resolveSettingsCompanyId(req);
         const validation = biometricConfigSchema.safeParse(req.body);
         if (!validation.success) {
             res.status(400).json({
@@ -428,7 +450,7 @@ export const testBiometricsConnection = async (req, res, next) => {
 // ============================================================================
 export const getAccountingConfig = async (req, res, next) => {
     try {
-        const companyId = req.user?.company_id || req.query.company_id || 'company-a';
+        const companyId = resolveSettingsCompanyId(req);
         const config = await integrationService.getAccountingConfig(companyId);
         res.status(200).json({
             success: true,
@@ -448,7 +470,7 @@ export const getAccountingConfig = async (req, res, next) => {
 };
 export const saveAccountingConfig = async (req, res, next) => {
     try {
-        const companyId = req.user?.company_id || req.body.companyId || 'company-a';
+        const companyId = resolveSettingsCompanyId(req);
         const validation = accountingConfigSchema.safeParse(req.body);
         if (!validation.success) {
             res.status(400).json({
@@ -512,7 +534,7 @@ export const testAccountingConnection = async (req, res, next) => {
 export const getSmsOtpConfig = async (req, res, next) => {
     try {
         const { smsOtpService } = await import('../services/smsOtpService.js');
-        const companyId = req.user?.company_id || req.query.company_id || 'company-a';
+        const companyId = resolveSettingsCompanyId(req);
         const view = await smsOtpService.getAdminConfigView(companyId);
         res.status(200).json({
             success: true,
@@ -527,7 +549,7 @@ export const saveSmsOtpConfig = async (req, res, next) => {
     try {
         const { smsOtpService } = await import('../services/smsOtpService.js');
         const { auditRepository } = await import('../repositories/auditRepository.js');
-        const companyId = req.user?.company_id || req.body.companyId || 'company-a';
+        const companyId = resolveSettingsCompanyId(req);
         const saved = await smsOtpService.saveConfig(companyId, {
             enabled: Boolean(req.body.enabled),
             provider: req.body.provider || 'MSG91',
@@ -563,7 +585,7 @@ export const saveSmsOtpConfig = async (req, res, next) => {
 export const testSmsOtpConnection = async (req, res, next) => {
     try {
         const { smsOtpService } = await import('../services/smsOtpService.js');
-        const companyId = req.user?.company_id || req.body.companyId || 'company-a';
+        const companyId = resolveSettingsCompanyId(req);
         const result = await smsOtpService.testProviderConnection(companyId, {
             provider: req.body.provider || 'MSG91',
             apiEndpoint: req.body.apiEndpoint,

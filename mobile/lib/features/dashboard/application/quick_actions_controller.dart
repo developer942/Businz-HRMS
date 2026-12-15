@@ -307,13 +307,6 @@ QuickActionTileSpec quickActionTileFor(
         pastelColor: pastel,
         accentColor: AppTokens.brandPrimary,
       ),
-    'ceo_integrations' => QuickActionTileSpec(
-        moduleKey: key,
-        label: 'Integrations',
-        icon: Icons.hub_outlined,
-        pastelColor: pastel,
-        accentColor: AppTokens.brandPrimary,
-      ),
     'ceo_leave_settings' => QuickActionTileSpec(
         moduleKey: key,
         label: 'Leave Rules',

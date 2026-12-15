@@ -1,240 +1,182 @@
-import { getSupabaseAdmin } from '../config/supabase.js';
+import { query } from '../config/database.js';
 import { memoryCache } from '../services/cacheService.js';
 export class DepartmentRepository {
-    async getAll() {
-        const supabase = getSupabaseAdmin();
-        // 1. Fetch departments
-        const { data: depts, error } = await supabase
-            .from('departments')
-            .select('*')
-            .order('name', { ascending: true });
-        if (error) {
-            throw new Error(`Failed to fetch departments: ${error.message}`);
-        }
-        // 2. Fetch employee count per department
-        const { data: emps } = await supabase
-            .from('employees')
-            .select('id, department_id, department, first_name, last_name, status');
+    async getAll(companyId = 'company-a') {
+        const cleanCompanyId = String(companyId || 'company-a').trim() || 'company-a';
+        const deptRes = await query(`SELECT * FROM public.departments
+       WHERE company_id = $1
+       ORDER BY name ASC`, [cleanCompanyId]);
+        const empRes = await query(`SELECT e.id, e.department_id, e.first_name, e.last_name, e.status, d.name AS department_name
+       FROM public.employees e
+       LEFT JOIN public.departments d ON d.id = e.department_id
+       WHERE e.company_id = $1`, [cleanCompanyId]);
         const empCountMap = new Map();
         const headMap = new Map();
-        if (Array.isArray(emps)) {
-            for (const e of emps) {
-                if (e.id) {
-                    headMap.set(e.id, `${e.first_name || ''} ${e.last_name || ''}`.trim());
+        for (const e of empRes.rows || []) {
+            if (e.id) {
+                headMap.set(String(e.id), `${e.first_name || ''} ${e.last_name || ''}`.trim());
+            }
+            if (e.status !== 'Terminated' && e.status !== 'Inactive') {
+                if (e.department_id) {
+                    const idKey = String(e.department_id);
+                    empCountMap.set(idKey, (empCountMap.get(idKey) || 0) + 1);
                 }
-                if (e.status !== 'Terminated' && e.status !== 'Inactive') {
-                    if (e.department_id) {
-                        empCountMap.set(e.department_id, (empCountMap.get(e.department_id) || 0) + 1);
-                    }
-                    if (e.department) {
-                        const clean = e.department.trim().toLowerCase();
-                        empCountMap.set(clean, (empCountMap.get(clean) || 0) + 1);
-                    }
+                if (e.department_name) {
+                    const cleanName = String(e.department_name).trim().toLowerCase();
+                    empCountMap.set(cleanName, (empCountMap.get(cleanName) || 0) + 1);
                 }
             }
         }
-        return (depts || []).map(d => ({
+        return (deptRes.rows || []).map((d) => ({
             ...d,
+            company_id: d.company_id || cleanCompanyId,
             budget: Number(d.budget) || 0,
-            head_name: d.head_id ? headMap.get(d.head_id) || 'Unassigned' : 'Unassigned',
-            employee_count: empCountMap.get(d.id) || empCountMap.get(d.name?.trim().toLowerCase()) || 0
+            head_name: d.head_id ? headMap.get(String(d.head_id)) || 'Unassigned' : 'Unassigned',
+            employee_count: empCountMap.get(String(d.id)) || empCountMap.get(String(d.name || '').trim().toLowerCase()) || 0,
         }));
     }
-    async getById(id) {
-        const supabase = getSupabaseAdmin();
-        const { data, error } = await supabase
-            .from('departments')
-            .select('*')
-            .eq('id', id)
-            .maybeSingle();
-        if (error || !data)
+    async getById(id, companyId = 'company-a') {
+        const cleanCompanyId = String(companyId || 'company-a').trim() || 'company-a';
+        const res = await query(`SELECT * FROM public.departments WHERE id = $1::uuid AND company_id = $2 LIMIT 1`, [id, cleanCompanyId]);
+        const data = res.rows[0];
+        if (!data)
             return null;
         return {
             ...data,
-            budget: Number(data.budget) || 0
+            company_id: data.company_id || cleanCompanyId,
+            budget: Number(data.budget) || 0,
         };
     }
-    async create(payload) {
-        const supabase = getSupabaseAdmin();
+    async create(payload, companyId = 'company-a') {
+        const cleanCompanyId = String(companyId || 'company-a').trim() || 'company-a';
         const cleanName = payload.name.trim();
         if (!cleanName) {
             throw new Error('Department name is required');
         }
-        // Check for existing department with same name
-        const { data: existing } = await supabase
-            .from('departments')
-            .select('*')
-            .ilike('name', cleanName)
-            .maybeSingle();
-        if (existing) {
+        const existingRes = await query(`SELECT * FROM public.departments WHERE company_id = $1 AND LOWER(TRIM(name)) = LOWER($2) LIMIT 1`, [cleanCompanyId, cleanName]);
+        if (existingRes.rows[0]) {
             return {
-                ...existing,
-                budget: Number(existing.budget) || 0
+                ...existingRes.rows[0],
+                company_id: existingRes.rows[0].company_id || cleanCompanyId,
+                budget: Number(existingRes.rows[0].budget) || 0,
             };
         }
         let cleanCode = (payload.code || cleanName.substring(0, 4)).toUpperCase().replace(/[^A-Z0-9]/g, '');
         if (!cleanCode)
             cleanCode = 'DEPT';
-        // Verify code uniqueness
-        const { data: codeCheck } = await supabase
-            .from('departments')
-            .select('id')
-            .eq('code', cleanCode)
-            .maybeSingle();
-        if (codeCheck) {
+        const codeCheck = await query(`SELECT id FROM public.departments WHERE company_id = $1 AND UPPER(TRIM(code)) = $2 LIMIT 1`, [cleanCompanyId, cleanCode]);
+        if (codeCheck.rows.length > 0) {
             cleanCode = `${cleanCode.substring(0, 2)}${Math.floor(10 + Math.random() * 90)}`;
         }
-        const insertData = {
-            name: cleanName,
-            code: cleanCode,
-            budget: payload.budget ?? 0,
-            head_id: payload.head_id || null,
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString()
-        };
-        const { data: created, error } = await supabase
-            .from('departments')
-            .insert(insertData)
-            .select()
-            .single();
-        if (error || !created) {
-            throw new Error(`Failed to create department: ${error?.message || 'Unknown database error'}`);
+        const insertRes = await query(`INSERT INTO public.departments (company_id, name, code, budget, head_id, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5::uuid, NOW(), NOW())
+       RETURNING *`, [cleanCompanyId, cleanName, cleanCode, payload.budget ?? 0, payload.head_id || null]);
+        const created = insertRes.rows[0];
+        if (!created) {
+            throw new Error('Failed to create department');
         }
-        // Synchronize org_structure in company_settings
-        await this.syncOrgStructure(cleanName, 'ADD');
+        await this.syncOrgStructure(cleanName, 'ADD', undefined, cleanCompanyId);
         return {
             ...created,
+            company_id: created.company_id || cleanCompanyId,
             budget: Number(created.budget) || 0,
-            employee_count: 0
+            employee_count: 0,
         };
     }
-    async update(id, updates) {
-        const supabase = getSupabaseAdmin();
-        const existing = await this.getById(id);
+    async update(id, updates, companyId = 'company-a') {
+        const cleanCompanyId = String(companyId || 'company-a').trim() || 'company-a';
+        const existing = await this.getById(id, cleanCompanyId);
         if (!existing) {
             throw new Error(`Department with ID ${id} not found`);
         }
-        const patchPayload = {
-            updated_at: new Date().toISOString()
-        };
+        const setClauses = ['updated_at = NOW()'];
+        const values = [];
         if (updates.name !== undefined) {
-            patchPayload.name = updates.name.trim();
+            values.push(updates.name.trim());
+            setClauses.push(`name = $${values.length}`);
         }
         if (updates.code !== undefined) {
-            patchPayload.code = updates.code.trim().toUpperCase();
+            values.push(updates.code.trim().toUpperCase());
+            setClauses.push(`code = $${values.length}`);
         }
         if (updates.budget !== undefined) {
-            patchPayload.budget = Number(updates.budget) || 0;
+            values.push(Number(updates.budget) || 0);
+            setClauses.push(`budget = $${values.length}`);
         }
         if (updates.head_id !== undefined) {
-            patchPayload.head_id = updates.head_id || null;
+            values.push(updates.head_id || null);
+            setClauses.push(`head_id = $${values.length}::uuid`);
         }
-        const { data: updated, error } = await supabase
-            .from('departments')
-            .update(patchPayload)
-            .eq('id', id)
-            .select()
-            .single();
-        if (error || !updated) {
-            throw new Error(`Failed to update department: ${error?.message || 'Unknown database error'}`);
+        values.push(id, cleanCompanyId);
+        const updRes = await query(`UPDATE public.departments
+       SET ${setClauses.join(', ')}
+       WHERE id = $${values.length - 1}::uuid AND company_id = $${values.length}
+       RETURNING *`, values);
+        const updated = updRes.rows[0];
+        if (!updated) {
+            throw new Error(`Department with ID ${id} not found`);
         }
-        // If name changed, synchronize org_structure and invalidate employee caches.
-        // Note: public.employees references departments via department_id (UUID FK), so joining on
-        // departments.id automatically reflects the renamed department name without writing a non-existent text column.
         if (updates.name && updates.name.trim() !== existing.name) {
-            const cleanNewName = updates.name.trim();
-            await this.syncOrgStructure(cleanNewName, 'RENAME', existing.name);
-            memoryCache.invalidatePattern('emp_');
-            memoryCache.invalidatePattern('employees_');
+            await this.syncOrgStructure(updates.name.trim(), 'RENAME', existing.name, cleanCompanyId);
+            memoryCache.invalidatePattern(`emp_${cleanCompanyId}_`);
+            memoryCache.invalidatePattern(`employees_${cleanCompanyId}_`);
         }
         return {
             ...updated,
-            budget: Number(updated.budget) || 0
+            company_id: updated.company_id || cleanCompanyId,
+            budget: Number(updated.budget) || 0,
         };
     }
-    async delete(id) {
-        const supabase = getSupabaseAdmin();
-        const existing = await this.getById(id);
+    async delete(id, companyId = 'company-a') {
+        const cleanCompanyId = String(companyId || 'company-a').trim() || 'company-a';
+        const existing = await this.getById(id, cleanCompanyId);
         if (!existing) {
             return { success: false, reason: 'Department not found' };
         }
-        // Check if any employees are currently in this department
-        const { data: empById } = await supabase
-            .from('employees')
-            .select('id, first_name, last_name')
-            .eq('department_id', id)
-            .neq('status', 'Terminated')
-            .limit(5);
-        if (empById && empById.length > 0) {
+        const empRes = await query(`SELECT id, first_name, last_name
+       FROM public.employees
+       WHERE company_id = $1 AND department_id = $2::uuid AND status::text <> 'Terminated'
+       LIMIT 5`, [cleanCompanyId, id]);
+        if (empRes.rows.length > 0) {
             return {
                 success: false,
-                reason: `Cannot delete department "${existing.name}". It is assigned to ${empById.length}+ active employees (e.g. ${empById[0].first_name} ${empById[0].last_name}). Please reassign employees first.`
+                reason: `Cannot delete department "${existing.name}". It is assigned to ${empRes.rows.length}+ active employees (e.g. ${empRes.rows[0].first_name} ${empRes.rows[0].last_name}). Please reassign employees first.`,
             };
         }
-        const { data: empByName } = await supabase
-            .from('employees')
-            .select('id, first_name, last_name')
-            .ilike('department', existing.name)
-            .neq('status', 'Terminated')
-            .limit(5);
-        if (empByName && empByName.length > 0) {
-            return {
-                success: false,
-                reason: `Cannot delete department "${existing.name}". It is assigned to active employees. Please reassign employees first.`
-            };
-        }
-        // Delete from departments table
-        const { error } = await supabase
-            .from('departments')
-            .delete()
-            .eq('id', id);
-        if (error) {
-            throw new Error(`Failed to delete department: ${error.message}`);
-        }
-        // Remove from org_structure
-        await this.syncOrgStructure(existing.name, 'REMOVE');
+        await query(`DELETE FROM public.departments WHERE id = $1::uuid AND company_id = $2`, [id, cleanCompanyId]);
+        await this.syncOrgStructure(existing.name, 'REMOVE', undefined, cleanCompanyId);
         return { success: true };
     }
-    async syncOrgStructure(deptName, action, oldName) {
+    async syncOrgStructure(deptName, action, oldName, companyId = 'company-a') {
         try {
-            const supabase = getSupabaseAdmin();
-            const { data: settingRow } = await supabase
-                .from('company_settings')
-                .select('*')
-                .eq('setting_key', 'org_structure')
-                .maybeSingle();
+            const res = await query(`SELECT id, setting_val FROM public.company_settings
+         WHERE company_id = $1 AND setting_key = 'org_structure'
+         LIMIT 1`, [companyId]);
+            const settingRow = res.rows[0];
             let org = settingRow?.setting_val;
             if (!org || typeof org !== 'object') {
                 org = { departments: [], designations: [], workLocations: [], employmentTypes: [] };
             }
             let depts = Array.isArray(org.departments) ? [...org.departments] : [];
             if (action === 'ADD') {
-                if (!depts.some(d => d.toLowerCase() === deptName.toLowerCase())) {
+                if (!depts.some((d) => d.toLowerCase() === deptName.toLowerCase())) {
                     depts.push(deptName);
                 }
             }
             else if (action === 'RENAME' && oldName) {
-                depts = depts.map(d => d.toLowerCase() === oldName.toLowerCase() ? deptName : d);
+                depts = depts.map((d) => (d.toLowerCase() === oldName.toLowerCase() ? deptName : d));
             }
             else if (action === 'REMOVE') {
-                depts = depts.filter(d => d.toLowerCase() !== deptName.toLowerCase());
+                depts = depts.filter((d) => d.toLowerCase() !== deptName.toLowerCase());
             }
             const updatedOrg = { ...org, departments: depts };
             if (settingRow?.id) {
-                await supabase
-                    .from('company_settings')
-                    .update({ setting_val: updatedOrg, updated_at: new Date().toISOString() })
-                    .eq('id', settingRow.id);
+                await query(`UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW()
+           WHERE id = $2::uuid AND company_id = $3`, [JSON.stringify(updatedOrg), settingRow.id, companyId]);
             }
             else {
-                await supabase
-                    .from('company_settings')
-                    .insert({
-                    setting_key: 'org_structure',
-                    setting_val: updatedOrg,
-                    created_at: new Date().toISOString(),
-                    updated_at: new Date().toISOString()
-                });
+                await query(`INSERT INTO public.company_settings (company_id, setting_key, setting_val, created_at, updated_at)
+           VALUES ($1, 'org_structure', $2::jsonb, NOW(), NOW())`, [companyId, JSON.stringify(updatedOrg)]);
             }
         }
         catch (err) {

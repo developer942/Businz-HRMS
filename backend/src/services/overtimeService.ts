@@ -3,8 +3,8 @@ import { employeeRepository } from '../repositories/employeeRepository.js';
 import { isCeoOrOwnerEmployee } from './calculationEngine.js';
 
 export class OvertimeService {
-  async getAllOvertime(): Promise<OvertimeModel[]> {
-    const all = await overtimeRepository.getAllOvertime();
+  async getAllOvertime(companyId = 'company-a'): Promise<OvertimeModel[]> {
+    const all = await overtimeRepository.getAllOvertime(companyId);
     return all.filter(ot => !isCeoOrOwnerEmployee({ employeeId: ot.employeeId }));
   }
 
@@ -14,12 +14,17 @@ export class OvertimeService {
     hours: number;
     hourly_rate?: number;
     reason?: string;
-  }): Promise<OvertimeModel> {
+    company_id?: string;
+  }, companyId = 'company-a'): Promise<OvertimeModel> {
+    const cleanCompany = String(companyId || data.company_id || '').trim() || 'company-a';
     if (isCeoOrOwnerEmployee({ employeeId: data.employee_id })) {
       throw new Error('CEO is the company owner and is exempt from overtime calculation and records.');
     }
-    const emp = await employeeRepository.getEmployeeById(data.employee_id).catch(() => null);
-    if (emp && isCeoOrOwnerEmployee(emp as any)) {
+    const emp = await employeeRepository.getEmployeeById(data.employee_id, cleanCompany).catch(() => null);
+    if (!emp) {
+      throw new Error(`Employee ${data.employee_id} not found in company ${cleanCompany}.`);
+    }
+    if (isCeoOrOwnerEmployee(emp as any)) {
       throw new Error('CEO is the company owner and is exempt from overtime calculation and records.');
     }
     return overtimeRepository.createOvertime({
@@ -28,11 +33,11 @@ export class OvertimeService {
       hours: data.hours,
       hourlyRate: data.hourly_rate ?? 100,
       reason: data.reason,
-    });
+    }, cleanCompany);
   }
 
-  async approveOvertime(id: string, approverName = 'Authorized Manager'): Promise<OvertimeModel> {
-    const approved = await overtimeRepository.approveOvertime(id, approverName);
+  async approveOvertime(id: string, approverName = 'Authorized Manager', companyId = 'company-a'): Promise<OvertimeModel> {
+    const approved = await overtimeRepository.approveOvertime(id, approverName, companyId);
     if (!approved) {
       throw new Error(`Overtime record ${id} not found`);
     }

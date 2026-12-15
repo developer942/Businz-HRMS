@@ -654,12 +654,18 @@ export class PettyCashRepository {
         }
         return result.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
     }
-    async getRequestById(id) {
+    async getRequestById(id, companyId) {
         let req = this.requests.get(id);
-        if (req)
+        if (req) {
+            if (companyId && req.company_id !== companyId)
+                return null;
             return req;
+        }
         try {
-            const res = await query(`SELECT * FROM public.petty_cash_requests WHERE id = $1 LIMIT 1`, [id]);
+            const sql = companyId
+                ? `SELECT * FROM public.petty_cash_requests WHERE id = $1 AND company_id = $2 LIMIT 1`
+                : `SELECT * FROM public.petty_cash_requests WHERE id = $1 LIMIT 1`;
+            const res = await query(sql, companyId ? [id, companyId] : [id]);
             if (res && res.rows && res.rows.length > 0) {
                 const row = res.rows[0];
                 const r = {
@@ -695,7 +701,7 @@ export class PettyCashRepository {
         return null;
     }
     async approveRequest(params) {
-        const req = await this.getRequestById(params.requestId);
+        const req = await this.getRequestById(params.requestId, params.companyId);
         if (!req)
             throw new Error('Petty cash request not found');
         if (req.status !== 'PENDING_CEO_APPROVAL') {
@@ -723,7 +729,7 @@ export class PettyCashRepository {
         return req;
     }
     async rejectRequest(params) {
-        const req = await this.getRequestById(params.requestId);
+        const req = await this.getRequestById(params.requestId, params.companyId);
         if (!req)
             throw new Error('Petty cash request not found');
         if (req.status !== 'PENDING_CEO_APPROVAL') {
@@ -754,7 +760,7 @@ export class PettyCashRepository {
     // ============================================================
     async createDisbursement(params) {
         return this.acquireLock(async () => {
-            const request = await this.getRequestById(params.requestId);
+            const request = await this.getRequestById(params.requestId, params.companyId);
             if (!request)
                 throw new Error('Petty cash request not found');
             if (request.status !== 'APPROVED_BY_CEO') {
@@ -910,14 +916,17 @@ export class PettyCashRepository {
             // Check idempotency
             for (const r of this.receipts.values()) {
                 if (r.idempotency_key === params.idempotencyKey) {
+                    if (params.companyId && r.company_id !== params.companyId)
+                        continue;
                     const acc = await this.getAccountById(r.account_id);
                     return { receipt: r, newBalance: acc ? acc.current_balance : 0 };
                 }
             }
             const disbursement = await this.getDisbursementById(params.disbursementId);
-            if (!disbursement)
+            if (!disbursement || (params.companyId && disbursement.company_id !== params.companyId)) {
                 throw new Error('Disbursement record not found');
-            const request = await this.getRequestById(disbursement.request_id);
+            }
+            const request = await this.getRequestById(disbursement.request_id, params.companyId);
             if (!request)
                 throw new Error('Associated request not found');
             if (request.status === 'COMPLETED') {
@@ -1336,12 +1345,18 @@ export class PettyCashRepository {
         }
         return list.sort((a, b) => new Date(b.expense_date).getTime() - new Date(a.expense_date).getTime());
     }
-    async getExpenseById(id) {
+    async getExpenseById(id, companyId) {
         const mem = this.expenses.get(id);
-        if (mem)
+        if (mem) {
+            if (companyId && mem.company_id !== companyId)
+                return null;
             return mem;
+        }
         try {
-            const res = await query(`SELECT * FROM public.petty_cash_expenses WHERE id = $1 LIMIT 1`, [id]);
+            const sql = companyId
+                ? `SELECT * FROM public.petty_cash_expenses WHERE id = $1 AND company_id = $2 LIMIT 1`
+                : `SELECT * FROM public.petty_cash_expenses WHERE id = $1 LIMIT 1`;
+            const res = await query(sql, companyId ? [id, companyId] : [id]);
             if (res && res.rows && res.rows[0]) {
                 const row = res.rows[0];
                 const exp = {
@@ -1382,7 +1397,7 @@ export class PettyCashRepository {
     }
     async reverseExpense(params) {
         return this.acquireLock(async () => {
-            const expense = await this.getExpenseById(params.expenseId);
+            const expense = await this.getExpenseById(params.expenseId, params.companyId);
             if (!expense)
                 throw new Error('Expense record not found');
             if (expense.is_reversed) {
@@ -1471,7 +1486,7 @@ export class PettyCashRepository {
         });
     }
     async flagExpense(params) {
-        const expense = await this.getExpenseById(params.expenseId);
+        const expense = await this.getExpenseById(params.expenseId, params.companyId);
         if (!expense)
             throw new Error('Expense record not found');
         expense.status = 'FLAGGED';

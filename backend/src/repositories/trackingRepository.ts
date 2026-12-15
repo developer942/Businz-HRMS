@@ -62,15 +62,16 @@ export class TrackingRepository {
   /**
    * Helper to resolve any employee identifier (e.g. 'VRM-027' or UUID) to employee UUID.
    */
-  private async resolveEmployeeUuid(identifier: string): Promise<{ uuid: string; code: string; name: string; dept: string } | null> {
+  private async resolveEmployeeUuid(identifier: string, companyId?: string): Promise<{ uuid: string; code: string; name: string; dept: string; companyId: string } | null> {
     if (!identifier) return null;
-    const emp = await employeeRepository.getEmployeeById(identifier);
+    const emp = await employeeRepository.getEmployeeById(identifier, companyId);
     if (!emp) return null;
     return {
       uuid: emp.id,
       code: emp.employeeId || emp.id,
       name: `${emp.firstName} ${emp.lastName}`.trim(),
       dept: emp.department || 'Operations',
+      companyId: emp.companyId || companyId || 'company-a',
     };
   }
 
@@ -81,8 +82,10 @@ export class TrackingRepository {
     date?: string;
     status?: string;
     employeeId?: string;
+    companyId?: string;
   }): Promise<FieldAssignment[]> {
     try {
+      const companyId = filters?.companyId ? String(filters.companyId).trim() : 'company-a';
       const conditions: string[] = [];
       const values: any[] = [];
       let idx = 1;
@@ -90,7 +93,7 @@ export class TrackingRepository {
       if (filters?.employeeId) {
         let empUuid = filters.employeeId;
         if (!isUuid(empUuid)) {
-          const emp = await employeeRepository.getEmployeeById(empUuid);
+          const emp = await employeeRepository.getEmployeeById(empUuid, companyId);
           if (emp?.id) empUuid = emp.id;
         }
         conditions.push(`(fa.employee_id::text = $${idx} OR e.employee_id = $${idx})`);
@@ -111,6 +114,10 @@ export class TrackingRepository {
       } else {
         conditions.push(`fa.status NOT IN ('Archived', 'Cancelled')`);
       }
+
+      conditions.push(`fa.company_id = $${idx}`);
+      values.push(companyId);
+      idx++;
 
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
@@ -190,12 +197,13 @@ export class TrackingRepository {
     }
   }
 
-  async createAssignment(data: Partial<FieldAssignment>): Promise<FieldAssignment> {
+  async createAssignment(data: Partial<FieldAssignment> & { companyId?: string }): Promise<FieldAssignment> {
     if (!data.employeeId) {
       throw new Error('employeeId is required for field duty assignment');
     }
 
-    const empInfo = await this.resolveEmployeeUuid(data.employeeId);
+    const requestedCompany = data.companyId ? String(data.companyId).trim() : undefined;
+    const empInfo = await this.resolveEmployeeUuid(data.employeeId, requestedCompany);
     if (!empInfo) {
       throw new Error(`Employee not found for identifier: ${data.employeeId}`);
     }
@@ -228,8 +236,9 @@ export class TrackingRepository {
         site_lng,
         allowed_radius_meters,
         notes,
-        status
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+        status,
+        company_id
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
       ON CONFLICT (id) DO UPDATE SET
         status = EXCLUDED.status,
         customer_site_name = EXCLUDED.customer_site_name,
@@ -259,6 +268,7 @@ export class TrackingRepository {
       data.allowedRadiusMeters ?? 200,
       data.notes || null,
       data.status || 'Scheduled',
+      empInfo.companyId,
     ];
 
     const result = await query(insertSql, values);
@@ -291,7 +301,7 @@ export class TrackingRepository {
     };
   }
 
-  async updateAssignment(id: string, updates: Partial<FieldAssignment>): Promise<FieldAssignment | null> {
+  async updateAssignment(id: string, updates: Partial<FieldAssignment>, companyId = 'company-a'): Promise<FieldAssignment | null> {
     const fields: string[] = [];
     const values: any[] = [];
     let idx = 1;
@@ -315,11 +325,11 @@ export class TrackingRepository {
 
     if (fields.length === 0) return null;
 
-    values.push(toDeterministicUuid(id));
+    values.push(toDeterministicUuid(id), companyId);
     const sql = `
       UPDATE public.field_duty_assignments
       SET ${fields.join(', ')}, updated_at = NOW()
-      WHERE id = $${idx}
+      WHERE id = $${idx} AND company_id = $${idx + 1}
       RETURNING *
     `;
 
@@ -358,11 +368,12 @@ export class TrackingRepository {
     tripId?: string;
     assignmentId: string;
     employeeId: string;
+    companyId?: string;
     startLat: number;
     startLng: number;
     startAddress?: string;
   }): Promise<FieldTripSession> {
-    const empInfo = await this.resolveEmployeeUuid(params.employeeId);
+    const empInfo = await this.resolveEmployeeUuid(params.employeeId, params.companyId);
     if (!empInfo) {
       throw new Error(`Employee not found: ${params.employeeId}`);
     }
@@ -388,25 +399,25 @@ export class TrackingRepository {
            tracking_status = 'Auto Closed (Missing Punch Out)',
            gps_status = 'GPS Off',
            updated_at = NOW()
-       WHERE employee_id = $1 AND status = 'Active' AND trip_start_time < $2::timestamptz`,
-      [empInfo.uuid, startDayWindow.dayStartInstant.toISOString()]
+       WHERE employee_id = $1 AND company_id = $3 AND status = 'Active' AND trip_start_time < $2::timestamptz`,
+      [empInfo.uuid, startDayWindow.dayStartInstant.toISOString(), empInfo.companyId]
     );
 
     // 2. Canonical Session Rule: Check if ANY active trip already exists for this employee today
     const checkSql = `
       SELECT * FROM public.field_trip_sessions
-      WHERE employee_id = $1 AND status = 'Active'
+      WHERE employee_id = $1 AND company_id = $2 AND status = 'Active'
       ORDER BY is_permanent_field DESC, trip_start_time ASC
       LIMIT 1
     `;
-    const existing = await query(checkSql, [empInfo.uuid]);
+    const existing = await query(checkSql, [empInfo.uuid, empInfo.companyId]);
     if (existing.rows.length > 0) {
       const activeTrip = existing.rows[0];
       // If assignmentId or destination site was supplied (e.g. site visit), link destination if not set
       if (params.startAddress && (!activeTrip.end_address || activeTrip.end_address === 'Starting Point')) {
         await query(
-          `UPDATE public.field_trip_sessions SET end_address = $1, updated_at = NOW() WHERE id = $2`,
-          [params.startAddress, activeTrip.id]
+          `UPDATE public.field_trip_sessions SET end_address = $1, updated_at = NOW() WHERE id = $2 AND company_id = $3`,
+          [params.startAddress, activeTrip.id, empInfo.companyId]
         );
         activeTrip.end_address = params.startAddress;
       }
@@ -439,9 +450,9 @@ export class TrackingRepository {
             start_date, end_date, start_time, end_time,
             customer_site_name, site_address, purpose,
             tracking_required, travel_km_required, attendance_type,
-            site_lat, site_lng, allowed_radius_meters, status, is_permanent_field
+            site_lat, site_lng, allowed_radius_meters, status, is_permanent_field, company_id
           ) VALUES ($1, $2, $3, 'Site Visit', 'One Day', CURRENT_DATE, CURRENT_DATE, '09:00', '18:00',
-            $4, $5, 'Field Duty Visit', TRUE, TRUE, 'Flexible Field Check-in', $6, $7, 200, 'Active', $8)
+            $4, $5, 'Field Duty Visit', TRUE, TRUE, 'Flexible Field Check-in', $6, $7, 200, 'Active', $8, $9)
           ON CONFLICT (id) DO UPDATE SET status = 'Active', updated_at = NOW()`,
           [
             assignmentUuid,
@@ -452,6 +463,7 @@ export class TrackingRepository {
             params.startLat,
             params.startLng,
             isPermanent,
+            empInfo.companyId,
           ]
         );
       }
@@ -477,8 +489,9 @@ export class TrackingRepository {
           last_gps_update,
           raw_points_count,
           accepted_points_count,
-          is_permanent_field
-        ) VALUES ($1, $2, $3, NOW(), $4, $5, $6, 0.0, 0.0, 0.0, 0.0, 'Active', 'Travelling', 'GPS Active', 'Partial GPS Data', NOW(), 1, 1, $7)
+          is_permanent_field,
+          company_id
+        ) VALUES ($1, $2, $3, NOW(), $4, $5, $6, 0.0, 0.0, 0.0, 0.0, 'Active', 'Travelling', 'GPS Active', 'Partial GPS Data', NOW(), 1, 1, $7, $8)
         ON CONFLICT (id) DO UPDATE SET updated_at = NOW()
         RETURNING *
       `;
@@ -490,6 +503,7 @@ export class TrackingRepository {
         params.startLng,
         resolvedStartAddress,
         isPermanent,
+        empInfo.companyId,
       ]);
       const tripRow = tripRes.rows[0];
 
@@ -507,8 +521,9 @@ export class TrackingRepository {
           heading,
           distance_from_prev_meters,
           is_rejected,
-          source
-        ) VALUES ($1, $2, $3, NOW(), $4, $5, 10, 0, 0, 0, FALSE, 'start_point')
+          source,
+          company_id
+        ) VALUES ($1, $2, $3, NOW(), $4, $5, 10, 0, 0, 0, FALSE, 'start_point', $6)
         RETURNING *
       `;
       const ptRes = await client.query(insertPointSql, [
@@ -517,6 +532,7 @@ export class TrackingRepository {
         empInfo.uuid,
         params.startLat,
         params.startLng,
+        empInfo.companyId,
       ]);
 
       const trip = this.mapTripRow(tripRow, empInfo);
@@ -701,8 +717,8 @@ export class TrackingRepository {
           `INSERT INTO public.field_location_points (
             id, trip_id, assignment_id, employee_id, recorded_at, latitude, longitude,
             accuracy, speed, heading, altitude, battery_level, synced_offline,
-            distance_from_prev_meters, is_rejected, rejection_reason, source
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, FALSE, NULL, $14)
+            distance_from_prev_meters, is_rejected, rejection_reason, source, company_id
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, FALSE, NULL, $14, $15)
           ON CONFLICT (id) DO NOTHING
           RETURNING id`,
           [
@@ -720,6 +736,7 @@ export class TrackingRepository {
             pt.batteryLevel ?? null,
             pt.syncedOffline ?? false,
             pt.source || 'browser_watch',
+            trip.company_id || 'company-a',
           ]
         );
         if (insertRes.rows.length > 0) {
@@ -961,7 +978,8 @@ export class TrackingRepository {
     endLat: number,
     endLng: number,
     endAddress?: string,
-    totalKmOverride?: number
+    totalKmOverride?: number,
+    companyId?: string
   ): Promise<FieldTripSession | null> {
     const resolvedTripId = toDeterministicUuid(tripId);
     const hasInputEndCoords = isValidGpsCoordinate(endLat, endLng);
@@ -973,9 +991,11 @@ export class TrackingRepository {
           'Destination Site';
 
     return withTransaction(async (client) => {
+      const tripParams: unknown[] = [resolvedTripId];
+      const tripCompanyClause = companyId ? (tripParams.push(companyId), ` AND company_id = $2`) : '';
       const tripRes = await client.query(
-        `SELECT * FROM public.field_trip_sessions WHERE id = $1 FOR UPDATE`,
-        [resolvedTripId]
+        `SELECT * FROM public.field_trip_sessions WHERE id = $1${tripCompanyClause} FOR UPDATE`,
+        tripParams
       );
       if (tripRes.rows.length === 0) return null;
       const trip = tripRes.rows[0];
@@ -1008,8 +1028,8 @@ export class TrackingRepository {
         await client.query(
           `INSERT INTO public.field_location_points (
             trip_id, assignment_id, employee_id, recorded_at, latitude, longitude,
-            accuracy, speed, distance_from_prev_meters, is_rejected, rejection_reason, source
-          ) VALUES ($1, $2, $3, NOW(), $4, $5, 15, $6, $7, $8, $9, 'destination_arrival')`,
+            accuracy, speed, distance_from_prev_meters, is_rejected, rejection_reason, source, company_id
+          ) VALUES ($1, $2, $3, NOW(), $4, $5, 15, $6, $7, $8, $9, 'destination_arrival', $10)`,
           [
             resolvedTripId,
             trip.assignment_id,
@@ -1020,6 +1040,7 @@ export class TrackingRepository {
             validation.distanceFromPrevMeters,
             !validation.accepted,
             validation.rejectionReason || null,
+            trip.company_id || 'company-a',
           ]
         );
       }
@@ -1145,13 +1166,14 @@ export class TrackingRepository {
       );
       await client.query(
         `INSERT INTO public.field_tracking_alert_events (
-           alert_id, trip_id, employee_id, event_kind, tracking_source, cause, reason,
+           alert_id, trip_id, employee_id, company_id, event_kind, tracking_source, cause, reason,
            occurred_at, latitude, longitude, accuracy_meters
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9, $10, $11)`,
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz, $10, $11, $12)`,
         [
           row.id,
           row.trip_id || params.tripId,
           row.employee_id,
+          (row as any).company_id || 'company-a',
           params.eventKind,
           src,
           row.cause || 'signal_interrupted',
@@ -1177,7 +1199,7 @@ export class TrackingRepository {
     }
   ): Promise<string[]> {
     const openRes = await client.query(
-      `SELECT id, trip_id, employee_id, tracking_source, cause, issue_start_time
+      `SELECT id, trip_id, employee_id, company_id, tracking_source, cause, issue_start_time
        FROM public.field_tracking_alerts
        WHERE employee_id = $1
          AND status = 'Open'
@@ -1200,12 +1222,13 @@ export class TrackingRepository {
       );
       await client.query(
         `INSERT INTO public.field_tracking_alert_events (
-           alert_id, trip_id, employee_id, event_kind, tracking_source, cause, reason, occurred_at
-         ) VALUES ($1, $2, $3, 'session_closed', $4, $5, $6, $7::timestamptz)`,
+           alert_id, trip_id, employee_id, company_id, event_kind, tracking_source, cause, reason, occurred_at
+         ) VALUES ($1, $2, $3, $4, 'session_closed', $5, $6, $7, $8::timestamptz)`,
         [
           row.id,
           row.trip_id || params.tripId,
           row.employee_id,
+          (row as any).company_id || 'company-a',
           row.tracking_source || 'unknown',
           row.cause || 'signal_interrupted',
           params.resolvedReason,
@@ -1407,8 +1430,8 @@ export class TrackingRepository {
             `INSERT INTO public.field_tracking_alerts (
                trip_id, assignment_id, employee_id, alert_type, cause, cause_message,
                tracking_source, issue_start_time, last_seen_at, repeat_count, duration_minutes,
-               last_known_location, last_known_lat, last_known_lng, status
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $8::timestamptz, 1, 0, $9, $10, $11, 'Open')
+               last_known_location, last_known_lat, last_known_lng, status, company_id
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $8::timestamptz, 1, 0, $9, $10, $11, 'Open', $12)
              RETURNING id`,
             [
               resolvedTripId,
@@ -1422,6 +1445,7 @@ export class TrackingRepository {
               lastKnownLocation,
               lastKnownLat,
               lastKnownLng,
+              trip.company_id || 'company-a',
             ]
           );
           alertId = insRes.rows[0]?.id ?? null;
@@ -1432,8 +1456,8 @@ export class TrackingRepository {
           await client.query(
             `INSERT INTO public.field_tracking_alert_events (
                alert_id, trip_id, employee_id, event_id, event_kind, tracking_source, cause, reason,
-               occurred_at, latitude, longitude, accuracy_meters
-             ) VALUES ($1, $2, $3, $4, 'interruption', $5, $6, $7, $8::timestamptz, $9, $10, $11)`,
+               occurred_at, latitude, longitude, accuracy_meters, company_id
+             ) VALUES ($1, $2, $3, $4, 'interruption', $5, $6, $7, $8::timestamptz, $9, $10, $11, $12)`,
             [
               alertId,
               resolvedTripId,
@@ -1446,6 +1470,7 @@ export class TrackingRepository {
               lastKnownLat,
               lastKnownLng,
               options?.accuracyMeters ?? null,
+              trip.company_id || 'company-a',
             ]
           );
         }
@@ -1595,8 +1620,9 @@ export class TrackingRepository {
     };
   }
 
-  async getTrips(filters?: { employeeId?: string; status?: string }): Promise<FieldTripSession[]> {
+  async getTrips(filters?: { employeeId?: string; status?: string; companyId?: string }): Promise<FieldTripSession[]> {
     try {
+      const companyId = filters?.companyId ? String(filters.companyId).trim() : 'company-a';
       const conditions: string[] = [];
       const values: any[] = [];
       let idx = 1;
@@ -1604,7 +1630,7 @@ export class TrackingRepository {
       if (filters?.employeeId) {
         let empUuid = filters.employeeId;
         if (!isUuid(empUuid)) {
-          const emp = await employeeRepository.getEmployeeById(empUuid);
+          const emp = await employeeRepository.getEmployeeById(empUuid, companyId);
           if (emp?.id) empUuid = emp.id;
         }
         conditions.push(`(ts.employee_id::text = $${idx} OR e.employee_id = $${idx})`);
@@ -1619,6 +1645,10 @@ export class TrackingRepository {
       } else {
         conditions.push(`ts.status NOT IN ('Cancelled') AND COALESCE(ts.tracking_status, '') != 'Merged into canonical session'`);
       }
+
+      conditions.push(`ts.company_id = $${idx}`);
+      values.push(companyId);
+      idx++;
 
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
       const hasAttLocationCols = await hasDatabaseColumn('attendance_records', 'check_in_address').catch(() => false);
@@ -1860,11 +1890,13 @@ export class TrackingRepository {
     }
   }
 
-  async getTripOwnerIdentifiers(tripId: string): Promise<{ employeeUuid: string; employeeCode: string } | null> {
+  async getTripOwnerIdentifiers(tripId: string): Promise<{ employeeUuid: string; employeeCode: string; companyId: string } | null> {
     try {
       const normalizedTarget = toDeterministicUuid(tripId);
       const res = await query(
-        `SELECT ts.employee_id AS employee_uuid, COALESCE(e.employee_id, ts.employee_id::text) AS employee_code
+        `SELECT ts.employee_id AS employee_uuid,
+                COALESCE(e.employee_id, ts.employee_id::text) AS employee_code,
+                COALESCE(ts.company_id, e.company_id, 'company-a') AS company_id
            FROM public.field_trip_sessions ts
            LEFT JOIN public.employees e ON e.id = ts.employee_id
           WHERE ts.id = $1 OR ts.id::text = $2
@@ -1875,6 +1907,7 @@ export class TrackingRepository {
       return {
         employeeUuid: String(res.rows[0].employee_uuid || '').trim().toLowerCase(),
         employeeCode: String(res.rows[0].employee_code || '').trim().toLowerCase(),
+        companyId: String(res.rows[0].company_id || 'company-a').trim().toLowerCase(),
       };
     } catch {
       return null;
@@ -1897,11 +1930,18 @@ export class TrackingRepository {
     }
   }
 
-  async getAlerts(status?: string): Promise<TrackingAlert[]> {
+  async getAlerts(status?: string, companyId = 'company-a'): Promise<TrackingAlert[]> {
     try {
       await ensureGpsAlertSchemaAndConsolidate();
-      const whereClause = status ? `WHERE LOWER(a.status) = LOWER($1)` : '';
-      const values = status ? [status] : [];
+      const values: any[] = [];
+      let whereClause: string;
+      if (status) {
+        values.push(status, companyId);
+        whereClause = `WHERE LOWER(a.status) = LOWER($1) AND a.company_id = $2`;
+      } else {
+        values.push(null, companyId);
+        whereClause = `WHERE ($1::text IS NULL) AND a.company_id = $2`;
+      }
       const sql = `
         SELECT a.*, e.employee_id AS employee_code, TRIM(CONCAT(e.first_name, ' ', e.last_name)) AS employee_name, d.name AS department
         FROM public.field_tracking_alerts a
@@ -1941,7 +1981,7 @@ export class TrackingRepository {
     }
   }
 
-  async resolveAlert(alertId: string): Promise<TrackingAlert | null> {
+  async resolveAlert(alertId: string, companyId = 'company-a'): Promise<TrackingAlert | null> {
     try {
       await ensureGpsAlertSchemaAndConsolidate();
       const resolvedAlertId = toDeterministicUuid(alertId);
@@ -1953,9 +1993,9 @@ export class TrackingRepository {
              duration_minutes = GREATEST(0, ROUND(EXTRACT(EPOCH FROM (NOW() - issue_start_time)) / 60.0)::int),
              resolved_reason = COALESCE(resolved_reason, 'Manually resolved'),
              updated_at = NOW()
-           WHERE id = $1
+           WHERE id = $1 AND company_id = $2
            RETURNING *`,
-          [resolvedAlertId]
+          [resolvedAlertId, companyId]
         );
         if (res.rows.length === 0) return null;
         const r = res.rows[0];
@@ -1963,9 +2003,9 @@ export class TrackingRepository {
         try {
           await client.query(
             `INSERT INTO public.field_tracking_alert_events (
-               alert_id, trip_id, employee_id, event_kind, tracking_source, cause, reason, occurred_at
-             ) VALUES ($1, $2, $3, 'manual_resolved', $4, $5, 'Manually resolved', NOW())`,
-            [r.id, r.trip_id || null, r.employee_id, r.tracking_source || 'unknown', r.cause || 'signal_interrupted']
+               alert_id, trip_id, employee_id, event_kind, tracking_source, cause, reason, occurred_at, company_id
+             ) VALUES ($1, $2, $3, 'manual_resolved', $4, $5, 'Manually resolved', NOW(), $6)`,
+            [r.id, r.trip_id || null, r.employee_id, r.tracking_source || 'unknown', r.cause || 'signal_interrupted', companyId]
           );
           await client.query('RELEASE SAVEPOINT sp_manual_resolve_evt');
         } catch {
@@ -1979,7 +2019,7 @@ export class TrackingRepository {
     }
   }
 
-  async getTrackingOverview(): Promise<TrackingOverviewMetrics> {
+  async getTrackingOverview(companyId = 'company-a'): Promise<TrackingOverviewMetrics> {
     try {
       await ensureGpsAlertSchemaAndConsolidate();
       const ovCfg = await settingsRepository.getAttendanceConfig().catch(() => ({
@@ -1989,10 +2029,11 @@ export class TrackingRepository {
       const ovDay = resolveAttendanceDayWindow(new Date(), ovCfg.attendanceDayStartTime, ovCfg.attendanceTimezone);
       const activeRes = await query(
         `SELECT COUNT(DISTINCT employee_id) FROM public.field_trip_sessions
-         WHERE status = 'Active'
+         WHERE company_id = $2
+           AND status = 'Active'
            AND trip_start_time >= $1::timestamptz
            AND COALESCE(tracking_status, '') != 'Merged into canonical session'`,
-        [ovDay.dayStartInstant.toISOString()]
+        [ovDay.dayStartInstant.toISOString(), companyId]
       );
       const alertsRes = await query(
         `SELECT COUNT(DISTINCT (
@@ -2000,7 +2041,8 @@ export class TrackingRepository {
            COALESCE(trip_id, '00000000-0000-0000-0000-000000000000'::uuid),
            COALESCE(tracking_source, 'unknown'),
            COALESCE(cause, 'signal_interrupted')
-         )) FROM public.field_tracking_alerts WHERE status = 'Open'`
+         )) FROM public.field_tracking_alerts WHERE status = 'Open' AND company_id = $1`,
+        [companyId]
       );
       // Count each canonical session strictly ONCE in the daily total (never double-count merged/duplicate rows)
       const totalKmRes = await query(
@@ -2011,7 +2053,8 @@ export class TrackingRepository {
              id,
              COALESCE(total_km, 0) AS total_km
            FROM public.field_trip_sessions
-           WHERE trip_start_time >= $1::timestamptz
+           WHERE company_id = $2
+             AND trip_start_time >= $1::timestamptz
              AND status NOT IN ('Cancelled')
              AND COALESCE(tracking_status, '') != 'Merged into canonical session'
            ORDER BY
@@ -2020,16 +2063,16 @@ export class TrackingRepository {
              updated_at DESC NULLS LAST
          )
          SELECT COALESCE(SUM(total_km), 0) AS total_km FROM canonical_today`,
-        [ovDay.dayStartInstant.toISOString()]
+        [ovDay.dayStartInstant.toISOString(), companyId]
       );
       // Unique field employees today: count distinct employees across active sessions or scheduled assignments (no duplicate counts for site visits)
       const uniqueEmpsRes = await query(
         `SELECT COUNT(DISTINCT emp_id) FROM (
-           SELECT employee_id AS emp_id FROM public.field_trip_sessions WHERE trip_start_time >= $1::timestamptz AND status != 'Cancelled'
+           SELECT employee_id AS emp_id FROM public.field_trip_sessions WHERE company_id = $3 AND trip_start_time >= $1::timestamptz AND status != 'Cancelled'
            UNION
-           SELECT employee_id AS emp_id FROM public.field_duty_assignments WHERE $2::date >= start_date AND $2::date <= end_date AND status NOT IN ('Cancelled', 'Archived')
+           SELECT employee_id AS emp_id FROM public.field_duty_assignments WHERE company_id = $3 AND $2::date >= start_date AND $2::date <= end_date AND status NOT IN ('Cancelled', 'Archived')
          ) u`,
-        [ovDay.dayStartInstant.toISOString(), ovDay.attendanceDate]
+        [ovDay.dayStartInstant.toISOString(), ovDay.attendanceDate, companyId]
       );
 
       return {

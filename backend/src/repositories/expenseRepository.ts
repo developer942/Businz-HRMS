@@ -216,23 +216,41 @@ export class ExpenseRepository {
       if (duplicate.rowCount) throw new Error('You have already submitted an identical expense claim for this date and category.');
 
       const inserted = await client.query(
-        `INSERT INTO expenses (employee_id, category, amount, date, description, receipt_url, status)
-         VALUES ($1, $2, $3, $4, $5, $6, 'Pending Manager')
-         RETURNING id, employee_id, category, amount, date, description, receipt_url, status, created_at`,
-        [employee.id, input.category, input.amount, input.date, input.description, input.receiptUrl]
+        hasCompanyId
+          ? `INSERT INTO expenses (employee_id, category, amount, date, description, receipt_url, status, company_id)
+             VALUES ($1, $2, $3, $4, $5, $6, 'Pending Manager', $7)
+             RETURNING id, employee_id, category, amount, date, description, receipt_url, status, created_at`
+          : `INSERT INTO expenses (employee_id, category, amount, date, description, receipt_url, status)
+             VALUES ($1, $2, $3, $4, $5, $6, 'Pending Manager')
+             RETURNING id, employee_id, category, amount, date, description, receipt_url, status, created_at`,
+        hasCompanyId
+          ? [employee.id, input.category, input.amount, input.date, input.description, input.receiptUrl, companyId]
+          : [employee.id, input.category, input.amount, input.date, input.description, input.receiptUrl]
       );
       return mapExpense({ ...employee, ...inserted.rows[0], id: inserted.rows[0].id, employee_code: employee.employee_id });
     });
   }
 
-  async approve(expenseId: string, approvedById?: string, approvedByName?: string, approvedByRole?: string) {
+  async approve(
+    expenseId: string,
+    approvedById?: string,
+    approvedByName?: string,
+    approvedByRole?: string,
+    companyId?: string
+  ) {
     await ensureExpenseAuditSchema();
     return withTransaction(async (client) => {
       const existing = await client.query(
-        `SELECT id, employee_id, status FROM expenses WHERE id = $1 FOR UPDATE`,
+        `SELECT e.id, e.employee_id, e.status, emp.company_id
+           FROM expenses e
+           LEFT JOIN employees emp ON emp.id = e.employee_id
+          WHERE e.id = $1 FOR UPDATE`,
         [expenseId]
       );
       if (!existing.rowCount) throw new Error('Expense claim not found');
+      if (companyId && existing.rows[0].company_id && existing.rows[0].company_id !== companyId) {
+        throw new Error('Expense claim not found');
+      }
       if (existing.rows[0].status === 'Approved' || existing.rows[0].status === 'Reimbursed') {
         throw new Error('Expense claim is already approved');
       }
@@ -259,14 +277,27 @@ export class ExpenseRepository {
     });
   }
 
-  async reject(expenseId: string, _rejectionReason: string, approvedById?: string, approvedByName?: string, approvedByRole?: string) {
+  async reject(
+    expenseId: string,
+    _rejectionReason: string,
+    approvedById?: string,
+    approvedByName?: string,
+    approvedByRole?: string,
+    companyId?: string
+  ) {
     await ensureExpenseAuditSchema();
     return withTransaction(async (client) => {
       const existing = await client.query(
-        `SELECT id, status FROM expenses WHERE id = $1 FOR UPDATE`,
+        `SELECT e.id, e.status, emp.company_id
+           FROM expenses e
+           LEFT JOIN employees emp ON emp.id = e.employee_id
+          WHERE e.id = $1 FOR UPDATE`,
         [expenseId]
       );
       if (!existing.rowCount) throw new Error('Expense claim not found');
+      if (companyId && existing.rows[0].company_id && existing.rows[0].company_id !== companyId) {
+        throw new Error('Expense claim not found');
+      }
       if (existing.rows[0].status === 'Reimbursed') {
         throw new Error('Cannot reject an expense claim that has already been reimbursed');
       }
@@ -301,15 +332,22 @@ export class ExpenseRepository {
       paymentProofPath?: string;
       remarks?: string;
       disbursedBy?: string;
-    }
+    },
+    companyId?: string
   ) {
     await ensureExpenseAuditSchema();
     return withTransaction(async (client) => {
       const existing = await client.query(
-        `SELECT id, amount, status FROM expenses WHERE id = $1 FOR UPDATE`,
+        `SELECT e.id, e.amount, e.status, emp.company_id
+           FROM expenses e
+           LEFT JOIN employees emp ON emp.id = e.employee_id
+          WHERE e.id = $1 FOR UPDATE`,
         [expenseId]
       );
       if (!existing.rowCount) throw new Error('Expense claim not found');
+      if (companyId && existing.rows[0].company_id && existing.rows[0].company_id !== companyId) {
+        throw new Error('Expense claim not found');
+      }
       if (existing.rows[0].status !== 'Approved') {
         throw new Error(`Cannot disburse: claim status is "${existing.rows[0].status}". Only approved claims can be disbursed.`);
       }

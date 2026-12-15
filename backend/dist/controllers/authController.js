@@ -2,12 +2,13 @@ import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import { authRepository, isPrivilegedRole } from '../repositories/authRepository.js';
 import { auditRepository } from '../repositories/auditRepository.js';
+import { tenantRepository } from '../repositories/tenantRepository.js';
 import { passwordResetRepository } from '../repositories/passwordResetRepository.js';
 import { REFRESH_COOKIE_NAME, refreshSessionRepository } from '../repositories/refreshSessionRepository.js';
 import { env } from '../config/env.js';
 import { sendPasswordResetOtpEmail, sendEmailLoginOtpEmail, sendPasswordChangedNotificationEmail, } from '../services/emailService.js';
 import { smsOtpService, normalizeMobileToE164 } from '../services/smsOtpService.js';
-import { changePasswordSchema, loginSchema, forgotPasswordSchema, verifyResetOtpSchema, resetPasswordSchema, emailOtpLoginRequestSchema, emailOtpLoginVerifySchema, mobileOtpLoginRequestSchema, mobileOtpLoginVerifySchema, } from '../validators/authValidators.js';
+import { changePasswordSchema, loginSchema, selectCompanySchema, switchCompanySchema, forgotPasswordSchema, verifyResetOtpSchema, resetPasswordSchema, emailOtpLoginRequestSchema, emailOtpLoginVerifySchema, mobileOtpLoginRequestSchema, mobileOtpLoginVerifySchema, } from '../validators/authValidators.js';
 const OTP_EXPIRY_MS = 5 * 60 * 1000; // Strictly 5 minutes (300 seconds)
 const OTP_EXPIRY_SECONDS = 300;
 const RESEND_COOLDOWN_SECONDS = 60;
@@ -72,16 +73,24 @@ function clearRefreshCookie(res) {
         segments.push('Secure');
     res.setHeader('Set-Cookie', segments.join('; '));
 }
-function buildSessionUserPayload(user) {
+function buildSessionUserPayload(user, snapshot, subscriptionAccess, memberships) {
+    const activeCompanyId = user.company_id || user.companyId || 'company-a';
     return {
         id: user.id,
+        platformUserId: user.platformUserId,
+        membershipId: user.membershipId,
         email: user.email,
         name: user.name,
         role: user.role,
         employeeId: user.employeeId,
         department: user.department,
         designation: user.designation,
-        company_id: user.company_id || 'company-a',
+        company_id: activeCompanyId,
+        companyId: activeCompanyId,
+        activeCompanyId,
+        isGrandfathered: Boolean(snapshot?.isGrandfathered ?? user.isGrandfathered ?? activeCompanyId === 'company-a'),
+        isPlatformSuperAdmin: Boolean(user.isPlatformSuperAdmin),
+        platformRole: user.platformRole || null,
         mustChangePassword: user.mustChangePassword,
         accountStatus: user.accountStatus,
         credentialEmailStatus: user.credentialEmailStatus,
@@ -89,13 +98,159 @@ function buildSessionUserPayload(user) {
         lastLoginAt: user.lastLoginAt,
         attendanceMethod: user.attendanceMethod || 'Face Attendance',
         canonicalAttendanceMethod: user.canonicalAttendanceMethod || 'FACE_ATTENDANCE',
+        enabledModules: snapshot?.enabledModules || user.enabledModules || [],
+        subscription: snapshot
+            ? {
+                status: subscriptionAccess?.effectiveStatus || snapshot.subscriptionStatus,
+                planCode: snapshot.planCode,
+                planName: snapshot.planName,
+                isGrandfathered: snapshot.isGrandfathered,
+                maxEmployees: snapshot.maxEmployeesOverride ?? snapshot.maxEmployees,
+                inGracePeriod: Boolean(subscriptionAccess?.inGracePeriod),
+                accessAllowed: subscriptionAccess ? subscriptionAccess.allowed : true,
+                restrictionCode: subscriptionAccess?.code || null,
+                daysRemaining: subscriptionAccess?.daysRemaining ?? null,
+                trialEndAt: snapshot.trialEndAt,
+                currentPeriodEnd: snapshot.currentPeriodEnd,
+                graceEndAt: snapshot.graceEndAt,
+            }
+            : undefined,
+        memberships: memberships || user.memberships,
     };
+}
+/**
+ * Shared post-authentication resolver for password, Email OTP, and Mobile OTP logins.
+ * Handles unified single-identity + multi-company membership selection, VRM preservation,
+ * and company-scoped session token issuance without duplicating logic.
+ */
+async function issueAuthenticatedSessionResponse(params) {
+    const { req, res, authMethod, requestedCompanyId } = params;
+    let sessionUser = params.user;
+    let memberships = sessionUser.memberships || [];
+    if (sessionUser.platformUserId && memberships.length === 0) {
+        try {
+            memberships = await tenantRepository.getAuthorizedMemberships(sessionUser.platformUserId);
+        }
+        catch {
+            memberships = [];
+        }
+    }
+    // Multi-company membership check: prompt selector ONLY if user has >1 company and none selected yet
+    if (!requestedCompanyId &&
+        sessionUser.platformUserId &&
+        !sessionUser.isPlatformSuperAdmin &&
+        memberships.length > 1) {
+        const companySelectionToken = authRepository.generateCompanySelectionToken({
+            platformUserId: sessionUser.platformUserId,
+            email: sessionUser.email,
+            authMethod,
+        });
+        res.status(200).json({
+            success: true,
+            data: {
+                requiresCompanySelection: true,
+                companySelectionToken,
+                memberships,
+                isPlatformSuperAdmin: false,
+                platformRole: null,
+            },
+        });
+        return;
+    }
+    if (requestedCompanyId) {
+        const canEnterPlatform = Boolean(sessionUser.isPlatformSuperAdmin && requestedCompanyId === 'platform');
+        const authorizedMembership = memberships.find((m) => m.companyId === requestedCompanyId);
+        if (!canEnterPlatform && !authorizedMembership) {
+            res.status(403).json({
+                success: false,
+                error: {
+                    code: 'MEMBERSHIP_NOT_AUTHORIZED',
+                    message: 'You do not have an active membership for the selected company.',
+                    details: [],
+                },
+            });
+            return;
+        }
+        const scopedAccount = await authRepository.findByIdentifier(sessionUser.email, requestedCompanyId);
+        if (scopedAccount) {
+            sessionUser = scopedAccount;
+        }
+        else if (authorizedMembership) {
+            sessionUser = {
+                ...sessionUser,
+                company_id: authorizedMembership.companyId,
+                membershipId: authorizedMembership.membershipId,
+                role: authorizedMembership.role,
+                employeeId: authorizedMembership.employeeCode || sessionUser.employeeId,
+                isGrandfathered: authorizedMembership.isGrandfathered,
+            };
+        }
+    }
+    let entitlementSnapshot = null;
+    let subscriptionAccess = null;
+    const activeCompanyId = sessionUser.company_id || 'company-a';
+    if (activeCompanyId !== 'platform') {
+        try {
+            entitlementSnapshot = await tenantRepository.getCompanyEntitlementSnapshot(activeCompanyId);
+            if (entitlementSnapshot) {
+                subscriptionAccess = tenantRepository.evaluateSubscriptionAccess(entitlementSnapshot);
+                if (subscriptionAccess.code === 'COMPANY_ARCHIVED' && !sessionUser.isPlatformSuperAdmin) {
+                    await auditRepository.recordLog('TENANT_ACCESS_BLOCKED', sessionUser.employeeId, sessionUser.email, {
+                        companyId: activeCompanyId,
+                        reason: subscriptionAccess.code,
+                    });
+                    res.status(403).json({
+                        success: false,
+                        error: {
+                            code: 'COMPANY_ARCHIVED',
+                            message: subscriptionAccess.message || 'This company workspace has been archived.',
+                            details: [],
+                        },
+                    });
+                    return;
+                }
+            }
+        }
+        catch {
+            // Safe fallback in isolated tests without SaaS tables
+        }
+    }
+    await authRepository.recordLoginSuccess(sessionUser);
+    if (sessionUser.isPlatformSuperAdmin) {
+        await auditRepository
+            .recordLog('PLATFORM_SUPER_ADMIN_LOGIN', sessionUser.employeeId || 'EMP-000', sessionUser.email, {
+            authMethod,
+            ip: req.ip,
+        })
+            .catch(() => { });
+    }
+    const token = authRepository.generateToken(sessionUser, authMethod);
+    const refreshSession = await refreshSessionRepository.createSession({
+        userId: sessionUser.id,
+        platformUserId: sessionUser.platformUserId,
+        activeCompanyId,
+        membershipId: sessionUser.membershipId,
+        employeeCode: sessionUser.employeeId || sessionUser.email,
+        authMethod,
+        userAgent: req.headers['user-agent'],
+        ipAddress: req.ip,
+    });
+    setRefreshCookie(res, refreshSession.refreshToken, refreshSession.expiresAt);
+    res.status(200).json({
+        success: true,
+        data: {
+            accessToken: token,
+            refreshToken: refreshSession.refreshToken,
+            user: buildSessionUserPayload(sessionUser, entitlementSnapshot, subscriptionAccess, memberships),
+        },
+    });
 }
 export const login = async (req, res, next) => {
     try {
         const validated = loginSchema.parse(req.body);
         const identifier = ('identifier' in validated ? validated.identifier : validated.email).trim();
-        const user = await authRepository.findByIdentifier(identifier);
+        const requestedCompanyId = validated.companyId;
+        const user = await authRepository.findByIdentifier(identifier, requestedCompanyId);
         if (!user) {
             await auditRepository.recordLog('LOGIN_FAILED', identifier, 'Anonymous', {
                 reason: 'User account not found',
@@ -141,23 +296,151 @@ export const login = async (req, res, next) => {
             });
             return;
         }
-        // Record last login and generate access + rotating refresh token
-        await authRepository.recordLoginSuccess(user);
-        const token = authRepository.generateToken(user, 'password');
-        const refreshSession = await refreshSessionRepository.createSession({
-            userId: user.id,
-            employeeCode: user.employeeId || user.email,
+        await issueAuthenticatedSessionResponse({
+            req,
+            res,
+            user,
             authMethod: 'password',
-            userAgent: req.headers['user-agent'],
-            ipAddress: req.ip,
+            requestedCompanyId,
         });
-        setRefreshCookie(res, refreshSession.refreshToken, refreshSession.expiresAt);
+    }
+    catch (err) {
+        next(err);
+    }
+};
+export const selectCompany = async (req, res, next) => {
+    try {
+        const validated = selectCompanySchema.parse(req.body);
+        const verified = authRepository.verifyCompanySelectionToken(validated.companySelectionToken);
+        if (!verified) {
+            res.status(401).json({
+                success: false,
+                error: {
+                    code: 'HRMS_TOKEN_INVALID',
+                    message: 'Company selection session expired. Please sign in again.',
+                    details: [],
+                },
+            });
+            return;
+        }
+        const membership = await tenantRepository.findMembershipForUserCompany(verified.platformUserId, validated.companyId);
+        if (!membership) {
+            res.status(403).json({
+                success: false,
+                error: {
+                    code: 'MEMBERSHIP_NOT_AUTHORIZED',
+                    message: 'You do not have an active membership for the requested company.',
+                    details: [],
+                },
+            });
+            return;
+        }
+        const scopedUser = await authRepository.findByIdentifier(verified.email, validated.companyId);
+        if (!scopedUser || !scopedUser.isActive || scopedUser.accountStatus !== 'ACTIVE') {
+            res.status(403).json({
+                success: false,
+                error: {
+                    code: 'ACCOUNT_DEACTIVATED',
+                    message: 'Your membership or account in that company is not active.',
+                    details: [],
+                },
+            });
+            return;
+        }
+        await auditRepository
+            .recordLog('COMPANY_SELECTED', scopedUser.employeeId, scopedUser.email, {
+            companyId: validated.companyId,
+            membershipId: membership.membershipId,
+        })
+            .catch(() => { });
+        await issueAuthenticatedSessionResponse({
+            req,
+            res,
+            user: scopedUser,
+            authMethod: verified.authMethod,
+            requestedCompanyId: validated.companyId,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+};
+export const switchCompany = async (req, res, next) => {
+    try {
+        if (!req.user) {
+            res.status(401).json({
+                success: false,
+                error: {
+                    code: 'UNAUTHORIZED',
+                    message: 'Authentication required',
+                    details: [],
+                },
+            });
+            return;
+        }
+        const validated = switchCompanySchema.parse(req.body);
+        const targetCompanyId = validated.companyId.trim();
+        const lookupKey = req.user.email || req.user.employeeId || req.user.id;
+        const targetAccount = await authRepository.findByIdentifier(lookupKey, targetCompanyId);
+        if (!targetAccount || !targetAccount.isActive || targetAccount.accountStatus !== 'ACTIVE') {
+            res.status(403).json({
+                success: false,
+                error: {
+                    code: 'MEMBERSHIP_NOT_AUTHORIZED',
+                    message: 'You do not have an active membership in the target company.',
+                    details: [],
+                },
+            });
+            return;
+        }
+        await auditRepository
+            .recordLog('COMPANY_SWITCHED', targetAccount.employeeId, targetAccount.email, {
+            fromCompanyId: req.user.company_id || 'company-a',
+            toCompanyId: targetCompanyId,
+        })
+            .catch(() => { });
+        await issueAuthenticatedSessionResponse({
+            req,
+            res,
+            user: targetAccount,
+            authMethod: req.user.authMethod || 'password',
+            requestedCompanyId: targetCompanyId,
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+};
+export const listMyCompanies = async (req, res, next) => {
+    try {
+        if (!req.user) {
+            res.status(401).json({
+                success: false,
+                error: {
+                    code: 'UNAUTHORIZED',
+                    message: 'Authentication required',
+                    details: [],
+                },
+            });
+            return;
+        }
+        let memberships = [];
+        if (req.user.platformUserId) {
+            memberships = await tenantRepository.getAuthorizedMemberships(req.user.platformUserId).catch(() => []);
+        }
+        else if (req.user.email) {
+            const pu = await tenantRepository.findPlatformUserByIdentifier(req.user.email).catch(() => null);
+            if (pu) {
+                memberships = await tenantRepository.getAuthorizedMemberships(pu.id).catch(() => []);
+            }
+        }
         res.status(200).json({
             success: true,
             data: {
-                accessToken: token,
-                refreshToken: refreshSession.refreshToken,
-                user: buildSessionUserPayload(user),
+                activeCompanyId: req.tenant?.companyId || req.user.company_id || 'company-a',
+                isPlatformSuperAdmin: Boolean(req.user.isPlatformSuperAdmin),
+                platformRole: req.user.platformRole || null,
+                memberships,
             },
         });
     }
@@ -191,7 +474,7 @@ export const changePassword = async (req, res, next) => {
             });
             return;
         }
-        const updatedUser = await authRepository.findByIdentifier(req.user.employeeId || req.user.email);
+        const updatedUser = await authRepository.findByIdentifier(req.user.email || req.user.employeeId || req.user.id || '', req.user.company_id);
         if (!updatedUser) {
             res.status(401).json({
                 success: false,
@@ -215,6 +498,9 @@ export const changePassword = async (req, res, next) => {
         const accessToken = authRepository.generateToken(updatedUser, 'password');
         const refreshSession = await refreshSessionRepository.createSession({
             userId: updatedUser.id,
+            platformUserId: updatedUser.platformUserId,
+            activeCompanyId: updatedUser.company_id,
+            membershipId: updatedUser.membershipId,
             employeeCode: updatedUser.employeeId || updatedUser.email,
             authMethod: 'password',
             userAgent: req.headers['user-agent'],
@@ -244,15 +530,31 @@ export const me = async (req, res, next) => {
             });
             return;
         }
-        // Hydrate fresh authoritative attendanceMethod from PostgreSQL so HR updates take effect immediately on refresh
+        // Hydrate fresh authoritative attendanceMethod & active SaaS tenant context from PostgreSQL
         const identifier = req.user.employeeId || req.user.email || req.user.id;
+        const activeCompanyId = req.tenant?.companyId || req.user.company_id || 'company-a';
         const liveAccount = identifier
-            ? await authRepository.findByIdentifier(identifier).catch(() => null)
+            ? await authRepository.findByIdentifier(identifier, activeCompanyId).catch(() => null)
             : null;
+        let entitlementSnapshot = null;
+        let subscriptionAccess = null;
+        let memberships = liveAccount?.memberships;
+        if (activeCompanyId !== 'platform') {
+            entitlementSnapshot = await tenantRepository.getCompanyEntitlementSnapshot(activeCompanyId).catch(() => null);
+            if (entitlementSnapshot) {
+                subscriptionAccess = tenantRepository.evaluateSubscriptionAccess(entitlementSnapshot);
+            }
+        }
+        const resolvedPlatformUserId = liveAccount?.platformUserId || req.user.platformUserId;
+        if (!memberships && resolvedPlatformUserId) {
+            memberships = await tenantRepository.getAuthorizedMemberships(resolvedPlatformUserId).catch(() => undefined);
+        }
+        const hydratedUser = buildSessionUserPayload({ ...req.user, ...(liveAccount || {}) }, entitlementSnapshot, subscriptionAccess, memberships);
         res.status(200).json({
             success: true,
             data: {
                 ...req.user,
+                ...hydratedUser,
                 ...(liveAccount
                     ? {
                         attendanceMethod: liveAccount.attendanceMethod || 'Face Attendance',
@@ -322,7 +624,9 @@ export const refreshSession = async (req, res, next) => {
         }
         let user;
         try {
-            user = await authRepository.findByIdentifier(rotated.session.employeeCode);
+            const targetCompanyId = rotated.session.activeCompanyId || undefined;
+            const lookupId = rotated.session.platformUserId || rotated.session.employeeCode;
+            user = await authRepository.findByIdentifier(lookupId, targetCompanyId);
         }
         catch (dbErr) {
             console.error('[authController.refreshSession] Transient user lookup error:', dbErr instanceof Error ? dbErr.message : dbErr);
@@ -337,7 +641,12 @@ export const refreshSession = async (req, res, next) => {
             return;
         }
         if (!user || !user.isActive || user.accountStatus === 'DEACTIVATED' || user.accountStatus === 'DISABLED') {
-            await refreshSessionRepository.revokeAllForUser(rotated.session.employeeCode);
+            if (rotated.session.activeCompanyId) {
+                await refreshSessionRepository.revokeByRawToken(rotated.newRefreshToken || incomingToken);
+            }
+            else {
+                await refreshSessionRepository.revokeAllForUser(rotated.session.employeeCode);
+            }
             clearRefreshCookie(res);
             res.status(401).json({
                 success: false,
@@ -349,6 +658,13 @@ export const refreshSession = async (req, res, next) => {
             });
             return;
         }
+        const activeCompanyId = user.company_id || rotated.session.activeCompanyId || 'company-a';
+        const entitlementSnapshot = activeCompanyId !== 'platform'
+            ? await tenantRepository.getCompanyEntitlementSnapshot(activeCompanyId).catch(() => null)
+            : null;
+        const subscriptionAccess = entitlementSnapshot
+            ? tenantRepository.evaluateSubscriptionAccess(entitlementSnapshot)
+            : null;
         const accessToken = authRepository.generateToken(user, rotated.session.authMethod || 'password');
         if (rotated.status === 'ROTATED' && rotated.newRefreshToken && rotated.newExpiresAt) {
             setRefreshCookie(res, rotated.newRefreshToken, rotated.newExpiresAt);
@@ -358,7 +674,7 @@ export const refreshSession = async (req, res, next) => {
             data: {
                 accessToken,
                 ...(rotated.status === 'ROTATED' && rotated.newRefreshToken ? { refreshToken: rotated.newRefreshToken } : {}),
-                user: buildSessionUserPayload(user),
+                user: buildSessionUserPayload(user, entitlementSnapshot, subscriptionAccess, user.memberships),
             },
         });
     }
@@ -680,15 +996,14 @@ export const resetPassword = async (req, res, next) => {
 };
 /**
  * REQUIREMENT 2: Optional Passwordless Email OTP Login — Request OTP
- * - Sends single-use 5-minute OTP to registered employee email
- * - Blocks privileged roles (CEO, Super Admin, HR, Accounts/Finance Manager) from bypassing password/MFA
+ * - Sends single-use 5-minute OTP to registered active user email (all roles including CEO, HR, Accounts)
  * - Uses generic response for unknown emails to prevent enumeration
  */
 export const requestEmailOtpLogin = async (req, res, next) => {
     try {
         const validated = emailOtpLoginRequestSchema.parse(req.body);
         const email = validated.email.trim().toLowerCase();
-        const genericMessage = 'If an eligible employee account matches this email, a one-time sign-in code has been sent.';
+        const genericMessage = 'If an active account matches this email, a one-time sign-in code has been sent.';
         const user = await authRepository.findByIdentifier(email);
         if (!user || !user.isActive || user.accountStatus === 'DEACTIVATED' || user.accountStatus === 'DISABLED') {
             await auditRepository.recordLog('EMAIL_OTP_LOGIN_REQUESTED', email, 'Anonymous', {
@@ -701,21 +1016,6 @@ export const requestEmailOtpLogin = async (req, res, next) => {
                 data: {
                     expiresInSeconds: OTP_EXPIRY_SECONDS,
                     resendCooldownSeconds: RESEND_COOLDOWN_SECONDS,
-                },
-            });
-            return;
-        }
-        // Security Requirement: Do not allow email OTP login to bypass required password/MFA for privileged users
-        if (isPrivilegedRole(user)) {
-            await auditRepository.recordLog('EMAIL_OTP_PRIVILEGED_BLOCKED', user.employeeId, user.email, {
-                role: user.role,
-                ip: req.ip,
-            });
-            res.status(403).json({
-                success: false,
-                error: {
-                    code: 'PRIVILEGED_MFA_REQUIRED',
-                    message: 'Privileged accounts (CEO, HR, Accounts, Admin) require standard password authentication and cannot use passwordless OTP sign-in.',
                 },
             });
             return;
@@ -799,20 +1099,6 @@ export const verifyEmailOtpLogin = async (req, res, next) => {
             });
             return;
         }
-        if (isPrivilegedRole(user)) {
-            await auditRepository.recordLog('EMAIL_OTP_PRIVILEGED_BLOCKED', user.employeeId, user.email, {
-                role: user.role,
-                ip: req.ip,
-            });
-            res.status(403).json({
-                success: false,
-                error: {
-                    code: 'PRIVILEGED_MFA_REQUIRED',
-                    message: 'Privileged accounts (CEO, HR, Accounts, Admin) require standard password authentication and cannot use passwordless OTP sign-in.',
-                },
-            });
-            return;
-        }
         const resetRecord = await passwordResetRepository.getLatestActiveReset(user.employeeId, 'email_otp_login');
         if (!resetRecord) {
             res.status(401).json({
@@ -877,26 +1163,14 @@ export const verifyEmailOtpLogin = async (req, res, next) => {
             });
             return;
         }
-        await authRepository.recordLoginSuccess(user);
         await auditRepository.recordLog('EMAIL_OTP_LOGIN_VERIFIED', user.employeeId, user.email, {
             ip: req.ip,
         });
-        const token = authRepository.generateToken(user, 'email_otp');
-        const refreshSession = await refreshSessionRepository.createSession({
-            userId: user.id,
-            employeeCode: user.employeeId || user.email,
+        await issueAuthenticatedSessionResponse({
+            req,
+            res,
+            user,
             authMethod: 'email_otp',
-            userAgent: req.headers['user-agent'],
-            ipAddress: req.ip,
-        });
-        setRefreshCookie(res, refreshSession.refreshToken, refreshSession.expiresAt);
-        res.status(200).json({
-            success: true,
-            data: {
-                accessToken: token,
-                refreshToken: refreshSession.refreshToken,
-                user: buildSessionUserPayload(user),
-            },
         });
     }
     catch (err) {
@@ -1188,26 +1462,14 @@ export const verifyMobileOtpLogin = async (req, res, next) => {
             });
             return;
         }
-        await authRepository.recordLoginSuccess(user);
         await auditRepository.recordLog('MOBILE_OTP_LOGIN_VERIFIED', user.employeeId, normalizedPhone, {
             ip: req.ip,
         });
-        const token = authRepository.generateToken(user, 'mobile_otp');
-        const refreshSession = await refreshSessionRepository.createSession({
-            userId: user.id,
-            employeeCode: user.employeeId || user.email,
+        await issueAuthenticatedSessionResponse({
+            req,
+            res,
+            user,
             authMethod: 'mobile_otp',
-            userAgent: req.headers['user-agent'],
-            ipAddress: req.ip,
-        });
-        setRefreshCookie(res, refreshSession.refreshToken, refreshSession.expiresAt);
-        res.status(200).json({
-            success: true,
-            data: {
-                accessToken: token,
-                refreshToken: refreshSession.refreshToken,
-                user: buildSessionUserPayload(user),
-            },
         });
     }
     catch (err) {

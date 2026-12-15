@@ -16,6 +16,9 @@ import { FieldAssignment, LocationPoint } from '../types/tracking.js';
 import { checkDuplicateFieldAssignment, DUPLICATE_REQUEST_ERROR_MESSAGE } from '../utils/requestValidation.js';
 import { isValidGpsCoordinate, reverseGeocodeCoordinates } from '../services/reverseGeocodeService.js';
 
+const resolveTrackingCompanyId = (req: Request): string =>
+  req.tenant?.companyId || req.user?.company_id || 'company-a';
+
 const ADMIN_TRACKING_ROLES = new Set([
   'super admin',
   'ceo',
@@ -33,6 +36,12 @@ const canViewAllTracking = (req: Request): boolean => {
 };
 
 async function callerOwnsTrip(req: Request, tripId: string): Promise<boolean> {
+  const callerCompanyId = resolveTrackingCompanyId(req).trim().toLowerCase();
+  const owner = await trackingRepository.getTripOwnerIdentifiers(tripId);
+  if (!owner) return false;
+  if (owner.companyId && owner.companyId.trim().toLowerCase() !== callerCompanyId) {
+    return false;
+  }
   if (canViewAllTracking(req)) return true;
   const callerIds = new Set(
     [req.user?.employeeId, req.user?.id]
@@ -40,8 +49,6 @@ async function callerOwnsTrip(req: Request, tripId: string): Promise<boolean> {
       .map((v) => String(v).trim().toLowerCase())
   );
   if (callerIds.size === 0) return false;
-  const owner = await trackingRepository.getTripOwnerIdentifiers(tripId);
-  if (!owner) return false;
   return callerIds.has(owner.employeeUuid) || callerIds.has(owner.employeeCode);
 }
 
@@ -58,6 +65,7 @@ function denyTrackingAccess(res: Response): void {
 
 export const getAssignments = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
+    const companyId = resolveTrackingCompanyId(req);
     const { date, status, employeeId } = req.query;
     const effectiveEmployeeId = canViewAllTracking(req)
       ? (employeeId as string)
@@ -67,6 +75,7 @@ export const getAssignments = async (req: Request, res: Response, next: NextFunc
       date: date as string,
       status: status as string,
       employeeId: effectiveEmployeeId,
+      companyId,
     });
 
     res.status(200).json({
@@ -80,12 +89,13 @@ export const getAssignments = async (req: Request, res: Response, next: NextFunc
 
 export const createAssignment = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
+    const companyId = resolveTrackingCompanyId(req);
     const validated = createAssignmentSchema.parse(req.body);
 
     // Business-specific duplicate validation for Field Duty Assignment
     const sDate = validated.startDate || validated.scheduledDate || new Date().toISOString().split('T')[0];
     const eDate = validated.endDate || sDate;
-    const existing = await trackingRepository.getAssignments({ employeeId: validated.employeeId });
+    const existing = await trackingRepository.getAssignments({ employeeId: validated.employeeId, companyId });
     const dupCheck = checkDuplicateFieldAssignment(
       existing as any,
       validated.employeeId,
@@ -105,7 +115,10 @@ export const createAssignment = async (req: Request, res: Response, next: NextFu
       return;
     }
 
-    const assignment = await trackingRepository.createAssignment(validated as unknown as Partial<FieldAssignment>);
+    const assignment = await trackingRepository.createAssignment({
+      ...(validated as unknown as Partial<FieldAssignment>),
+      companyId,
+    });
 
     res.status(201).json({
       success: true,
@@ -118,9 +131,10 @@ export const createAssignment = async (req: Request, res: Response, next: NextFu
 
 export const updateAssignment = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
+    const companyId = resolveTrackingCompanyId(req);
     const id = String(req.params.id);
     const validated = updateAssignmentSchema.parse(req.body);
-    const updated = await trackingRepository.updateAssignment(id, validated as unknown as Partial<FieldAssignment>);
+    const updated = await trackingRepository.updateAssignment(id, validated as unknown as Partial<FieldAssignment>, companyId);
 
     if (!updated) {
       res.status(404).json({
@@ -178,9 +192,10 @@ export const startTrip = async (req: Request, res: Response, next: NextFunction)
       return;
     }
 
+    const companyId = resolveTrackingCompanyId(req);
     // Privacy & Security Guard: Tracking may ONLY run during an employee's active recorded duty session
     // (punched in without punch out). Neither employees nor admins may start hidden tracking outside duty.
-    const targetEmp = await employeeRepository.getEmployeeById(targetEmpId);
+    const targetEmp = await employeeRepository.getEmployeeById(targetEmpId, companyId);
     if (!targetEmp) {
       res.status(404).json({
         success: false,
@@ -197,12 +212,13 @@ export const startTrip = async (req: Request, res: Response, next: NextFunction)
     const activeDutyRes = await query<{ id: string }>(
       `SELECT id FROM public.attendance_records
        WHERE employee_id = $1
+         AND company_id = $2
          AND check_in IS NOT NULL
          AND check_out IS NULL
          AND date >= CURRENT_DATE - INTERVAL '1 day'
        ORDER BY check_in DESC
        LIMIT 1`,
-      [targetEmp.id]
+      [targetEmp.id, companyId]
     );
     const hasActiveRecordedDuty = activeDutyRes.rows.length > 0;
     if (!hasActiveRecordedDuty) {
@@ -220,7 +236,7 @@ export const startTrip = async (req: Request, res: Response, next: NextFunction)
 
     const isPermanentTrackingEmployee = methodPolicy.canonical === 'TRACKING_FIELD';
     if (!isPermanentTrackingEmployee) {
-      const assignments = await trackingRepository.getAssignments({ employeeId: targetEmpId });
+      const assignments = await trackingRepository.getAssignments({ employeeId: targetEmpId, companyId });
       const ownsAssignment = assignments.some(
         (assignment) => String(assignment.id) === String(validated.assignmentId)
       );
@@ -244,6 +260,7 @@ export const startTrip = async (req: Request, res: Response, next: NextFunction)
       tripId: validated.tripId,
       assignmentId: validated.assignmentId,
       employeeId: targetEmpId,
+      companyId,
       startLat: validated.startLat,
       startLng: validated.startLng,
       startAddress: validated.startAddress,
@@ -251,6 +268,7 @@ export const startTrip = async (req: Request, res: Response, next: NextFunction)
 
     broadcastTrackingEvent({
       type: 'trip_started',
+      companyId,
       trip,
     });
 
@@ -265,16 +283,15 @@ export const startTrip = async (req: Request, res: Response, next: NextFunction)
 
 export const recordLocationPoints = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
+    const companyId = resolveTrackingCompanyId(req);
     const validated = locationPointsSchema.parse(req.body);
     const rawPoints = Array.isArray(validated) ? validated : [validated];
 
-    if (!canViewAllTracking(req)) {
-      const tripIds = [...new Set(rawPoints.map((point) => point.tripId))];
-      const ownership = await Promise.all(tripIds.map((tripId) => callerOwnsTrip(req, tripId)));
-      if (ownership.some((ownsTrip) => !ownsTrip)) {
-        denyTrackingAccess(res);
-        return;
-      }
+    const tripIds = [...new Set(rawPoints.map((point) => point.tripId))];
+    const ownership = await Promise.all(tripIds.map((tripId) => callerOwnsTrip(req, tripId)));
+    if (ownership.some((ownsTrip) => !ownsTrip)) {
+      denyTrackingAccess(res);
+      return;
     }
 
     const points: LocationPoint[] = rawPoints.map((p, idx) => ({
@@ -314,6 +331,7 @@ export const recordLocationPoints = async (req: Request, res: Response, next: Ne
 
     broadcastTrackingEvent({
       type: 'location_update',
+      companyId,
       tripId: points[0]?.tripId,
       employeeId: points[0]?.employeeId,
       points,
@@ -335,6 +353,7 @@ export const recordLocationPoints = async (req: Request, res: Response, next: Ne
     if ((result.resolvedAlertsCount || 0) > 0) {
       broadcastTrackingEvent({
         type: 'alert_resolved',
+        companyId,
         tripId: points[0]?.tripId,
         employeeId: points[0]?.employeeId,
         resolvedAlertIds: result.resolvedAlertIds || [],
@@ -353,6 +372,7 @@ export const recordLocationPoints = async (req: Request, res: Response, next: Ne
 
 export const endTrip = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
+    const companyId = resolveTrackingCompanyId(req);
     const id = String(req.params.id);
     const validated = endTripSchema.parse(req.body);
 
@@ -366,7 +386,8 @@ export const endTrip = async (req: Request, res: Response, next: NextFunction): 
       validated.endLat,
       validated.endLng,
       validated.endAddress,
-      validated.totalKm
+      validated.totalKm,
+      companyId
     );
 
     if (!completed) {
@@ -383,6 +404,7 @@ export const endTrip = async (req: Request, res: Response, next: NextFunction): 
 
     broadcastTrackingEvent({
       type: 'trip_ended',
+      companyId,
       trip: completed,
     });
 
@@ -430,9 +452,11 @@ export const reportTrackingGap = async (req: Request, res: Response, next: NextF
       return;
     }
 
+    const companyId = resolveTrackingCompanyId(req);
     if (!gapResult.deduplicatedRetry) {
       broadcastTrackingEvent({
         type: 'tracking_gap',
+        companyId,
         trip: gapResult.trip,
         alert: gapResult.alert,
         reason: validated.reason,
@@ -484,9 +508,11 @@ export const reportTrackingRecovery = async (req: Request, res: Response, next: 
       return;
     }
 
+    const companyId = resolveTrackingCompanyId(req);
     if (recovery.resolvedCount > 0) {
       broadcastTrackingEvent({
         type: 'alert_resolved',
+        companyId,
         tripId: id,
         resolvedAlertIds: recovery.resolvedAlertIds,
         resolvedReason: validated.reason,
@@ -504,6 +530,7 @@ export const reportTrackingRecovery = async (req: Request, res: Response, next: 
 
 export const getTrips = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
+    const companyId = resolveTrackingCompanyId(req);
     const { employeeId, status } = req.query;
     const effectiveEmployeeId = canViewAllTracking(req)
       ? (employeeId as string)
@@ -512,6 +539,7 @@ export const getTrips = async (req: Request, res: Response, next: NextFunction):
     const trips = await trackingRepository.getTrips({
       employeeId: effectiveEmployeeId,
       status: status as string,
+      companyId,
     });
 
     res.status(200).json({
@@ -555,8 +583,9 @@ const TRACKING_PRIVILEGED_ROLES = new Set([
 
 export const getAlerts = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
+    const companyId = resolveTrackingCompanyId(req);
     const { status } = req.query;
-    const alerts = await trackingRepository.getAlerts(status as string);
+    const alerts = await trackingRepository.getAlerts(status as string, companyId);
     const user = req.user;
     if (user && !TRACKING_PRIVILEGED_ROLES.has(user.role)) {
       const ownCode = String(user.employeeId || '').trim().toLowerCase();
@@ -580,8 +609,9 @@ export const getAlerts = async (req: Request, res: Response, next: NextFunction)
 
 export const resolveAlert = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
+    const companyId = resolveTrackingCompanyId(req);
     const id = String(req.params.id);
-    const resolved = await trackingRepository.resolveAlert(id);
+    const resolved = await trackingRepository.resolveAlert(id, companyId);
 
     if (!resolved) {
       res.status(404).json({
@@ -597,6 +627,7 @@ export const resolveAlert = async (req: Request, res: Response, next: NextFuncti
 
     broadcastTrackingEvent({
       type: 'alert_resolved',
+      companyId,
       alert: resolved,
       resolvedAlertIds: [resolved.id],
       employeeId: resolved.employeeId,
@@ -625,7 +656,8 @@ export const getTrackingOverview = async (req: Request, res: Response, next: Nex
       });
       return;
     }
-    const overview = await trackingRepository.getTrackingOverview();
+    const companyId = resolveTrackingCompanyId(req);
+    const overview = await trackingRepository.getTrackingOverview(companyId);
 
     res.status(200).json({
       success: true,
@@ -672,6 +704,7 @@ export const reverseGeocodeLocation = async (req: Request, res: Response, next: 
 interface TrackingSseClient {
   id: string;
   res: Response;
+  companyId: string;
   canViewAll: boolean;
   employeeId?: string;
 }
@@ -689,9 +722,11 @@ export const streamLiveTracking = (req: Request, res: Response): void => {
   res.write(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date().toISOString() })}\n\n`);
 
   const clientId = `sse-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+  const companyId = resolveTrackingCompanyId(req).trim().toLowerCase();
   sseClients.push({
     id: clientId,
     res,
+    companyId,
     canViewAll: canViewAllTracking(req),
     employeeId: req.user?.employeeId ? String(req.user.employeeId).trim().toLowerCase() : undefined,
   });
@@ -712,11 +747,15 @@ export const streamLiveTracking = (req: Request, res: Response): void => {
   });
 };
 
-export const broadcastTrackingEvent = (event: { type: string; [key: string]: any }): void => {
+export const broadcastTrackingEvent = (event: { type: string; companyId?: string; [key: string]: any }): void => {
   const payload = `data: ${JSON.stringify(event)}\n\n`;
+  const eventCompany = String(event.companyId || event.trip?.companyId || event.alert?.companyId || 'company-a').trim().toLowerCase();
   const eventEmp = String(event.employeeId || event.trip?.employeeId || '').trim().toLowerCase();
   for (let i = sseClients.length - 1; i >= 0; i--) {
     const client = sseClients[i];
+    if (client.companyId !== eventCompany) {
+      continue;
+    }
     if (!client.canViewAll && (!client.employeeId || !eventEmp || client.employeeId !== eventEmp)) {
       continue;
     }

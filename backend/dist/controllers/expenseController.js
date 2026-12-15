@@ -3,8 +3,9 @@ import { createExpenseSchema } from '../validators/expenseValidators.js';
 const formatApproverWithRole = (user) => {
     const rawName = String(user?.name || user?.email || '').trim();
     const roleLower = String(user?.role || '').trim().toLowerCase();
-    const desigLower = String(user?.designation || '').trim().toLowerCase();
-    const deptLower = String(user?.department || '').trim().toLowerCase();
+    const explicit = Boolean(user?.roleExplicitlySet);
+    const desigLower = explicit ? '' : String(user?.designation || '').trim().toLowerCase();
+    const deptLower = explicit ? '' : String(user?.department || '').trim().toLowerCase();
     let roleLabel = 'CEO';
     if (roleLower === 'ceo' || roleLower === 'super admin' || desigLower.includes('ceo') || desigLower.includes('managing director')) {
         roleLabel = 'CEO';
@@ -26,8 +27,9 @@ const formatApproverWithRole = (user) => {
 export const listExpenses = async (req, res, next) => {
     try {
         const role = String(req.user?.role || '');
-        const isAccounts = Boolean(role === 'Finance Manager' || role === 'Finance' || role === 'Accountant' ||
-            (req.user?.department && (req.user.department.toLowerCase().includes('accounts') || req.user.department.toLowerCase().includes('finance'))));
+        const isExplicitRole = Boolean(req.user?.roleExplicitlySet);
+        const isAccounts = Boolean(role === 'Finance Manager' || role === 'Finance' || role === 'Accountant' || role === 'Accounts' ||
+            (!isExplicitRole && req.user?.department && (req.user.department.toLowerCase().includes('accounts') || req.user.department.toLowerCase().includes('finance'))));
         const isEmployee = role === 'Employee' && !isAccounts;
         const ownEmployeeId = (isEmployee || isAccounts) ? req.user?.employeeId : undefined;
         if (isEmployee && !ownEmployeeId) {
@@ -35,7 +37,8 @@ export const listExpenses = async (req, res, next) => {
             return;
         }
         const includeInlineBlobs = req.query.includeReceipts === 'true';
-        const expenses = await expenseRepository.list(req.user?.company_id || req.user?.companyId || 'company-a', ownEmployeeId, isAccounts, { includeInlineBlobs });
+        const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
+        const expenses = await expenseRepository.list(companyId, ownEmployeeId, isAccounts, { includeInlineBlobs });
         res.json({ success: true, data: expenses });
     }
     catch (error) {
@@ -50,11 +53,13 @@ export const getExpenseReceipt = async (req, res, next) => {
             return;
         }
         const role = String(req.user?.role || '');
-        const isAccounts = Boolean(role === 'Finance Manager' || role === 'Finance' || role === 'Accountant' ||
-            (req.user?.department && (req.user.department.toLowerCase().includes('accounts') || req.user.department.toLowerCase().includes('finance'))));
+        const isExplicitRole = Boolean(req.user?.roleExplicitlySet);
+        const isAccounts = Boolean(role === 'Finance Manager' || role === 'Finance' || role === 'Accountant' || role === 'Accounts' ||
+            (!isExplicitRole && req.user?.department && (req.user.department.toLowerCase().includes('accounts') || req.user.department.toLowerCase().includes('finance'))));
         const isEmployee = role === 'Employee' && !isAccounts;
         const ownEmployeeId = (isEmployee || isAccounts) ? req.user?.employeeId : undefined;
-        const receipt = await expenseRepository.getReceiptById(id, req.user?.company_id || req.user?.companyId || 'company-a', ownEmployeeId, isAccounts);
+        const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
+        const receipt = await expenseRepository.getReceiptById(id, companyId, ownEmployeeId, isAccounts);
         if (!receipt) {
             res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Expense receipt not found.', details: [] } });
             return;
@@ -86,7 +91,8 @@ export const createExpense = async (req, res, next) => {
             res.status(422).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Future expense dates are not allowed.', details: [{ field: 'date', message: 'Future expense dates are not allowed.' }] } });
             return;
         }
-        const expense = await expenseRepository.create(req.user?.company_id || req.user?.companyId || 'company-a', { ...input, employeeId });
+        const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
+        const expense = await expenseRepository.create(companyId, { ...input, employeeId });
         res.status(201).json({ success: true, data: expense });
     }
     catch (error) {
@@ -102,7 +108,8 @@ export const approveExpenseClaim = async (req, res, next) => {
         }
         const approvedById = req.user?.id || req.user?.employeeId;
         const { display, roleLabel } = formatApproverWithRole(req.user);
-        const expense = await expenseRepository.approve(id, approvedById, display, roleLabel);
+        const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
+        const expense = await expenseRepository.approve(id, approvedById, display, roleLabel, companyId);
         res.json({ success: true, data: expense, message: 'Expense claim approved.' });
     }
     catch (error) {
@@ -123,7 +130,8 @@ export const rejectExpenseClaim = async (req, res, next) => {
         }
         const approvedById = req.user?.id || req.user?.employeeId;
         const { display, roleLabel } = formatApproverWithRole(req.user);
-        const expense = await expenseRepository.reject(id, rejectionReason.trim(), approvedById, display, roleLabel);
+        const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
+        const expense = await expenseRepository.reject(id, rejectionReason.trim(), approvedById, display, roleLabel, companyId);
         res.json({ success: true, data: expense, message: 'Expense claim rejected.' });
     }
     catch (error) {
@@ -152,6 +160,7 @@ export const disburseExpenseClaim = async (req, res, next) => {
             return;
         }
         const { display } = formatApproverWithRole(req.user);
+        const companyId = req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a';
         const expense = await expenseRepository.disburse(id, {
             amountPaid: Number(amountPaid),
             paymentMode,
@@ -160,7 +169,7 @@ export const disburseExpenseClaim = async (req, res, next) => {
             paymentProofPath: paymentProofPath ? String(paymentProofPath).trim() : undefined,
             remarks: remarks ? remarks.trim() : undefined,
             disbursedBy: display,
-        });
+        }, companyId);
         res.json({ success: true, data: expense, message: 'Payment disbursement recorded successfully by Accounts.' });
     }
     catch (error) {

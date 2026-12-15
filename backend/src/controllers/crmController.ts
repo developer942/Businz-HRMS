@@ -250,12 +250,13 @@ export class CrmController {
   async assignTag(req: Request, res: Response): Promise<void> {
     try {
       const id = String(req.params.id); // contactId
+      const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
       const { tagId } = req.body;
       if (!tagId) {
         res.status(400).json({ success: false, error: 'tagId is required' });
         return;
       }
-      await crmRepository.assignTagToContact(id, String(tagId));
+      await crmRepository.assignTagToContact(id, String(tagId), companyId);
       res.status(200).json({ success: true });
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to assign tag' });
@@ -266,7 +267,8 @@ export class CrmController {
     try {
       const id = String(req.params.id);
       const tagId = String(req.params.tagId);
-      await crmRepository.removeTagFromContact(id, tagId);
+      const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+      await crmRepository.removeTagFromContact(id, tagId, companyId);
       res.status(200).json({ success: true });
     } catch (err) {
       res.status(500).json({ success: false, error: err instanceof Error ? err.message : 'Failed to remove tag' });

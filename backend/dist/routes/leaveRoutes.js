@@ -1,9 +1,12 @@
 import { Router } from 'express';
 import { getLeaves, createLeave, reviewLeave, getLeaveBalances, } from '../controllers/leaveController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
+import { requireActiveSubscription, requireModuleEntitlement } from '../middleware/tenantContext.js';
 import { requireRoles } from '../middleware/rbacMiddleware.js';
 export const leaveRouter = Router();
 leaveRouter.use(authenticateToken);
+leaveRouter.use(requireActiveSubscription());
+leaveRouter.use(requireModuleEntitlement('leave'));
 const LEAVE_APPROVER_ROLES = [
     'Super Admin',
     'CEO',

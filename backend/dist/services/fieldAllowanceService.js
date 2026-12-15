@@ -1,4 +1,5 @@
 import { fieldAllowanceRepository } from '../repositories/fieldAllowanceRepository.js';
+import { fieldAllowanceInitialExpenseSchema } from '../validators/fieldAllowanceValidators.js';
 const managementRoles = new Set([
     'CEO',
     'Super Admin',
@@ -51,8 +52,9 @@ const formatActorWithRole = (actor) => {
     if (rawName.includes('('))
         return rawName;
     const roleLower = (actor.role || '').trim().toLowerCase();
-    const desigLower = (actor.designation || '').trim().toLowerCase();
-    const deptLower = (actor.department || '').trim().toLowerCase();
+    const explicit = Boolean(actor.roleExplicitlySet);
+    const desigLower = explicit ? '' : (actor.designation || '').trim().toLowerCase();
+    const deptLower = explicit ? '' : (actor.department || '').trim().toLowerCase();
     let roleTag = actor.role || 'Approver';
     if (roleLower === 'ceo' ||
         roleLower === 'super admin' ||
@@ -74,13 +76,17 @@ export class FieldAllowanceService {
     }
     isCeo(actor) {
         const role = (actor.role || '').trim().toLowerCase();
-        const designation = (actor.designation || '').trim().toLowerCase();
+        const explicit = Boolean(actor.roleExplicitlySet);
+        const designation = explicit ? '' : (actor.designation || '').trim().toLowerCase();
         return (role === 'ceo' ||
             role === 'super admin' ||
-            designation.includes('ceo') ||
-            designation.includes('managing director'));
+            (!explicit && (designation.includes('ceo') || designation.includes('managing director'))));
     }
     isHr(actor) {
+        if (actor.roleExplicitlySet) {
+            const role = (actor.role || '').trim().toLowerCase();
+            return role === 'hr' || role === 'hr manager' || role === 'hr admin';
+        }
         return looksLikeHrIdentity({
             role: actor.role,
             department: actor.department,
@@ -89,6 +95,9 @@ export class FieldAllowanceService {
     }
     isAccounts(actor) {
         const role = (actor.role || '').trim().toLowerCase();
+        if (actor.roleExplicitlySet) {
+            return accountsRoles.has(role);
+        }
         const department = (actor.department || '').trim().toLowerCase();
         const designation = (actor.designation || '').trim().toLowerCase();
         return (accountsRoles.has(role) ||
@@ -106,11 +115,40 @@ export class FieldAllowanceService {
         }
         const isAdvance = Boolean(payload.advanceRequired);
         const shouldSubmit = payload.submit !== false;
+        const rawInitialExpense = payload.initialExpense;
+        if (isAdvance && rawInitialExpense != null) {
+            throw makeServiceError('Initial expense claim is only allowed when Advance Required is No', 400, 'VALIDATION_ERROR');
+        }
+        let validatedInitialExpense = null;
+        if (!isAdvance && rawInitialExpense != null) {
+            const parsed = fieldAllowanceInitialExpenseSchema.safeParse(rawInitialExpense);
+            if (!parsed.success) {
+                const firstMsg = parsed.error.issues[0]?.message || 'Invalid initial expense claim';
+                throw makeServiceError(firstMsg, 400, 'VALIDATION_ERROR');
+            }
+            const expenseDate = parsed.data.expenseDate || payload.startDate;
+            if (expenseDate < payload.startDate || expenseDate > payload.endDate) {
+                throw makeServiceError('Initial expense date must fall within the visit start and end dates', 400, 'VALIDATION_ERROR');
+            }
+            validatedInitialExpense = {
+                expense_date: expenseDate,
+                category: parsed.data.category,
+                amount: parsed.data.amount,
+                description: parsed.data.description,
+                attachment_path: parsed.data.attachmentPath,
+            };
+        }
+        const hasInitialClaim = Boolean(!isAdvance && validatedInitialExpense);
         const initialStatus = !shouldSubmit
             ? 'DRAFT'
             : isAdvance
                 ? 'PENDING_ADVANCE_APPROVAL'
-                : 'ACTIVE_VISIT';
+                : hasInitialClaim
+                    ? 'CLAIM_SUBMITTED'
+                    : 'ACTIVE_VISIT';
+        const cleanIdempotencyKey = typeof payload.idempotencyKey === 'string' && payload.idempotencyKey.trim().length >= 4
+            ? payload.idempotencyKey.trim().slice(0, 128)
+            : null;
         return fieldAllowanceRepository.create({
             company_id: this.company(actor),
             employee_id: employeeKey(actor),
@@ -128,11 +166,19 @@ export class FieldAllowanceService {
             advance_required: isAdvance,
             requested_amount: isAdvance ? payload.requestedAmount : 0,
             status: initialStatus,
-            trip_status: !shouldSubmit ? 'DRAFT' : isAdvance ? 'DRAFT' : 'ACTIVE',
+            trip_status: !shouldSubmit
+                ? 'DRAFT'
+                : isAdvance
+                    ? 'DRAFT'
+                    : hasInitialClaim
+                        ? 'COMPLETED'
+                        : 'ACTIVE',
             advance_approval_status: isAdvance ? 'PENDING' : 'NOT_REQUIRED',
             advance_distribution_status: isAdvance ? 'PENDING' : 'NOT_REQUIRED',
-            expense_claim_status: 'NOT_SUBMITTED',
-            settlement_status: 'NOT_STARTED',
+            expense_claim_status: hasInitialClaim && shouldSubmit ? 'SUBMITTED' : 'NOT_SUBMITTED',
+            settlement_status: hasInitialClaim && shouldSubmit ? 'PENDING_VERIFICATION' : 'NOT_STARTED',
+            idempotency_key: cleanIdempotencyKey,
+            initial_expense: validatedInitialExpense,
             actor_id: actor.id,
             actor_name: formatActorWithRole(actor),
             actor_role: actor.role,
@@ -279,7 +325,7 @@ export class FieldAllowanceService {
         }
         const canReport = request.advance_required
             ? (request.allocated_amount > 0 && ['AMOUNT_DISTRIBUTED', 'IN_PROGRESS', 'CORRECTION_REQUESTED'].includes(request.status))
-            : ['ACTIVE_VISIT', 'IN_PROGRESS', 'CORRECTION_REQUESTED'].includes(request.status);
+            : ['ACTIVE_VISIT', 'IN_PROGRESS', 'CLAIM_SUBMITTED', 'CORRECTION_REQUESTED'].includes(request.status);
         if (!canReport) {
             throw makeServiceError(request.advance_required
                 ? 'Daily expenses can only be added after confirmed advance distribution by Accounts'

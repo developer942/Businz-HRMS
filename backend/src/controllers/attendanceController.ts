@@ -60,6 +60,7 @@ export const getAttendanceLogs = async (req: Request, res: Response, next: NextF
       date: date as string,
       employeeId,
       status: status as string,
+      companyId: req.tenant?.companyId || user.company_id || 'company-a',
     });
 
     res.status(200).json({
@@ -156,10 +157,11 @@ export const recordPunch = async (req: Request, res: Response, next: NextFunctio
     const normalizedType: 'IN' | 'OUT' =
       validated.type === 'OUT' || validated.type === 'Check-Out' ? 'OUT' : 'IN';
 
+    const punchCompanyId = req.tenant?.companyId || user.company_id || 'company-a';
     const [geofence, preloadedEmployee, dbFieldDuty] = await Promise.all([
-      !isCeo ? settingsRepository.getGeofenceSettings() : Promise.resolve(null),
-      employeeRepository.getEmployeeById(targetEmpId),
-      attendanceRepository.getTodayFieldDutyAssignment(targetEmpId),
+      !isCeo ? settingsRepository.getGeofenceSettings(punchCompanyId) : Promise.resolve(null),
+      employeeRepository.getEmployeeById(targetEmpId, punchCompanyId),
+      attendanceRepository.getTodayFieldDutyAssignment(targetEmpId, undefined, undefined, punchCompanyId),
     ]);
 
     if (preloadedEmployee && isCeoOrOwnerEmployee(preloadedEmployee as any)) {
@@ -381,6 +383,7 @@ export const recordPunch = async (req: Request, res: Response, next: NextFunctio
       // Never allow a client-supplied clock or attendance method to override server authority.
       type: normalizedType,
       employeeId: targetEmpId,
+      companyId: punchCompanyId,
       method:
         isAuthorizedNonGpsPunch && requestedMethodLower === 'manual'
           ? 'Manual'
@@ -491,9 +494,9 @@ export const verifyFace = async (req: Request, res: Response, next: NextFunction
   }
 };
 
-export const getTodaySummary = async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
+export const getTodaySummary = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const summary = await attendanceRepository.getTodaySummary();
+    const summary = await attendanceRepository.getTodaySummary(undefined, req.tenant?.companyId || req.user?.company_id || 'company-a');
 
     res.status(200).json({
       success: true,
@@ -541,7 +544,7 @@ export const getShiftStatus = async (req: Request, res: Response, next: NextFunc
       return;
     }
 
-    const status = await attendanceRepository.getShiftAttendanceStatus(employeeId);
+    const status = await attendanceRepository.getShiftAttendanceStatus(employeeId, undefined, req.tenant?.companyId || user?.company_id || 'company-a');
     res.status(200).json({
       success: true,
       data: status,
@@ -673,7 +676,7 @@ export const correctAttendance = async (req: Request, res: Response, next: NextF
 
     const validated = attendanceCorrectionSchema.parse(req.body);
 
-    const emp = await employeeRepository.getEmployeeById(validated.employeeId);
+    const emp = await employeeRepository.getEmployeeById(validated.employeeId, req.tenant?.companyId || user.company_id || 'company-a');
     if (!emp) {
       res.status(404).json({
         success: false,

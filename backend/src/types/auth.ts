@@ -1,4 +1,7 @@
 // VRM Enterprise HRMS - Authenticated Context Types
+import type { TenantRequestContext } from './saas.js';
+
+export type PlatformRole = 'PLATFORM_SUPER_ADMIN';
 
 export type UserRole = 
   | 'Super Admin' 
@@ -56,7 +59,11 @@ export type AuthAuditAction =
   | 'CREDENTIAL_SETUP_LINK_SENT'
   | 'ATTENDANCE_MANUAL_OVERRIDE'
   | 'LEAVE_MANUAL_OVERRIDE'
-  | 'LEAVE_REVIEWED';
+  | 'LEAVE_REVIEWED'
+  | 'COMPANY_SELECTED'
+  | 'COMPANY_SWITCHED'
+  | 'TENANT_ACCESS_BLOCKED'
+  | 'PLATFORM_SUPER_ADMIN_LOGIN';
 
 export interface AuthAuditLog {
   id: string;
@@ -77,6 +84,14 @@ export interface AuthenticatedUser {
   designation?: string;
   company_id?: string;
   companyId?: string;
+  activeCompanyId?: string;
+  platformUserId?: string;
+  membershipId?: string;
+  isGrandfathered?: boolean;
+  isPlatformSuperAdmin?: boolean;
+  platformRole?: PlatformRole | null;
+  subscriptionStatus?: string;
+  enabledModules?: string[];
   mustChangePassword?: boolean;
   accountStatus?: AccountStatus;
   credentialEmailStatus?: CredentialEmailStatus;
@@ -94,6 +109,7 @@ declare global {
   namespace Express {
     interface Request {
       user?: AuthenticatedUser;
+      tenant?: TenantRequestContext;
     }
   }
 }

@@ -3,7 +3,9 @@ import { rbacRepository } from '../repositories/rbacRepository.js';
 
 export const getRBACData = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const data = rbacRepository.getAllRBACData();
+    const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+    await rbacRepository.hydrateTenantStore(companyId);
+    const data = rbacRepository.getAllRBACData(companyId);
     res.status(200).json({
       success: true,
       data,
@@ -27,6 +29,8 @@ export const createRole = async (req: Request, res: Response, next: NextFunction
       return;
     }
 
+    const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+    await rbacRepository.hydrateTenantStore(companyId);
     const changedBy = req.user?.name || req.user?.role || 'Admin';
     const role = rbacRepository.createRole({
       name,
@@ -34,7 +38,7 @@ export const createRole = async (req: Request, res: Response, next: NextFunction
       department: department || 'General',
       status: status === 'Inactive' ? 'Inactive' : 'Active',
       cloneFromRoleId,
-    }, changedBy);
+    }, changedBy, companyId);
 
     res.status(201).json({
       success: true,
@@ -58,12 +62,14 @@ export const updateRole = async (req: Request, res: Response, next: NextFunction
     const { name, description, department, status } = req.body;
     const changedBy = req.user?.name || req.user?.role || 'Admin';
 
+    const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+    await rbacRepository.hydrateTenantStore(companyId);
     const updated = rbacRepository.updateRole(id, {
       name,
       description,
       department,
       status,
-    }, changedBy);
+    }, changedBy, companyId);
 
     res.status(200).json({
       success: true,
@@ -96,8 +102,10 @@ export const duplicateRole = async (req: Request, res: Response, next: NextFunct
       return;
     }
 
+    const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+    await rbacRepository.hydrateTenantStore(companyId);
     const changedBy = req.user?.name || req.user?.role || 'Admin';
-    const duplicated = rbacRepository.duplicateRole(id, newName, changedBy);
+    const duplicated = rbacRepository.duplicateRole(id, newName, changedBy, companyId);
 
     res.status(201).json({
       success: true,
@@ -118,9 +126,11 @@ export const duplicateRole = async (req: Request, res: Response, next: NextFunct
 export const deleteRole = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const id = String(req.params.id);
+    const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+    await rbacRepository.hydrateTenantStore(companyId);
     const changedBy = req.user?.name || req.user?.role || 'Admin';
 
-    rbacRepository.deleteRole(id, changedBy);
+    rbacRepository.deleteRole(id, changedBy, companyId);
 
     res.status(200).json({
       success: true,
@@ -153,12 +163,14 @@ export const saveRolePermissions = async (req: Request, res: Response, next: Nex
       return;
     }
 
+    const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+    await rbacRepository.hydrateTenantStore(companyId);
     const changedBy = req.user?.name || req.user?.role || 'Admin';
     const savedConfig = rbacRepository.saveRolePermissions(id, {
       dataAccess,
       modulePermissions,
       specialPermissions: Array.isArray(specialPermissions) ? specialPermissions : [],
-    }, changedBy);
+    }, changedBy, companyId);
 
     res.status(200).json({
       success: true,
@@ -190,6 +202,8 @@ export const addDynamicModule = async (req: Request, res: Response, next: NextFu
       return;
     }
 
+    const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+    await rbacRepository.hydrateTenantStore(companyId);
     const modKey = key && key.trim() ? key : name.toLowerCase().replace(/[^a-z0-9_]/g, '_');
     const changedBy = req.user?.name || req.user?.role || 'Admin';
 
@@ -198,7 +212,7 @@ export const addDynamicModule = async (req: Request, res: Response, next: NextFu
       name,
       category,
       description,
-    }, changedBy);
+    }, changedBy, companyId);
 
     res.status(201).json({
       success: true,
@@ -218,7 +232,9 @@ export const addDynamicModule = async (req: Request, res: Response, next: NextFu
 
 export const getAuditLogs = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const logs = rbacRepository.getAuditLogs();
+    const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
+    await rbacRepository.hydrateTenantStore(companyId);
+    const logs = rbacRepository.getAuditLogs(companyId);
     res.status(200).json({
       success: true,
       data: logs,

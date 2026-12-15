@@ -4,15 +4,16 @@ import { isCeoOrOwnerEmployee } from '../services/calculationEngine.js';
 const APPROVED_OT_STATUSES = new Set(['approved', 'accepted', 'partially approved']);
 export class OvertimeRepository {
     async getAllOvertime(companyId) {
-        const cleanCompany = String(companyId || '').trim();
-        const keys = cleanCompany && cleanCompany !== 'company-a'
+        const cleanCompany = String(companyId || '').trim() || 'company-a';
+        const keys = cleanCompany !== 'company-a'
             ? [`overtime_records_data:${cleanCompany}`, `overtime_requests_data:${cleanCompany}`]
             : ['overtime_records_data', 'overtime_requests_data'];
         // Prefer direct authoritative PostgreSQL read first
         try {
             const res = await query(`SELECT setting_key, setting_val
            FROM public.company_settings
-          WHERE setting_key = ANY($1::text[])`, [keys]);
+          WHERE setting_key = ANY($1::text[])
+            AND company_id = $2`, [keys, cleanCompany]);
             const merged = [];
             const seen = new Set();
             for (const key of keys) {
@@ -41,7 +42,8 @@ export class OvertimeRepository {
                 const { data } = await supabase
                     .from('company_settings')
                     .select('setting_val')
-                    .eq('setting_key', 'overtime_records_data')
+                    .eq('company_id', cleanCompany)
+                    .eq('setting_key', keys[0])
                     .maybeSingle();
                 if (data?.setting_val && Array.isArray(data.setting_val)) {
                     return data.setting_val;
@@ -57,17 +59,18 @@ export class OvertimeRepository {
      * Loads committed company-scoped Overtime Policies from PostgreSQL (`company_settings` + SQL `department_ot_policies` fallback).
      */
     async loadOvertimePolicies(companyId) {
-        const cleanCompany = String(companyId || '').trim();
-        const policyKey = cleanCompany && cleanCompany !== 'company-a' ? `overtime_policy_data:${cleanCompany}` : 'overtime_policy_data';
-        const deptKey = cleanCompany && cleanCompany !== 'company-a' ? `department_ot_policies_data:${cleanCompany}` : 'department_ot_policies_data';
-        const empKey = cleanCompany && cleanCompany !== 'company-a' ? `employee_ot_policies_data:${cleanCompany}` : 'employee_ot_policies_data';
+        const cleanCompany = String(companyId || '').trim() || 'company-a';
+        const policyKey = cleanCompany !== 'company-a' ? `overtime_policy_data:${cleanCompany}` : 'overtime_policy_data';
+        const deptKey = cleanCompany !== 'company-a' ? `department_ot_policies_data:${cleanCompany}` : 'department_ot_policies_data';
+        const empKey = cleanCompany !== 'company-a' ? `employee_ot_policies_data:${cleanCompany}` : 'employee_ot_policies_data';
         let overtimePolicy = null;
         let departmentOtPolicies = [];
         let employeeOtPolicies = [];
         try {
             const res = await query(`SELECT setting_key, setting_val
            FROM public.company_settings
-          WHERE setting_key = ANY($1::text[])`, [[policyKey, deptKey, empKey]]);
+          WHERE setting_key = ANY($1::text[])
+            AND company_id = $2`, [[policyKey, deptKey, empKey], cleanCompany]);
             for (const row of res.rows || []) {
                 if (row.setting_key === policyKey && row.setting_val && typeof row.setting_val === 'object') {
                     overtimePolicy = row.setting_val;
@@ -86,7 +89,7 @@ export class OvertimeRepository {
         // Fallback to relational SQL tables from Migration 026 if company_settings arrays are empty
         if (departmentOtPolicies.length === 0) {
             try {
-                const sqlDepts = await query(`SELECT * FROM public.department_ot_policies`);
+                const sqlDepts = await query(`SELECT * FROM public.department_ot_policies WHERE company_id = $1`, [cleanCompany]);
                 if (Array.isArray(sqlDepts.rows) && sqlDepts.rows.length > 0) {
                     departmentOtPolicies = sqlDepts.rows.map((r) => ({
                         departmentId: r.department_id || undefined,
@@ -107,7 +110,7 @@ export class OvertimeRepository {
         }
         if (employeeOtPolicies.length === 0) {
             try {
-                const sqlEmps = await query(`SELECT * FROM public.employee_ot_policies`);
+                const sqlEmps = await query(`SELECT * FROM public.employee_ot_policies WHERE company_id = $1`, [cleanCompany]);
                 if (Array.isArray(sqlEmps.rows) && sqlEmps.rows.length > 0) {
                     employeeOtPolicies = sqlEmps.rows.map((r) => ({
                         employeeId: r.employee_id,
@@ -159,10 +162,12 @@ export class OvertimeRepository {
             return String(ot.date || '').trim().startsWith(monthPrefix);
         });
     }
-    async createOvertime(record) {
+    async createOvertime(record, companyId = 'company-a') {
         if (isCeoOrOwnerEmployee({ employeeId: record.employeeId })) {
             throw new Error('CEO is the company owner and is exempt from overtime calculation and records.');
         }
+        const cleanCompany = String(companyId || '').trim() || 'company-a';
+        const settingKey = cleanCompany !== 'company-a' ? `overtime_records_data:${cleanCompany}` : 'overtime_records_data';
         const amount = Number((record.hours * record.hourlyRate).toFixed(2));
         const newRecord = {
             id: `ot-${Date.now()}`,
@@ -171,12 +176,12 @@ export class OvertimeRepository {
             status: 'PENDING',
             createdAt: new Date().toISOString(),
         };
-        const current = await this.getAllOvertime();
+        const current = await this.getAllOvertime(cleanCompany);
         const updated = [newRecord, ...current];
         try {
-            await query(`INSERT INTO public.company_settings (setting_key, setting_val, updated_at)
-         VALUES ('overtime_records_data', $1::jsonb, NOW())
-         ON CONFLICT (setting_key) DO UPDATE SET setting_val = $1::jsonb, updated_at = NOW()`, [JSON.stringify(updated)]);
+            await query(`INSERT INTO public.company_settings (company_id, setting_key, setting_val, updated_at)
+         VALUES ($2, $3, $1::jsonb, NOW())
+         ON CONFLICT (company_id, setting_key) DO UPDATE SET setting_val = $1::jsonb, updated_at = NOW()`, [JSON.stringify(updated), cleanCompany, settingKey]);
             return newRecord;
         }
         catch {
@@ -188,7 +193,8 @@ export class OvertimeRepository {
                 const { data: existing } = await supabase
                     .from('company_settings')
                     .select('id')
-                    .eq('setting_key', 'overtime_records_data')
+                    .eq('company_id', cleanCompany)
+                    .eq('setting_key', settingKey)
                     .maybeSingle();
                 if (existing?.id) {
                     await supabase
@@ -199,7 +205,7 @@ export class OvertimeRepository {
                 else {
                     await supabase
                         .from('company_settings')
-                        .insert({ setting_key: 'overtime_records_data', setting_val: updated });
+                        .insert({ company_id: cleanCompany, setting_key: settingKey, setting_val: updated });
                 }
             }
             catch (err) {
@@ -208,9 +214,11 @@ export class OvertimeRepository {
         }
         return newRecord;
     }
-    async approveOvertime(id, approverName) {
+    async approveOvertime(id, approverName, companyId = 'company-a') {
+        const cleanCompany = String(companyId || '').trim() || 'company-a';
+        const settingKey = cleanCompany !== 'company-a' ? `overtime_records_data:${cleanCompany}` : 'overtime_records_data';
         const now = new Date().toISOString();
-        const all = await this.getAllOvertime();
+        const all = await this.getAllOvertime(cleanCompany);
         const target = all.find(r => r.id === id);
         if (!target)
             return null;
@@ -218,9 +226,9 @@ export class OvertimeRepository {
         target.approvedBy = approverName;
         target.approvedAt = now;
         try {
-            await query(`INSERT INTO public.company_settings (setting_key, setting_val, updated_at)
-         VALUES ('overtime_records_data', $1::jsonb, NOW())
-         ON CONFLICT (setting_key) DO UPDATE SET setting_val = $1::jsonb, updated_at = NOW()`, [JSON.stringify(all)]);
+            await query(`INSERT INTO public.company_settings (company_id, setting_key, setting_val, updated_at)
+         VALUES ($2, $3, $1::jsonb, NOW())
+         ON CONFLICT (company_id, setting_key) DO UPDATE SET setting_val = $1::jsonb, updated_at = NOW()`, [JSON.stringify(all), cleanCompany, settingKey]);
             return target;
         }
         catch {
@@ -232,7 +240,8 @@ export class OvertimeRepository {
                 const { data: existing } = await supabase
                     .from('company_settings')
                     .select('id')
-                    .eq('setting_key', 'overtime_records_data')
+                    .eq('company_id', cleanCompany)
+                    .eq('setting_key', settingKey)
                     .maybeSingle();
                 if (existing?.id) {
                     await supabase

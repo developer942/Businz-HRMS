@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import { query, withTransaction, getNonSecretDatabaseIdentity, NonSecretDatabaseIdentity } from '../config/database.js';
+import { env } from '../config/env.js';
+import { employeeLimitService, isActiveEmployeeRecord } from '../services/employeeLimitService.js';
 import { SalaryStructureInput } from '../types/payroll.js';
 import { memoryCache } from '../services/cacheService.js';
 import { authRepository, BCRYPT_ROUNDS, isBcryptPasswordHash, scrubProfilePasswordFields } from './authRepository.js';
@@ -173,6 +175,8 @@ const formatDbDateIso = (val: unknown): string | undefined => {
 };
 
 const isUnmockedTestEnv = (): boolean =>
+  process.env.USE_REAL_DB_IN_TEST !== 'true' &&
+  !process.env.STAGING_PG_URL &&
   (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') &&
   !(query as any)?.mock &&
   !(withTransaction as any)?.mock;
@@ -198,10 +202,22 @@ const ROLE_KEY_MAP: Record<string, string> = {
   'employee': 'employee',
 };
 
-const invalidateAllEmployeeCaches = (identity?: { id?: string; employeeId?: string; email?: string }) => {
-  memoryCache.invalidatePattern('emp_');
-  memoryCache.invalidatePattern('ss_');
-  memoryCache.invalidatePattern('employees_');
+const invalidateAllEmployeeCaches = (identity?: { id?: string; employeeId?: string; email?: string; companyId?: string }) => {
+  const companySlug = identity?.companyId ? String(identity.companyId).trim().toLowerCase() : '';
+  if (companySlug) {
+    memoryCache.invalidatePattern(`emp_${companySlug}_`);
+    memoryCache.invalidatePattern(`ss_${companySlug}_`);
+    memoryCache.invalidate(`employees_all_records_${companySlug}`);
+    memoryCache.invalidate(`employees_all_active_${companySlug}`);
+    memoryCache.invalidatePattern(`emp_any_`);
+    memoryCache.invalidatePattern(`ss_any_`);
+  } else {
+    memoryCache.invalidatePattern('emp_');
+    memoryCache.invalidatePattern('ss_');
+    memoryCache.invalidatePattern('employees_');
+  }
+  memoryCache.invalidate('employees_all_records_all');
+  memoryCache.invalidate('employees_all_active_all');
   memoryCache.invalidate('employees_all_active');
   if (identity) {
     authRepository.invalidateUserCache(identity);
@@ -417,64 +433,78 @@ export function mapDbRowToEmployee(data: any): EmployeeRecord {
 }
 
 export class EmployeeRepository {
-  async getEmployeeById(idOrEmpId: string): Promise<EmployeeRecord | null> {
+  async getEmployeeById(idOrEmpId: string, companyId?: string): Promise<EmployeeRecord | null> {
     if (!idOrEmpId || typeof idOrEmpId !== 'string') return null;
     const cleanId = idOrEmpId.trim();
     if (!cleanId) return null;
 
-    const cacheKey = `emp_${cleanId.toLowerCase()}`;
+    const cleanCompany = companyId ? companyId.trim() : '';
+    const scopeSlug = cleanCompany ? cleanCompany.toLowerCase() : 'any';
+    const cacheKey = `emp_${scopeSlug}_${cleanId.toLowerCase()}`;
     const cached = memoryCache.get<EmployeeRecord>(cacheKey);
     if (cached) return cached;
 
     if (isUnmockedTestEnv()) return null;
 
+    const params: unknown[] = [cleanId];
+    let companyClause = '';
+    if (cleanCompany) {
+      params.push(cleanCompany);
+      companyClause = ` AND e.company_id = $2`;
+    }
+
     const result = await query(
       `SELECT e.*, d.name AS department_name
          FROM public.employees e
          LEFT JOIN public.departments d ON d.id = e.department_id
-        WHERE e.id::text = $1 OR LOWER(e.employee_id) = LOWER($1)
+        WHERE (e.id::text = $1 OR LOWER(e.employee_id) = LOWER($1))${companyClause}
         LIMIT 1`,
-      [cleanId]
+      params
     );
 
     const row = result.rows[0];
     if (!row) return null;
 
     const emp = mapDbRowToEmployee(row);
+    const empCompanySlug = String(emp.companyId || 'company-a').trim().toLowerCase();
     memoryCache.set(cacheKey, emp, 30000);
-    if (emp.id) memoryCache.set(`emp_${emp.id.toLowerCase()}`, emp, 30000);
-    if (emp.employeeId) memoryCache.set(`emp_${emp.employeeId.toLowerCase()}`, emp, 30000);
+    if (emp.id) memoryCache.set(`emp_${empCompanySlug}_${emp.id.toLowerCase()}`, emp, 30000);
+    if (emp.employeeId) memoryCache.set(`emp_${empCompanySlug}_${emp.employeeId.toLowerCase()}`, emp, 30000);
     return emp;
   }
 
-  async findByEmail(email: string): Promise<EmployeeRecord | null> {
+  async findByEmail(email: string, companyId?: string): Promise<EmployeeRecord | null> {
     if (!email) return null;
     const clean = email.toLowerCase().trim();
     if (!clean || isUnmockedTestEnv()) return null;
 
+    const params: unknown[] = [clean];
+    const companyClause = companyId ? (params.push(companyId.trim()), ` AND e.company_id = $2`) : '';
     const result = await query(
       `SELECT e.*, d.name AS department_name
          FROM public.employees e
          LEFT JOIN public.departments d ON d.id = e.department_id
-        WHERE LOWER(TRIM(e.email::text)) = LOWER($1)
+        WHERE LOWER(TRIM(e.email::text)) = LOWER($1)${companyClause}
         LIMIT 1`,
-      [clean]
+      params
     );
     return result.rows[0] ? mapDbRowToEmployee(result.rows[0]) : null;
   }
 
-  async findByEmployeeId(empId: string): Promise<EmployeeRecord | null> {
+  async findByEmployeeId(empId: string, companyId?: string): Promise<EmployeeRecord | null> {
     if (!empId) return null;
     const clean = empId.trim();
     if (!clean || isUnmockedTestEnv()) return null;
 
+    const params: unknown[] = [clean];
+    const companyClause = companyId ? (params.push(companyId.trim()), ` AND e.company_id = $2`) : '';
     const result = await query(
       `SELECT e.*, d.name AS department_name
          FROM public.employees e
          LEFT JOIN public.departments d ON d.id = e.department_id
-        WHERE LOWER(TRIM(e.employee_id)) = LOWER($1)
+        WHERE LOWER(TRIM(e.employee_id)) = LOWER($1)${companyClause}
         LIMIT 1`,
-      [clean]
+      params
     );
     return result.rows[0] ? mapDbRowToEmployee(result.rows[0]) : null;
   }
@@ -504,7 +534,7 @@ export class EmployeeRepository {
     }
     if (companyFilter) {
       params.push(companyFilter);
-      conditions.push(`(e.company_id = $${params.length} OR e.company_id IS NULL)`);
+      conditions.push(`e.company_id = $${params.length}`);
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -529,14 +559,15 @@ export class EmployeeRepository {
     return list;
   }
 
-  async getSalaryStructure(employeeId: string, asOfDate = new Date().toISOString().slice(0, 10)): Promise<EmployeeSalaryStructureRecord | null> {
+  async getSalaryStructure(employeeId: string, asOfDate = new Date().toISOString().slice(0, 10), companyId?: string): Promise<EmployeeSalaryStructureRecord | null> {
     if (!employeeId) return null;
     const cleanId = employeeId.trim();
-    const cacheKey = `ss_${cleanId}_${asOfDate}`;
+    const scopeSlug = companyId ? companyId.trim().toLowerCase() : 'any';
+    const cacheKey = `ss_${scopeSlug}_${cleanId}_${asOfDate}`;
     const cached = memoryCache.get<EmployeeSalaryStructureRecord>(cacheKey);
     if (cached) return cached;
 
-    const emp = await this.getEmployeeById(cleanId);
+    const emp = await this.getEmployeeById(cleanId, companyId);
     if (!emp || isUnmockedTestEnv()) return null;
 
     let data: any = null;
@@ -640,10 +671,12 @@ export class EmployeeRepository {
 
   async saveSalaryStructure(
     employeeId: string,
-    structure: SalaryStructureInput & { effectiveFrom?: string; effectiveTo?: string | null }
+    structure: SalaryStructureInput & { effectiveFrom?: string; effectiveTo?: string | null },
+    companyId?: string
   ): Promise<EmployeeSalaryStructureRecord> {
-    const emp = await this.getEmployeeById(employeeId);
+    const emp = await this.getEmployeeById(employeeId, companyId);
     const key = emp ? emp.employeeId : employeeId;
+    const effectiveCompanyId = emp?.companyId || companyId || 'company-a';
 
     const record: EmployeeSalaryStructureRecord = {
       id: `ss-${key}-${Date.now()}`,
@@ -672,9 +705,9 @@ export class EmployeeRepository {
         const inserted = await client.query(
           `INSERT INTO public.salary_structures (
              employee_id, monthly_salary, basic_percentage, da_percentage,
-             conveyance_percentage, hra_percentage, effective_from, effective_to, is_active
+             conveyance_percentage, hra_percentage, effective_from, effective_to, is_active, company_id
            )
-           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::date, $8::date, TRUE)
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::date, $8::date, TRUE, $9)
            RETURNING id`,
           [
             emp.id,
@@ -685,6 +718,7 @@ export class EmployeeRepository {
             structure.hraPercentage,
             record.effectiveFrom,
             record.effectiveTo,
+            effectiveCompanyId,
           ]
         );
         return inserted.rows[0]?.id;
@@ -692,7 +726,8 @@ export class EmployeeRepository {
       if (savedId) record.id = savedId;
     }
 
-    memoryCache.invalidatePattern('ss_');
+    memoryCache.invalidatePattern(`ss_${effectiveCompanyId.toLowerCase()}_`);
+    memoryCache.invalidatePattern('ss_any_');
     return record;
   }
 
@@ -783,21 +818,21 @@ export class EmployeeRepository {
       // Advisory transaction lock guarantees atomic code generation & uniqueness across concurrent creates
       await client.query(`SELECT pg_advisory_xact_lock(72839104)`);
 
-      // 1. Authoritative duplicate email check across ALL employees
+      // 1. Authoritative duplicate email check scoped to active company
       const dupEmail = await client.query(
-        `SELECT id, employee_id FROM public.employees WHERE LOWER(TRIM(email::text)) = LOWER($1) LIMIT 1`,
-        [cleanEmail]
+        `SELECT id, employee_id FROM public.employees WHERE LOWER(TRIM(email::text)) = LOWER($1) AND company_id = $2 LIMIT 1`,
+        [cleanEmail, companyId]
       );
       if (dupEmail.rows[0]) {
         throw Object.assign(new Error('Email ID already exists.'), { statusCode: 409, code: 'DUPLICATE_EMAIL' });
       }
 
-      // 2. Authoritative employee code check or lock-safe generation across ALL employees (Active + Inactive + Terminated)
+      // 2. Authoritative employee code check or lock-safe generation within active company (Active + Inactive + Terminated)
       let empId = data.employeeId ? String(data.employeeId).trim() : '';
       if (empId) {
         const dupCode = await client.query(
-          `SELECT id FROM public.employees WHERE LOWER(TRIM(employee_id)) = LOWER($1) LIMIT 1`,
-          [empId]
+          `SELECT id FROM public.employees WHERE LOWER(TRIM(employee_id)) = LOWER($1) AND company_id = $2 LIMIT 1`,
+          [empId, companyId]
         );
         if (dupCode.rows[0]) {
           throw Object.assign(
@@ -806,7 +841,7 @@ export class EmployeeRepository {
           );
         }
       } else {
-        const allCodes = await client.query(`SELECT employee_id FROM public.employees`);
+        const allCodes = await client.query(`SELECT employee_id FROM public.employees WHERE company_id = $1`, [companyId]);
         let maxNum = 0;
         for (const row of allCodes.rows) {
           const match = String(row.employee_id || '').match(/\d+/);
@@ -827,15 +862,26 @@ export class EmployeeRepository {
         roleId = roleRes.rows[0]?.id || '965e3410-4ab8-4930-9740-89aa34216ac3';
       }
 
-      // 4. Resolve or create Department safely
+      // 4. Resolve or create Department safely within active company
       let deptId: string | null = isUuid((data as any).departmentId || (data as any).department_id)
         ? String((data as any).departmentId || (data as any).department_id).trim()
         : null;
       let resolvedDeptName = String(data.department || 'General').trim() || 'General';
+      if (deptId) {
+        const deptVerify = await client.query(
+          `SELECT id, name FROM public.departments WHERE company_id = $2 AND id::text = $1 LIMIT 1`,
+          [deptId, companyId]
+        );
+        if (deptVerify.rows[0]) {
+          resolvedDeptName = deptVerify.rows[0].name;
+        } else {
+          deptId = null;
+        }
+      }
       if (!deptId && data.department && String(data.department).trim()) {
         const deptLookup = await client.query(
-          `SELECT id, name FROM public.departments WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) OR LOWER(TRIM(code)) = LOWER(TRIM($1)) LIMIT 1`,
-          [resolvedDeptName]
+          `SELECT id, name FROM public.departments WHERE company_id = $2 AND (LOWER(TRIM(name)) = LOWER(TRIM($1)) OR LOWER(TRIM(code)) = LOWER(TRIM($1))) LIMIT 1`,
+          [resolvedDeptName, companyId]
         );
         if (deptLookup.rows[0]) {
           deptId = deptLookup.rows[0].id;
@@ -844,16 +890,16 @@ export class EmployeeRepository {
           const cleanCode = resolvedDeptName.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'DEPT';
           const code = `${cleanCode}-${crypto.randomInt(1000, 10000)}`;
           const createdDept = await client.query(
-            `INSERT INTO public.departments (name, code) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id, name`,
-            [resolvedDeptName, code]
+            `INSERT INTO public.departments (name, code, company_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING id, name`,
+            [resolvedDeptName, code, companyId]
           );
           if (createdDept.rows[0]) {
             deptId = createdDept.rows[0].id;
             resolvedDeptName = createdDept.rows[0].name;
           } else {
             const fallbackDept = await client.query(
-              `SELECT id, name FROM public.departments WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1`,
-              [resolvedDeptName]
+              `SELECT id, name FROM public.departments WHERE company_id = $2 AND LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1`,
+              [resolvedDeptName, companyId]
             );
             if (fallbackDept.rows[0]) {
               deptId = fallbackDept.rows[0].id;
@@ -878,8 +924,8 @@ export class EmployeeRepository {
       ).trim();
       if (rawMgrId) {
         const mgrRes = await client.query(
-          `SELECT id, first_name, last_name FROM public.employees WHERE id::text = $1 OR LOWER(employee_id) = LOWER($1) LIMIT 1`,
-          [rawMgrId]
+          `SELECT id, first_name, last_name FROM public.employees WHERE company_id = $2 AND (id::text = $1 OR LOWER(employee_id) = LOWER($1)) LIMIT 1`,
+          [rawMgrId, companyId]
         );
         if (mgrRes.rows[0]?.id) {
           reportingManagerUuid = mgrRes.rows[0].id;
@@ -1083,7 +1129,12 @@ export class EmployeeRepository {
         },
       });
 
-      // 7. Insert authoritative employee row (server-generated UUID PK)
+      // 7. Enforce atomic plan employee limit before inserting active employee
+      if (isActiveEmployeeRecord(data.status, (data as any).accountStatus || 'ACTIVE')) {
+        await employeeLimitService.assertCanAddActiveEmployees(client, companyId, 1);
+      }
+
+      // 8. Insert authoritative employee row (server-generated UUID PK)
       const insertRes = await client.query(
         `INSERT INTO public.employees (
            company_id, employee_id, first_name, last_name, email, phone, dob, gender, address,
@@ -1178,10 +1229,10 @@ export class EmployeeRepository {
             await client.query(
               `INSERT INTO public.salary_structures (
                  employee_id, monthly_salary, basic_percentage, da_percentage,
-                 conveyance_percentage, hra_percentage, effective_from, is_active
+                 conveyance_percentage, hra_percentage, effective_from, is_active, company_id
                )
-               VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::date, TRUE)`,
-              [insertedRow.id, coreGross, bPct, dPct, cPct, hPct, joiningDateVal || todayIso]
+               VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::date, TRUE, $8)`,
+              [insertedRow.id, coreGross, bPct, dPct, cPct, hPct, joiningDateVal || todayIso, companyId]
             );
           }
           await client.query('RELEASE SAVEPOINT sp_create_salary_struct');
@@ -1190,11 +1241,140 @@ export class EmployeeRepository {
         }
       }
 
+      // 9b. Synchronize Phase 1 SaaS users + company_memberships identity when tables exist
+      let blockedSuperAdminEmail = false;
+      try {
+        await client.query('SAVEPOINT sp_create_saas_identity');
+        const hasUsersTable = await client.query(`SELECT to_regclass('public.users') AS tbl`);
+        if (hasUsersTable.rows[0]?.tbl) {
+          const fullName = `${insertedRow.first_name || ''} ${insertedRow.last_name || ''}`.trim() || insertedRow.employee_id;
+          const existingUserRes = await client.query<{ id: string; is_platform_super_admin: boolean }>(
+            `SELECT id, is_platform_super_admin FROM public.users WHERE LOWER(TRIM(email)) = $1 LIMIT 1`,
+            [cleanEmail]
+          );
+
+          if (existingUserRes.rows[0]?.is_platform_super_admin || cleanEmail === env.SYSTEM_SUPER_ADMIN_EMAIL.trim().toLowerCase()) {
+            blockedSuperAdminEmail = true;
+            await client.query('ROLLBACK TO SAVEPOINT sp_create_saas_identity');
+          } else {
+            let saasUserId: string | undefined = existingUserRes.rows[0]?.id;
+            let isDefaultMembership = true;
+
+            if (!saasUserId) {
+              const userIns = await client.query<{ id: string }>(
+                `INSERT INTO public.users (
+                   email, phone, full_name, password_hash,
+                   is_platform_super_admin, platform_role, account_status, must_change_password
+                 )
+                 VALUES ($1, $2, $3, $4, FALSE, NULL, $5, $6)
+                 RETURNING id`,
+                [
+                  cleanEmail,
+                  normalizedPhone,
+                  fullName,
+                  passwordHash,
+                  data.accountStatus || 'ACTIVE',
+                  data.mustChangePassword ?? true,
+                ]
+              );
+              saasUserId = userIns.rows[0]?.id;
+            } else {
+              const otherMemberships = await client.query(
+                `SELECT 1 FROM public.company_memberships WHERE user_id = $1::uuid AND company_id <> $2 AND status = 'ACTIVE' LIMIT 1`,
+                [saasUserId, companyId]
+              );
+              isDefaultMembership = otherMemberships.rows.length === 0;
+              // If user has no active membership in another company, refresh credentials cleanly; otherwise preserve multi-company user password
+              if (isDefaultMembership) {
+                await client.query(
+                  `UPDATE public.users
+                   SET full_name = COALESCE(NULLIF($2, ''), full_name),
+                       phone = COALESCE($3, phone),
+                       password_hash = $4,
+                       account_status = $5,
+                       must_change_password = $6,
+                       updated_at = NOW()
+                   WHERE id = $1::uuid`,
+                  [saasUserId, fullName, normalizedPhone, passwordHash, data.accountStatus || 'ACTIVE', data.mustChangePassword ?? true]
+                );
+              } else {
+                await client.query(
+                  `UPDATE public.users
+                   SET full_name = COALESCE(NULLIF($2, ''), full_name),
+                       phone = COALESCE($3, phone),
+                       updated_at = NOW()
+                   WHERE id = $1::uuid`,
+                  [saasUserId, fullName, normalizedPhone]
+                );
+              }
+            }
+
+            if (saasUserId) {
+              const rawRoleStr = String(data.role || structuredProfile.role || 'Employee').trim();
+              const mappedRoleKey = ROLE_KEY_MAP[rawRoleStr.toLowerCase()] || 'employee';
+              // Tenant employees/CEOs never receive platform super_admin via employee creation
+              const safeRoleKey = mappedRoleKey === 'super_admin' ? 'ceo' : mappedRoleKey;
+              const canonicalRoleLabel =
+                safeRoleKey === 'ceo'
+                  ? 'CEO'
+                  : safeRoleKey === 'hr_admin'
+                  ? 'HR Manager'
+                  : safeRoleKey === 'finance_manager'
+                  ? 'Finance Manager'
+                  : safeRoleKey === 'dept_manager'
+                  ? 'Department Manager'
+                  : 'Employee';
+
+              await client.query(
+                `INSERT INTO public.company_memberships (
+                   user_id, company_id, employee_record_id, employee_code,
+                   role_key, role_label, department_access, status, is_billing_admin, is_default
+                 )
+                 VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, $7, 'ACTIVE', $8, $9)
+                 ON CONFLICT (user_id, company_id) DO UPDATE SET
+                   employee_record_id = EXCLUDED.employee_record_id,
+                   employee_code = EXCLUDED.employee_code,
+                   role_key = EXCLUDED.role_key,
+                   role_label = EXCLUDED.role_label,
+                   department_access = EXCLUDED.department_access,
+                   status = 'ACTIVE',
+                   is_billing_admin = EXCLUDED.is_billing_admin,
+                   revoked_at = NULL,
+                   updated_at = NOW()`,
+                [
+                  saasUserId,
+                  companyId,
+                  insertedRow.id,
+                  insertedRow.employee_id,
+                  safeRoleKey,
+                  canonicalRoleLabel,
+                  resolvedDeptName,
+                  safeRoleKey === 'ceo',
+                  isDefaultMembership,
+                ]
+              );
+            }
+            await client.query('RELEASE SAVEPOINT sp_create_saas_identity');
+          }
+        } else {
+          await client.query('RELEASE SAVEPOINT sp_create_saas_identity');
+        }
+      } catch {
+        try { await client.query('ROLLBACK TO SAVEPOINT sp_create_saas_identity'); } catch { /* ignore */ }
+      }
+      if (blockedSuperAdminEmail) {
+        throw Object.assign(
+          new Error('Cannot create a company employee using a Platform Super Admin email address.'),
+          { statusCode: 400, code: 'PLATFORM_ADMIN_EMAIL_FORBIDDEN' }
+        );
+      }
+
       // 10. Synchronize company_settings.employee_profiles_data atomically with row lock (zero passwords!)
       try {
         await client.query('SAVEPOINT sp_create_cs_sync');
         const csRes = await client.query(
-          `SELECT setting_val FROM public.company_settings WHERE setting_key = 'employee_profiles_data' FOR UPDATE`
+          `SELECT setting_val FROM public.company_settings WHERE company_id = $1 AND setting_key = 'employee_profiles_data' FOR UPDATE`,
+          [companyId]
         );
         if (csRes.rows.length > 0) {
           let profilesMap = csRes.rows[0].setting_val || {};
@@ -1206,12 +1386,13 @@ export class EmployeeRepository {
               ...structuredProfile,
               id: insertedRow.id,
               employeeId: insertedRow.employee_id,
+              companyId,
               updatedAt: new Date().toISOString(),
             });
             profilesMap[insertedRow.employee_id] = syncedEntry;
             await client.query(
-              `UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE setting_key = 'employee_profiles_data'`,
-              [JSON.stringify(profilesMap)]
+              `UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE company_id = $2 AND setting_key = 'employee_profiles_data'`,
+              [JSON.stringify(profilesMap), companyId]
             );
           }
         }
@@ -1253,6 +1434,7 @@ export class EmployeeRepository {
       id: createdRecord.id,
       employeeId: createdRecord.employeeId,
       email: createdRecord.email,
+      companyId,
     });
 
     console.info('[EmployeeIntegrityMonitor] EMPLOYEE_CREATED', {
@@ -1272,10 +1454,11 @@ export class EmployeeRepository {
   async updateEmployee(
     id: string,
     updates: Partial<EmployeeRecord>,
-    context?: { actor?: { id?: string; email?: string; employeeId?: string }; requestId?: string }
+    context?: { actor?: { id?: string; email?: string; employeeId?: string }; requestId?: string; companyId?: string }
   ): Promise<EmployeeRecord | null> {
     if (!id || isUnmockedTestEnv()) return null;
     const cleanId = id.trim();
+    const scopeCompanyId = context?.companyId ? context.companyId.trim() : undefined;
     const performer = context?.actor?.email || context?.actor?.employeeId || 'HR Department';
     const actorUserId = context?.actor?.id || context?.actor?.employeeId || performer;
     const requestId = context?.requestId || crypto.randomUUID();
@@ -1286,23 +1469,25 @@ export class EmployeeRepository {
     delete safeUpdates.must_change_password;
 
     const updated = await withTransaction(async client => {
+      const lookupParams: unknown[] = [cleanId];
+      const lookupCompanyClause = scopeCompanyId ? (lookupParams.push(scopeCompanyId), ` AND e.company_id = $2`) : '';
       const existingRes = await client.query(
         `SELECT e.*, d.name AS department_name
            FROM public.employees e
            LEFT JOIN public.departments d ON d.id = e.department_id
-          WHERE e.id::text = $1 OR LOWER(e.employee_id) = LOWER($1)
+          WHERE (e.id::text = $1 OR LOWER(e.employee_id) = LOWER($1))${lookupCompanyClause}
           FOR UPDATE OF e`,
-        [cleanId]
+        lookupParams
       );
       const oldRow = existingRes.rows[0];
       if (!oldRow) return null;
 
-      // Case-insensitive email uniqueness check inside transaction
+      // Case-insensitive email uniqueness check inside same company
       const nextEmail = safeUpdates.email !== undefined ? String(safeUpdates.email || '').trim().toLowerCase() : undefined;
       if (nextEmail && nextEmail !== String(oldRow.email || '').trim().toLowerCase()) {
         const dupEmail = await client.query(
-          `SELECT id, employee_id FROM public.employees WHERE LOWER(TRIM(email::text)) = LOWER($1) AND id <> $2::uuid LIMIT 1`,
-          [nextEmail, oldRow.id]
+          `SELECT id, employee_id FROM public.employees WHERE LOWER(TRIM(email::text)) = LOWER($1) AND id <> $2::uuid AND company_id = $3 LIMIT 1`,
+          [nextEmail, oldRow.id, oldRow.company_id || 'company-a']
         );
         if (dupEmail.rows[0]) {
           throw Object.assign(new Error('Email ID is already assigned to another employee.'), {
@@ -1310,6 +1495,15 @@ export class EmployeeRepository {
             code: 'DUPLICATE_EMAIL',
           });
         }
+      }
+
+      const wasActive = isActiveEmployeeRecord(oldRow.status, oldRow.account_status);
+      const nextStatusVal = safeUpdates.status !== undefined ? safeUpdates.status : oldRow.status;
+      const nextAcctVal = safeUpdates.accountStatus !== undefined
+        ? safeUpdates.accountStatus
+        : (safeUpdates.account_status !== undefined ? safeUpdates.account_status : oldRow.account_status);
+      if (!wasActive && isActiveEmployeeRecord(nextStatusVal, nextAcctVal)) {
+        await employeeLimitService.assertCanAddActiveEmployees(client, oldRow.company_id || 'company-a', 1);
       }
 
       const setClauses: string[] = [];
@@ -1375,13 +1569,47 @@ export class EmployeeRepository {
       const pincode = safeUpdates.pincode ?? safeUpdates.currentAddress?.pincode;
       if (pincode !== undefined) pushCol('pincode', pincode ? String(pincode) : null, 'address');
 
+      let resolvedUpdatedDeptName: string | undefined = oldRow.department_name;
       if (safeUpdates.department !== undefined && String(safeUpdates.department).trim()) {
         const deptRes = await client.query(
-          `SELECT id, name FROM public.departments WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1`,
-          [String(safeUpdates.department).trim()]
+          `SELECT id, name FROM public.departments WHERE company_id = $2 AND LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1`,
+          [String(safeUpdates.department).trim(), oldRow.company_id || 'company-a']
         );
         if (deptRes.rows[0]?.id) {
           pushCol('department_id', deptRes.rows[0].id, 'department');
+          resolvedUpdatedDeptName = deptRes.rows[0].name;
+        }
+      }
+
+      // Sync explicit role updates to employees.role_id + company_memberships
+      const incomingRoleRaw = String(safeUpdates.role || safeUpdates.systemAccess?.role || '').trim();
+      let updatedMembershipRoleKey: string | null = null;
+      let updatedMembershipRoleLabel: string | null = null;
+      if (incomingRoleRaw || isUuid(safeUpdates.roleId)) {
+        const mappedKey = ROLE_KEY_MAP[incomingRoleRaw.toLowerCase()] || 'employee';
+        const safeRoleKey = mappedKey === 'super_admin' ? 'ceo' : mappedKey;
+        updatedMembershipRoleKey = safeRoleKey;
+        updatedMembershipRoleLabel =
+          safeRoleKey === 'ceo'
+            ? 'CEO'
+            : safeRoleKey === 'hr_admin'
+            ? 'HR Manager'
+            : safeRoleKey === 'finance_manager'
+            ? 'Finance Manager'
+            : safeRoleKey === 'dept_manager'
+            ? 'Department Manager'
+            : 'Employee';
+
+        let resolvedRoleId: string | undefined = isUuid(safeUpdates.roleId) ? String(safeUpdates.roleId).trim() : undefined;
+        if (!resolvedRoleId) {
+          const roleRes = await client.query(
+            `SELECT id FROM public.roles WHERE LOWER(key) = LOWER($1) OR LOWER(key) = 'employee' ORDER BY CASE WHEN LOWER(key) = LOWER($1) THEN 0 ELSE 1 END LIMIT 1`,
+            [safeRoleKey]
+          );
+          resolvedRoleId = roleRes.rows[0]?.id;
+        }
+        if (resolvedRoleId) {
+          pushCol('role_id', resolvedRoleId, 'role');
         }
       }
 
@@ -1424,7 +1652,34 @@ export class EmployeeRepository {
       }
 
       const updatedRow = updateRes.rows[0];
-      updatedRow.department_name = oldRow.department_name;
+      updatedRow.department_name = resolvedUpdatedDeptName || oldRow.department_name;
+
+      // Sync role, department, and status changes to company_memberships for this company only
+      try {
+        await client.query('SAVEPOINT sp_update_saas_membership');
+        const membershipStatus = isActiveEmployeeRecord(updatedRow.status, updatedRow.account_status) ? 'ACTIVE' : 'SUSPENDED';
+        await client.query(
+          `UPDATE public.company_memberships
+              SET role_key = COALESCE($3, role_key),
+                  role_label = COALESCE($4, role_label),
+                  department_access = COALESCE($5, department_access),
+                  status = $6,
+                  is_billing_admin = CASE WHEN $3 = 'ceo' THEN TRUE WHEN $3 IS NOT NULL THEN FALSE ELSE is_billing_admin END,
+                  updated_at = NOW()
+            WHERE company_id = $1 AND employee_record_id = $2::uuid`,
+          [
+            updatedRow.company_id || 'company-a',
+            updatedRow.id,
+            updatedMembershipRoleKey,
+            updatedMembershipRoleLabel,
+            resolvedUpdatedDeptName || null,
+            membershipStatus,
+          ]
+        );
+        await client.query('RELEASE SAVEPOINT sp_update_saas_membership');
+      } catch {
+        try { await client.query('ROLLBACK TO SAVEPOINT sp_update_saas_membership'); } catch { /* ignore */ }
+      }
 
       // Record atomic UPDATE audit log
       try {
@@ -1460,6 +1715,7 @@ export class EmployeeRepository {
         id: updated.id,
         employeeId: updated.employeeId,
         email: updated.email,
+        companyId: updated.companyId,
       });
     }
     return updated;
@@ -1472,25 +1728,29 @@ export class EmployeeRepository {
    */
   async deactivateEmployee(
     id: string,
-    context?: { actor?: { id?: string; email?: string; employeeId?: string }; requestId?: string; reason?: string }
+    context?: { actor?: { id?: string; email?: string; employeeId?: string }; requestId?: string; reason?: string; companyId?: string }
   ): Promise<EmployeeRecord | null> {
     if (!id || isUnmockedTestEnv()) return null;
     const cleanId = id.trim();
+    const scopeCompanyId = context?.companyId ? context.companyId.trim() : undefined;
     const performer = context?.actor?.email || context?.actor?.employeeId || 'HR Department';
     const actorUserId = context?.actor?.id || context?.actor?.employeeId || performer;
     const requestId = context?.requestId || crypto.randomUUID();
 
     const deactivated = await withTransaction(async client => {
+      const lookupParams: unknown[] = [cleanId];
+      const lookupCompanyClause = scopeCompanyId ? (lookupParams.push(scopeCompanyId), ` AND e.company_id = $2`) : '';
       const existingRes = await client.query(
         `SELECT e.*, d.name AS department_name
            FROM public.employees e
            LEFT JOIN public.departments d ON d.id = e.department_id
-          WHERE e.id::text = $1 OR LOWER(e.employee_id) = LOWER($1)
+          WHERE (e.id::text = $1 OR LOWER(e.employee_id) = LOWER($1))${lookupCompanyClause}
           FOR UPDATE OF e`,
-        [cleanId]
+        lookupParams
       );
       const oldRow = existingRes.rows[0];
       if (!oldRow) return null;
+      const targetCompanyId = oldRow.company_id || 'company-a';
 
       const existingProfile = stripAllSecretsDeep(
         typeof oldRow.profile_data === 'object' && oldRow.profile_data !== null ? oldRow.profile_data : {}
@@ -1536,11 +1796,27 @@ export class EmployeeRepository {
         try { await client.query('ROLLBACK TO SAVEPOINT sp_soft_deactivate_cols'); } catch { /* ignore */ }
       }
 
+      // Suspend corresponding company_memberships row for this company without affecting other companies
+      try {
+        await client.query('SAVEPOINT sp_deactivate_membership');
+        await client.query(
+          `UPDATE public.company_memberships
+              SET status = 'SUSPENDED', revoked_at = NOW(), updated_at = NOW()
+            WHERE company_id = $1
+              AND (employee_record_id = $2::uuid OR LOWER(COALESCE(employee_code, '')) = LOWER($3))`,
+          [targetCompanyId, oldRow.id, oldRow.employee_id]
+        );
+        await client.query('RELEASE SAVEPOINT sp_deactivate_membership');
+      } catch {
+        try { await client.query('ROLLBACK TO SAVEPOINT sp_deactivate_membership'); } catch { /* ignore */ }
+      }
+
       // Synchronize company_settings mirror with lock (preserves record as Inactive, scrubs passwords)
       try {
         await client.query('SAVEPOINT sp_deactivate_cs');
         const csRes = await client.query(
-          `SELECT setting_val FROM public.company_settings WHERE setting_key = 'employee_profiles_data' FOR UPDATE`
+          `SELECT setting_val FROM public.company_settings WHERE company_id = $1 AND setting_key = 'employee_profiles_data' FOR UPDATE`,
+          [targetCompanyId]
         );
         if (csRes.rows.length > 0) {
           let profilesMap = csRes.rows[0].setting_val || {};
@@ -1561,8 +1837,8 @@ export class EmployeeRepository {
             if (empCode) profilesMap[empCode] = nextEntry;
             if (profilesMap[oldRow.id]) profilesMap[oldRow.id] = nextEntry;
             await client.query(
-              `UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE setting_key = 'employee_profiles_data'`,
-              [JSON.stringify(profilesMap)]
+              `UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE company_id = $2 AND setting_key = 'employee_profiles_data'`,
+              [JSON.stringify(profilesMap), targetCompanyId]
             );
           }
         }
@@ -1607,6 +1883,7 @@ export class EmployeeRepository {
         id: deactivated.id,
         employeeId: deactivated.employeeId,
         email: deactivated.email,
+        companyId: deactivated.companyId,
       });
       try {
         await refreshSessionRepository.revokeAllForUser(deactivated.employeeId);
@@ -1629,7 +1906,7 @@ export class EmployeeRepository {
    */
   async deleteEmployee(
     id: string,
-    context?: { actor?: { id?: string; email?: string; employeeId?: string }; requestId?: string; reason?: string }
+    context?: { actor?: { id?: string; email?: string; employeeId?: string }; requestId?: string; reason?: string; companyId?: string }
   ): Promise<boolean> {
     const deactivated = await this.deactivateEmployee(id, context);
     return Boolean(deactivated);
@@ -1639,28 +1916,34 @@ export class EmployeeRepository {
    * Admin-only Employee Change History: combines immutable employee_profile_audit_logs
    * with non-sensitive auth_audit_logs for forensic investigation.
    */
-  async getEmployeeAuditHistory(identifier: string, limit = 50): Promise<EmployeeAuditEntry[]> {
+  async getEmployeeAuditHistory(identifier: string, limit = 50, companyId?: string): Promise<EmployeeAuditEntry[]> {
     if (!identifier || isUnmockedTestEnv()) return [];
     const cleanId = identifier.trim();
     const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
 
-    const emp = await this.getEmployeeById(cleanId);
+    const emp = await this.getEmployeeById(cleanId, companyId);
+    if (companyId && !emp) return [];
     const targetUuid = emp?.id || (isUuid(cleanId) ? cleanId : null);
     const targetCode = emp?.employeeId || cleanId;
+    const effectiveCompany = emp?.companyId || companyId;
 
     const entries: EmployeeAuditEntry[] = [];
 
     try {
+      const logParams: unknown[] = [targetUuid, targetCode, safeLimit];
+      const companyFilterSql = effectiveCompany
+        ? (logParams.push(effectiveCompany), ` AND company_id = $4`)
+        : '';
       const profileLogs = await query(
         `SELECT id::text, company_id, employee_id::text, employee_code, action, actor_user_id,
                 performed_by, changed_fields, old_values, new_values, effective_dates,
                 operation_result, request_id, created_at::text
            FROM public.employee_profile_audit_logs
-          WHERE ($1::text IS NOT NULL AND employee_id::text = $1::text)
-             OR LOWER(COALESCE(employee_code, '')) = LOWER($2)
+          WHERE (($1::text IS NOT NULL AND employee_id::text = $1::text)
+             OR LOWER(COALESCE(employee_code, '')) = LOWER($2))${companyFilterSql}
           ORDER BY created_at DESC
           LIMIT $3`,
-        [targetUuid, targetCode, safeLimit]
+        logParams
       );
       for (const row of profileLogs.rows) {
         entries.push({
@@ -1715,13 +1998,17 @@ export class EmployeeRepository {
     }
 
     try {
+      const authParams: unknown[] = [targetCode, safeLimit];
+      const authCompanySql = effectiveCompany
+        ? (authParams.push(effectiveCompany), ` AND (company_id = $3 OR company_id IS NULL)`)
+        : '';
       const authLogs = await query(
         `SELECT id::text, action, employee_id, performed_by, performed_at::text, metadata
            FROM public.auth_audit_logs
-          WHERE LOWER(employee_id) = LOWER($1)
+          WHERE LOWER(employee_id) = LOWER($1)${authCompanySql}
           ORDER BY performed_at DESC
           LIMIT $2`,
-        [targetCode, safeLimit]
+        authParams
       );
       for (const row of authLogs.rows) {
         entries.push({
@@ -1776,7 +2063,9 @@ export class EmployeeRepository {
     }
 
     const params: unknown[] = [];
-    const whereClause = companyId ? (params.push(companyId), `WHERE (e.company_id = $1 OR e.company_id IS NULL)`) : '';
+    const whereClause = companyId ? (params.push(companyId), `WHERE e.company_id = $1`) : '';
+    const subCompanyFilter = companyId ? `AND company_id = $1` : '';
+    const subWhereCompany = companyId ? `WHERE company_id = $1` : '';
 
     const res = await query(
       `SELECT
@@ -1788,8 +2077,8 @@ export class EmployeeRepository {
          COUNT(*) FILTER (WHERE COALESCE((e.profile_data->>'isArchived')::boolean, FALSE) = TRUE)::int AS archived_employees,
          COUNT(*) FILTER (WHERE e.department_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.departments d WHERE d.id = e.department_id))::int AS orphaned_department_refs,
          COUNT(*) FILTER (WHERE e.reporting_manager_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.employees m WHERE m.id = e.reporting_manager_id))::int AS orphaned_manager_refs,
-         (SELECT COUNT(*)::int FROM (SELECT LOWER(TRIM(employee_id)) FROM public.employees GROUP BY 1 HAVING COUNT(*) > 1) dc) AS duplicate_employee_codes,
-         (SELECT COUNT(*)::int FROM (SELECT LOWER(TRIM(email::text)) FROM public.employees WHERE email IS NOT NULL AND TRIM(email::text) <> '' GROUP BY 1 HAVING COUNT(*) > 1) de) AS duplicate_emails
+         (SELECT COUNT(*)::int FROM (SELECT LOWER(TRIM(employee_id)) FROM public.employees ${subWhereCompany} GROUP BY 1 HAVING COUNT(*) > 1) dc) AS duplicate_employee_codes,
+         (SELECT COUNT(*)::int FROM (SELECT LOWER(TRIM(email::text)) FROM public.employees WHERE email IS NOT NULL AND TRIM(email::text) <> '' ${subCompanyFilter} GROUP BY 1 HAVING COUNT(*) > 1) de) AS duplicate_emails
        FROM public.employees e
        ${whereClause}`,
       params

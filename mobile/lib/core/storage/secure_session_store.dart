@@ -15,18 +15,28 @@ class SecureSessionStore {
   static const MethodChannel _defaultFallbackChannel =
       MethodChannel('com.businz.hrms/session_storage');
 
-  /// Process-local mirror so sign-in and active API calls never fail even if
-  /// platform storage channels are temporarily unavailable.
+  /// Process-local mirror keyed per storage instance so repeated token reads
+  /// across concurrent API calls resolve in microseconds without hitting the
+  /// Android Keystore platform channel on every request, while keeping separate
+  /// test instances strictly isolated.
   static final Map<String, String> _memoryMirror = <String, String>{};
 
   final FlutterSecureStorage _storage;
   final MethodChannel _fallbackChannel;
 
+  String _cacheKey(String key) => '${identityHashCode(_storage)}|$key';
+
   Future<String?> _readKey(String key) async {
+    final cKey = _cacheKey(key);
+    final cached = _memoryMirror[cKey];
+    if (cached != null && cached.isNotEmpty) {
+      return cached;
+    }
+
     try {
       final secureValue = await _storage.read(key: key);
       if (secureValue != null && secureValue.isNotEmpty) {
-        _memoryMirror[key] = secureValue;
+        _memoryMirror[cKey] = secureValue;
         return secureValue;
       }
     } on MissingPluginException {
@@ -43,19 +53,18 @@ class SecureSessionStore {
         <String, dynamic>{'key': key},
       );
       if (fallbackValue != null && fallbackValue.isNotEmpty) {
-        _memoryMirror[key] = fallbackValue;
+        _memoryMirror[cKey] = fallbackValue;
         return fallbackValue;
       }
     } catch (_) {
       // Ignore if fallback channel is unavailable (e.g., unit tests).
     }
 
-    final cached = _memoryMirror[key];
-    return (cached != null && cached.isNotEmpty) ? cached : null;
+    return null;
   }
 
   Future<void> _writeKey(String key, String value) async {
-    _memoryMirror[key] = value;
+    _memoryMirror[_cacheKey(key)] = value;
     var wroteToSecureStorage = false;
     try {
       await _storage.write(key: key, value: value);
@@ -91,7 +100,7 @@ class SecureSessionStore {
   }
 
   Future<void> _deleteKey(String key) async {
-    _memoryMirror.remove(key);
+    _memoryMirror.remove(_cacheKey(key));
     try {
       await _storage.delete(key: key);
     } catch (_) {}

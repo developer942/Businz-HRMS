@@ -1,5 +1,7 @@
 import pg from 'pg';
 import { env } from './env.js';
+import { tenantTxStorage, runWithTenantContext, getActiveTenantContext, } from './tenantTxContext.js';
+export { runWithTenantContext, getActiveTenantContext };
 const { Pool, types } = pg;
 // Preserve PostgreSQL DATE (OID 1082) columns as exact YYYY-MM-DD calendar strings
 // instead of local-timezone JS Date objects (which stringify to "Mon Nov 30 ..." and shift across TZs).
@@ -45,11 +47,35 @@ export const closeDatabase = async () => {
 databasePool.on('error', (error) => {
     console.error('[PostgreSQL] Unexpected idle client error:', error.message);
 });
-export const query = (text, values = []) => databasePool.query(text, values);
-export const withTransaction = async (work) => {
+export const query = async (text, values = []) => {
+    const activeTenant = tenantTxStorage.getStore();
+    if (!activeTenant) {
+        return databasePool.query(text, values);
+    }
     const client = await databasePool.connect();
     try {
         await client.query('BEGIN');
+        await client.query(`SELECT set_config('app.current_company_id', $1, true), set_config('app.is_platform_super_admin', $2, true)`, [activeTenant.companyId || '', activeTenant.isPlatformSuperAdmin ? 'true' : 'false']);
+        const result = await client.query(text, values);
+        await client.query('COMMIT');
+        return result;
+    }
+    catch (error) {
+        await client.query('ROLLBACK').catch(() => { });
+        throw error;
+    }
+    finally {
+        client.release();
+    }
+};
+export const withTransaction = async (work) => {
+    const activeTenant = tenantTxStorage.getStore();
+    const client = await databasePool.connect();
+    try {
+        await client.query('BEGIN');
+        if (activeTenant) {
+            await client.query(`SELECT set_config('app.current_company_id', $1, true), set_config('app.is_platform_super_admin', $2, true)`, [activeTenant.companyId || '', activeTenant.isPlatformSuperAdmin ? 'true' : 'false']);
+        }
         const result = await work(client);
         await client.query('COMMIT');
         return result;
@@ -61,6 +87,47 @@ export const withTransaction = async (work) => {
     finally {
         client.release();
     }
+};
+/**
+ * Executes work inside a PostgreSQL transaction with transaction-local (SET LOCAL)
+ * multi-tenant session settings used by staged RLS policies.
+ */
+export const withTenantTransaction = async (companyId, isPlatformSuperAdmin, work) => {
+    const client = await databasePool.connect();
+    try {
+        await client.query('BEGIN');
+        await client.query(`SELECT set_config('app.current_company_id', $1, true), set_config('app.is_platform_super_admin', $2, true)`, [companyId || '', isPlatformSuperAdmin ? 'true' : 'false']);
+        const result = await work(client);
+        await client.query('COMMIT');
+        return result;
+    }
+    catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+    }
+    finally {
+        client.release();
+    }
+};
+const tableCache = new Map();
+export const hasDatabaseTable = async (table) => {
+    const clean = String(table || '').trim().toLowerCase();
+    if (!clean)
+        return false;
+    const cached = tableCache.get(clean);
+    if (cached !== undefined)
+        return cached;
+    const result = await query(`SELECT EXISTS (
+       SELECT 1 FROM information_schema.tables
+       WHERE table_schema = 'public' AND table_name = $1
+     ) AS exists`, [clean]);
+    const exists = Boolean(result.rows[0]?.exists);
+    tableCache.set(clean, exists);
+    return exists;
+};
+export const resetSchemaMetadataCacheForTests = () => {
+    tableCache.clear();
+    columnCache.clear();
 };
 const columnCache = new Map();
 export const hasDatabaseColumn = async (table, column) => {

@@ -164,3 +164,95 @@ class AuthRepository {
         'User profile was missing from the server response.');
   }
 }
+
+extension AuthRepositorySaaSExtension on AuthRepository {
+  Future<List<Map<String, dynamic>>> listCompanies() async {
+    final response = await _api.get('/auth/companies');
+    final data = response['data'];
+    if (data is Map) {
+      final raw = data['memberships'] ?? data['companies'];
+      if (raw is List) {
+        return raw
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false);
+      }
+    }
+    return const <Map<String, dynamic>>[];
+  }
+
+  Future<AppUser> switchCompany(String companyId) async {
+    final cleanId = companyId.trim();
+    if (cleanId.isEmpty) {
+      throw const ApiException('Target company ID is required.');
+    }
+    final response = await _api.post('/auth/switch-company', body: {
+      'companyId': cleanId,
+    });
+    return _saveAuthenticatedSession(response);
+  }
+
+  Future<AppUser> selectCompany(
+      String companySelectionToken, String companyId) async {
+    final response = await _api.publicPost('/auth/select-company', {
+      'companySelectionToken': companySelectionToken.trim(),
+      'companyId': companyId.trim(),
+    });
+    return _saveAuthenticatedSession(response);
+  }
+
+  Future<Map<String, dynamic>> fetchWorkspaceEntitlements() async {
+    final response = await _api.get('/saas/workspace/entitlements');
+    final data = response['data'];
+    if (data is Map) {
+      return Map<String, dynamic>.from(data);
+    }
+    return const <String, dynamic>{};
+  }
+
+  /// Instant local cache read for zero-latency app startup (no network wait).
+  Future<AppUser?> readCachedSessionUser() async {
+    final results = await Future.wait<dynamic>([
+      _store.readAccessToken(),
+      _store.readUser(),
+    ]);
+    final token = results[0] as String?;
+    final cachedMap = results[1] as Map<String, dynamic>?;
+    if (token == null || token.isEmpty || cachedMap == null) return null;
+    try {
+      return AppUser.fromJson(cachedMap);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Silent background `/auth/me` verification after instant cached boot.
+  /// Returns `sessionRevoked: true` only when the server explicitly revokes
+  /// or deactivates the account.
+  Future<({AppUser? user, bool sessionRevoked})> verifySessionSilently() async {
+    final token = await _store.readAccessToken();
+    if (token == null || token.isEmpty) {
+      return (user: null, sessionRevoked: true);
+    }
+    try {
+      final response = await _api.get('/auth/me');
+      final user = AuthRepository._extractUser(response);
+      final freshAccess = await _store.readAccessToken() ?? token;
+      final refresh = await _store.readRefreshToken();
+      await _store.save(
+        accessToken: freshAccess,
+        refreshToken: refresh,
+        user: user.toJson(),
+      );
+      return (user: user, sessionRevoked: false);
+    } on ApiException catch (error) {
+      if (error.isUnauthorized || error.code == 'ACCOUNT_DEACTIVATED') {
+        await _store.clear();
+        return (user: null, sessionRevoked: true);
+      }
+      return (user: null, sessionRevoked: false);
+    } catch (_) {
+      return (user: null, sessionRevoked: false);
+    }
+  }
+}

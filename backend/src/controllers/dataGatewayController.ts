@@ -235,6 +235,7 @@ function isSecretCompanySettingKey(key: unknown): boolean {
 }
 
 async function resolveCallerIdentifiers(req: Request): Promise<{
+  callerCompanyId: string;
   callerEmpCode: string;
   callerUuid: string;
   callerName: string;
@@ -242,6 +243,7 @@ async function resolveCallerIdentifiers(req: Request): Promise<{
   callerDesignation: string;
   roleExplicitlySet: boolean;
 }> {
+  const callerCompanyId = String(req.tenant?.companyId || req.user?.company_id || req.user?.companyId || 'company-a').trim() || 'company-a';
   let callerEmpCode = String(req.user?.employeeId || '').trim().toLowerCase();
   let callerUuid = String(req.user?.id || '').trim().toLowerCase();
   const callerEmail = String(req.user?.email || '').trim().toLowerCase();
@@ -250,8 +252,9 @@ async function resolveCallerIdentifiers(req: Request): Promise<{
   let callerDesignation = String((req.user as any)?.designation || '').trim().toLowerCase();
   let roleExplicitlySet = false;
 
-  const cacheKey = `dg_caller_${callerUuid}_${callerEmpCode}_${callerEmail}`;
+  const cacheKey = `dg_caller_${callerCompanyId}_${callerUuid}_${callerEmpCode}_${callerEmail}`;
   const cached = memoryCache.get<{
+    callerCompanyId: string;
     callerEmpCode: string;
     callerUuid: string;
     callerName: string;
@@ -267,9 +270,10 @@ async function resolveCallerIdentifiers(req: Request): Promise<{
               COALESCE((e.profile_data->'systemAccess'->>'roleExplicitlySet')::boolean, FALSE) AS role_explicitly_set
        FROM public.employees e
        LEFT JOIN public.departments d ON d.id = e.department_id
-       WHERE (LOWER(e.employee_id) = $1 AND $1 <> '') OR (LOWER(e.email) = $2 AND $2 <> '') OR e.id::text = $3
+       WHERE e.company_id = $4
+         AND ((LOWER(e.employee_id) = $1 AND $1 <> '') OR (LOWER(e.email) = $2 AND $2 <> '') OR e.id::text = $3)
        LIMIT 1`,
-      [callerEmpCode, callerEmail, callerUuid]
+      [callerEmpCode, callerEmail, callerUuid, callerCompanyId]
     );
     if (res.rows[0]?.id) {
       callerUuid = String(res.rows[0].id).toLowerCase();
@@ -293,7 +297,7 @@ async function resolveCallerIdentifiers(req: Request): Promise<{
   } catch {
     // Ignore lookup fallback errors in mock/test environments
   }
-  const resolved = { callerEmpCode, callerUuid, callerName, callerDepartment, callerDesignation, roleExplicitlySet };
+  const resolved = { callerCompanyId, callerEmpCode, callerUuid, callerName, callerDepartment, callerDesignation, roleExplicitlySet };
   memoryCache.set(cacheKey, resolved, 120);
   return resolved;
 }
@@ -679,7 +683,7 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
       return;
     }
 
-    const [pathname, queryString = ''] = rawPath.split('?');
+    const [pathname, rawQueryString = ''] = rawPath.split('?');
     const table = pathname.replace(/^\/+/, '').split('/')[0].trim();
 
     if (!table || !ALLOWED_TABLES.has(table) || pathname.includes('..')) {
@@ -695,6 +699,7 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
 
     const userRole = req.user.role;
     const {
+      callerCompanyId,
       callerEmpCode,
       callerUuid,
       callerName,
@@ -710,12 +715,55 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
         callerDesignation,
         roleExplicitlySet,
       });
-    const rolePermissions = rbacRepository.getRolePermissions(userRole);
+    const rolePermissions = rbacRepository.getRolePermissions(userRole, callerCompanyId);
+
+    // Tenant isolation enforcement across ALL tenant-owned tables in ALLOWED_TABLES
+    const TENANT_GLOBAL_LOOKUP_TABLES = new Set(['roles']);
+    const searchParams = new URLSearchParams(rawQueryString);
+    if (!TENANT_GLOBAL_LOOKUP_TABLES.has(table)) {
+      const requestedCompanyFilters = searchParams.getAll('company_id');
+      for (const f of requestedCompanyFilters) {
+        const expected = `eq.${callerCompanyId}`;
+        if (f.trim() !== expected) {
+          res.status(403).json({
+            success: false,
+            error: {
+              code: 'TENANT_CONTEXT_MISMATCH',
+              message: 'Cross-tenant query filters are prohibited on the data gateway.',
+            },
+          });
+          return;
+        }
+      }
+      searchParams.delete('company_id');
+      searchParams.set('company_id', `eq.${callerCompanyId}`);
+    }
+    const queryString = searchParams.toString();
+
+    if (method !== 'GET' && !TENANT_GLOBAL_LOOKUP_TABLES.has(table)) {
+      if (Array.isArray(payload)) {
+        payload = payload.map((item) =>
+          item && typeof item === 'object' ? { ...item, company_id: callerCompanyId } : item
+        );
+      } else if (payload && typeof payload === 'object') {
+        payload = { ...payload, company_id: callerCompanyId };
+      }
+    }
+
+    if (method === 'GET' && (table === 'payroll_runs' || table === 'payroll_settings')) {
+      if (!isFinanceAdmin && !isHrAdmin && !isCeoUser) {
+        res.status(403).json({
+          success: false,
+          error: { code: 'FORBIDDEN', message: 'Insufficient permission to access payroll configuration or batch runs.' },
+        });
+        return;
+      }
+    }
 
     // Every authenticated user is permitted to GET /assets (company-wide for CEO/HR,
     // row-scoped to assigned assets for standard staff below). Only write operations
     // require HR/CEO authority or explicit RBAC write permissions.
-    if (table === 'assets' && method !== 'GET' && !isHrAdmin && !isCeoUser) {
+    if ((table === 'assets' || table === 'company_assets') && method !== 'GET' && !isHrAdmin && !isCeoUser) {
       const assetActions = rolePermissions?.modulePermissions.assets || [];
       const requiredAction = method === 'POST'
         ? 'create'
@@ -844,13 +892,82 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
           });
           return;
         }
-      } else if (table === 'shifts' || table === 'departments' || table === 'roles') {
-        if (!isHrAdmin) {
+      } else if (table === 'roles') {
+        res.status(403).json({
+          success: false,
+          error: { code: 'FORBIDDEN', message: 'Direct modifications to roles through the data gateway are disabled. Use /api/v1/rbac.' },
+        });
+        return;
+      } else if (table === 'shifts' || table === 'departments' || table === 'designations' || table === 'job_openings' || table === 'announcements' || table === 'shift_assignments' || table === 'field_duty_assignments') {
+        if (!isHrAdmin && !isCeoUser) {
           res.status(403).json({
             success: false,
-            error: { code: 'FORBIDDEN', message: 'Only HR/CEO administrators can modify organization master data.' },
+            error: { code: 'FORBIDDEN', message: `Only HR/CEO administrators can modify ${table}.` },
           });
           return;
+        }
+      } else if (table === 'candidates') {
+        if (method !== 'POST' && !isHrAdmin && !isCeoUser) {
+          res.status(403).json({
+            success: false,
+            error: { code: 'FORBIDDEN', message: 'Only HR/CEO administrators can update or delete recruitment candidates.' },
+          });
+          return;
+        }
+      } else if (table === 'performance_scores') {
+        if (!isHrAdmin && !isCeoUser && !(rolePermissions?.modulePermissions.performance || []).includes('edit')) {
+          res.status(403).json({
+            success: false,
+            error: { code: 'FORBIDDEN', message: 'Insufficient permission to modify performance scorecards.' },
+          });
+          return;
+        }
+      } else if (table === 'tasks' || table === 'task_assignees' || table === 'task_updates') {
+        if (!isPrivileged) {
+          const taskActions = rolePermissions?.modulePermissions.tasks || [];
+          const canMutateTask =
+            (method === 'POST' && (taskActions.includes('create') || taskActions.includes('edit'))) ||
+            (method === 'PATCH' && taskActions.includes('edit'));
+          if (!canMutateTask) {
+            res.status(403).json({
+              success: false,
+              error: { code: 'FORBIDDEN', message: `Insufficient permission to ${method} ${table}.` },
+            });
+            return;
+          }
+        }
+      } else if (table === 'face_logs' || table === 'shift_requests' || table === 'field_trip_sessions' || table === 'field_location_points' || table === 'field_tracking_alerts') {
+        if (!isHrAdmin && !isCeoUser) {
+          if (method === 'DELETE' || method === 'PUT') {
+            res.status(403).json({
+              success: false,
+              error: { code: 'FORBIDDEN', message: `Only HR/CEO administrators can perform ${method} on ${table}.` },
+            });
+            return;
+          }
+          if (payload && typeof payload === 'object' && !Array.isArray(payload) && callerUuid) {
+            payload.employee_id = callerUuid;
+          }
+        }
+      } else if (table === 'notification_recipients') {
+        if (!isHrAdmin && !isCeoUser && method !== 'PATCH') {
+          res.status(403).json({
+            success: false,
+            error: { code: 'FORBIDDEN', message: 'You can only mark your own notification read status.' },
+          });
+          return;
+        }
+      } else if (table === 'customers' || table === 'customer_visits') {
+        if (!isHrAdmin && !isCeoUser) {
+          const custActions = rolePermissions?.modulePermissions.customer_data || [];
+          const reqAction = method === 'DELETE' ? 'delete' : method === 'POST' ? 'create' : 'edit';
+          if (!custActions.includes(reqAction)) {
+            res.status(403).json({
+              success: false,
+              error: { code: 'FORBIDDEN', message: `Role lacks '${reqAction}' permission on ${table}.` },
+            });
+            return;
+          }
         }
       } else if (table === 'leave_requests' && !isHrAdmin) {
         res.status(403).json({
@@ -907,8 +1024,8 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
           return;
         }
         const currentTaskResult = await query(
-          `SELECT * FROM public.enterprise_tasks WHERE id::text = $1 LIMIT 1`,
-          [taskId]
+          `SELECT * FROM public.enterprise_tasks WHERE id::text = $1 AND company_id = $2 LIMIT 1`,
+          [taskId, callerCompanyId]
         );
         const currentTask = currentTaskResult.rows[0];
         if (!currentTask || !isTaskCreatorCaller(currentTask, callerEmpCode, callerUuid, callerName)) {
@@ -919,9 +1036,9 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
           return;
         }
       } else if (table === 'enterprise_tasks' && !isPrivileged) {
-        const taskPermissions = rbacRepository.getRolePermissions(userRole);
-        const moduleActions = taskPermissions?.modulePermissions.tasks || [];
-        const specialPermissions = taskPermissions?.specialPermissions || [];
+        const rolePerms = rbacRepository.getRolePermissions(userRole, callerCompanyId);
+        const moduleActions = rolePerms?.modulePermissions.tasks || [];
+        const specialPermissions = rolePerms?.specialPermissions || [];
         const canCreateTask = moduleActions.includes('create') ||
           specialPermissions.includes('create_tasks') ||
           specialPermissions.includes('assign_tasks');
@@ -945,8 +1062,8 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
           }
 
           const currentTaskResult = await query(
-            `SELECT * FROM public.enterprise_tasks WHERE id::text = $1 LIMIT 1`,
-            [taskId]
+            `SELECT * FROM public.enterprise_tasks WHERE id::text = $1 AND company_id = $2 LIMIT 1`,
+            [taskId, callerCompanyId]
           );
           const currentTask = currentTaskResult.rows[0];
           const isCreator = currentTask ? isTaskCreatorCaller(currentTask, callerEmpCode, callerUuid, callerName) : false;
@@ -1031,7 +1148,8 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
             let existingMap: Record<string, any> = {};
             try {
               const existingRes = await query(
-                `SELECT setting_val FROM public.company_settings WHERE setting_key = 'employee_profiles_data' LIMIT 1`
+                `SELECT setting_val FROM public.company_settings WHERE setting_key = 'employee_profiles_data' AND company_id = $1 LIMIT 1`,
+                [callerCompanyId]
               );
               const rawExisting = existingRes.rows[0]?.setting_val;
               if (rawExisting && typeof rawExisting === 'object' && !Array.isArray(rawExisting)) {
@@ -1098,7 +1216,8 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
           let existingLoans: any[] = [];
           try {
             const existingRes = await query(
-              `SELECT setting_val FROM public.company_settings WHERE setting_key = 'loan_records_data' LIMIT 1`
+              `SELECT setting_val FROM public.company_settings WHERE setting_key = 'loan_records_data' AND company_id = $1 LIMIT 1`,
+              [callerCompanyId]
             );
             const rawExisting = existingRes.rows[0]?.setting_val;
             if (Array.isArray(rawExisting)) {
@@ -1178,10 +1297,11 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
           {
             allowPrivilegedUpdates: isHrAdmin || isFinanceAdmin || isCeoUser,
             emitNotifications: true,
+            companyId: callerCompanyId,
           }
         );
         if (syncResult.imported.length > 0 || syncResult.updated > 0) {
-          await advanceSalaryRepository.mirrorAllToLegacySettings();
+          await advanceSalaryRepository.mirrorAllToLegacySettings(callerCompanyId);
         }
       } catch (syncErr) {
         console.warn('[DataGateway] Advance salary relational sync warning:', (syncErr as Error)?.message || syncErr);
@@ -1216,10 +1336,16 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
         table === 'leave_requests' ||
         table === 'attendance_records' ||
         table === 'expenses' ||
-        table === 'employee_documents')
+        table === 'employee_documents' ||
+        table === 'face_logs' ||
+        table === 'field_trip_sessions' ||
+        table === 'field_location_points' ||
+        table === 'field_tracking_alerts')
     ) {
       if (Array.isArray(data)) {
         data = data.filter((row) => isRowOwnedByCaller(row, callerEmpCode, callerUuid));
+      } else if (data && !isRowOwnedByCaller(data, callerEmpCode, callerUuid)) {
+        data = null;
       }
     } else if (!isPrivileged && table === 'enterprise_tasks') {
       if (Array.isArray(data)) {
@@ -1227,7 +1353,7 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
       } else if (data && !isTaskVisibleToCaller(data, callerEmpCode, callerUuid, callerName)) {
         data = null;
       }
-    } else if (table === 'assets' && !isHrAdmin && rolePermissions?.dataAccess !== 'all') {
+    } else if ((table === 'assets' || table === 'company_assets') && !isHrAdmin && rolePermissions?.dataAccess !== 'all') {
       if (Array.isArray(data)) {
         data = data.filter((row) => isAssetVisibleToCaller(row, callerEmpCode, callerUuid, callerName));
       } else if (data && !isAssetVisibleToCaller(data, callerEmpCode, callerUuid, callerName)) {

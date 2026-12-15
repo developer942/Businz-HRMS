@@ -265,10 +265,38 @@ export function mapSettingsPayrollRecord(raw) {
     };
 }
 export class PayrollRepository {
-    async getRunByMonth(month, year) {
-        const found = inMemoryRuns.find(r => r.payrollMonth === month && r.payrollYear === year);
+    async getRunByMonth(month, year, companyId = 'company-a') {
+        const cleanCompany = String(companyId || '').trim() || 'company-a';
+        const found = inMemoryRuns.find(r => r.payrollMonth === month && r.payrollYear === year && (r.companyId || 'company-a') === cleanCompany);
         if (found)
             return found;
+        try {
+            const pgRes = await query(`SELECT * FROM public.payroll_runs WHERE payroll_month = $1 AND payroll_year = $2 AND company_id = $3 LIMIT 1`, [month, year, cleanCompany]);
+            const data = pgRes.rows?.[0];
+            if (data) {
+                return {
+                    id: data.id,
+                    companyId: data.company_id || cleanCompany,
+                    payrollMonth: data.payroll_month,
+                    payrollYear: data.payroll_year,
+                    status: data.status,
+                    totalEmployees: data.total_employees,
+                    totalGross: Number(data.total_gross),
+                    totalDeductions: Number(data.total_deductions),
+                    totalNet: Number(data.total_net),
+                    processedBy: data.processed_by_name || data.processed_by,
+                    approvedBy: data.approved_by_name || data.approved_by,
+                    processedAt: data.processed_at,
+                    approvedAt: data.approved_at,
+                    paidAt: data.paid_at,
+                    createdAt: data.created_at,
+                    updatedAt: data.updated_at,
+                };
+            }
+        }
+        catch {
+            // Fall through to Supabase fallback
+        }
         if (isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
@@ -277,10 +305,12 @@ export class PayrollRepository {
                     .select('*')
                     .eq('payroll_month', month)
                     .eq('payroll_year', year)
+                    .eq('company_id', cleanCompany)
                     .maybeSingle();
                 if (data && !error) {
                     return {
                         id: data.id,
+                        companyId: data.company_id || cleanCompany,
                         payrollMonth: data.payroll_month,
                         payrollYear: data.payroll_year,
                         status: data.status,
@@ -304,17 +334,52 @@ export class PayrollRepository {
         }
         return null;
     }
-    async getRunById(id) {
-        const memory = inMemoryRuns.find(r => r.id === id);
+    async getRunById(id, companyId) {
+        const cleanCompany = companyId ? String(companyId).trim() : undefined;
+        const memory = inMemoryRuns.find(r => r.id === id && (!cleanCompany || (r.companyId || 'company-a') === cleanCompany));
         if (memory)
             return memory;
+        try {
+            const sql = cleanCompany
+                ? `SELECT * FROM public.payroll_runs WHERE id = $1 AND company_id = $2 LIMIT 1`
+                : `SELECT * FROM public.payroll_runs WHERE id = $1 LIMIT 1`;
+            const params = cleanCompany ? [id, cleanCompany] : [id];
+            const pgRes = await query(sql, params);
+            const data = pgRes.rows?.[0];
+            if (data) {
+                return {
+                    id: data.id,
+                    companyId: data.company_id || 'company-a',
+                    payrollMonth: data.payroll_month,
+                    payrollYear: data.payroll_year,
+                    status: data.status,
+                    totalEmployees: data.total_employees,
+                    totalGross: Number(data.total_gross),
+                    totalDeductions: Number(data.total_deductions),
+                    totalNet: Number(data.total_net),
+                    processedBy: data.processed_by_name || data.processed_by,
+                    approvedBy: data.approved_by_name || data.approved_by,
+                    processedAt: data.processed_at,
+                    approvedAt: data.approved_at,
+                    paidAt: data.paid_at,
+                    createdAt: data.created_at,
+                    updatedAt: data.updated_at,
+                };
+            }
+        }
+        catch {
+            // Fall through
+        }
         if (isRealSupabaseConfigured()) {
-            const { data, error } = await getSupabaseAdmin().from('payroll_runs').select('*').eq('id', id).maybeSingle();
+            let qb = getSupabaseAdmin().from('payroll_runs').select('*').eq('id', id);
+            if (cleanCompany)
+                qb = qb.eq('company_id', cleanCompany);
+            const { data, error } = await qb.maybeSingle();
             if (error)
                 throw new Error(`Payroll run lookup failed: ${error.message}`);
             if (data)
                 return {
-                    id: data.id, payrollMonth: data.payroll_month, payrollYear: data.payroll_year, status: data.status,
+                    id: data.id, companyId: data.company_id || 'company-a', payrollMonth: data.payroll_month, payrollYear: data.payroll_year, status: data.status,
                     totalEmployees: data.total_employees, totalGross: Number(data.total_gross),
                     totalDeductions: Number(data.total_deductions), totalNet: Number(data.total_net),
                     processedBy: data.processed_by_name || data.processed_by, approvedBy: data.approved_by_name || data.approved_by,
@@ -324,18 +389,47 @@ export class PayrollRepository {
         }
         return null;
     }
-    async getAllRuns() {
+    async getAllRuns(companyId = 'company-a') {
+        const cleanCompany = String(companyId || '').trim() || 'company-a';
+        try {
+            const pgRes = await query(`SELECT * FROM public.payroll_runs WHERE company_id = $1 ORDER BY payroll_year DESC, payroll_month DESC`, [cleanCompany]);
+            if (Array.isArray(pgRes.rows) && pgRes.rows.length > 0) {
+                return pgRes.rows.map(d => ({
+                    id: d.id,
+                    companyId: d.company_id || cleanCompany,
+                    payrollMonth: d.payroll_month,
+                    payrollYear: d.payroll_year,
+                    status: d.status,
+                    totalEmployees: d.total_employees,
+                    totalGross: Number(d.total_gross),
+                    totalDeductions: Number(d.total_deductions),
+                    totalNet: Number(d.total_net),
+                    processedBy: d.processed_by_name || d.processed_by,
+                    approvedBy: d.approved_by_name || d.approved_by,
+                    processedAt: d.processed_at,
+                    approvedAt: d.approved_at,
+                    paidAt: d.paid_at,
+                    createdAt: d.created_at,
+                    updatedAt: d.updated_at,
+                }));
+            }
+        }
+        catch {
+            // Fallback
+        }
         if (isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
                 const { data, error } = await supabase
                     .from('payroll_runs')
                     .select('*')
+                    .eq('company_id', cleanCompany)
                     .order('payroll_year', { ascending: false })
                     .order('payroll_month', { ascending: false });
                 if (data && !error && data.length > 0) {
                     return data.map(d => ({
                         id: d.id,
+                        companyId: d.company_id || cleanCompany,
                         payrollMonth: d.payroll_month,
                         payrollYear: d.payroll_year,
                         status: d.status,
@@ -357,16 +451,18 @@ export class PayrollRepository {
                 console.warn('Database error in getAllRuns:', err);
             }
         }
-        return inMemoryRuns;
+        return inMemoryRuns.filter(r => (r.companyId || 'company-a') === cleanCompany);
     }
-    async createRun(month, year) {
-        const existing = await this.getRunByMonth(month, year);
+    async createRun(month, year, companyId = 'company-a') {
+        const cleanCompany = String(companyId || '').trim() || 'company-a';
+        const existing = await this.getRunByMonth(month, year, cleanCompany);
         if (existing) {
             throw new Error(`Payroll run for ${month}/${year} already exists with status ${existing.status}`);
         }
         const id = randomUUID();
         const newRun = {
             id,
+            companyId: cleanCompany,
             payrollMonth: month,
             payrollYear: year,
             status: 'DRAFT',
@@ -381,8 +477,8 @@ export class PayrollRepository {
         let savedDirectPg = false;
         try {
             await query(`INSERT INTO public.payroll_runs (
-           id, payroll_month, payroll_year, status, total_employees, total_gross, total_deductions, total_net
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [
+           id, payroll_month, payroll_year, status, total_employees, total_gross, total_deductions, total_net, company_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [
                 newRun.id,
                 newRun.payrollMonth,
                 newRun.payrollYear,
@@ -391,6 +487,7 @@ export class PayrollRepository {
                 newRun.totalGross,
                 newRun.totalDeductions,
                 newRun.totalNet,
+                cleanCompany,
             ]);
             savedDirectPg = true;
         }
@@ -404,6 +501,7 @@ export class PayrollRepository {
                 const supabase = getSupabaseAdmin();
                 const { error } = await supabase.from('payroll_runs').insert({
                     id: newRun.id,
+                    company_id: cleanCompany,
                     payroll_month: newRun.payrollMonth,
                     payroll_year: newRun.payrollYear,
                     status: newRun.status,
@@ -423,13 +521,15 @@ export class PayrollRepository {
         return newRun;
     }
     async saveProcessedRun(runId, records, processorName, options) {
-        let run = inMemoryRuns.find(r => r.id === runId) || null;
+        const scopedCompany = options?.companyId ? String(options.companyId).trim() : undefined;
+        let run = inMemoryRuns.find(r => r.id === runId && (!scopedCompany || (r.companyId || 'company-a') === scopedCompany)) || null;
         if (!run) {
-            run = await this.getRunById(runId);
+            run = await this.getRunById(runId, scopedCompany);
         }
         if (!run) {
             throw new Error(`Payroll run ${runId} not found`);
         }
+        const cleanCompany = scopedCompany || run.companyId || 'company-a';
         if (run.status === 'PAID') {
             throw new Error('Cannot re-process an already PAID payroll run');
         }
@@ -441,6 +541,7 @@ export class PayrollRepository {
         const totalDeductions = records.reduce((acc, r) => acc + r.totalDeductions, 0);
         const totalNet = records.reduce((acc, r) => acc + r.netSalary, 0);
         run.status = 'PROCESSED';
+        run.companyId = cleanCompany;
         run.totalEmployees = records.length;
         run.totalGross = Number(totalGross.toFixed(2));
         run.totalDeductions = Number(totalDeductions.toFixed(2));
@@ -448,12 +549,12 @@ export class PayrollRepository {
         run.processedBy = processorName;
         run.processedAt = new Date().toISOString();
         run.updatedAt = new Date().toISOString();
-        inMemoryRecords.set(runId, records);
-        const hasPgRun = await query(`SELECT id FROM public.payroll_runs WHERE id = $1 LIMIT 1`, [runId]).then(r => Boolean(r.rows?.[0]?.id)).catch(() => false);
+        inMemoryRecords.set(runId, records.map(r => ({ ...r, companyId: cleanCompany })));
+        const hasPgRun = await query(`SELECT id FROM public.payroll_runs WHERE id = $1 AND company_id = $2 LIMIT 1`, [runId, cleanCompany]).then(r => Boolean(r.rows?.[0]?.id)).catch(() => false);
         if (hasPgRun || isRealSupabaseConfigured()) {
             try {
                 await withTransaction(async (client) => {
-                    const locked = await client.query(`SELECT status FROM public.payroll_runs WHERE id=$1 FOR UPDATE`, [runId]);
+                    const locked = await client.query(`SELECT status FROM public.payroll_runs WHERE id=$1 AND company_id=$2 FOR UPDATE`, [runId, cleanCompany]);
                     if (!locked.rows[0])
                         throw new Error(`Payroll run ${runId} not found in PostgreSQL`);
                     const dbStatus = locked.rows[0].status;
@@ -466,15 +567,15 @@ export class PayrollRepository {
                             ? `('DRAFT', 'PROCESSED')`
                             : `('DRAFT')`;
                     for (const record of records) {
-                        const employee = await client.query(`SELECT id FROM public.employees WHERE employee_id=$1 LIMIT 1`, [record.employeeId]);
+                        const employee = await client.query(`SELECT id FROM public.employees WHERE employee_id=$1 AND company_id=$2 LIMIT 1`, [record.employeeId, cleanCompany]);
                         if (!employee.rows[0])
                             throw new Error(`Employee ${record.employeeId} not found while saving payroll`);
                         const calDaysRec = getCalendarDaysInMonth(record.payrollMonth, record.payrollYear);
                         const periodEndIso = `${record.payrollYear}-${String(record.payrollMonth).padStart(2, '0')}-${String(calDaysRec).padStart(2, '0')}`;
                         const periodStartIso = `${record.payrollYear}-${String(record.payrollMonth).padStart(2, '0')}-01`;
-                        const structure = await client.query(`SELECT id FROM public.salary_structures WHERE employee_id=$1 AND is_active=TRUE
+                        const structure = await client.query(`SELECT id FROM public.salary_structures WHERE employee_id=$1 AND company_id=$4 AND is_active=TRUE
                 AND effective_from <= $2::date AND (effective_to IS NULL OR effective_to >= $3::date)
-                ORDER BY effective_from DESC LIMIT 1`, [employee.rows[0].id, periodEndIso, periodStartIso]);
+                ORDER BY effective_from DESC LIMIT 1`, [employee.rows[0].id, periodEndIso, periodStartIso, cleanCompany]);
                         const hasExtendedCols = await hasDatabaseColumn('payroll_records', 'calculation_snapshot').catch(() => false);
                         if (hasExtendedCols) {
                             await client.query(`INSERT INTO public.payroll_records(payroll_run_id,employee_id,salary_structure_id,payroll_month,payroll_year,
@@ -482,8 +583,8 @@ export class PayrollRepository {
                    bonus,incentive,commission,other_earnings,gross_salary,pf_base,pf_rate,pf_amount,esic_base,esic_rate,esic_amount,
                    professional_tax,lop_days,lop_amount,late_attendance_deduction,late_count,late_policy_details,
                    advance_recovery,loan_recovery,other_deductions,total_deductions,net_salary,status,needs_recalculation,
-                   calculation_version,settings_version,calculation_snapshot)
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,'PROCESSED',FALSE,1,$37,$38::jsonb)
+                   calculation_version,settings_version,calculation_snapshot,company_id)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,'PROCESSED',FALSE,1,$37,$38::jsonb,$39)
                  ON CONFLICT(employee_id,payroll_month,payroll_year) DO UPDATE SET
                    payroll_run_id=EXCLUDED.payroll_run_id,salary_structure_id=EXCLUDED.salary_structure_id,
                    basic_salary=EXCLUDED.basic_salary,da=EXCLUDED.da,conveyance=EXCLUDED.conveyance,hra=EXCLUDED.hra,
@@ -498,7 +599,8 @@ export class PayrollRepository {
                    other_deductions=EXCLUDED.other_deductions,total_deductions=EXCLUDED.total_deductions,
                    net_salary=EXCLUDED.net_salary,status='PROCESSED',needs_recalculation=FALSE,
                    calculation_version=COALESCE(public.payroll_records.calculation_version, 1) + 1,
-                   settings_version=EXCLUDED.settings_version,calculation_snapshot=EXCLUDED.calculation_snapshot,updated_at=NOW()
+                   settings_version=EXCLUDED.settings_version,calculation_snapshot=EXCLUDED.calculation_snapshot,
+                   company_id=EXCLUDED.company_id,updated_at=NOW()
                  WHERE public.payroll_records.status IN ${allowedUpdateStatuses}`, [
                                 runId, employee.rows[0].id, structure.rows[0]?.id || null, record.payrollMonth, record.payrollYear,
                                 record.basicSalary, record.da, record.conveyance, record.hra, record.attendanceBonus,
@@ -508,15 +610,15 @@ export class PayrollRepository {
                                 record.professionalTax, record.lopDays, record.lopAmount,
                                 record.lateAttendanceDeduction ?? 0, record.lateCount ?? 0, record.latePolicyDetails ?? null,
                                 record.advanceRecovery, record.loanRecovery, record.otherDeductions, record.totalDeductions, record.netSalary,
-                                record.settingsVersion ?? 1, JSON.stringify(record),
+                                record.settingsVersion ?? 1, JSON.stringify(record), cleanCompany,
                             ]);
                         }
                         else {
                             await client.query(`INSERT INTO public.payroll_records(payroll_run_id,employee_id,salary_structure_id,payroll_month,payroll_year,
                    basic_salary,da,conveyance,hra,attendance_bonus,overtime_amount,bonus,incentive,commission,other_earnings,
                    gross_salary,pf_base,pf_rate,pf_amount,esic_base,esic_rate,esic_amount,professional_tax,lop_days,lop_amount,
-                   advance_recovery,loan_recovery,other_deductions,total_deductions,net_salary,status,needs_recalculation)
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,'PROCESSED',FALSE)
+                   advance_recovery,loan_recovery,other_deductions,total_deductions,net_salary,status,needs_recalculation,company_id)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,'PROCESSED',FALSE,$31)
                  ON CONFLICT(employee_id,payroll_month,payroll_year) DO UPDATE SET
                    payroll_run_id=EXCLUDED.payroll_run_id,salary_structure_id=EXCLUDED.salary_structure_id,
                    basic_salary=EXCLUDED.basic_salary,da=EXCLUDED.da,conveyance=EXCLUDED.conveyance,hra=EXCLUDED.hra,
@@ -527,20 +629,20 @@ export class PayrollRepository {
                    professional_tax=EXCLUDED.professional_tax,lop_days=EXCLUDED.lop_days,lop_amount=EXCLUDED.lop_amount,
                    advance_recovery=EXCLUDED.advance_recovery,loan_recovery=EXCLUDED.loan_recovery,
                    other_deductions=EXCLUDED.other_deductions,total_deductions=EXCLUDED.total_deductions,
-                   net_salary=EXCLUDED.net_salary,status='PROCESSED',needs_recalculation=FALSE,updated_at=NOW()
+                   net_salary=EXCLUDED.net_salary,status='PROCESSED',needs_recalculation=FALSE,company_id=EXCLUDED.company_id,updated_at=NOW()
                  WHERE public.payroll_records.status IN ${allowedUpdateStatuses}`, [runId, employee.rows[0].id, structure.rows[0]?.id || null, record.payrollMonth, record.payrollYear,
                                 record.basicSalary, record.da, record.conveyance, record.hra, record.attendanceBonus, record.overtimeAmount,
                                 record.bonus, record.incentive, record.commission, record.otherEarnings, record.grossSalary,
                                 record.pfBase, record.pfRate, record.pfAmount, record.esicBase, record.esicRate, record.esicAmount,
                                 record.professionalTax, record.lopDays, record.lopAmount, record.advanceRecovery, record.loanRecovery,
-                                record.otherDeductions, record.totalDeductions, record.netSalary]);
+                                record.otherDeductions, record.totalDeductions, record.netSalary, cleanCompany]);
                         }
                     }
                     await client.query(`UPDATE public.payroll_runs SET status='PROCESSED',total_employees=$2,total_gross=$3,
-               total_deductions=$4,total_net=$5,processed_by_name=$6,processed_at=$7,updated_at=NOW() WHERE id=$1`, [runId, run.totalEmployees, run.totalGross, run.totalDeductions, run.totalNet, processorName, run.processedAt]);
+               total_deductions=$4,total_net=$5,processed_by_name=$6,processed_at=$7,updated_at=NOW() WHERE id=$1 AND company_id=$8`, [runId, run.totalEmployees, run.totalGross, run.totalDeductions, run.totalNet, processorName, run.processedAt, cleanCompany]);
                 });
                 // Also save to company_settings.payroll_records_data via direct PG for Web/Mobile synchronization (preserving Paid/Locked records)
-                const csRes = await query(`SELECT id, setting_val FROM public.company_settings WHERE setting_key = 'payroll_records_data' LIMIT 1`).catch(() => ({ rows: [] }));
+                const csRes = await query(`SELECT id, setting_val FROM public.company_settings WHERE setting_key = 'payroll_records_data' AND company_id = $1 LIMIT 1`, [cleanCompany]).catch(() => ({ rows: [] }));
                 const csData = csRes.rows?.[0] || null;
                 const currentRecords = Array.isArray(csData?.setting_val) ? csData.setting_val : [];
                 const lockedCurrent = currentRecords.filter(cr => cr && (cr.status === 'Paid' || cr.status === 'PAID' || cr.status === 'APPROVED' || cr.isLocked) && !options?.forceApproved);
@@ -568,8 +670,8 @@ export class PayrollRepository {
                     await query(`UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE id = $2`, [JSON.stringify(mergedRecords), csData.id]).catch(() => { });
                 }
                 else {
-                    await query(`INSERT INTO public.company_settings (setting_key, setting_val) VALUES ('payroll_records_data', $1::jsonb)
-             ON CONFLICT (setting_key) DO UPDATE SET setting_val = EXCLUDED.setting_val, updated_at = NOW()`, [JSON.stringify(mergedRecords)]).catch(() => { });
+                    await query(`INSERT INTO public.company_settings (company_id, setting_key, setting_val) VALUES ($2, 'payroll_records_data', $1::jsonb)
+             ON CONFLICT (company_id, setting_key) DO UPDATE SET setting_val = EXCLUDED.setting_val, updated_at = NOW()`, [JSON.stringify(mergedRecords), cleanCompany]).catch(() => { });
                 }
             }
             catch (err) {
@@ -580,14 +682,16 @@ export class PayrollRepository {
         }
         return run;
     }
-    async updateRunStatus(runId, status, approverName) {
-        let run = inMemoryRuns.find(r => r.id === runId) || null;
+    async updateRunStatus(runId, status, approverName, companyId) {
+        const scopedCompany = companyId ? String(companyId).trim() : undefined;
+        let run = inMemoryRuns.find(r => r.id === runId && (!scopedCompany || (r.companyId || 'company-a') === scopedCompany)) || null;
         if (!run) {
-            run = await this.getRunById(runId);
+            run = await this.getRunById(runId, scopedCompany);
         }
         if (!run) {
             throw new Error(`Payroll run ${runId} not found`);
         }
+        const cleanCompany = scopedCompany || run.companyId || 'company-a';
         if (run.status === 'PAID' && status !== 'PAID') {
             throw new Error('Cannot change status of an already PAID payroll run');
         }
@@ -604,7 +708,54 @@ export class PayrollRepository {
         else if (status === 'PAID') {
             run.paidAt = new Date().toISOString();
         }
-        if (isRealSupabaseConfigured()) {
+        // Direct PostgreSQL status update when persisted in PG
+        let updatedDirectPg = false;
+        try {
+            const updRun = await query(`UPDATE public.payroll_runs
+            SET status = $2,
+                approved_by_name = COALESCE($3, approved_by_name),
+                approved_at = COALESCE($4::timestamptz, approved_at),
+                paid_at = COALESCE($5::timestamptz, paid_at),
+                updated_at = NOW()
+          WHERE id = $1 AND company_id = $6
+          RETURNING id`, [runId, run.status, run.approvedBy || null, run.approvedAt || null, run.paidAt || null, cleanCompany]);
+            if (updRun.rows?.[0]?.id) {
+                updatedDirectPg = true;
+                if (status === 'APPROVED' || status === 'PAID') {
+                    await query(`UPDATE public.payroll_records SET status = $2, updated_at = NOW() WHERE payroll_run_id = $1 AND company_id = $3`, [runId, status, cleanCompany]);
+                    try {
+                        const csRes = await query(`SELECT id, setting_val FROM public.company_settings WHERE setting_key = 'payroll_records_data' AND company_id = $1 LIMIT 1`, [cleanCompany]);
+                        const csData = csRes.rows?.[0];
+                        if (csData?.id && Array.isArray(csData.setting_val)) {
+                            const displayStatus = status === 'PAID' ? 'Paid' : 'APPROVED';
+                            const updatedList = csData.setting_val.map((entry) => {
+                                if (!entry || typeof entry !== 'object')
+                                    return entry;
+                                const entryMonth = Number(entry.payrollMonth ?? 0);
+                                const entryYear = Number(entry.payrollYear ?? entry.year ?? 0);
+                                if (entryMonth === run.payrollMonth && entryYear === run.payrollYear) {
+                                    return {
+                                        ...entry,
+                                        status: displayStatus,
+                                        isLocked: status === 'PAID' ? true : entry.isLocked,
+                                        updatedAt: run.updatedAt,
+                                    };
+                                }
+                                return entry;
+                            });
+                            await query(`UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE id = $2`, [JSON.stringify(updatedList), csData.id]);
+                        }
+                    }
+                    catch {
+                        // Non-fatal compatibility sync
+                    }
+                }
+            }
+        }
+        catch {
+            // Fall through to Supabase client fallback
+        }
+        if (!updatedDirectPg && isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
                 const payload = {
@@ -620,11 +771,16 @@ export class PayrollRepository {
                 const { error } = await supabase
                     .from('payroll_runs')
                     .update(payload)
-                    .eq('id', runId);
+                    .eq('id', runId)
+                    .eq('company_id', cleanCompany);
                 if (error)
                     throw new Error(`Payroll status update failed: ${error.message}`);
                 if (status === 'APPROVED' || status === 'PAID') {
-                    const { error: recordError } = await supabase.from('payroll_records').update({ status, updated_at: run.updatedAt }).eq('payroll_run_id', runId);
+                    const { error: recordError } = await supabase
+                        .from('payroll_records')
+                        .update({ status, updated_at: run.updatedAt })
+                        .eq('payroll_run_id', runId)
+                        .eq('company_id', cleanCompany);
                     if (recordError)
                         throw new Error(`Payroll record finalization failed: ${recordError.message}`);
                     // Keep company_settings.payroll_records_data synchronized with authoritative run status
@@ -632,6 +788,7 @@ export class PayrollRepository {
                         const { data: csData } = await supabase
                             .from('company_settings')
                             .select('id, setting_val')
+                            .eq('company_id', cleanCompany)
                             .eq('setting_key', 'payroll_records_data')
                             .maybeSingle();
                         if (csData?.id && Array.isArray(csData.setting_val)) {
@@ -669,182 +826,202 @@ export class PayrollRepository {
         }
         return run;
     }
-    async getRecordsForRun(runId) {
-        if (isRealSupabaseConfigured()) {
-            try {
-                const result = await query(`SELECT pr.*,e.employee_id AS employee_code,e.status AS employee_status,e.designation,ss.monthly_salary,pa.working_days,pa.present_days,pa.overtime_hours
+    async getRecordsForRun(runId, companyId) {
+        const cleanCompany = companyId ? String(companyId).trim() : undefined;
+        try {
+            const sql = cleanCompany
+                ? `SELECT pr.*,e.employee_id AS employee_code,e.status AS employee_status,e.designation,ss.monthly_salary,pa.working_days,pa.present_days,pa.overtime_hours
+             FROM public.payroll_records pr JOIN public.employees e ON e.id=pr.employee_id
+             LEFT JOIN public.salary_structures ss ON ss.id=pr.salary_structure_id
+             LEFT JOIN public.payroll_attendance pa ON pa.payroll_record_id=pr.id
+            WHERE pr.payroll_run_id=$1
+              AND pr.company_id=$2
+              AND LOWER(COALESCE(e.status::text, 'active')) = 'active'
+            ORDER BY e.employee_id`
+                : `SELECT pr.*,e.employee_id AS employee_code,e.status AS employee_status,e.designation,ss.monthly_salary,pa.working_days,pa.present_days,pa.overtime_hours
              FROM public.payroll_records pr JOIN public.employees e ON e.id=pr.employee_id
              LEFT JOIN public.salary_structures ss ON ss.id=pr.salary_structure_id
              LEFT JOIN public.payroll_attendance pa ON pa.payroll_record_id=pr.id
             WHERE pr.payroll_run_id=$1
               AND LOWER(COALESCE(e.status::text, 'active')) = 'active'
-            ORDER BY e.employee_id`, [runId]);
+            ORDER BY e.employee_id`;
+            const result = await query(sql, cleanCompany ? [runId, cleanCompany] : [runId]);
+            if (Array.isArray(result.rows) && result.rows.length > 0) {
                 return result.rows
                     .filter(row => !isCeoOrOwnerEmployee({ employeeId: row.employee_code, designation: row.designation }))
                     .map(mapPayrollRecord)
                     .filter(r => r.employeeId !== 'VRM-001' && r.employeeId !== 'EMP-000');
             }
-            catch (err) {
+        }
+        catch (err) {
+            if (isRealSupabaseConfigured())
                 throw err;
+        }
+        const mem = inMemoryRecords.get(runId) || [];
+        return cleanCompany ? mem.filter(r => (r.companyId || 'company-a') === cleanCompany) : mem;
+    }
+    async getAllProcessedRecords(companyId = 'company-a') {
+        const cleanCompany = String(companyId || '').trim() || 'company-a';
+        // Build authoritative SQL-Active non-CEO employee set for this company so Inactive/CEO/cross-tenant records never leak
+        const activeEmpSet = new Set();
+        let hasActiveDirectory = false;
+        try {
+            const activeEmps = await employeeRepository.getAllEmployees({ includeInactive: false, companyId: cleanCompany });
+            hasActiveDirectory = true;
+            for (const emp of activeEmps) {
+                const st = String(emp.status || 'Active').trim().toLowerCase();
+                if (st !== 'active' || isCeoOrOwnerEmployee(emp))
+                    continue;
+                if (emp.employeeId)
+                    activeEmpSet.add(String(emp.employeeId).trim().toUpperCase());
+                if (emp.id)
+                    activeEmpSet.add(String(emp.id).trim().toUpperCase());
             }
         }
-        return inMemoryRecords.get(runId) || [];
-    }
-    async getAllProcessedRecords() {
-        if (isRealSupabaseConfigured()) {
-            // Build authoritative SQL-Active non-CEO employee set so Inactive/CEO records never leak
-            const activeEmpSet = new Set();
-            let hasActiveDirectory = false;
-            try {
-                const activeEmps = await employeeRepository.getAllEmployees({ includeInactive: false });
-                hasActiveDirectory = true;
-                for (const emp of activeEmps) {
-                    const st = String(emp.status || 'Active').trim().toLowerCase();
-                    if (st !== 'active' || isCeoOrOwnerEmployee(emp))
+        catch (err) {
+            console.warn('[PayrollRepository] active employee lookup warning:', err);
+        }
+        const isAllowedActiveEmployee = (code, row) => {
+            if (!code || code === 'VRM-001' || code === 'EMP-000')
+                return false;
+            if (row && isCeoOrOwnerEmployee({ employeeId: code, designation: row.designation, departmentName: row.department_name || row.department })) {
+                return false;
+            }
+            if (hasActiveDirectory) {
+                return activeEmpSet.has(code);
+            }
+            return true;
+        };
+        // Pre-load Web company_settings payroll_records_data indexed by (CODE_YEAR_MONTH)
+        const settingsByKey = new Map();
+        try {
+            const settingsRes = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = 'payroll_records_data' AND company_id = $1 LIMIT 1`, [cleanCompany]);
+            const val = settingsRes.rows[0]?.setting_val;
+            if (Array.isArray(val)) {
+                for (const raw of val) {
+                    if (!raw || typeof raw !== 'object')
                         continue;
-                    if (emp.employeeId)
-                        activeEmpSet.add(String(emp.employeeId).trim().toUpperCase());
-                    if (emp.id)
-                        activeEmpSet.add(String(emp.id).trim().toUpperCase());
-                }
-            }
-            catch (err) {
-                console.warn('[PayrollRepository] active employee lookup warning:', err);
-            }
-            const isAllowedActiveEmployee = (code, row) => {
-                if (!code || code === 'VRM-001' || code === 'EMP-000')
-                    return false;
-                if (row && isCeoOrOwnerEmployee({ employeeId: code, designation: row.designation, departmentName: row.department_name || row.department })) {
-                    return false;
-                }
-                if (hasActiveDirectory) {
-                    return activeEmpSet.has(code);
-                }
-                return true;
-            };
-            // Pre-load Web company_settings payroll_records_data indexed by (CODE_YEAR_MONTH)
-            const settingsByKey = new Map();
-            try {
-                const settingsRes = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = 'payroll_records_data' LIMIT 1`);
-                const val = settingsRes.rows[0]?.setting_val;
-                if (Array.isArray(val)) {
-                    for (const raw of val) {
-                        if (!raw || typeof raw !== 'object')
-                            continue;
-                        const mapped = mapSettingsPayrollRecord(raw);
-                        const code = (mapped.employeeId || '').toUpperCase();
-                        if (!isAllowedActiveEmployee(code, raw))
-                            continue;
-                        const key = `${code}_${mapped.payrollYear}_${mapped.payrollMonth}`;
-                        settingsByKey.set(key, mapped);
-                    }
-                }
-            }
-            catch (err) {
-                console.warn('[PayrollRepository] company_settings payroll_records_data read warning:', err);
-            }
-            // Mirror Web HRMSContext.tsx:
-            // 1. Read relational public.payroll_records (joined to SQL-Active employees) FIRST,
-            //    overlaying rich saved settings metadata for matching active employees.
-            const merged = new Map();
-            try {
-                const [hasPayrollYear, hasSalaryStructureId, hasPayrollAttendance] = await Promise.all([
-                    hasDatabaseColumn('payroll_records', 'payroll_year'),
-                    hasDatabaseColumn('payroll_records', 'salary_structure_id'),
-                    hasDatabaseColumn('payroll_attendance', 'payroll_record_id'),
-                ]);
-                const sql = hasPayrollYear && hasSalaryStructureId && hasPayrollAttendance
-                    ? `SELECT pr.*, e.employee_id AS employee_code, e.status AS employee_status,
-                    TRIM(COALESCE(e.first_name, '') || ' ' || COALESCE(e.last_name, '')) AS employee_name,
-                    e.designation, d.name AS department_name,
-                    ss.monthly_salary, pa.working_days, pa.present_days, pa.overtime_hours
-               FROM public.payroll_records pr
-               JOIN public.employees e ON e.id = pr.employee_id
-               LEFT JOIN public.departments d ON d.id = e.department_id
-               LEFT JOIN public.salary_structures ss ON ss.id = pr.salary_structure_id
-               LEFT JOIN public.payroll_attendance pa ON pa.payroll_record_id = pr.id
-              WHERE pr.status::text IN ('PROCESSED','APPROVED','PAID','Processed','Paid','Verified')
-                AND LOWER(COALESCE(e.status::text, 'active')) = 'active'
-              ORDER BY pr.payroll_year DESC, pr.payroll_month DESC, e.employee_id`
-                    : `SELECT pr.*, e.employee_id AS employee_code, e.status AS employee_status,
-                    TRIM(COALESCE(e.first_name, '') || ' ' || COALESCE(e.last_name, '')) AS employee_name,
-                    e.designation, d.name AS department_name
-               FROM public.payroll_records pr
-               JOIN public.employees e ON e.id = pr.employee_id
-               LEFT JOIN public.departments d ON d.id = e.department_id
-              WHERE pr.status::text IN ('PROCESSED','APPROVED','PAID','Processed','Paid','Verified','Pending')
-                AND LOWER(COALESCE(e.status::text, 'active')) = 'active'
-              ORDER BY pr.payroll_month DESC, e.employee_id`;
-                const result = await query(sql);
-                for (const row of result.rows) {
-                    const mapped = mapPayrollRecord(row);
+                    const mapped = mapSettingsPayrollRecord(raw);
+                    mapped.companyId = cleanCompany;
                     const code = (mapped.employeeId || '').toUpperCase();
-                    if (!isAllowedActiveEmployee(code, row))
+                    if (!isAllowedActiveEmployee(code, raw))
                         continue;
-                    const periodKey = `${mapped.payrollYear}_${mapped.payrollMonth}`;
-                    const key = `${code}_${periodKey}`;
-                    const savedOverlay = settingsByKey.get(key);
-                    if (!merged.has(key)) {
-                        if (savedOverlay) {
-                            const statusRank = (s) => {
-                                const up = String(s || '').trim().toUpperCase();
-                                if (up === 'PAID')
-                                    return 4;
-                                if (up === 'SENT TO ACCOUNTS')
-                                    return 3;
-                                if (up === 'APPROVED' || up === 'VERIFIED')
-                                    return 2;
-                                if (up === 'PROCESSED')
-                                    return 1;
-                                return 0;
-                            };
-                            const authoritativeStatus = statusRank(mapped.status) > statusRank(savedOverlay.status)
-                                ? mapped.status
-                                : savedOverlay.status;
-                            // Authoritative SQL values MUST win over stale JSONB overlay fields; preserve breakdown fallback only when SQL snapshot is empty
-                            merged.set(key, {
-                                ...savedOverlay,
-                                ...mapped,
-                                earningsBreakdown: (mapped.earningsBreakdown && mapped.earningsBreakdown.length > 0)
-                                    ? mapped.earningsBreakdown
-                                    : (savedOverlay.earningsBreakdown || []),
-                                deductionsBreakdown: (mapped.deductionsBreakdown && mapped.deductionsBreakdown.length > 0)
-                                    ? mapped.deductionsBreakdown
-                                    : (savedOverlay.deductionsBreakdown || []),
-                                status: authoritativeStatus,
-                            });
-                        }
-                        else {
-                            merged.set(key, mapped);
-                        }
+                    const key = `${code}_${mapped.payrollYear}_${mapped.payrollMonth}`;
+                    settingsByKey.set(key, mapped);
+                }
+            }
+        }
+        catch (err) {
+            console.warn('[PayrollRepository] company_settings payroll_records_data read warning:', err);
+        }
+        const merged = new Map();
+        try {
+            const [hasPayrollYear, hasSalaryStructureId, hasPayrollAttendance] = await Promise.all([
+                hasDatabaseColumn('payroll_records', 'payroll_year').catch(() => false),
+                hasDatabaseColumn('payroll_records', 'salary_structure_id').catch(() => false),
+                hasDatabaseColumn('payroll_attendance', 'payroll_record_id').catch(() => false),
+            ]);
+            const sql = hasPayrollYear && hasSalaryStructureId && hasPayrollAttendance
+                ? `SELECT pr.*, e.employee_id AS employee_code, e.status AS employee_status,
+                  TRIM(COALESCE(e.first_name, '') || ' ' || COALESCE(e.last_name, '')) AS employee_name,
+                  e.designation, d.name AS department_name,
+                  ss.monthly_salary, pa.working_days, pa.present_days, pa.overtime_hours
+             FROM public.payroll_records pr
+             JOIN public.employees e ON e.id = pr.employee_id
+             LEFT JOIN public.departments d ON d.id = e.department_id
+             LEFT JOIN public.salary_structures ss ON ss.id = pr.salary_structure_id
+             LEFT JOIN public.payroll_attendance pa ON pa.payroll_record_id = pr.id
+            WHERE pr.status::text IN ('PROCESSED','APPROVED','PAID','Processed','Paid','Verified')
+              AND LOWER(COALESCE(e.status::text, 'active')) = 'active'
+              AND pr.company_id = $1
+              AND e.company_id = $1
+            ORDER BY pr.payroll_year DESC, pr.payroll_month DESC, e.employee_id`
+                : `SELECT pr.*, e.employee_id AS employee_code, e.status AS employee_status,
+                  TRIM(COALESCE(e.first_name, '') || ' ' || COALESCE(e.last_name, '')) AS employee_name,
+                  e.designation, d.name AS department_name
+             FROM public.payroll_records pr
+             JOIN public.employees e ON e.id = pr.employee_id
+             LEFT JOIN public.departments d ON d.id = e.department_id
+            WHERE pr.status::text IN ('PROCESSED','APPROVED','PAID','Processed','Paid','Verified','Pending')
+              AND LOWER(COALESCE(e.status::text, 'active')) = 'active'
+              AND pr.company_id = $1
+              AND e.company_id = $1
+            ORDER BY pr.payroll_month DESC, e.employee_id`;
+            const result = await query(sql, [cleanCompany]);
+            for (const row of result.rows) {
+                const mapped = mapPayrollRecord(row);
+                mapped.companyId = cleanCompany;
+                const code = (mapped.employeeId || '').toUpperCase();
+                if (!isAllowedActiveEmployee(code, row))
+                    continue;
+                const periodKey = `${mapped.payrollYear}_${mapped.payrollMonth}`;
+                const key = `${code}_${periodKey}`;
+                const savedOverlay = settingsByKey.get(key);
+                if (!merged.has(key)) {
+                    if (savedOverlay) {
+                        const statusRank = (s) => {
+                            const up = String(s || '').trim().toUpperCase();
+                            if (up === 'PAID')
+                                return 4;
+                            if (up === 'SENT TO ACCOUNTS')
+                                return 3;
+                            if (up === 'APPROVED' || up === 'VERIFIED')
+                                return 2;
+                            if (up === 'PROCESSED')
+                                return 1;
+                            return 0;
+                        };
+                        const authoritativeStatus = statusRank(mapped.status) > statusRank(savedOverlay.status)
+                            ? mapped.status
+                            : savedOverlay.status;
+                        merged.set(key, {
+                            ...savedOverlay,
+                            ...mapped,
+                            companyId: cleanCompany,
+                            earningsBreakdown: (mapped.earningsBreakdown && mapped.earningsBreakdown.length > 0)
+                                ? mapped.earningsBreakdown
+                                : (savedOverlay.earningsBreakdown || []),
+                            deductionsBreakdown: (mapped.deductionsBreakdown && mapped.deductionsBreakdown.length > 0)
+                                ? mapped.deductionsBreakdown
+                                : (savedOverlay.deductionsBreakdown || []),
+                            status: authoritativeStatus,
+                        });
+                    }
+                    else {
+                        merged.set(key, mapped);
                     }
                 }
             }
-            catch (err) {
-                if (settingsByKey.size === 0)
-                    throw err;
+        }
+        catch (err) {
+            if (settingsByKey.size === 0 && isRealSupabaseConfigured())
+                throw err;
+            if (isRealSupabaseConfigured()) {
                 console.warn('[PayrollRepository] relational payroll_records read warning:', err);
             }
-            // 2. Include any active employee present in company_settings.payroll_records_data
-            //    whose relational payroll_records row is missing (e.g. mid-month joiner or
-            //    half-day decimal upsert failure prior to Migration 046).
-            //    Inactive, archived, and CEO records were already excluded when building settingsByKey.
-            for (const [key, rec] of settingsByKey.entries()) {
-                if (!merged.has(key)) {
-                    merged.set(key, rec);
-                }
+        }
+        for (const [key, rec] of settingsByKey.entries()) {
+            if (!merged.has(key)) {
+                merged.set(key, rec);
             }
+        }
+        if (merged.size > 0) {
             return Array.from(merged.values()).sort((a, b) => b.payrollYear - a.payrollYear ||
                 b.payrollMonth - a.payrollMonth ||
                 String(a.employeeId).localeCompare(String(b.employeeId)));
         }
         const all = [];
-        for (const recs of inMemoryRecords.values())
-            all.push(...recs);
+        for (const recs of inMemoryRecords.values()) {
+            for (const r of recs) {
+                if ((r.companyId || 'company-a') === cleanCompany) {
+                    all.push(r);
+                }
+            }
+        }
         return all;
     }
-    async getRecordForEmployee(employeeId, month, year) {
-        const all = await this.getAllProcessedRecords();
+    async getRecordForEmployee(employeeId, month, year, companyId = 'company-a') {
+        const all = await this.getAllProcessedRecords(companyId);
         return (all.find(r => {
             const matchesEmp = r.employeeId?.toLowerCase().trim() === employeeId.toLowerCase().trim();
             if (!month || !year)
@@ -852,14 +1029,15 @@ export class PayrollRepository {
             return matchesEmp && r.payrollMonth === month && r.payrollYear === year;
         }) || null);
     }
-    async generatePayslip(employeeId, month, year, companyId) {
-        const record = await this.getRecordForEmployee(employeeId, month, year);
+    async generatePayslip(employeeId, month, year, companyId = 'company-a') {
+        const cleanCompany = String(companyId || '').trim() || 'company-a';
+        const record = await this.getRecordForEmployee(employeeId, month, year, cleanCompany);
         if (!record)
             return null;
-        const emp = await employeeRepository.getEmployeeById(employeeId);
+        const emp = await employeeRepository.getEmployeeById(employeeId, cleanCompany);
         if (!emp)
             return null;
-        const targetCompanyId = companyId || emp.branch || 'company-a';
+        const targetCompanyId = emp.companyId || emp.company_id || cleanCompany || 'company-a';
         const compSettings = await settingsRepository.getCompanySettings(targetCompanyId);
         const months = [
             'January', 'February', 'March', 'April', 'May', 'June',

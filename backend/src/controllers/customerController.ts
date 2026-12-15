@@ -16,8 +16,8 @@ import {
 import type { CustomerContactModel } from '../types/customer.js';
 
 const resolveTenantCompanyId = (req: Request, requested?: unknown): string => {
-  const userCompany = req.user?.company_id || (req.user as any)?.companyId || 'company-a';
-  if (req.user?.role === 'Super Admin' && typeof requested === 'string' && requested.trim()) {
+  const userCompany = req.tenant?.companyId || req.user?.company_id || (req.user as any)?.companyId || 'company-a';
+  if ((req.user?.isPlatformSuperAdmin || req.user?.role === 'Super Admin') && typeof requested === 'string' && requested.trim()) {
     return requested.trim();
   }
   return userCompany;
@@ -27,7 +27,8 @@ const hasFullCustomerDeletePermission = (req: Request): boolean => {
   const role = req.user?.role;
   if (!role) return false;
   if (role === 'Super Admin' || role === 'CEO') return true;
-  const roleConfig = rbacRepository.getRolePermissions(role);
+  const companyId = resolveTenantCompanyId(req);
+  const roleConfig = rbacRepository.getRolePermissions(role, companyId);
   if (!roleConfig) {
     return ['Admin', 'HR', 'HR Manager', 'HR Admin'].includes(role);
   }

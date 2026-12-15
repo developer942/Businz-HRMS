@@ -17,10 +17,15 @@ const PRIVILEGED_OT_ROLES = new Set([
 ]);
 
 export class OvertimeController {
+  private resolveCompanyId(req: Request): string {
+    return req.tenant?.companyId || req.user?.company_id || 'company-a';
+  }
+
   async getAllOvertime(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const user = req.user;
-      const records = await overtimeService.getAllOvertime();
+      const companyId = this.resolveCompanyId(req);
+      const records = await overtimeService.getAllOvertime(companyId);
       if (user && !PRIVILEGED_OT_ROLES.has(user.role)) {
         const ownCode = String(user.employeeId || '').trim().toLowerCase();
         const ownId = String(user.id || '').trim().toLowerCase();
@@ -41,6 +46,7 @@ export class OvertimeController {
     try {
       const validated = overtimeCreateSchema.parse(req.body);
       const user = req.user;
+      const companyId = this.resolveCompanyId(req);
       if (user && !PRIVILEGED_OT_ROLES.has(user.role)) {
         const requestedEmp = String((validated as any).employee_id || (validated as any).employeeId || '').trim().toLowerCase();
         const ownCode = String(user.employeeId || '').trim().toLowerCase();
@@ -60,7 +66,7 @@ export class OvertimeController {
           (validated as any).employee_id = user.employeeId;
         }
       }
-      const record = await overtimeService.createOvertime(validated);
+      const record = await overtimeService.createOvertime(validated, companyId);
       res.status(201).json({ success: true, data: record });
     } catch (err) {
       next(err);
@@ -70,7 +76,8 @@ export class OvertimeController {
   async approveOvertime(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const approver = req.user?.name || 'Authorized Manager';
-      const approved = await overtimeService.approveOvertime(req.params.id as string, approver);
+      const companyId = this.resolveCompanyId(req);
+      const approved = await overtimeService.approveOvertime(req.params.id as string, approver, companyId);
       res.json({ success: true, data: approved });
     } catch (err) {
       next(err);

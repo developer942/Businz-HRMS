@@ -47,6 +47,7 @@ function formatYmd(raw: unknown): string {
  */
 export async function expireOverdueAttendanceSessions(params?: {
   employeeUuid?: string;
+  companyId?: string;
   nowInstant?: Date;
   dayStartTime?: string;
   timeZone?: string;
@@ -55,9 +56,10 @@ export async function expireOverdueAttendanceSessions(params?: {
 }): Promise<ExpireOverdueSessionsResult> {
   const nowInstant = params?.nowInstant || new Date();
   const isGlobal = !params?.employeeUuid;
+  const scopedCompany = params?.companyId ? String(params.companyId).trim() : '';
 
   if (isGlobal && !params?.forceGlobal && Date.now() - lastGlobalSweepAt < 45_000) {
-    const cfg = await settingsRepository.getAttendanceConfig().catch(() => ({
+    const cfg = await settingsRepository.getAttendanceConfig(scopedCompany || 'company-a').catch(() => ({
       attendanceDayStartTime: DEFAULT_ATTENDANCE_DAY_START_TIME,
       attendanceTimezone: DEFAULT_ATTENDANCE_TIMEZONE,
     }));
@@ -75,7 +77,7 @@ export async function expireOverdueAttendanceSessions(params?: {
     };
   }
 
-  const cfg = await settingsRepository.getAttendanceConfig().catch(() => ({
+  const cfg = await settingsRepository.getAttendanceConfig(scopedCompany || 'company-a').catch(() => ({
     attendanceDayStartTime: DEFAULT_ATTENDANCE_DAY_START_TIME,
     attendanceTimezone: DEFAULT_ATTENDANCE_TIMEZONE,
   }));
@@ -105,11 +107,16 @@ export async function expireOverdueAttendanceSessions(params?: {
     let empClause = '';
     if (params?.employeeUuid) {
       sqlParams.push(params.employeeUuid);
-      empClause = ` AND ar.employee_id = $2::uuid`;
+      empClause += ` AND ar.employee_id = $${sqlParams.length}::uuid`;
+    }
+    if (scopedCompany) {
+      sqlParams.push(scopedCompany);
+      empClause += ` AND COALESCE(ar.company_id, e.company_id, 'company-a') = $${sqlParams.length}`;
     }
 
     const openRes = await runSql<{
       id: string;
+      company_id: string | null;
       employee_id: string;
       date: any;
       shift_date: any;
@@ -120,7 +127,8 @@ export async function expireOverdueAttendanceSessions(params?: {
       employee_code: string | null;
       work_shift: string | null;
     }>(
-      `SELECT ar.id, ar.employee_id, ar.date, ar.shift_date, ar.shift_id, ar.check_in, ar.status,
+      `SELECT ar.id, COALESCE(ar.company_id, e.company_id, 'company-a') AS company_id,
+              ar.employee_id, ar.date, ar.shift_date, ar.shift_id, ar.check_in, ar.status,
               ar.tracking_session_id, e.employee_id AS employee_code, e.work_shift
          FROM public.attendance_records ar
          JOIN public.employees e ON e.id = ar.employee_id
@@ -138,11 +146,32 @@ export async function expireOverdueAttendanceSessions(params?: {
     checkedCount = rows.length;
 
     if (rows.length > 0) {
-      const allShifts = await shiftRepository.getShifts().catch(() => []);
+      const shiftsByCompany = new Map<string, any[]>();
+      const cfgByCompany = new Map<string, { dayStart: string; tz: string }>();
 
       for (const row of rows) {
         const recordDateStr = formatYmd(row.shift_date || row.date);
         if (!recordDateStr) continue;
+        const rowCompanyId = String(row.company_id || scopedCompany || 'company-a').trim() || 'company-a';
+
+        let companyCfg = cfgByCompany.get(rowCompanyId);
+        if (!companyCfg) {
+          const c = await settingsRepository.getAttendanceConfig(rowCompanyId).catch(() => ({
+            attendanceDayStartTime: DEFAULT_ATTENDANCE_DAY_START_TIME,
+            attendanceTimezone: DEFAULT_ATTENDANCE_TIMEZONE,
+          }));
+          companyCfg = {
+            dayStart: normalizeAttendanceDayStartTime(params?.dayStartTime || c.attendanceDayStartTime),
+            tz: params?.timeZone || c.attendanceTimezone || DEFAULT_ATTENDANCE_TIMEZONE,
+          };
+          cfgByCompany.set(rowCompanyId, companyCfg);
+        }
+
+        let allShifts = shiftsByCompany.get(rowCompanyId);
+        if (!allShifts) {
+          allShifts = await shiftRepository.getShifts(rowCompanyId).catch(() => []);
+          shiftsByCompany.set(rowCompanyId, allShifts);
+        }
 
         const matchedShiftById = row.shift_id
           ? allShifts.find((s: any) => String(s.id) === String(row.shift_id))
@@ -156,15 +185,16 @@ export async function expireOverdueAttendanceSessions(params?: {
                 employeeId: row.employee_code || row.employee_id,
                 workShift: row.work_shift || undefined,
               },
-              recordDateStr
+              recordDateStr,
+              rowCompanyId
             )
             .catch(() => null));
 
         const cutoff = computeOpenSessionCutoff({
           recordDateStr,
           assignedShift,
-          dayStartTime,
-          timeZone,
+          dayStartTime: companyCfg.dayStart,
+          timeZone: companyCfg.tz,
         });
 
         // Do NOT close valid overnight shifts whose authorized shift window + grace has not ended yet!
@@ -280,12 +310,12 @@ export async function expireOverdueAttendanceSessions(params?: {
                   updated_at = NOW()
             WHERE status = 'Open'
               AND trip_id = ANY($1::uuid[])
-            RETURNING id, trip_id, employee_id, tracking_source, cause
+            RETURNING id, trip_id, employee_id, COALESCE(company_id, 'company-a') AS company_id, tracking_source, cause
          )
          INSERT INTO public.field_tracking_alert_events (
-           alert_id, trip_id, employee_id, event_kind, tracking_source, cause, reason, occurred_at
+           alert_id, trip_id, employee_id, company_id, event_kind, tracking_source, cause, reason, occurred_at
          )
-         SELECT id, trip_id, employee_id, 'session_closed', COALESCE(tracking_source, 'unknown'), COALESCE(cause, 'signal_interrupted'), 'Duty session auto-closed at day cutoff', NOW()
+         SELECT id, trip_id, employee_id, company_id, 'session_closed', COALESCE(tracking_source, 'unknown'), COALESCE(cause, 'signal_interrupted'), 'Duty session auto-closed at day cutoff', NOW()
          FROM closed_alerts`,
         [closedTrackingTripIds]
       ).catch(() => {});

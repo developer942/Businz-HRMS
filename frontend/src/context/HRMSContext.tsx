@@ -240,7 +240,7 @@ import {
 } from '../services/shiftAttendanceEngine';
 import { formatTimeDisplay, formatDateDDMMYYYY, formatDateTimeDDMMYYYY, normalizeToYYYYMMDD } from '../utils/dateUtils';
 import { createExpenseClaim, fetchExpenseClaims, approveExpenseApi, rejectExpenseApi } from '../services/expenseService';
-import { authService } from '../services/authService';
+import { authService, clearTenantLocalStorageCaches } from '../services/authService';
 import {
   getTodayKolkata,
   validateRequestDate,
@@ -1455,8 +1455,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           if (parsed.designation === 'CEO' || (parsed.designation && parsed.designation.toLowerCase().includes('ceo')) || parsed.role === 'CEO') {
             parsed.role = 'CEO';
           }
-          if (!parsed.company_id) {
-            parsed.company_id = (parsed.email?.toLowerCase().includes('nexus') || parsed.employeeId?.startsWith('EMP-B')) ? 'company-b' : 'company-a';
+          if (!parsed.company_id && !parsed.companyId) {
+            parsed.company_id = 'company-a';
+          } else if (!parsed.company_id) {
+            parsed.company_id = parsed.companyId;
           }
           parsed.companyId = parsed.company_id;
           return parsed;
@@ -1663,8 +1665,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     return ({
       id: d.id,
-      company_id: d.company_id || d.companyId || (d.email?.includes('nexus') || d.employee_id?.startsWith('EMP-B') ? 'company-b' : 'company-a'),
-      companyId: d.company_id || d.companyId || (d.email?.includes('nexus') || d.employee_id?.startsWith('EMP-B') ? 'company-b' : 'company-a'),
+      company_id: d.company_id || d.companyId || currentUser?.company_id || 'company-a',
+      companyId: d.company_id || d.companyId || currentUser?.companyId || 'company-a',
       employeeId: raw?.employee_id || d.employeeId || d.employee_id,
       rowVersion: Number(raw?.row_version ?? raw?.rowVersion ?? d.row_version ?? d.rowVersion ?? 1),
       firstName: raw?.first_name || d.firstName || d.first_name || '',
@@ -2071,7 +2073,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(() => {
     try {
-      const saved = localStorage.getItem('vrm_hrms_attendance_records_persistent');
+      const cid = authService.getActiveCompanyId();
+      const saved =
+        localStorage.getItem(`vrm_hrms_attendance_records_persistent_${cid}`) ||
+        (cid === 'company-a' ? localStorage.getItem('vrm_hrms_attendance_records_persistent') : null);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) return parsed;
@@ -2084,6 +2089,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (attendanceRecords.length === 0) return;
     const timer = window.setTimeout(() => {
       try {
+        const cid = authService.getActiveCompanyId();
         // Persist a compact recent window (<= 600 rows) asynchronously so large histories never stall UI commits
         const recentSlice = attendanceRecords.length > 600 ? attendanceRecords.slice(0, 600) : attendanceRecords;
         const compactRecords = recentSlice.map(r => ({
@@ -2091,7 +2097,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           checkInPhoto: r.checkInPhoto?.startsWith('data:') ? undefined : r.checkInPhoto,
           checkOutPhoto: r.checkOutPhoto?.startsWith('data:') ? undefined : r.checkOutPhoto,
         }));
-        localStorage.setItem('vrm_hrms_attendance_records_persistent', JSON.stringify(compactRecords));
+        localStorage.setItem(`vrm_hrms_attendance_records_persistent_${cid}`, JSON.stringify(compactRecords));
       } catch { }
     }, 800);
     return () => window.clearTimeout(timer);
@@ -2175,11 +2181,12 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (changed) {
         try {
           if (typeof window !== 'undefined') {
+            const cid = authService.getActiveCompanyId();
             const compactLogs = updated.slice(0, 40).map(l => ({
               ...l,
               photoUrl: l.photoUrl?.startsWith('data:') ? '' : l.photoUrl
             }));
-            localStorage.setItem('vrm_hrms_face_logs', JSON.stringify(compactLogs));
+            localStorage.setItem(`vrm_hrms_face_logs_${cid}`, JSON.stringify(compactLogs));
           }
         } catch { }
         supabaseDirect.saveCompanySetting('face_logs_data', updated).catch(() => { });
@@ -4623,7 +4630,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [faceLogs, setFaceLogs] = useState<FaceLog[]>(() => {
     try {
       if (typeof window !== 'undefined') {
-        const cached = localStorage.getItem('vrm_hrms_face_logs');
+        const cid = authService.getActiveCompanyId();
+        const cached =
+          localStorage.getItem(`vrm_hrms_face_logs_${cid}`) ||
+          (cid === 'company-a' ? localStorage.getItem('vrm_hrms_face_logs') : null);
         if (cached) {
           const parsed = JSON.parse(cached);
           if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -4635,7 +4645,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>(() => {
     try {
-      const saved = localStorage.getItem('vrm_hrms_leave_requests_persistent');
+      const cid = authService.getActiveCompanyId();
+      const saved =
+        localStorage.getItem(`vrm_hrms_leave_requests_persistent_${cid}`) ||
+        (cid === 'company-a' ? localStorage.getItem('vrm_hrms_leave_requests_persistent') : null);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -4726,7 +4739,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // Enhanced Enterprise Tasks & Systems (VPS database + LocalStorage fallback)
   const [enhancedTasks, setEnhancedTasks] = useState<TaskItemEnhanced[]>(() => {
     try {
-      const cached = localStorage.getItem('vrm_hrms_enhanced_tasks');
+      const cid = authService.getActiveCompanyId();
+      const cached =
+        localStorage.getItem(`vrm_hrms_enhanced_tasks_${cid}`) ||
+        (cid === 'company-a' ? localStorage.getItem('vrm_hrms_enhanced_tasks') : null);
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed.map(sanitizeSelfAssignedTask);
@@ -4740,7 +4756,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (!enhancedTasks || enhancedTasks.length === 0) return;
     const timer = window.setTimeout(() => {
       try {
-        localStorage.setItem('vrm_hrms_enhanced_tasks', JSON.stringify(enhancedTasks));
+        const cid = authService.getActiveCompanyId();
+        localStorage.setItem(`vrm_hrms_enhanced_tasks_${cid}`, JSON.stringify(enhancedTasks));
       } catch (e) { }
     }, 800);
     return () => window.clearTimeout(timer);
@@ -6145,32 +6162,71 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const switchCompany = (companyId: string) => {
-    const isCompanyB = companyId === 'company-b';
-    const cId = isCompanyB ? 'company-b' : 'company-a';
-    updateCurrentUser({
-      company_id: cId,
-      companyId: cId,
-      ...(isCompanyB ? {
-        email: currentUser.email.includes('nexus') ? currentUser.email : 'admin@nexus-solutions.com',
-        name: currentUser.name.includes('Nexus') ? currentUser.name : 'Nexus Administrator',
-        employeeId: currentUser.employeeId.startsWith('EMP-B') ? currentUser.employeeId : 'EMP-B001'
-      } : {
-        email: currentUser.email.includes('businz') ? currentUser.email : 'developer@businz.com',
-        name: currentUser.name.includes('Businz') ? currentUser.name : 'Businz Super Admin',
-        employeeId: !currentUser.employeeId.startsWith('EMP-B') ? currentUser.employeeId : 'EMP-000'
-      })
-    });
-    try {
-      const cached = localStorage.getItem(isCompanyB ? 'vrm_hrms_company_info_company-b' : 'vrm_hrms_company_info');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (parsed && typeof parsed === 'object') {
-          setCompanyInfo({ ...(isCompanyB ? COMPANY_B_PROFILE : COMPANY_A_PROFILE), ...parsed });
-          return;
-        }
+    const targetCompanyId = String(companyId || '').trim();
+    if (!targetCompanyId) return;
+    const prevCompanyId = currentUser?.company_id || currentUser?.companyId || authService.getActiveCompanyId();
+
+    const applyTenantStateReset = (resolvedUser?: Partial<User>) => {
+      clearTenantLocalStorageCaches(prevCompanyId);
+      isCloudInitialized.current = false;
+      fullAttendanceLoadedRef.current = false;
+      lastSyncFingerprintRef.current = {};
+      heavySettingsCacheRef.current = {};
+      heavySettingsUpdatedAtRef.current = {};
+      recentServerPunchesRef.current.clear();
+
+      setEmployees([]);
+      setAttendanceRecords([]);
+      setFaceLogs([]);
+      setLeaveRequests([]);
+      setShiftRequests([]);
+      setTasks([]);
+      setEnhancedTasks([]);
+      setJobOpenings([]);
+      setCandidates([]);
+      setPerformanceScores([]);
+      setExpenses([]);
+      setPayrollRecords([]);
+      setAssets([]);
+      setNotifications([]);
+      setSharedNotifications([]);
+      setFieldAssignments([]);
+      setTripSessions([]);
+      setTrackingAlerts([]);
+
+      if (resolvedUser) {
+        updateCurrentUser(resolvedUser);
       }
-    } catch { }
-    setCompanyInfo(isCompanyB ? { ...COMPANY_B_PROFILE } : { ...COMPANY_A_PROFILE });
+      if (targetCompanyId === 'company-a') {
+        setCompanyInfo({ ...COMPANY_A_PROFILE });
+      } else {
+        setCompanyInfo(prev => ({ ...prev, id: targetCompanyId, company_id: targetCompanyId } as any));
+      }
+    };
+
+    if (authService.getToken()) {
+      void authService
+        .switchCompany(targetCompanyId)
+        .then(({ user }) => {
+          applyTenantStateReset({
+            id: user.id,
+            email: user.email,
+            name: user.name,
+            role: user.role as any,
+            employeeId: user.employeeId,
+            department: user.department,
+            designation: user.designation,
+            company_id: user.company_id || targetCompanyId,
+            companyId: user.companyId || user.company_id || targetCompanyId,
+          });
+        })
+        .catch((err) => {
+          console.error('[switchCompany] Backend tenant switch rejected:', err);
+        });
+      return;
+    }
+
+    applyTenantStateReset({ company_id: targetCompanyId, companyId: targetCompanyId });
   };
 
 
@@ -7697,13 +7753,12 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     // Strict role-based Finance / Accounts staff access
     const isFinanceStaff = isAccountsRole(currentUser);
 
-    // Accounts employees must have normal employee access + Contact Card Scanner & WhatsApp CRM:
-    // Strictly NO unrestricted access to employee personal records, attendance, company reports, settings, assets, or recruitment
+    // Accounts employees must have normal employee access + Contact Card Scanner & WhatsApp CRM + scoped Reports Center:
+    // Strictly NO unrestricted access to employee personal records, attendance report, settings, assets, or recruitment
     if (isFinanceStaff && !isCeoAuthority) {
       if (
         module === 'employees' ||
         module === 'attendance' ||
-        module === 'reports' ||
         module === 'settings' ||
         module === 'assets' ||
         module === 'recruitment'
@@ -7713,6 +7768,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     if (module === 'profile') return true;
+    if (module === 'reports' && action === 'view') return true;
     if (module === 'customer_data' || module === 'whatsapp_crm') return true;
     if (module === 'face_attendance' && (action === 'view' || action === 'create')) return true;
     if (module === 'attendance_log' && action === 'view') {

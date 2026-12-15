@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -138,25 +137,24 @@ class BusinzFloatingNavigation extends StatelessWidget {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     final dockGradient = isDark
         ? [
-            const Color(0xC2132230),
-            const Color(0xAD0B1520),
+            const Color(0xF0132230),
+            const Color(0xEB0B1520),
           ]
         : [
-            Colors.white.withValues(alpha: 0.78),
-            const Color(0xFFF0F9FB).withValues(alpha: 0.62),
+            Colors.white.withValues(alpha: 0.94),
+            const Color(0xFFF0F9FB).withValues(alpha: 0.90),
           ];
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(14, 0, 14, math.max(10, bottomInset + 6)),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(30),
-          boxShadow: AppTokens.floatingNavShadow(context),
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(30),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+    return RepaintBoundary(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(14, 0, 14, math.max(10, bottomInset + 6)),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(30),
+            boxShadow: AppTokens.floatingNavShadow(context),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(30),
             child: CustomPaint(
               foregroundPainter: AppleSpecularRimPainter(
                 borderRadius: 30,
@@ -652,14 +650,14 @@ class BusinzGradientAttendanceCard extends StatelessWidget {
 
     final cardGradient = isDark
         ? [
-            const Color(0xCC162938),
-            const Color(0xBA0F222E),
-            const Color(0xC20E2930),
+            const Color(0xEB162938),
+            const Color(0xE00F222E),
+            const Color(0xE60E2930),
           ]
         : [
-            Colors.white.withValues(alpha: 0.86),
-            const Color(0xFFF0FBF9).withValues(alpha: 0.74),
-            const Color(0xFFDDF3F1).withValues(alpha: 0.68),
+            Colors.white.withValues(alpha: 0.95),
+            const Color(0xFFF0FBF9).withValues(alpha: 0.90),
+            const Color(0xFFDDF3F1).withValues(alpha: 0.86),
           ];
     final iconBg = isDark
         ? AppTokens.brandPrimary.withValues(alpha: 0.24)
@@ -681,15 +679,14 @@ class BusinzGradientAttendanceCard extends StatelessWidget {
     }
 
     final radius = BorderRadius.circular(AppTokens.radiusCardLg);
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: radius,
-        boxShadow: AppTokens.glassCardShadow(context),
-      ),
-      child: ClipRRect(
-        borderRadius: radius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+    return RepaintBoundary(
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          boxShadow: AppTokens.glassCardShadow(context),
+        ),
+        child: ClipRRect(
+          borderRadius: radius,
           child: Container(
             decoration: BoxDecoration(
               gradient: LinearGradient(

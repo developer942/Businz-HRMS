@@ -68,33 +68,36 @@ final permissionProvider = FutureProvider<PermissionMatrix>((ref) async {
   final user = ref.watch(authControllerProvider).value;
   if (user == null) return PermissionMatrix.fallback('Employee');
 
-  var isCustodian = false;
-  try {
-    final account =
-        await ref.read(hrmsRepositoryProvider).activePettyCashCustodian();
-    final custodianId = account['custodian_id'] ?? account['custodianId'];
-    final custodianEmp =
-        account['custodian_employee_id'] ?? account['custodianEmployeeId'];
-    isCustodian =
-        user.matchesIdentity(custodianId) || user.matchesIdentity(custodianEmp);
-  } catch (_) {
-    // Non-custodian employees receive HTTP 403 on active custodian lookup.
-    isCustodian = false;
-  }
+  final repo = ref.read(hrmsRepositoryProvider);
 
-  try {
-    final payload = await ref.read(hrmsRepositoryProvider).permissions();
+  // Run custodian lookup (non-CEO only) and RBAC fetch in parallel instead of sequentially.
+  final custodianFuture = user.isCeo
+      ? Future<bool>.value(false)
+      : repo.activePettyCashCustodian().then((account) {
+          final custodianId = account['custodian_id'] ?? account['custodianId'];
+          final custodianEmp =
+              account['custodian_employee_id'] ?? account['custodianEmployeeId'];
+          return user.matchesIdentity(custodianId) ||
+              user.matchesIdentity(custodianEmp);
+        }).catchError((_) => false);
+
+  final permsFuture = repo.permissions().then<Map<String, dynamic>?>((v) => v).catchError((_) => null);
+
+  final results = await Future.wait<dynamic>([custodianFuture, permsFuture]);
+  final isCustodian = results[0] as bool;
+  final payload = results[1] as Map<String, dynamic>?;
+
+  if (payload != null) {
     return PermissionMatrix.forUser(
       payload,
       user,
       isPettyCashCustodian: isCustodian,
     );
-  } catch (_) {
-    return PermissionMatrix.fallback(
-      user.role,
-      isPettyCashCustodian: isCustodian,
-    );
   }
+  return PermissionMatrix.fallback(
+    user.role,
+    isPettyCashCustodian: isCustodian,
+  );
 });
 
 List<Override> appOverrides() => [

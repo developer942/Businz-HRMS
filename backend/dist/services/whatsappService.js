@@ -8,10 +8,11 @@ export class WhatsAppService {
     graphApiBase = 'https://graph.facebook.com/v21.0';
     // 1. Retrieve company-specific WhatsApp credentials securely from backend storage
     async getCompanyWhatsAppConfig(companyId) {
-        const settingKey = `whatsapp_integration_${companyId || 'company-a'}`;
-        // Direct Hostinger VPS PostgreSQL query
+        const cleanCompany = String(companyId || '').trim() || 'company-a';
+        const settingKey = `whatsapp_integration_${cleanCompany}`;
+        // Direct Hostinger VPS PostgreSQL query scoped by company_id
         try {
-            const res = await query(`SELECT setting_val FROM public.company_settings WHERE setting_key = $1 LIMIT 1`, [settingKey]);
+            const res = await query(`SELECT setting_val FROM public.company_settings WHERE company_id = $1 AND setting_key = $2 LIMIT 1`, [cleanCompany, settingKey]);
             if (res.rows.length > 0 && res.rows[0].setting_val) {
                 let val = res.rows[0].setting_val;
                 if (typeof val === 'string') {
@@ -40,6 +41,7 @@ export class WhatsAppService {
                 const { data } = await supabase
                     .from('company_settings')
                     .select('setting_val')
+                    .eq('company_id', cleanCompany)
                     .eq('setting_key', settingKey)
                     .maybeSingle();
                 if (data?.setting_val && typeof data.setting_val === 'object') {
@@ -58,8 +60,8 @@ export class WhatsAppService {
                 console.warn('Database error fetching WhatsApp config:', err);
             }
         }
-        // Environment variable fallback
-        if (process.env.WHATSAPP_PHONE_NUMBER_ID && process.env.WHATSAPP_ACCESS_TOKEN) {
+        // Environment variable fallback restricted strictly to grandfathered VRM tenant ('company-a')
+        if (cleanCompany === 'company-a' && process.env.WHATSAPP_PHONE_NUMBER_ID && process.env.WHATSAPP_ACCESS_TOKEN) {
             return {
                 phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID.trim(),
                 wabaId: (process.env.WHATSAPP_WABA_ID || '').trim(),
@@ -71,7 +73,8 @@ export class WhatsAppService {
     }
     // 2. Save/Update WhatsApp credentials securely on the backend
     async saveCompanyWhatsAppConfig(companyId, config) {
-        const settingKey = `whatsapp_integration_${companyId || 'company-a'}`;
+        const cleanCompany = String(companyId || '').trim() || 'company-a';
+        const settingKey = `whatsapp_integration_${cleanCompany}`;
         const payload = {
             phoneNumberId: config.phoneNumberId.trim(),
             wabaId: config.wabaId.trim(),
@@ -79,15 +82,12 @@ export class WhatsAppService {
             webhookSecret: config.webhookSecret ? encryptCredential(config.webhookSecret.trim()) : '',
             updatedAt: new Date().toISOString()
         };
-        // 1. Direct Hostinger VPS PostgreSQL persistence
+        // 1. Direct Hostinger VPS PostgreSQL persistence scoped by company_id
         try {
-            const existing = await query(`SELECT id FROM public.company_settings WHERE setting_key = $1 LIMIT 1`, [settingKey]);
-            if (existing.rows.length > 0) {
-                await query(`UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE setting_key = $2`, [JSON.stringify(payload), settingKey]);
-            }
-            else {
-                await query(`INSERT INTO public.company_settings (setting_key, setting_val, created_at, updated_at) VALUES ($1, $2::jsonb, NOW(), NOW())`, [settingKey, JSON.stringify(payload)]);
-            }
+            await query(`INSERT INTO public.company_settings (company_id, setting_key, setting_val, created_at, updated_at)
+         VALUES ($1, $2, $3::jsonb, NOW(), NOW())
+         ON CONFLICT (company_id, setting_key) DO UPDATE
+         SET setting_val = $3::jsonb, updated_at = NOW()`, [cleanCompany, settingKey, JSON.stringify(payload)]);
         }
         catch (err) {
             console.warn('[WhatsAppService] PostgreSQL direct save error:', err);
@@ -96,22 +96,9 @@ export class WhatsAppService {
         if (isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
-                const { data: existing } = await supabase
+                await supabase
                     .from('company_settings')
-                    .select('id')
-                    .eq('setting_key', settingKey)
-                    .maybeSingle();
-                if (existing?.id) {
-                    await supabase
-                        .from('company_settings')
-                        .update({ setting_val: payload, updated_at: new Date().toISOString() })
-                        .eq('id', existing.id);
-                }
-                else {
-                    await supabase
-                        .from('company_settings')
-                        .insert({ setting_key: settingKey, setting_val: payload });
-                }
+                    .upsert({ company_id: cleanCompany, setting_key: settingKey, setting_val: payload, updated_at: new Date().toISOString() }, { onConflict: 'company_id,setting_key' });
             }
             catch (err) {
                 console.warn('Database error saving WhatsApp config via Supabase:', err);

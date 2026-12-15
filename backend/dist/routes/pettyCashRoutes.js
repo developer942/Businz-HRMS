@@ -1,11 +1,14 @@
 import { Router } from 'express';
 import { pettyCashController } from '../controllers/pettyCashController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
+import { requireActiveSubscription, requireModuleEntitlement } from '../middleware/tenantContext.js';
 import { requireRoles } from '../middleware/rbacMiddleware.js';
 import { pettyCashService } from '../services/pettyCashService.js';
 export const pettyCashRouter = Router();
 // Enforce authentication on all petty cash routes
 pettyCashRouter.use(authenticateToken);
+pettyCashRouter.use(requireActiveSubscription());
+pettyCashRouter.use(requireModuleEntitlement('petty_cash'));
 const PETTY_CASH_OVERSIGHT_ROLES = new Set([
     'CEO',
     'Super Admin',

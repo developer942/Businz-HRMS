@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -27,12 +28,12 @@ class ProfileSettingsScreen extends ConsumerWidget {
         themeMode == ThemeMode.dark ? ThemeMode.dark : ThemeMode.light;
 
     return ListView(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(500),
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 48),
       children: [
-        // Identity Hero Card (Apple Liquid Glass)
+        // Identity Hero Card (Crisp Frosted Glass — no scroll-frame blur jank)
         BusinzGlossCard(
-          blur: true,
-          blurSigma: 20,
+          blur: false,
           borderRadius: AppTokens.radiusCardLg,
           padding: const EdgeInsets.all(18),
           child: Column(
@@ -168,13 +169,6 @@ class ProfileSettingsScreen extends ConsumerWidget {
                       subtitle: 'Overtime policy, department rules & approvals',
                       icon: Icons.more_time_rounded,
                       pastel: AppTokens.pastelAmber,
-                    ),
-                    (
-                      key: 'ceo_integrations',
-                      title: 'Integrations',
-                      subtitle: 'WhatsApp, Gemini AI, SMTP, SMS, Meta, Tally & Biometrics',
-                      icon: Icons.hub_outlined,
-                      pastel: AppTokens.pastelBlue,
                     ),
                     (
                       key: 'ceo_leave_settings',

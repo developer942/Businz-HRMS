@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
@@ -6,6 +10,7 @@ import 'package:intl/intl.dart';
 import '../../../app/providers.dart';
 import '../../../core/models/app_user.dart';
 import '../../../core/models/permission_matrix.dart';
+import '../../../core/storage/secure_session_store.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/employee_filters.dart';
 import '../../../core/utils/overtime_calculator.dart';
@@ -19,6 +24,16 @@ class DashboardScreen extends ConsumerStatefulWidget {
   const DashboardScreen({super.key, required this.onNavigateTab});
   final ValueChanged<String> onNavigateTab;
 
+  /// Clears in-memory and locally persisted Home snapshots on logout or company switch.
+  static void clearAllCachedSnapshots(SecureSessionStore store) {
+    final keys = _DashboardScreenState._persistedKeys.toList(growable: false);
+    _DashboardScreenState._sessionCache.clear();
+    _DashboardScreenState._persistedKeys.clear();
+    for (final k in keys) {
+      unawaited(store.deleteProtectedValue(k));
+    }
+  }
+
   @override
   ConsumerState<DashboardScreen> createState() => _DashboardScreenState();
 }
@@ -26,13 +41,35 @@ class DashboardScreen extends ConsumerStatefulWidget {
 class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   static final Map<String, ({_DashboardData data, DateTime loadedAt})>
       _sessionCache = {};
+  static final Set<String> _persistedKeys = <String>{};
 
   _DashboardData? _cachedData;
   Object? _lastError;
   DateTime? _lastLoadedAt;
   bool _isRefreshing = false;
+  int _loadEpoch = 0;
 
   static const _silentRefreshCooldown = Duration(seconds: 45);
+  static const _mutatingModules = <String>{
+    'approvals',
+    'leave',
+    'tasks',
+    'attendance_log',
+    'field_allowance',
+    'expenses',
+    'petty_cash',
+    'advance_salary',
+    'shifts',
+    'overtime',
+    'employees',
+    'accounts_payment',
+  };
+
+  static String _memoryKey(Object repo, AppUser user) =>
+      '${identityHashCode(repo)}|${user.companyId}|${user.id}|${user.role}';
+
+  static String _diskSnapshotKey(AppUser user) =>
+      'businz_home_snap_${user.companyId}_${user.id}_${user.role}';
 
   @override
   void initState() {
@@ -40,37 +77,138 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final user = ref.read(authControllerProvider).value;
     final repo = ref.read(hrmsRepositoryProvider);
     if (user != null) {
-      final hit =
-          _sessionCache['${identityHashCode(repo)}|${user.id}|${user.role}'];
+      final hit = _sessionCache[_memoryKey(repo, user)];
       if (hit != null) {
         _cachedData = hit.data;
         _lastLoadedAt = hit.loadedAt;
+      } else {
+        unawaited(_hydratePersistedSnapshot(user));
       }
     }
     if (_cachedData == null ||
         _lastLoadedAt == null ||
         DateTime.now().difference(_lastLoadedAt!) >= _silentRefreshCooldown) {
-      _fetchAndCache();
+      unawaited(_fetchAndCache(forceRefresh: false).catchError((_) => _emptyDashboardData()));
     }
   }
 
-  Future<_DashboardData> _fetchAndCache() async {
-    _isRefreshing = true;
+  static _DashboardData _emptyDashboardData() => _DashboardData(
+        summary: const {},
+        leaves: const [],
+        tasks: const [],
+        shiftStatus: const {},
+        leaveBalance: const {},
+        claims: const [],
+        pettyCash: const [],
+        loans: const [],
+        payroll: const [],
+        shiftRequests: const [],
+        trend: const [],
+        myAttendance: const [],
+        myAttendanceRaw: const [],
+        overtimeRecords: const [],
+        currentEmployeeId: '',
+        currentUserId: '',
+      );
+
+  Future<void> _hydratePersistedSnapshot(AppUser user) async {
     try {
-      final result = await _load();
-      _cachedData = result;
+      final store = ref.read(secureStoreProvider);
+      final key = _diskSnapshotKey(user);
+      _persistedKeys.add(key);
+      final raw = await store.readProtectedValue(key);
+      if (raw == null || raw.isEmpty || !mounted || _cachedData != null) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        final restored = _DashboardData.fromSnapshotJson(
+          Map<String, dynamic>.from(decoded),
+          user,
+        );
+        if (mounted && _cachedData == null) {
+          setState(() => _cachedData = restored);
+        }
+      }
+    } catch (_) {
+      // Corrupt/missing local snapshot is non-fatal; live fetch replaces it cleanly.
+    }
+  }
+
+  void _persistSnapshot(AppUser user, _DashboardData data) {
+    try {
+      final store = ref.read(secureStoreProvider);
+      final key = _diskSnapshotKey(user);
+      _persistedKeys.add(key);
+      unawaited(
+        store
+            .writeProtectedValue(key, jsonEncode(data.toSnapshotJson()))
+            .catchError((_) {}),
+      );
+    } catch (_) {
+      // Non-fatal in minimal unit test environments.
+    }
+  }
+
+  Future<_DashboardData> _fetchAndCache({bool forceRefresh = false}) async {
+    _isRefreshing = true;
+    final epoch = ++_loadEpoch;
+    try {
+      final repo = ref.read(hrmsRepositoryProvider);
+      final user = ref.read(authControllerProvider).value ??
+          await ref.read(authControllerProvider.future);
+      if (user == null) {
+        return _emptyDashboardData();
+      }
+
+      // PHASE 1: Fast above-the-fold critical endpoints ONLY — paint Home immediately!
+      final primary = await _loadPrimary(repo, user, forceRefresh: forceRefresh);
+      if (epoch != _loadEpoch) return primary;
+
+      // Preserve any previously hydrated trend / OT data until Phase 2 refreshes it
+      // so the UI never flickers backwards to 0 while background hydration runs.
+      final prev = _cachedData;
+      final mergedPrimary = prev != null && prev.currentUserId == user.id
+          ? primary.copyWith(
+              trend: prev.trend.isNotEmpty ? prev.trend : primary.trend,
+              myAttendanceRaw: prev.myAttendanceRaw.isNotEmpty
+                  ? prev.myAttendanceRaw
+                  : primary.myAttendanceRaw,
+              overtimeRecords: prev.overtimeRecords.isNotEmpty
+                  ? prev.overtimeRecords
+                  : primary.overtimeRecords,
+              otEmployees: prev.otEmployees.isNotEmpty
+                  ? prev.otEmployees
+                  : primary.otEmployees,
+              otShifts:
+                  prev.otShifts.isNotEmpty ? prev.otShifts : primary.otShifts,
+              otShiftAssignments: prev.otShiftAssignments.isNotEmpty
+                  ? prev.otShiftAssignments
+                  : primary.otShiftAssignments,
+              departmentOtPolicies: prev.departmentOtPolicies.isNotEmpty
+                  ? prev.departmentOtPolicies
+                  : primary.departmentOtPolicies,
+              employeeOtPolicies: prev.employeeOtPolicies.isNotEmpty
+                  ? prev.employeeOtPolicies
+                  : primary.employeeOtPolicies,
+              overtimePolicy: prev.overtimePolicy ?? primary.overtimePolicy,
+              payrollConfig: prev.payrollConfig ?? primary.payrollConfig,
+            )
+          : primary;
+
+      _cachedData = mergedPrimary;
       _lastError = null;
       _lastLoadedAt = DateTime.now();
-      final user = ref.read(authControllerProvider).value;
-      final repo = ref.read(hrmsRepositoryProvider);
-      if (user != null) {
-        _sessionCache['${identityHashCode(repo)}|${user.id}|${user.role}'] = (
-          data: result,
-          loadedAt: _lastLoadedAt!,
-        );
-      }
+      _sessionCache[_memoryKey(repo, user)] = (
+        data: mergedPrimary,
+        loadedAt: _lastLoadedAt!,
+      );
+      _persistSnapshot(user, mergedPrimary);
       if (mounted) setState(() {});
-      return result;
+
+      // PHASE 2: Heavy secondary analytics (7-day trend / full-month OT policy context)
+      // runs asynchronously AFTER Home is already painted and interactive!
+      unawaited(_hydrateSecondary(repo, user, mergedPrimary, epoch));
+
+      return mergedPrimary;
     } catch (error) {
       if (_cachedData == null) {
         _lastError = error;
@@ -82,82 +220,138 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
   }
 
-  Future<_DashboardData> _load() async {
-    final repo = ref.read(hrmsRepositoryProvider);
-    final user = ref.read(authControllerProvider).value ??
-        await ref.read(authControllerProvider.future);
-    if (user == null) {
-      return const _DashboardData(
-        summary: {},
-        leaves: [],
-        tasks: [],
-        shiftStatus: {},
-        leaveBalance: {},
-        claims: [],
-        pettyCash: [],
-        loans: [],
-        payroll: [],
-        shiftRequests: [],
-        trend: [],
-        myAttendance: [],
-        myAttendanceRaw: [],
-        overtimeRecords: [],
-        currentEmployeeId: '',
-        currentUserId: '',
-      );
-    }
-
-    // Role-scoped parallel fetches using existing production APIs only.
+  Future<_DashboardData> _loadPrimary(
+    dynamic repo,
+    AppUser user, {
+    bool forceRefresh = false,
+  }) async {
     final summaryFuture = user.isManagement
-        ? repo.attendanceSummary().catchError((_) => <String, dynamic>{})
+        ? (repo.attendanceSummary() as Future<Map<String, dynamic>>)
+            .catchError((_) => <String, dynamic>{})
         : Future.value(<String, dynamic>{});
 
-    final leavesFuture = repo
-        .leaves(employeeId: user.isManagement ? null : user.employeeId)
+    final leavesFuture = (repo.leaves(
+            employeeId: user.isManagement ? null : user.employeeId)
+        as Future<List<Map<String, dynamic>>>)
         .catchError((_) => <Map<String, dynamic>>[]);
 
-    final tasksFuture =
-        repo.tasks().catchError((_) => <Map<String, dynamic>>[]);
+    final tasksFuture = (repo.tasks() as Future<List<Map<String, dynamic>>>)
+        .catchError((_) => <Map<String, dynamic>>[]);
 
     final shiftStatusFuture = user.canPunchAttendance
-        ? repo
-            .shiftStatus(user.employeeId)
+        ? (repo.shiftStatus(user.employeeId) as Future<Map<String, dynamic>>)
             .catchError((_) => <String, dynamic>{})
         : Future.value(<String, dynamic>{});
 
     final leaveBalFuture = !user.isCeo
-        ? repo
-            .leaveBalances(user.employeeId)
+        ? (repo.leaveBalances(user.employeeId) as Future<Map<String, dynamic>>)
             .catchError((_) => <String, dynamic>{})
         : Future.value(<String, dynamic>{});
 
     final claimsFuture = (user.isCeo || user.isHr || user.isAccounts)
-        ? repo
-            .fieldAllowanceRequests()
+        ? (repo.fieldAllowanceRequests() as Future<List<Map<String, dynamic>>>)
             .catchError((_) => <Map<String, dynamic>>[])
         : Future.value(<Map<String, dynamic>>[]);
 
     final pettyCashFuture = (user.isCeo || user.isAccounts)
-        ? repo.pettyCashRequests().catchError((_) => <Map<String, dynamic>>[])
+        ? (repo.pettyCashRequests() as Future<List<Map<String, dynamic>>>)
+            .catchError((_) => <Map<String, dynamic>>[])
         : Future.value(<Map<String, dynamic>>[]);
 
     final loansFuture = (user.isCeo || user.isHr || user.isAccounts)
-        ? repo.loanRecords().catchError((_) => <Map<String, dynamic>>[])
+        ? (repo.loanRecords() as Future<List<Map<String, dynamic>>>)
+            .catchError((_) => <Map<String, dynamic>>[])
         : Future.value(<Map<String, dynamic>>[]);
 
     // CEO Home never renders payroll rows — skip heavy payroll fetch on CEO Home.
     final payrollFuture = user.isAccounts
-        ? repo.payrollRecords().catchError((_) => <Map<String, dynamic>>[])
+        ? (repo.payrollRecords() as Future<List<Map<String, dynamic>>>)
+            .catchError((_) => <Map<String, dynamic>>[])
         : Future.value(<Map<String, dynamic>>[]);
 
     final shiftRequestsFuture = user.isManagement
-        ? repo.shiftRequests().catchError((_) => <Map<String, dynamic>>[])
+        ? (repo.shiftRequests() as Future<List<Map<String, dynamic>>>)
+            .catchError((_) => <Map<String, dynamic>>[])
         : Future.value(<Map<String, dynamic>>[]);
 
-    // Single range query for the 7-day attendance trend instead of 7 separate calls,
-    // strictly scoped to active non-CEO workforce and deduplicated per employee/day.
-    final trendFuture = user.isManagement
-        ? () async {
+    final myAttendanceFuture = !user.isCeo
+        ? (repo.attendance(employeeId: user.employeeId)
+            as Future<List<Map<String, dynamic>>>)
+            .catchError((_) => <Map<String, dynamic>>[])
+        : Future.value(<Map<String, dynamic>>[]);
+
+    final results = await Future.wait<dynamic>([
+      summaryFuture,
+      leavesFuture,
+      tasksFuture,
+      shiftStatusFuture,
+      leaveBalFuture,
+      claimsFuture,
+      pettyCashFuture,
+      loansFuture,
+      payrollFuture,
+      shiftRequestsFuture,
+      myAttendanceFuture,
+    ]);
+
+    final rawSummary = results[0];
+    final summary = rawSummary is Map && rawSummary['data'] is Map
+        ? Map<String, dynamic>.from(rawSummary['data'] as Map)
+        : rawSummary is Map
+            ? Map<String, dynamic>.from(rawSummary)
+            : <String, dynamic>{};
+
+    final rawShift = results[3];
+    final shift = rawShift is Map && rawShift['data'] is Map
+        ? Map<String, dynamic>.from(rawShift['data'] as Map)
+        : rawShift is Map
+            ? Map<String, dynamic>.from(rawShift)
+            : <String, dynamic>{};
+
+    final rawBal = results[4];
+    final leaveBalance = rawBal is Map && rawBal['data'] is Map
+        ? Map<String, dynamic>.from(rawBal['data'] as Map)
+        : rawBal is Map
+            ? Map<String, dynamic>.from(rawBal)
+            : <String, dynamic>{};
+
+    return _DashboardData(
+      summary: summary,
+      leaves: results[1] as List<Map<String, dynamic>>,
+      tasks: results[2] as List<Map<String, dynamic>>,
+      shiftStatus: shift,
+      leaveBalance: leaveBalance,
+      claims: results[5] as List<Map<String, dynamic>>,
+      pettyCash: results[6] as List<Map<String, dynamic>>,
+      loans: results[7] as List<Map<String, dynamic>>,
+      payroll: results[8] as List<Map<String, dynamic>>,
+      shiftRequests: results[9] as List<Map<String, dynamic>>,
+      trend: const [],
+      myAttendance: results[10] as List<Map<String, dynamic>>,
+      myAttendanceRaw: const [],
+      overtimeRecords: const [],
+      currentEmployeeId: user.employeeId,
+      currentUserId: user.id,
+      currentUserName: user.name,
+      currentUserDepartment: user.department ?? '',
+      currentUserDesignation: user.designation ?? '',
+      currentUserRole: user.role,
+    );
+  }
+
+  Future<void> _hydrateSecondary(
+    dynamic repo,
+    AppUser user,
+    _DashboardData baseData,
+    int epoch,
+  ) async {
+    try {
+      final tasks = <Future<void>>[];
+
+      // 1. Single range query for the 7-day attendance trend (CEO / HR only).
+      if (user.isManagement) {
+        tasks.add(() async {
+          try {
             final now = DateTime.now();
             final dates = List.generate(
               7,
@@ -165,16 +359,16 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   .format(now.subtract(Duration(days: 6 - offset))),
             );
             final fromDate = dates.first;
-            final trendResults = await Future.wait<List<Map<String, dynamic>>>([
-              repo
-                  .gatewayList(
-                    'attendance_records',
-                    query:
-                        'select=employee_id,date,shift_date,status&date=gte.$fromDate&limit=1000',
-                  )
+            final trendResults =
+                await Future.wait<List<Map<String, dynamic>>>([
+              (repo.gatewayList(
+                'attendance_records',
+                query:
+                    'select=employee_id,date,shift_date,status&date=gte.$fromDate&limit=1000',
+              ) as Future<List<Map<String, dynamic>>>)
                   .catchError((_) => <Map<String, dynamic>>[]),
-              repo
-                  .employees(activeOnly: true)
+              (repo.employees(activeOnly: true)
+                  as Future<List<Map<String, dynamic>>>)
                   .catchError((_) => <Map<String, dynamic>>[]),
             ]);
             final rows = trendResults[0];
@@ -203,13 +397,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               final key = raw.length >= 10 ? raw.substring(0, 10) : raw;
               final bucket = byDate[key];
               if (bucket == null) continue;
-              final rawEmpId = (row['employee_id'] ?? row['employeeId'] ?? '')
-                  .toString()
-                  .trim()
-                  .toLowerCase();
+              final rawEmpId =
+                  (row['employee_id'] ?? row['employeeId'] ?? '')
+                      .toString()
+                      .trim()
+                      .toLowerCase();
               if (canonicalByKey.isNotEmpty && rawEmpId.isNotEmpty) {
                 final canonical = canonicalByKey[rawEmpId];
-                if (canonical == null) continue; // Skip inactive / CEO staff
+                if (canonical == null) continue;
                 if (!seenPerDate[key]!.add(canonical)) continue;
               } else if (rawEmpId.isNotEmpty) {
                 if (rawEmpId == 'vrm-001' || rawEmpId == 'emp-000') continue;
@@ -217,138 +412,108 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               }
               bucket.add(row);
             }
-            return dates
+            final trend = dates
                 .map((d) => byDate[d] ?? const <Map<String, dynamic>>[])
                 .toList(growable: false);
-          }()
-        : Future.value(<List<Map<String, dynamic>>>[]);
 
-    final myAttendanceFuture = !user.isCeo
-        ? repo
-            .attendance(employeeId: user.employeeId)
-            .catchError((_) => <Map<String, dynamic>>[])
-        : Future.value(<Map<String, dynamic>>[]);
+            if (!mounted || epoch != _loadEpoch) return;
+            final enriched = (_cachedData ?? baseData).copyWith(trend: trend);
+            _cachedData = enriched;
+            _lastLoadedAt = DateTime.now();
+            _sessionCache[_memoryKey(repo, user)] = (
+              data: enriched,
+              loadedAt: _lastLoadedAt!,
+            );
+            _persistSnapshot(user, enriched);
+            if (mounted) setState(() {});
+          } catch (_) {
+            // Non-fatal; trend chart stays clean without disturbing Home UI.
+          }
+        }());
+      }
 
-    final myAttendanceRawFuture = !user.isCeo
-        ? repo
-            .attendanceRecordsForOvertime()
-            .catchError((_) => <Map<String, dynamic>>[])
-        : Future.value(<Map<String, dynamic>>[]);
+      // 2. Employee / Manager Overtime hydration (HR, Accounts & CEO never render OT on Home).
+      final needsEmployeeOt = !user.isCeo && !user.isHr && !user.isAccounts;
+      if (needsEmployeeOt) {
+        // Kick off policy context in parallel, but never block basic OT rows on it.
+        final otPolicyContextFuture = () async {
+          try {
+            return await repo.overtimePolicyContext();
+          } catch (_) {
+            return null;
+          }
+        }();
 
-    final overtimeFuture = !user.isCeo
-        ? repo.overtimeRecords().catchError((_) => <Map<String, dynamic>>[])
-        : Future.value(<Map<String, dynamic>>[]);
+        tasks.add(() async {
+          try {
+            final basic = await Future.wait<List<Map<String, dynamic>>>([
+              (repo.attendanceRecordsForOvertime()
+                  as Future<List<Map<String, dynamic>>>)
+                  .catchError((_) => <Map<String, dynamic>>[]),
+              (repo.overtimeRecords() as Future<List<Map<String, dynamic>>>)
+                  .catchError((_) => <Map<String, dynamic>>[]),
+            ]);
+            if (!mounted || epoch != _loadEpoch) return;
+            final myRaw = basic[0];
+            final otRows = basic[1];
+            final step1 = (_cachedData ?? baseData).copyWith(
+              myAttendanceRaw: myRaw,
+              overtimeRecords: otRows,
+            );
+            _cachedData = step1;
+            _lastLoadedAt = DateTime.now();
+            _sessionCache[_memoryKey(repo, user)] = (
+              data: step1,
+              loadedAt: _lastLoadedAt!,
+            );
+            _persistSnapshot(user, step1);
+            if (mounted) setState(() {});
 
-    final otPolicyContextFuture = !user.isCeo
-        ? () async {
-            try {
-              return await repo.overtimePolicyContext();
-            } catch (_) {
-              return (
-                employees: <Map<String, dynamic>>[],
-                shifts: <Map<String, dynamic>>[],
-                shiftAssignments: <Map<String, dynamic>>[],
-                departmentOtPolicies: <Map<String, dynamic>>[],
-                employeeOtPolicies: <Map<String, dynamic>>[],
-                overtimePolicy: null,
-                payrollConfig: null,
-                settingsOtRequests: <Map<String, dynamic>>[],
-              );
-            }
-          }()
-        : Future.value((
-            employees: <Map<String, dynamic>>[],
-            shifts: <Map<String, dynamic>>[],
-            shiftAssignments: <Map<String, dynamic>>[],
-            departmentOtPolicies: <Map<String, dynamic>>[],
-            employeeOtPolicies: <Map<String, dynamic>>[],
-            overtimePolicy: null,
-            payrollConfig: null,
-            settingsOtRequests: <Map<String, dynamic>>[],
-          ));
+            // Refine with full OT policy context once ready (non-blocking).
+            final otCtx = await otPolicyContextFuture;
+            if (otCtx == null || !mounted || epoch != _loadEpoch) return;
+            final typed = otCtx as ({
+              List<Map<String, dynamic>> employees,
+              List<Map<String, dynamic>> shifts,
+              List<Map<String, dynamic>> shiftAssignments,
+              List<Map<String, dynamic>> departmentOtPolicies,
+              List<Map<String, dynamic>> employeeOtPolicies,
+              Map<String, dynamic>? overtimePolicy,
+              Map<String, dynamic>? payrollConfig,
+              List<Map<String, dynamic>> settingsOtRequests,
+            });
+            final step2 = (_cachedData ?? step1).copyWith(
+              overtimeRecords: <Map<String, dynamic>>[
+                ...otRows,
+                ...typed.settingsOtRequests,
+              ],
+              otEmployees: typed.employees,
+              otShifts: typed.shifts,
+              otShiftAssignments: typed.shiftAssignments,
+              departmentOtPolicies: typed.departmentOtPolicies,
+              employeeOtPolicies: typed.employeeOtPolicies,
+              overtimePolicy: typed.overtimePolicy,
+              payrollConfig: typed.payrollConfig,
+            );
+            _cachedData = step2;
+            _lastLoadedAt = DateTime.now();
+            _sessionCache[_memoryKey(repo, user)] = (
+              data: step2,
+              loadedAt: _lastLoadedAt!,
+            );
+            _persistSnapshot(user, step2);
+            if (mounted) setState(() {});
+          } catch (_) {
+            // Secondary OT hydration failure never disturbs the Home UI.
+          }
+        }());
+      }
 
-    final results = await Future.wait<dynamic>([
-      summaryFuture,
-      leavesFuture,
-      tasksFuture,
-      shiftStatusFuture,
-      leaveBalFuture,
-      claimsFuture,
-      pettyCashFuture,
-      loansFuture,
-      payrollFuture,
-      shiftRequestsFuture,
-      trendFuture,
-      myAttendanceFuture,
-      myAttendanceRawFuture,
-      overtimeFuture,
-      otPolicyContextFuture,
-    ]);
-
-    final rawSummary = results[0];
-    final summary = rawSummary is Map && rawSummary['data'] is Map
-        ? Map<String, dynamic>.from(rawSummary['data'] as Map)
-        : rawSummary is Map
-            ? Map<String, dynamic>.from(rawSummary)
-            : <String, dynamic>{};
-
-    final rawShift = results[3];
-    final shift = rawShift is Map && rawShift['data'] is Map
-        ? Map<String, dynamic>.from(rawShift['data'] as Map)
-        : rawShift is Map
-            ? Map<String, dynamic>.from(rawShift)
-            : <String, dynamic>{};
-
-    final rawBal = results[4];
-    final leaveBalance = rawBal is Map && rawBal['data'] is Map
-        ? Map<String, dynamic>.from(rawBal['data'] as Map)
-        : rawBal is Map
-            ? Map<String, dynamic>.from(rawBal)
-            : <String, dynamic>{};
-
-    final otCtx = results[14] as ({
-      List<Map<String, dynamic>> employees,
-      List<Map<String, dynamic>> shifts,
-      List<Map<String, dynamic>> shiftAssignments,
-      List<Map<String, dynamic>> departmentOtPolicies,
-      List<Map<String, dynamic>> employeeOtPolicies,
-      Map<String, dynamic>? overtimePolicy,
-      Map<String, dynamic>? payrollConfig,
-      List<Map<String, dynamic>> settingsOtRequests,
-    });
-
-    return _DashboardData(
-      summary: summary,
-      leaves: results[1] as List<Map<String, dynamic>>,
-      tasks: results[2] as List<Map<String, dynamic>>,
-      shiftStatus: shift,
-      leaveBalance: leaveBalance,
-      claims: results[5] as List<Map<String, dynamic>>,
-      pettyCash: results[6] as List<Map<String, dynamic>>,
-      loans: results[7] as List<Map<String, dynamic>>,
-      payroll: results[8] as List<Map<String, dynamic>>,
-      shiftRequests: results[9] as List<Map<String, dynamic>>,
-      trend: results[10] as List<List<Map<String, dynamic>>>,
-      myAttendance: results[11] as List<Map<String, dynamic>>,
-      myAttendanceRaw: results[12] as List<Map<String, dynamic>>,
-      overtimeRecords: <Map<String, dynamic>>[
-        ...(results[13] as List<Map<String, dynamic>>),
-        ...otCtx.settingsOtRequests,
-      ],
-      otEmployees: otCtx.employees,
-      otShifts: otCtx.shifts,
-      otShiftAssignments: otCtx.shiftAssignments,
-      departmentOtPolicies: otCtx.departmentOtPolicies,
-      employeeOtPolicies: otCtx.employeeOtPolicies,
-      overtimePolicy: otCtx.overtimePolicy,
-      payrollConfig: otCtx.payrollConfig,
-      currentEmployeeId: user.employeeId,
-      currentUserId: user.id,
-      currentUserName: user.name,
-      currentUserDepartment: user.department ?? '',
-      currentUserDesignation: user.designation ?? '',
-      currentUserRole: user.role,
-    );
+      if (tasks.isEmpty) return;
+      await Future.wait<void>(tasks);
+    } catch (_) {
+      // Secondary hydration failure never disturbs the already-rendered Home UI.
+    }
   }
 
   Future<void> _reload({bool force = true}) async {
@@ -359,7 +524,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         DateTime.now().difference(_lastLoadedAt!) < _silentRefreshCooldown) {
       return;
     }
-    final next = _fetchAndCache();
+    if (force) {
+      try {
+        ref.read(hrmsRepositoryProvider).invalidateCache();
+      } catch (_) {}
+    }
+    final next = _fetchAndCache(forceRefresh: force);
     if (_cachedData == null && mounted) {
       setState(() {});
     }
@@ -377,7 +547,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (key == 'notifications') {
         ref.invalidate(unreadNotificationCountProvider);
       }
-      if (mounted) {
+      if (mounted && _mutatingModules.contains(key)) {
         await _reload(force: true);
       }
     } else {
@@ -563,6 +733,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             : 'Not Punched In · Tap to Punch In';
 
     return ListView(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(
         18,
@@ -703,6 +874,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final parsedShift = _ParsedShiftHero.fromShiftStatus(data.shiftStatus);
 
     return ListView(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(
         16,
@@ -797,15 +969,22 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ),
 
         const SizedBox(height: 16),
-        _AttendanceDonutCard(
-          present: present,
-          absent: absent,
-          late: late,
-          onDuty: onDuty,
-          total: totalStaff,
+        RepaintBoundary(
+          child: _AttendanceDonutCard(
+            present: present,
+            absent: absent,
+            late: late,
+            onDuty: onDuty,
+            total: totalStaff,
+          ),
         ),
         const SizedBox(height: 12),
-        _AttendanceTrendCard(rows: data.trend, totalEmployees: totalStaff),
+        RepaintBoundary(
+          child: _AttendanceTrendCard(
+            rows: data.trend,
+            totalEmployees: totalStaff,
+          ),
+        ),
         const SizedBox(height: 20),
 
         _buildQuickActionsSection(
@@ -836,6 +1015,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final parsedShift = _ParsedShiftHero.fromShiftStatus(data.shiftStatus);
 
     return ListView(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(
         16,
@@ -967,6 +1147,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final overdueTasks = data.overdueTasksCount;
 
     return ListView(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(
         16,
@@ -1031,15 +1212,22 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ),
 
         const SizedBox(height: 16),
-        _AttendanceDonutCard(
-          present: present,
-          absent: absent,
-          late: late,
-          onDuty: onDuty,
-          total: totalStaff,
+        RepaintBoundary(
+          child: _AttendanceDonutCard(
+            present: present,
+            absent: absent,
+            late: late,
+            onDuty: onDuty,
+            total: totalStaff,
+          ),
         ),
         const SizedBox(height: 12),
-        _AttendanceTrendCard(rows: data.trend, totalEmployees: totalStaff),
+        RepaintBoundary(
+          child: _AttendanceTrendCard(
+            rows: data.trend,
+            totalEmployees: totalStaff,
+          ),
+        ),
         const SizedBox(height: 20),
 
         _buildQuickActionsSection(
@@ -1863,7 +2051,7 @@ class _QuickActionsPickerSheetState extends State<_QuickActionsPickerSheet> {
 }
 
 class _DashboardData {
-  const _DashboardData({
+  _DashboardData({
     required this.summary,
     required this.leaves,
     required this.tasks,
@@ -1921,7 +2109,109 @@ class _DashboardData {
   final String currentUserDesignation;
   final String currentUserRole;
 
-  List<Map<String, dynamic>> get _thisMonthAttendance {
+  _DashboardData copyWith({
+    Map<String, dynamic>? summary,
+    List<Map<String, dynamic>>? leaves,
+    List<Map<String, dynamic>>? tasks,
+    Map<String, dynamic>? shiftStatus,
+    Map<String, dynamic>? leaveBalance,
+    List<Map<String, dynamic>>? claims,
+    List<Map<String, dynamic>>? pettyCash,
+    List<Map<String, dynamic>>? loans,
+    List<Map<String, dynamic>>? payroll,
+    List<Map<String, dynamic>>? shiftRequests,
+    List<List<Map<String, dynamic>>>? trend,
+    List<Map<String, dynamic>>? myAttendance,
+    List<Map<String, dynamic>>? myAttendanceRaw,
+    List<Map<String, dynamic>>? overtimeRecords,
+    List<Map<String, dynamic>>? otEmployees,
+    List<Map<String, dynamic>>? otShifts,
+    List<Map<String, dynamic>>? otShiftAssignments,
+    List<Map<String, dynamic>>? departmentOtPolicies,
+    List<Map<String, dynamic>>? employeeOtPolicies,
+    Map<String, dynamic>? overtimePolicy,
+    Map<String, dynamic>? payrollConfig,
+  }) =>
+      _DashboardData(
+        summary: summary ?? this.summary,
+        leaves: leaves ?? this.leaves,
+        tasks: tasks ?? this.tasks,
+        shiftStatus: shiftStatus ?? this.shiftStatus,
+        leaveBalance: leaveBalance ?? this.leaveBalance,
+        claims: claims ?? this.claims,
+        pettyCash: pettyCash ?? this.pettyCash,
+        loans: loans ?? this.loans,
+        payroll: payroll ?? this.payroll,
+        shiftRequests: shiftRequests ?? this.shiftRequests,
+        trend: trend ?? this.trend,
+        myAttendance: myAttendance ?? this.myAttendance,
+        myAttendanceRaw: myAttendanceRaw ?? this.myAttendanceRaw,
+        overtimeRecords: overtimeRecords ?? this.overtimeRecords,
+        otEmployees: otEmployees ?? this.otEmployees,
+        otShifts: otShifts ?? this.otShifts,
+        otShiftAssignments: otShiftAssignments ?? this.otShiftAssignments,
+        departmentOtPolicies: departmentOtPolicies ?? this.departmentOtPolicies,
+        employeeOtPolicies: employeeOtPolicies ?? this.employeeOtPolicies,
+        overtimePolicy: overtimePolicy ?? this.overtimePolicy,
+        payrollConfig: payrollConfig ?? this.payrollConfig,
+        currentEmployeeId: currentEmployeeId,
+        currentUserId: currentUserId,
+        currentUserName: currentUserName,
+        currentUserDepartment: currentUserDepartment,
+        currentUserDesignation: currentUserDesignation,
+        currentUserRole: currentUserRole,
+      );
+
+  /// Compact local snapshot for instant stale-while-revalidate Home paint on cold open.
+  Map<String, dynamic> toSnapshotJson() => {
+        'summary': summary,
+        'shiftStatus': shiftStatus,
+        'leaveBalance': leaveBalance,
+        'tasks': tasks.take(25).toList(growable: false),
+        'leaves': leaves.take(25).toList(growable: false),
+        'claims': claims.take(25).toList(growable: false),
+        'pettyCash': pettyCash.take(25).toList(growable: false),
+        'loans': loans.take(25).toList(growable: false),
+        'shiftRequests': shiftRequests.take(25).toList(growable: false),
+        'myAttendance': myAttendance.take(45).toList(growable: false),
+      };
+
+  static List<Map<String, dynamic>> _mapList(dynamic raw) => raw is List
+      ? raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+      : const <Map<String, dynamic>>[];
+
+  factory _DashboardData.fromSnapshotJson(
+    Map<String, dynamic> json,
+    AppUser user,
+  ) =>
+      _DashboardData(
+        summary: json['summary'] is Map
+            ? Map<String, dynamic>.from(json['summary'] as Map)
+            : const {},
+        leaves: _mapList(json['leaves']),
+        tasks: _mapList(json['tasks']),
+        shiftStatus: json['shiftStatus'] is Map
+            ? Map<String, dynamic>.from(json['shiftStatus'] as Map)
+            : const {},
+        leaveBalance: json['leaveBalance'] is Map
+            ? Map<String, dynamic>.from(json['leaveBalance'] as Map)
+            : const {},
+        claims: _mapList(json['claims']),
+        pettyCash: _mapList(json['pettyCash']),
+        loans: _mapList(json['loans']),
+        payroll: const [],
+        shiftRequests: _mapList(json['shiftRequests']),
+        trend: const [],
+        myAttendance: _mapList(json['myAttendance']),
+        currentEmployeeId: user.employeeId,
+        currentUserId: user.id,
+        currentUserName: user.name,
+        currentUserDepartment: user.department ?? '',
+        currentUserDesignation: user.designation ?? '',
+        currentUserRole: user.role,
+      );
+
+  late final List<Map<String, dynamic>> _thisMonthAttendance = () {
     final now = DateTime.now();
     return myAttendance.where((row) {
       final rawDate = (row['date'] ?? row['attendance_date'] ?? '').toString();
@@ -1930,19 +2220,19 @@ class _DashboardData {
           parsed.year == now.year &&
           parsed.month == now.month;
     }).toList(growable: false);
-  }
+  }();
 
-  int get myPresentDays => _thisMonthAttendance.where((row) {
-        final s = (row['status'] ?? '').toString().trim().toLowerCase();
-        return s.contains('present') ||
-            s.contains('late') ||
-            s.contains('half') ||
-            s.contains('wfh') ||
-            s.contains('duty') ||
-            s.contains('field');
-      }).length;
+  late final int myPresentDays = _thisMonthAttendance.where((row) {
+    final s = (row['status'] ?? '').toString().trim().toLowerCase();
+    return s.contains('present') ||
+        s.contains('late') ||
+        s.contains('half') ||
+        s.contains('wfh') ||
+        s.contains('duty') ||
+        s.contains('field');
+  }).length;
 
-  int get elapsedWorkingDays {
+  late final int elapsedWorkingDays = () {
     final now = DateTime.now();
     var count = 0;
     for (var day = 1; day <= now.day; day++) {
@@ -1950,9 +2240,9 @@ class _DashboardData {
       if (d.weekday != DateTime.sunday) count++;
     }
     return count < myPresentDays ? myPresentDays : (count == 0 ? 1 : count);
-  }
+  }();
 
-  double get myOvertimeHours {
+  late final double myOvertimeHours = () {
     final now = DateTime.now();
     final fallbackSelf = <String, dynamic>{
       'id': currentUserId,
@@ -1970,9 +2260,6 @@ class _DashboardData {
       if (assignedShift is Map) Map<String, dynamic>.from(assignedShift),
     ];
 
-    // Prefer full-month gateway rows (carrying calculated_ot_hours, shift_id,
-    // working_hours, method) merged with /attendance fallback rows so both
-    // live DB and minimal test stubs work cleanly with exact Web parity.
     final combinedAttendance = <Map<String, dynamic>>[
       ...myAttendanceRaw,
       ...myAttendance,
@@ -1996,9 +2283,9 @@ class _DashboardData {
     );
     final total = entries.fold<double>(0, (sum, e) => sum + e.otHours);
     return (total * 100).roundToDouble() / 100;
-  }
+  }();
 
-  double get myWorkingHours {
+  late final double myWorkingHours = () {
     double sum = 0;
     for (final row in _thisMonthAttendance) {
       final direct = double.tryParse(
@@ -2017,23 +2304,23 @@ class _DashboardData {
       }
     }
     return sum;
-  }
+  }();
 
-  int get pendingLeavesCount => leaves
+  late final int pendingLeavesCount = leaves
       .where((e) =>
           (e['status'] ?? '').toString().trim().toLowerCase() == 'pending')
       .length;
 
-  int get pendingApprovalClaimsCount => claims.where((e) {
-        final s = (e['status'] ?? '').toString().trim().toUpperCase();
-        return s == 'PENDING_APPROVAL' ||
-            s == 'PENDING' ||
-            s == 'PENDING_ADVANCE_APPROVAL' ||
-            s == 'CLAIM_SUBMITTED' ||
-            s == 'PENDING_SETTLEMENT_VERIFICATION' ||
-            s == 'CORRECTION_REQUESTED' ||
-            s == 'CORRECTION_REQUIRED';
-      }).length;
+  late final int pendingApprovalClaimsCount = claims.where((e) {
+    final s = (e['status'] ?? '').toString().trim().toUpperCase();
+    return s == 'PENDING_APPROVAL' ||
+        s == 'PENDING' ||
+        s == 'PENDING_ADVANCE_APPROVAL' ||
+        s == 'CLAIM_SUBMITTED' ||
+        s == 'PENDING_SETTLEMENT_VERIFICATION' ||
+        s == 'CORRECTION_REQUESTED' ||
+        s == 'CORRECTION_REQUIRED';
+  }).length;
 
   static bool _claimNeedsDisbursement(Map<String, dynamic> c) {
     final s = (c['status'] ?? '').toString().trim().toUpperCase();
@@ -2099,33 +2386,33 @@ class _DashboardData {
         0;
   }
 
-  int get claimsReadyToDistribute =>
+  late final int claimsReadyToDistribute =
       claims.where(_claimNeedsDisbursement).length;
 
-  int get pendingShiftsCount => shiftRequests
+  late final int pendingShiftsCount = shiftRequests
       .where((e) =>
           (e['status'] ?? '').toString().trim().toLowerCase() == 'pending')
       .length;
 
-  int get pendingPettyCashApprovalCount => pettyCash.where((e) {
-        final s = (e['status'] ?? '').toString().trim().toUpperCase();
-        return s == 'PENDING' ||
-            s == 'PENDING_APPROVAL' ||
-            s == 'PENDING_CEO_APPROVAL';
-      }).length;
+  late final int pendingPettyCashApprovalCount = pettyCash.where((e) {
+    final s = (e['status'] ?? '').toString().trim().toUpperCase();
+    return s == 'PENDING' ||
+        s == 'PENDING_APPROVAL' ||
+        s == 'PENDING_CEO_APPROVAL';
+  }).length;
 
-  int get pendingAdvanceApprovalCount => loans
+  late final int pendingAdvanceApprovalCount = loans
       .where((e) =>
           (e['status'] ?? '').toString().trim().toLowerCase() == 'pending')
       .length;
 
-  int get openTasksCount => tasks.where((e) {
-        final s =
-            (e['overallStatus'] ?? e['status'] ?? '').toString().toLowerCase();
-        return !s.contains('complete') && !s.contains('closed');
-      }).length;
+  late final int openTasksCount = tasks.where((e) {
+    final s =
+        (e['overallStatus'] ?? e['status'] ?? '').toString().toLowerCase();
+    return !s.contains('complete') && !s.contains('closed');
+  }).length;
 
-  int get overdueTasksCount {
+  late final int overdueTasksCount = () {
     final now = DateTime.now();
     return tasks.where((e) {
       final s = (e['overallStatus'] ?? '').toString().toLowerCase();
@@ -2134,9 +2421,9 @@ class _DashboardData {
       return due != null &&
           due.isBefore(DateTime(now.year, now.month, now.day));
     }).length;
-  }
+  }();
 
-  int get pendingDisbursementCount {
+  late final int pendingDisbursementCount = () {
     var count = claimsReadyToDistribute;
     count += pettyCash.where((e) {
       final s = (e['status'] ?? '').toString().trim().toUpperCase();
@@ -2153,9 +2440,9 @@ class _DashboardData {
       return s == 'sent to accounts';
     }).length;
     return count;
-  }
+  }();
 
-  double get pendingDisbursementAmount {
+  late final double pendingDisbursementAmount = () {
     double total = 0;
     for (final c in claims) {
       if (_claimNeedsDisbursement(c)) {
@@ -2187,5 +2474,5 @@ class _DashboardData {
       }
     }
     return total;
-  }
+  }();
 }

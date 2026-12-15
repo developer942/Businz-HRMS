@@ -11,6 +11,44 @@ const SESSION_UPDATED_EVENT = 'hrms:session-updated';
 const PROACTIVE_REFRESH_BUFFER_MS = 5 * 60 * 1000; // Refresh if access token expires within 5 minutes
 const SESSION_REQUEST_TIMEOUT_MS = 8000;
 
+const TENANT_CACHE_STORAGE_KEYS = [
+  'vrm_hrms_attendance_records_persistent',
+  'vrm_hrms_face_logs',
+  'vrm_hrms_leave_requests_persistent',
+  'vrm_hrms_shift_requests_persistent',
+  'vrm_hrms_enhanced_tasks',
+  'vrm_hrms_department_ot_policies_persistent',
+  'vrm_hrms_employee_ot_policies_persistent',
+  'vrm_hrms_rbac_store_v1',
+];
+
+export const clearTenantLocalStorageCaches = (previousCompanyId?: string): void => {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    for (const key of TENANT_CACHE_STORAGE_KEYS) {
+      window.localStorage.removeItem(key);
+    }
+    if (previousCompanyId) {
+      const cleanPrev = previousCompanyId.trim();
+      const prefixed = [
+        `vrm_hrms_rbac_store_v2_${cleanPrev}`,
+        `vrm_hrms_attendance_records_persistent_${cleanPrev}`,
+        `vrm_hrms_face_logs_${cleanPrev}`,
+        `vrm_hrms_leave_requests_persistent_${cleanPrev}`,
+        `vrm_hrms_shift_requests_persistent_${cleanPrev}`,
+        `vrm_hrms_enhanced_tasks_${cleanPrev}`,
+        `vrm_hrms_department_ot_policies_persistent_${cleanPrev}`,
+        `vrm_hrms_employee_ot_policies_persistent_${cleanPrev}`,
+      ];
+      for (const k of prefixed) {
+        window.localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Non-fatal in private browsing / sandboxed iframes
+  }
+};
+
 let memoryToken: string | null = null;
 let memoryRefreshToken: string | null = null;
 let refreshInFlightPromise: Promise<string | null> | null = null;
@@ -167,6 +205,19 @@ export interface AuthUser {
   designation?: string;
   company_id?: string;
   companyId?: string;
+  isPlatformSuperAdmin?: boolean;
+  platformRole?: string | null;
+  isGrandfathered?: boolean;
+  subscriptionStatus?: string;
+  enabledModules?: string[];
+  availableCompanies?: Array<{
+    companyId: string;
+    companyCode: string;
+    companyName: string;
+    role: string;
+    subscriptionStatus?: string;
+    planCode?: string;
+  }>;
   mustChangePassword?: boolean;
   attendanceMethod?: string;
   canonicalAttendanceMethod?: string;
@@ -225,6 +276,12 @@ export const toAppUser = (user: AuthUser): User => {
     designation: user.designation || user.role || 'Employee',
     company_id: compId,
     companyId: compId,
+    isPlatformSuperAdmin: Boolean(user.isPlatformSuperAdmin),
+    platformRole: user.platformRole ?? null,
+    isGrandfathered: Boolean(user.isGrandfathered ?? compId === 'company-a'),
+    subscriptionStatus: user.subscriptionStatus,
+    enabledModules: user.enabledModules,
+    availableCompanies: user.availableCompanies,
     attendanceMethod: user.attendanceMethod as User['attendanceMethod'],
     canonicalAttendanceMethod: user.canonicalAttendanceMethod,
   };
@@ -495,7 +552,24 @@ export const authService = {
     };
   },
 
-  async login(identifier: string, password: string): Promise<{ user: AuthUser; accessToken: string; refreshToken?: string }> {
+  async login(
+    identifier: string,
+    password: string
+  ): Promise<{
+    user?: AuthUser;
+    accessToken?: string;
+    refreshToken?: string;
+    requiresCompanySelection?: boolean;
+    companySelectionToken?: string;
+    availableCompanies?: Array<{
+      companyId: string;
+      companyCode: string;
+      companyName: string;
+      role: string;
+      subscriptionStatus?: string;
+      planCode?: string;
+    }>;
+  }> {
     const cleanId = identifier.trim().toLowerCase();
     const cleanPass = password.trim();
     const response = await safeFetch(`${getApiBase()}/auth/login`, {
@@ -505,12 +579,67 @@ export const authService = {
       body: JSON.stringify({ identifier: cleanId, password: cleanPass }),
     });
     if (!response.ok) throw new Error(await readError(response, 'Invalid User ID / Email or password.'));
-    const body = (await response.json()) as ApiResponse<{ accessToken: string; refreshToken?: string; user: AuthUser }>;
+    const body = (await response.json()) as ApiResponse<{
+      accessToken?: string;
+      refreshToken?: string;
+      user?: AuthUser;
+      requiresCompanySelection?: boolean;
+      companySelectionToken?: string;
+      memberships?: Array<{
+        companyId: string;
+        companyCode: string;
+        companyName: string;
+        role: string;
+        subscriptionStatus?: string;
+        planCode?: string;
+      }>;
+      availableCompanies?: Array<{
+        companyId: string;
+        companyCode: string;
+        companyName: string;
+        role: string;
+        subscriptionStatus?: string;
+        planCode?: string;
+      }>;
+    }>;
+    if (body.data?.requiresCompanySelection && body.data?.companySelectionToken) {
+      const companies = body.data.availableCompanies || body.data.memberships || [];
+      return {
+        ...body.data,
+        availableCompanies: companies,
+      };
+    }
     if (!body.data?.accessToken || !body.data.user) throw new Error('Authentication response was incomplete.');
+    clearTenantLocalStorageCaches();
     safeSetStorageItem(TOKEN_KEY, body.data.accessToken, true);
     if (body.data.refreshToken) {
       safeSetStorageItem(REFRESH_TOKEN_KEY, body.data.refreshToken, true);
     }
+    safeSetStorageItem('vrm_active_company_id', body.data.user.company_id || body.data.user.companyId || 'company-a', true);
+    safeSetStorageItem('vrm_hrms_current_user', JSON.stringify(toAppUser(body.data.user)));
+    emitSessionUpdated();
+    return body.data;
+  },
+
+  async selectCompany(
+    companySelectionToken: string,
+    companyId: string
+  ): Promise<{ user: AuthUser; accessToken: string; refreshToken?: string }> {
+    const response = await safeFetch(`${getApiBase()}/auth/select-company`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ companySelectionToken, companyId }),
+    });
+    if (!response.ok) throw new Error(await readError(response, 'Failed to select company workspace.'));
+    const body = (await response.json()) as ApiResponse<{ accessToken: string; refreshToken?: string; user: AuthUser }>;
+    if (!body.data?.accessToken || !body.data.user) throw new Error('Company selection response was incomplete.');
+    clearTenantLocalStorageCaches();
+    safeSetStorageItem(TOKEN_KEY, body.data.accessToken, true);
+    if (body.data.refreshToken) {
+      safeSetStorageItem(REFRESH_TOKEN_KEY, body.data.refreshToken, true);
+    }
+    safeSetStorageItem('vrm_active_company_id', body.data.user.company_id || body.data.user.companyId || companyId, true);
     safeSetStorageItem('vrm_hrms_current_user', JSON.stringify(toAppUser(body.data.user)));
     emitSessionUpdated();
     return body.data;
@@ -886,6 +1015,86 @@ export const authService = {
       expiresInSeconds: body.data?.expiresInSeconds ?? 300,
       resendCooldownSeconds: body.data?.resendCooldownSeconds ?? 60,
     };
+  },
+
+  /**
+   * Lists authorized companies for the signed-in platform identity.
+   */
+  async listCompanies(): Promise<Array<{ companyId: string; name?: string; roleKey?: string }>> {
+    const response = await this.authFetch(`${getApiBase()}/auth/companies`);
+    if (!response.ok) throw new Error(await readError(response, 'Unable to load authorized companies.'));
+    const body = (await response.json()) as ApiResponse<{ companies?: any[]; memberships?: any[] }>;
+    const rawList = Array.isArray(body.data?.memberships)
+      ? body.data!.memberships
+      : Array.isArray(body.data?.companies)
+        ? body.data!.companies
+        : [];
+    return rawList.map((item: any) => ({
+      companyId: String(item.companyId || item.company_id || '').trim(),
+      name: String(item.name || item.companyName || item.company_name || item.companyCode || item.companyId || '').trim(),
+      roleKey: String(item.roleKey || item.role_key || item.role || '').trim() || undefined,
+    })).filter((c) => Boolean(c.companyId));
+  },
+
+  /**
+   * Switches the active company workspace using backend membership verification,
+   * clears previous tenant caches, and stores the newly scoped session tokens.
+   */
+  async switchCompany(companyId: string): Promise<{ user: AuthUser; accessToken: string; refreshToken?: string }> {
+    const targetCompanyId = String(companyId || '').trim();
+    if (!targetCompanyId) {
+      throw new Error('Target company ID is required.');
+    }
+    let previousCompanyId: string | undefined;
+    try {
+      const rawPrev = typeof window !== 'undefined' ? window.localStorage?.getItem('vrm_hrms_current_user') : null;
+      if (rawPrev) {
+        const parsedPrev = JSON.parse(rawPrev);
+        previousCompanyId = parsedPrev?.company_id || parsedPrev?.companyId;
+      }
+    } catch { }
+
+    const response = await this.authFetch(`${getApiBase()}/auth/switch-company`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ companyId: targetCompanyId }),
+    });
+    if (!response.ok) {
+      throw new Error(await readError(response, 'Unable to switch company workspace.'));
+    }
+    const body = (await response.json()) as ApiResponse<{ accessToken: string; refreshToken?: string; user: AuthUser }>;
+    if (!body.data?.accessToken || !body.data.user) {
+      throw new Error('Company switch response was incomplete.');
+    }
+    clearTenantLocalStorageCaches(previousCompanyId);
+    safeSetStorageItem(TOKEN_KEY, body.data.accessToken, true);
+    if (body.data.refreshToken) {
+      safeSetStorageItem(REFRESH_TOKEN_KEY, body.data.refreshToken, true);
+    }
+    safeSetStorageItem('vrm_hrms_current_user', JSON.stringify(toAppUser(body.data.user)));
+    emitSessionUpdated();
+    return body.data;
+  },
+
+  /**
+   * Returns the verified active company ID from current user session without hardcoded guest/brand fallbacks.
+   */
+  getActiveCompanyId(): string {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage?.getItem('vrm_hrms_current_user');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          const cid = parsed?.company_id || parsed?.companyId;
+          if (typeof cid === 'string' && cid.trim()) return cid.trim();
+        }
+      } catch { }
+    }
+    const tokenPayload = decodeJwtPayload(safeGetToken());
+    const tokenCid = tokenPayload?.company_id || tokenPayload?.companyId || tokenPayload?.activeCompanyId;
+    if (typeof tokenCid === 'string' && tokenCid.trim()) return tokenCid.trim();
+    return 'company-a';
   },
 
   /**

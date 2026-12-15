@@ -55,10 +55,11 @@ export interface PayrollPreviewInput {
   attendance_records?: any[];
   leave_requests?: any[];
   sandwich_policies?: any[];
+  company_id?: string;
 }
 
 export class PayrollService {
-  private async loadCalendarSettingsFromDb(): Promise<{
+  private async loadCalendarSettingsFromDb(companyId = 'company-a'): Promise<{
     holidays: any[];
     weeklySchedules: any[];
     sandwichPolicies: any[];
@@ -66,6 +67,7 @@ export class PayrollService {
     let holidays: any[] = [];
     let weeklySchedules: any[] = [];
     let sandwichPolicies: any[] = [];
+    const cleanCompany = String(companyId || '').trim() || 'company-a';
     try {
       const res = await query<{ setting_key: string; setting_val: any }>(
         `SELECT setting_key, setting_val
@@ -74,7 +76,9 @@ export class PayrollService {
             'holiday_policies_data', 'holidays_data', 'holidays', 'holiday_calendar',
             'weekly_schedules_data', 'weekly_schedules',
             'sandwich_policies_data', 'sandwich_policies'
-          )`
+          )
+            AND company_id = $1`,
+        [cleanCompany]
       );
       const flattenHolidays = (raw: any): any[] => {
         if (!Array.isArray(raw)) return [];
@@ -116,12 +120,12 @@ export class PayrollService {
     return { holidays, weeklySchedules, sandwichPolicies };
   }
 
-  async getSettings(): Promise<PayrollSettingsModel> {
-    return settingsRepository.getSettings();
+  async getSettings(companyId = 'company-a'): Promise<PayrollSettingsModel> {
+    return settingsRepository.getSettings(companyId);
   }
 
-  async updateSettings(updates: Partial<PayrollSettingsModel>): Promise<PayrollSettingsModel> {
-    return settingsRepository.updateSettings(updates);
+  async updateSettings(updates: Partial<PayrollSettingsModel>, companyId = 'company-a'): Promise<PayrollSettingsModel> {
+    return settingsRepository.updateSettings(updates, companyId);
   }
 
   async getPayrollSettingsConfig(companyId?: string): Promise<PayrollSettingsConfig> {
@@ -223,27 +227,28 @@ export class PayrollService {
    * Shift assignments, and Department Overtime Policy.
    */
   async previewPayroll(input: PayrollPreviewInput): Promise<FullPayrollCalculationResult> {
-    const employee = await employeeRepository.getEmployeeById(input.employee_id);
+    const requestedCompany = input.company_id ? String(input.company_id).trim() : undefined;
+    const employee = await employeeRepository.getEmployeeById(input.employee_id, requestedCompany);
     if (!employee) {
       throw new Error(`Employee with ID ${input.employee_id} not found`);
     }
 
-    const companyId = (employee as any).companyId || (employee as any).company_id || 'company-a';
+    const companyId = requestedCompany || (employee as any).companyId || (employee as any).company_id || 'company-a';
     const calendarDays = getCalendarDaysInMonth(input.payroll_month, input.payroll_year);
     const monthStartIso = `${input.payroll_year}-${String(input.payroll_month).padStart(2, '0')}-01`;
     const monthEndIso = `${input.payroll_year}-${String(input.payroll_month).padStart(2, '0')}-${String(calendarDays).padStart(2, '0')}`;
-    const structure = await employeeRepository.getSalaryStructure(input.employee_id, monthEndIso);
+    const structure = await employeeRepository.getSalaryStructure(input.employee_id, monthEndIso, companyId);
     if (!structure) {
       throw new Error(`No active salary structure found for employee ${input.employee_id}`);
     }
 
     const [settings, payrollConfig, otPolicies, latePolicies, allShifts, calendarCtx] = await Promise.all([
-      settingsRepository.getSettings(),
+      settingsRepository.getSettings(companyId),
       settingsRepository.getPayrollSettingsConfig(companyId),
       overtimeRepository.loadOvertimePolicies(companyId),
       loadActiveLatePoliciesFromDb(undefined, companyId),
       shiftRepository.getShifts(companyId, monthEndIso).catch(() => []),
-      this.loadCalendarSettingsFromDb(),
+      this.loadCalendarSettingsFromDb(companyId),
     ]);
 
     const isCeo = isCeoOrOwnerEmployee(employee as any);
@@ -260,8 +265,8 @@ export class PayrollService {
         { employeeUuid: employee.id, companyId }
       );
 
-    const empAtt = input.attendance_records ?? (isCeo ? [] : await attendanceRepository.getAll({ employeeId: employee.employeeId }).catch(() => []));
-    const empLeaves = input.leave_requests ?? (isCeo ? [] : await leaveRepository.getLeaves({ employeeId: employee.employeeId, status: 'Approved' }).catch(() => []));
+    const empAtt = input.attendance_records ?? (isCeo ? [] : await attendanceRepository.getAll({ employeeId: employee.employeeId, companyId }).catch(() => []));
+    const empLeaves = input.leave_requests ?? (isCeo ? [] : await leaveRepository.getLeaves({ employeeId: employee.employeeId, status: 'Approved', companyId }).catch(() => []));
 
     const profileData = (employee as any).profile_data || {};
     const joiningDate = input.joining_date !== undefined
@@ -400,16 +405,16 @@ export class PayrollService {
     });
   }
 
-  async createPayrollRun(month: number, year: number): Promise<PayrollRunModel> {
-    return payrollRepository.createRun(month, year);
+  async createPayrollRun(month: number, year: number, companyId = 'company-a'): Promise<PayrollRunModel> {
+    return payrollRepository.createRun(month, year, companyId);
   }
 
-  async getAllRuns(): Promise<PayrollRunModel[]> {
-    return payrollRepository.getAllRuns();
+  async getAllRuns(companyId = 'company-a'): Promise<PayrollRunModel[]> {
+    return payrollRepository.getAllRuns(companyId);
   }
 
-  async getRunById(id: string): Promise<PayrollRunModel | null> {
-    return payrollRepository.getRunById(id);
+  async getRunById(id: string, companyId?: string): Promise<PayrollRunModel | null> {
+    return payrollRepository.getRunById(id, companyId);
   }
 
   /**
@@ -418,12 +423,14 @@ export class PayrollService {
   async processPayrollRun(
     runId: string,
     processorName = 'Finance Admin',
-    options?: { allowRecalculateProcessed?: boolean; forceApproved?: boolean }
+    options?: { allowRecalculateProcessed?: boolean; forceApproved?: boolean; companyId?: string }
   ): Promise<PayrollRunModel> {
-    const run = await payrollRepository.getRunById(runId);
+    const scopedCompany = options?.companyId ? String(options.companyId).trim() : undefined;
+    const run = await payrollRepository.getRunById(runId, scopedCompany);
     if (!run) {
       throw new Error(`Payroll run ${runId} not found`);
     }
+    const effectiveCompanyId = scopedCompany || run.companyId || 'company-a';
 
     if (run.status === 'PAID') {
       throw new Error('Cannot re-process an already PAID payroll run');
@@ -444,13 +451,13 @@ export class PayrollService {
       status: run.status,
     };
     const previousRecords = options?.allowRecalculateProcessed
-      ? await payrollRepository.getRecordsForRun(runId).catch(() => [])
+      ? await payrollRepository.getRecordsForRun(runId, effectiveCompanyId).catch(() => [])
       : [];
-    const employees = await employeeRepository.getAllEmployees();
-    const settings = await settingsRepository.getSettings();
-    const calendarCtx = await this.loadCalendarSettingsFromDb();
-    const allAttendance = await attendanceRepository.getAll().catch(() => []);
-    const allApprovedLeaves = await leaveRepository.getLeaves({ status: 'Approved' }).catch(() => []);
+    const employees = await employeeRepository.getAllEmployees({ companyId: effectiveCompanyId });
+    const settings = await settingsRepository.getSettings(effectiveCompanyId);
+    const calendarCtx = await this.loadCalendarSettingsFromDb(effectiveCompanyId);
+    const allAttendance = await attendanceRepository.getAll({ companyId: effectiveCompanyId }).catch(() => []);
+    const allApprovedLeaves = await leaveRepository.getLeaves({ status: 'Approved', companyId: effectiveCompanyId }).catch(() => []);
     const processedRecords: FullPayrollCalculationResult[] = [];
 
     // Cache per-company settings/OT/late policies/shifts so each employee uses their own company's saved rules
@@ -500,8 +507,8 @@ export class PayrollService {
       if (isInactive && !hasWorkedInMonth) {
         continue;
       }
-      const companyId = (emp as any).companyId || (emp as any).company_id || 'company-a';
-      const structure = await employeeRepository.getSalaryStructure(emp.employeeId, monthEndIso);
+      const companyId = (emp as any).companyId || (emp as any).company_id || effectiveCompanyId;
+      const structure = await employeeRepository.getSalaryStructure(emp.employeeId, monthEndIso, companyId);
       if (!structure) continue;
 
       const compCtx = await getCompanyCtx(companyId);
@@ -620,7 +627,10 @@ export class PayrollService {
       processedRecords.push(calculated);
     }
 
-    const savedRun = await payrollRepository.saveProcessedRun(runId, processedRecords, processorName, options);
+    const savedRun = await payrollRepository.saveProcessedRun(runId, processedRecords, processorName, {
+      ...options,
+      companyId: effectiveCompanyId,
+    });
 
     // Atomically & idempotently persist due advance/loan recoveries into advance_salary_repayments
     // (unique on advance_id + payroll_period -> zero duplicate deductions on retries or recalculations)
@@ -631,7 +641,7 @@ export class PayrollService {
       await advanceSalaryService
         .applyPayrollRecoveryForEmployee({
           employeeId: rec.employeeId,
-          companyId: 'company-a',
+          companyId: rec.companyId || effectiveCompanyId,
           month: run.payrollMonth,
           year: run.payrollYear,
           payrollBatchId: batchKey,
@@ -651,9 +661,9 @@ export class PayrollService {
                   needs_recalculation = FALSE,
                   recalculation_reason = NULL,
                   updated_at = NOW()
-            WHERE id = $1
+            WHERE id = $1 AND company_id = $2
             RETURNING revision_number`,
-          [runId]
+          [runId, effectiveCompanyId]
         ).catch(() => ({ rows: [{ revision_number: 2 }] }));
         const revNum = Number(revRes.rows?.[0]?.revision_number || 2);
         const prevByEmp = new Map(previousRecords.map(r => [String(r.employeeId).toLowerCase(), r]));
@@ -670,7 +680,7 @@ export class PayrollService {
           `INSERT INTO public.payroll_revision_audit_logs (
              payroll_run_id, company_id, payroll_month, payroll_year, revision_number,
              performed_by, reason, previous_totals, new_totals, employee_diffs
-           ) VALUES ($1, 'company-a', $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb)`,
+           ) VALUES ($1, $10, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb)`,
           [
             runId,
             run.payrollMonth,
@@ -687,6 +697,7 @@ export class PayrollService {
               status: savedRun.status,
             }),
             JSON.stringify(empDiffs),
+            effectiveCompanyId,
           ]
         ).catch(() => { });
       } catch {
@@ -707,6 +718,7 @@ export class PayrollService {
   async handleAttendanceCorrectionImpact(params: {
     employeeId: string;
     employeeUuid: string;
+    companyId?: string;
     payrollMonth: number;
     payrollYear: number;
     actorEmail: string;
@@ -727,10 +739,14 @@ export class PayrollService {
     adjustmentStatus?: string;
     idempotencyKey?: string;
   }> {
+    const cleanCompany = params.companyId ? String(params.companyId).trim() : undefined;
+    const empRecord = await employeeRepository.getEmployeeById(params.employeeId, cleanCompany).catch(() => null);
+    const effectiveCompanyId = cleanCompany || (empRecord as any)?.companyId || (empRecord as any)?.company_id || 'company-a';
     const proposed = await this.previewPayroll({
       employee_id: params.employeeId,
       payroll_month: params.payrollMonth,
       payroll_year: params.payrollYear,
+      company_id: effectiveCompanyId,
     }).catch(() => null);
 
     if (!proposed) {
@@ -747,26 +763,27 @@ export class PayrollService {
       if (hasPayrollYear) {
         const recRes = await query<any>(
           `SELECT * FROM public.payroll_records
-            WHERE employee_id = $1::uuid AND payroll_month = $2 AND payroll_year = $3
+            WHERE employee_id = $1::uuid AND company_id = $4 AND payroll_month = $2 AND payroll_year = $3
             LIMIT 1`,
-          [params.employeeUuid, params.payrollMonth, params.payrollYear]
+          [params.employeeUuid, params.payrollMonth, params.payrollYear, effectiveCompanyId]
         );
         existingRec = recRes.rows?.[0] || null;
       } else {
         const recRes = await query<any>(
           `SELECT * FROM public.payroll_records
             WHERE employee_id = $1::uuid
+              AND company_id = $3
               AND date_trunc('month', payroll_month::date) = date_trunc('month', $2::date)
             LIMIT 1`,
-          [params.employeeUuid, monthDateIso]
+          [params.employeeUuid, monthDateIso, effectiveCompanyId]
         );
         existingRec = recRes.rows?.[0] || null;
       }
       const runRes = await query<any>(
         `SELECT * FROM public.payroll_runs
-          WHERE payroll_month = $1 AND payroll_year = $2
+          WHERE payroll_month = $1 AND payroll_year = $2 AND company_id = $3
           LIMIT 1`,
-        [params.payrollMonth, params.payrollYear]
+        [params.payrollMonth, params.payrollYear, effectiveCompanyId]
       );
       existingRun = runRes.rows?.[0] || null;
     } catch {
@@ -798,9 +815,9 @@ export class PayrollService {
 
       if (requiresAdj) {
         try {
-          const empObj = await employeeRepository.getEmployeeById(params.employeeId).catch(() => null);
+          const empObj = empRecord || await employeeRepository.getEmployeeById(params.employeeId, effectiveCompanyId).catch(() => null);
           const empName = empObj ? `${(empObj as any).firstName || (empObj as any).first_name || ''} ${(empObj as any).lastName || (empObj as any).last_name || ''}`.trim() : params.employeeId;
-          const companyId = (empObj as any)?.companyId || (empObj as any)?.company_id || 'company-a';
+          const companyId = (empObj as any)?.companyId || (empObj as any)?.company_id || effectiveCompanyId;
 
           const adjRes = await query<any>(
             `INSERT INTO public.payroll_adjustments (
@@ -1022,19 +1039,33 @@ export class PayrollService {
     }
   }
 
-  async approvePayrollAdjustment(id: string, actorName: string): Promise<any> {
+  async approvePayrollAdjustment(id: string, actorName: string, companyId?: string): Promise<any> {
+    const cleanCompany = companyId ? String(companyId).trim() : undefined;
     const res = await query<any>(
-      `UPDATE public.payroll_adjustments
-          SET status = 'APPROVED',
-              approved_by = $2,
-              approved_at = NOW(),
-              updated_at = NOW()
-        WHERE id = $1::uuid AND status = 'PENDING_APPROVAL'
-        RETURNING *`,
-      [id, actorName]
+      cleanCompany
+        ? `UPDATE public.payroll_adjustments
+              SET status = 'APPROVED',
+                  approved_by = $2,
+                  approved_at = NOW(),
+                  updated_at = NOW()
+            WHERE id = $1::uuid AND company_id = $3 AND status = 'PENDING_APPROVAL'
+            RETURNING *`
+        : `UPDATE public.payroll_adjustments
+              SET status = 'APPROVED',
+                  approved_by = $2,
+                  approved_at = NOW(),
+                  updated_at = NOW()
+            WHERE id = $1::uuid AND status = 'PENDING_APPROVAL'
+            RETURNING *`,
+      cleanCompany ? [id, actorName, cleanCompany] : [id, actorName]
     );
     if (!res.rows?.[0]) {
-      const existing = await query<any>(`SELECT * FROM public.payroll_adjustments WHERE id = $1::uuid`, [id]);
+      const existing = await query<any>(
+        cleanCompany
+          ? `SELECT * FROM public.payroll_adjustments WHERE id = $1::uuid AND company_id = $2`
+          : `SELECT * FROM public.payroll_adjustments WHERE id = $1::uuid`,
+        cleanCompany ? [id, cleanCompany] : [id]
+      );
       if (!existing.rows?.[0]) throw new Error(`Payroll adjustment ${id} not found`);
       if (existing.rows[0].status === 'APPROVED') return existing.rows[0];
       throw new Error(`Cannot approve payroll adjustment in status ${existing.rows[0].status}`);
@@ -1045,9 +1076,16 @@ export class PayrollService {
   async disbursePayrollAdjustment(
     id: string,
     actorName: string,
-    payment: { paymentReference?: string; paymentMode?: string }
+    payment: { paymentReference?: string; paymentMode?: string },
+    companyId?: string
   ): Promise<any> {
-    const existingRes = await query<any>(`SELECT * FROM public.payroll_adjustments WHERE id = $1::uuid`, [id]);
+    const cleanCompany = companyId ? String(companyId).trim() : undefined;
+    const existingRes = await query<any>(
+      cleanCompany
+        ? `SELECT * FROM public.payroll_adjustments WHERE id = $1::uuid AND company_id = $2`
+        : `SELECT * FROM public.payroll_adjustments WHERE id = $1::uuid`,
+      cleanCompany ? [id, cleanCompany] : [id]
+    );
     const existing = existingRes.rows?.[0];
     if (!existing) {
       throw new Error(`Payroll adjustment ${id} not found`);
@@ -1065,16 +1103,28 @@ export class PayrollService {
       throw err;
     }
     const res = await query<any>(
-      `UPDATE public.payroll_adjustments
-          SET status = 'DISBURSED',
-              disbursed_by = $2,
-              disbursed_at = NOW(),
-              payment_reference = $3,
-              payment_mode = $4,
-              updated_at = NOW()
-        WHERE id = $1::uuid AND status = 'APPROVED'
-        RETURNING *`,
-      [id, actorName, payment.paymentReference || `ADJ-${Date.now()}`, payment.paymentMode || 'Bank Transfer']
+      cleanCompany
+        ? `UPDATE public.payroll_adjustments
+              SET status = 'DISBURSED',
+                  disbursed_by = $2,
+                  disbursed_at = NOW(),
+                  payment_reference = $3,
+                  payment_mode = $4,
+                  updated_at = NOW()
+            WHERE id = $1::uuid AND company_id = $5 AND status = 'APPROVED'
+            RETURNING *`
+        : `UPDATE public.payroll_adjustments
+              SET status = 'DISBURSED',
+                  disbursed_by = $2,
+                  disbursed_at = NOW(),
+                  payment_reference = $3,
+                  payment_mode = $4,
+                  updated_at = NOW()
+            WHERE id = $1::uuid AND status = 'APPROVED'
+            RETURNING *`,
+      cleanCompany
+        ? [id, actorName, payment.paymentReference || `ADJ-${Date.now()}`, payment.paymentMode || 'Bank Transfer', cleanCompany]
+        : [id, actorName, payment.paymentReference || `ADJ-${Date.now()}`, payment.paymentMode || 'Bank Transfer']
     );
     return res.rows[0];
   }
@@ -1082,10 +1132,10 @@ export class PayrollService {
   /**
    * Authorized Diagnostic Detail Report for HR / CEO / Finance (Section 10).
    */
-  async getCalculationDiagnostics(employeeId: string, month: number, year: number): Promise<any> {
+  async getCalculationDiagnostics(employeeId: string, month: number, year: number, companyId = 'company-a'): Promise<any> {
     const [liveCalculation, savedRecord] = await Promise.all([
-      this.previewPayroll({ employee_id: employeeId, payroll_month: month, payroll_year: year }),
-      payrollRepository.getRecordForEmployee(employeeId, month, year).catch(() => null),
+      this.previewPayroll({ employee_id: employeeId, payroll_month: month, payroll_year: year, company_id: companyId }),
+      payrollRepository.getRecordForEmployee(employeeId, month, year, companyId).catch(() => null),
     ]);
 
     const oldNet = savedRecord?.netSalary ?? null;
@@ -1141,24 +1191,27 @@ export class PayrollService {
   async recalculatePayrollRun(
     runId: string,
     processorName = 'HR / Payroll Admin',
-    forceApproved = false
+    forceApproved = false,
+    companyId?: string
   ): Promise<PayrollRunModel> {
     return this.processPayrollRun(runId, processorName, {
       allowRecalculateProcessed: true,
       forceApproved,
+      companyId,
     });
   }
 
-  async approvePayrollRun(runId: string, approverName = 'Authorized Signatory'): Promise<PayrollRunModel> {
-    return payrollRepository.updateRunStatus(runId, 'APPROVED', approverName);
+  async approvePayrollRun(runId: string, approverName = 'Authorized Signatory', companyId?: string): Promise<PayrollRunModel> {
+    return payrollRepository.updateRunStatus(runId, 'APPROVED', approverName, companyId);
   }
 
-  async payPayrollRun(runId: string): Promise<PayrollRunModel> {
-    return payrollRepository.updateRunStatus(runId, 'PAID');
+  async payPayrollRun(runId: string, companyId?: string): Promise<PayrollRunModel> {
+    return payrollRepository.updateRunStatus(runId, 'PAID', undefined, companyId);
   }
 
-  async getRecords(params?: { month?: number; year?: number; employeeId?: string }): Promise<FullPayrollCalculationResult[]> {
-    const all = await payrollRepository.getAllProcessedRecords();
+  async getRecords(params?: { month?: number; year?: number; employeeId?: string; companyId?: string }): Promise<FullPayrollCalculationResult[]> {
+    const cleanCompany = params?.companyId || 'company-a';
+    const all = await payrollRepository.getAllProcessedRecords(cleanCompany);
     return all.filter(r => {
       if (params?.employeeId && r.employeeId !== params.employeeId) return false;
       if (params?.month && r.payrollMonth !== params.month) return false;
@@ -1167,19 +1220,21 @@ export class PayrollService {
     });
   }
 
-  async getPayslip(employeeId: string, month?: number, year?: number, companyId?: string): Promise<PayslipResponseData> {
-    let payslip = await payrollRepository.generatePayslip(employeeId, month, year, companyId);
+  async getPayslip(employeeId: string, month?: number, year?: number, companyId = 'company-a'): Promise<PayslipResponseData> {
+    const cleanCompany = String(companyId || '').trim() || 'company-a';
+    let payslip = await payrollRepository.generatePayslip(employeeId, month, year, cleanCompany);
     if (!payslip) {
       // If no past processed run exists for this month, calculate a preview payslip on the fly!
       const preview = await this.previewPayroll({
         employee_id: employeeId,
         payroll_month: month || 8,
         payroll_year: year || 2026,
+        company_id: cleanCompany,
       });
 
-      const emp = await employeeRepository.getEmployeeById(employeeId);
+      const emp = await employeeRepository.getEmployeeById(employeeId, cleanCompany);
       const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-      const targetCompanyId = companyId || emp?.branch || 'company-a';
+      const targetCompanyId = (emp as any)?.companyId || (emp as any)?.company_id || cleanCompany || 'company-a';
       const compSettings = await settingsRepository.getCompanySettings(targetCompanyId);
 
       payslip = {

@@ -10,10 +10,13 @@ import {
   correctAttendance,
 } from '../controllers/attendanceController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
+import { requireActiveSubscription, requireModuleEntitlement } from '../middleware/tenantContext.js';
 
 export const attendanceRouter = Router();
 
 attendanceRouter.use(authenticateToken);
+attendanceRouter.use(requireActiveSubscription());
+attendanceRouter.use(requireModuleEntitlement('attendance'));
 
 attendanceRouter.get('/', getAttendanceLogs);
 attendanceRouter.get('/shift-status', getShiftStatus);

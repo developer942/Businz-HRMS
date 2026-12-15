@@ -17,11 +17,14 @@ import {
   reverseGeocodeLocation,
 } from '../controllers/trackingController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
+import { requireActiveSubscription, requireModuleEntitlement } from '../middleware/tenantContext.js';
 import { requireRoles } from '../middleware/rbacMiddleware.js';
 
 export const trackingRouter = Router();
 
 trackingRouter.use(authenticateToken);
+trackingRouter.use(requireActiveSubscription());
+trackingRouter.use(requireModuleEntitlement(['tracking', 'site_visit']));
 
 // Real-Time SSE Telemetry Stream
 trackingRouter.get('/live-stream', streamLiveTracking);

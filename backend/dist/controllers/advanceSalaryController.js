@@ -40,6 +40,7 @@ async function resolveActor(req) {
         department: department || 'General',
         designation: designation || String(u.role || 'Staff'),
         companyId: resolvedCompany,
+        roleExplicitlySet: Boolean(u.roleExplicitlySet),
     };
 }
 function handleError(res, err) {

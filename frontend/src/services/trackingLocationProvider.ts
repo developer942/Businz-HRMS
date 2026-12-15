@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { LocationPoint } from '../types/tracking';
+import { authService } from './authService';
 
 export interface PositionCoordinates {
   lat: number;
@@ -34,7 +35,11 @@ export interface ILocationProvider {
   releaseWakeLock(): void;
 }
 
-const OFFLINE_STORAGE_KEY = 'vrm_field_tracking_offline_points';
+const OFFLINE_STORAGE_KEY_PREFIX = 'vrm_field_tracking_offline_points';
+const getScopedOfflineStorageKey = (companyId?: string): string => {
+  const cid = String(companyId || authService.getActiveCompanyId() || 'company-a').trim();
+  return `${OFFLINE_STORAGE_KEY_PREFIX}_${cid}`;
+};
 
 /**
  * Generates a RFC-4122 v4 UUID for trip sessions and location points
@@ -293,9 +298,11 @@ export class BrowserLocationProvider implements ILocationProvider {
  * Offline Route Point Queue & Idempotent Auto-Sync Store
  */
 export const OfflineTrackingStorage = {
-  saveOfflinePoint(point: LocationPoint): void {
+  saveOfflinePoint(point: LocationPoint & { companyId?: string }, companyId?: string): void {
+    const resolvedCompanyId = String(companyId || point.companyId || authService.getActiveCompanyId() || 'company-a').trim();
+    const storageKey = getScopedOfflineStorageKey(resolvedCompanyId);
     try {
-      const existing = OfflineTrackingStorage.getOfflinePoints();
+      const existing = OfflineTrackingStorage.getOfflinePoints(resolvedCompanyId);
       const isDuplicate = existing.some(
         (p) =>
           p.id === point.id ||
@@ -307,32 +314,42 @@ export const OfflineTrackingStorage = {
       if (!isDuplicate) {
         existing.push({
           ...point,
+          companyId: resolvedCompanyId,
           id: point.id || generateTrackingUuid(),
           syncedOffline: true,
           uploadStatus: 'pending',
         });
-        localStorage.setItem(OFFLINE_STORAGE_KEY, JSON.stringify(existing));
+        localStorage.setItem(storageKey, JSON.stringify(existing));
       }
     } catch (e) {
       console.warn('Unable to persist offline tracking point', e);
     }
   },
 
-  getOfflinePoints(): LocationPoint[] {
+  getOfflinePoints(companyId?: string): Array<LocationPoint & { companyId?: string }> {
+    const resolvedCompanyId = String(companyId || authService.getActiveCompanyId() || 'company-a').trim();
+    const storageKey = getScopedOfflineStorageKey(resolvedCompanyId);
     try {
-      const data = localStorage.getItem(OFFLINE_STORAGE_KEY);
-      return data ? JSON.parse(data) : [];
+      const data = localStorage.getItem(storageKey);
+      if (data) return JSON.parse(data);
+      if (resolvedCompanyId === 'company-a') {
+        const legacyData = localStorage.getItem(OFFLINE_STORAGE_KEY_PREFIX);
+        return legacyData ? JSON.parse(legacyData) : [];
+      }
+      return [];
     } catch {
       return [];
     }
   },
 
-  clearOfflinePoints(syncedPointIds: string[]): void {
+  clearOfflinePoints(syncedPointIds: string[], companyId?: string): void {
+    const resolvedCompanyId = String(companyId || authService.getActiveCompanyId() || 'company-a').trim();
+    const storageKey = getScopedOfflineStorageKey(resolvedCompanyId);
     try {
       const idSet = new Set(syncedPointIds);
-      const existing = OfflineTrackingStorage.getOfflinePoints();
+      const existing = OfflineTrackingStorage.getOfflinePoints(resolvedCompanyId);
       const remaining = existing.filter((p) => !idSet.has(p.id));
-      localStorage.setItem(OFFLINE_STORAGE_KEY, JSON.stringify(remaining));
+      localStorage.setItem(storageKey, JSON.stringify(remaining));
     } catch (e) {
       console.warn('Failed to clear synced offline points', e);
     }

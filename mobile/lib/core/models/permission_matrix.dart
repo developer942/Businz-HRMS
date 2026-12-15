@@ -54,10 +54,14 @@ class PermissionMatrix {
   bool canAccessModule(String moduleKey, AppUser user) {
     if (moduleKey == 'notifications' || moduleKey == 'profile') return true;
 
+    // Integrations is web-only (explicitly disabled on mobile CEO views)
+    if (moduleKey == 'ceo_integrations' || moduleKey == 'integrations') {
+      return false;
+    }
+
     // CEO-only Enterprise Settings & Policies modules
     if (const {
       'ceo_ot_management',
-      'ceo_integrations',
       'ceo_leave_settings',
       'ceo_payroll_settings',
       'ceo_attendance_time',
@@ -68,8 +72,7 @@ class PermissionMatrix {
     // CEO / Super Admin: full executive access except employee face punch station
     // and the Accounts-only Payment Disbursement desk.
     if (user.isCeo) {
-      return moduleKey != 'face_attendance' &&
-          moduleKey != 'accounts_payment';
+      return moduleKey != 'face_attendance' && moduleKey != 'accounts_payment';
     }
 
     // Accounts staff: self-service + finance disbursement + CRM/scanner + Referral Portal;

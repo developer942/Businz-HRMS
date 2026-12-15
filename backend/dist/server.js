@@ -1,6 +1,8 @@
 import { app } from './app.js';
 import { env } from './config/env.js';
 import { expireOverdueAttendanceSessions } from './services/attendanceSessionExpiryService.js';
+import { migrateUnknownContactsToOptedIn } from './services/consentDefaultMigrationService.js';
+import { ensureGpsAlertSchemaAndConsolidate } from './services/gpsAlertEngine.js';
 const server = app.listen(env.PORT, () => {
     console.log(`=======================================================`);
     console.log(`🚀 Businz Enterprise HRMS Production Backend`);
@@ -9,6 +11,10 @@ const server = app.listen(env.PORT, () => {
     console.log(`📊 API Base URL: http://localhost:${env.PORT}/api/v1`);
     console.log(`🌍 Environment:  ${env.NODE_ENV}`);
     console.log(`=======================================================`);
+    // One-time idempotent backfill: upgrade Unknown/Pending contacts to Opted In and set DB defaults
+    migrateUnknownContactsToOptedIn().catch(() => { });
+    // Idempotent migration 048: deduplicate GPS alerts, enforce unique open alert index & preserve event history
+    ensureGpsAlertSchemaAndConsolidate().catch(() => { });
 });
 // Background Attendance Day Cycle Expiry Sweep (every 5 minutes):
 // Marks overdue unclosed previous-day sessions as Miss Punch Out (Missing Punch, check_out = NULL)

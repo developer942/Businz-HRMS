@@ -526,25 +526,15 @@ const filterInputToChangedFields = (
 
 const resolveEmployee = async (client: PoolClient, identifier: string, companyId: string) => {
   const cleanId = identifier.trim();
-  let result = await client.query(
+  const result = await client.query(
     `SELECT e.*, d.name AS department_name
        FROM public.employees e
        LEFT JOIN public.departments d ON d.id = e.department_id
-      WHERE (e.company_id = $1 OR e.company_id IS NULL)
-        AND (e.id::text = $2 OR lower(e.employee_id) = lower($2))
+      WHERE (e.id::text = $1 OR lower(e.employee_id) = lower($1))
+        AND e.company_id = $2
       FOR UPDATE OF e`,
-    [companyId, cleanId]
+    [cleanId, companyId]
   );
-  if (!result.rows[0]) {
-    result = await client.query(
-      `SELECT e.*, d.name AS department_name
-         FROM public.employees e
-         LEFT JOIN public.departments d ON d.id = e.department_id
-        WHERE e.id::text = $1 OR lower(e.employee_id) = lower($1)
-        FOR UPDATE OF e`,
-      [cleanId]
-    );
-  }
   if (!result.rows[0]) {
     throw Object.assign(new Error(`Employee ${identifier} was not found in the active company.`), { statusCode: 404, code: 'EMPLOYEE_NOT_FOUND' });
   }
@@ -560,14 +550,19 @@ const recalculateDraftPayroll = async (
 ) => {
   try {
     await client.query('SAVEPOINT sp_draft_payroll');
-    const settingsResult = await client.query(`SELECT * FROM public.payroll_settings ORDER BY updated_at DESC LIMIT 1`);
+    const empCompanyId = String(employee.company_id || 'company-a').trim() || 'company-a';
+    const settingsResult = await client.query(
+      `SELECT * FROM public.payroll_settings WHERE company_id = $1 ORDER BY updated_at DESC LIMIT 1`,
+      [empCompanyId]
+    );
     const settings = settingsResult.rows[0];
     if (!settings) {
       await client.query('RELEASE SAVEPOINT sp_draft_payroll');
       return 0;
     }
     const configResult = await client.query(
-      `SELECT setting_val FROM public.company_settings WHERE setting_key = 'payroll_settings_config' LIMIT 1`
+      `SELECT setting_val FROM public.company_settings WHERE company_id = $1 AND setting_key = 'payroll_settings_config' LIMIT 1`,
+      [empCompanyId]
     );
     const configuredComponents = Array.isArray(configResult.rows[0]?.setting_val?.components)
       ? configResult.rows[0].setting_val.components
@@ -704,7 +699,7 @@ const recalculateDraftPayroll = async (
 
 export class EmployeeProfileSyncService {
   async save(identifier: string, rawInput: Record<string, any>, options: ProfileSyncOptions, actor: Actor) {
-    const requestedCompanyId = actor.company_id || rawInput.company_id || rawInput.companyId || 'company-a';
+    const requestedCompanyId = actor.company_id || 'company-a';
     const today = new Date().toISOString().slice(0, 10);
     const shiftEffectiveFrom = isoDate(options.shiftEffectiveFrom, today);
     const salaryEffectiveFrom = isoDate(options.salaryEffectiveFrom, today);
@@ -906,15 +901,15 @@ export class EmployeeProfileSyncService {
           let deptRow: any = null;
           if (reqDeptName) {
             const byName = await client.query(
-              `SELECT id, name FROM public.departments WHERE lower(trim(name)) = lower(trim($1)) OR lower(trim(code)) = lower(trim($1)) LIMIT 1`,
-              [reqDeptName]
+              `SELECT id, name FROM public.departments WHERE company_id = $2 AND (lower(trim(name)) = lower(trim($1)) OR lower(trim(code)) = lower(trim($1))) LIMIT 1`,
+              [reqDeptName, companyId]
             );
             deptRow = byName.rows[0];
           }
           if (!deptRow && reqDeptId) {
             const byId = await client.query(
-              `SELECT id, name FROM public.departments WHERE id::text = $1 OR lower(trim(code)) = lower(trim($1)) LIMIT 1`,
-              [reqDeptId]
+              `SELECT id, name FROM public.departments WHERE company_id = $2 AND (id::text = $1 OR lower(trim(code)) = lower(trim($1))) LIMIT 1`,
+              [reqDeptId, companyId]
             );
             deptRow = byId.rows[0];
           }
@@ -922,17 +917,17 @@ export class EmployeeProfileSyncService {
             const cleanCodeBase = reqDeptName.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || 'DEPT';
             const code = `${cleanCodeBase}-${Math.floor(1000 + Math.random() * 9000)}`;
             const created = await client.query(
-              `INSERT INTO public.departments (name, code)
-               VALUES ($1, $2)
+              `INSERT INTO public.departments (name, code, company_id)
+               VALUES ($1, $2, $3)
                ON CONFLICT DO NOTHING
                RETURNING id, name`,
-              [reqDeptName, code]
+              [reqDeptName, code, companyId]
             );
             deptRow = created.rows[0];
             if (!deptRow) {
               const existingAfterConflict = await client.query(
-                `SELECT id, name FROM public.departments WHERE lower(trim(name)) = lower(trim($1)) OR lower(trim(code)) = lower(trim($2)) LIMIT 1`,
-                [reqDeptName, code]
+                `SELECT id, name FROM public.departments WHERE company_id = $3 AND (lower(trim(name)) = lower(trim($1)) OR lower(trim(code)) = lower(trim($2))) LIMIT 1`,
+                [reqDeptName, code, companyId]
               );
               deptRow = existingAfterConflict.rows[0];
             }
@@ -955,8 +950,8 @@ export class EmployeeProfileSyncService {
           if (rawMgrId) {
             const manager = await client.query(
               `SELECT id, first_name, last_name FROM public.employees
-                WHERE (id::text = $1 OR lower(employee_id) = lower($1)) AND id <> $2 LIMIT 1`,
-              [rawMgrId, oldEmployee.id]
+                WHERE company_id = $3 AND (id::text = $1 OR lower(employee_id) = lower($1)) AND id <> $2 LIMIT 1`,
+              [rawMgrId, oldEmployee.id, companyId]
             );
             if (manager.rows[0]) {
               managerId = manager.rows[0].id;
@@ -1309,8 +1304,9 @@ export class EmployeeProfileSyncService {
                FROM public.employees
               WHERE lower(trim(email::text)) = lower(trim($1))
                 AND id <> $2::uuid
+                AND company_id = $3
               LIMIT 1`,
-            [emailVal, oldEmployee.id]
+            [emailVal, oldEmployee.id, companyId]
           );
           if (emailConflict.rows[0]) {
             throw Object.assign(
@@ -1619,18 +1615,19 @@ export class EmployeeProfileSyncService {
             if (!document?.name || !document?.url) continue;
             const docUploadDate = normalizeDateText(document.uploadDate || today) || today;
             await client.query(
-              `INSERT INTO public.employee_documents(employee_id,name,type,url,upload_date)
-               SELECT $1::uuid,$2::text,$3::text,$4::text,$5::date WHERE NOT EXISTS(
-                 SELECT 1 FROM public.employee_documents WHERE employee_id=$1::uuid AND name=$2::text AND url=$4::text
+              `INSERT INTO public.employee_documents(company_id,employee_id,name,type,url,upload_date)
+               SELECT $1::text,$2::uuid,$3::text,$4::text,$5::text,$6::date WHERE NOT EXISTS(
+                 SELECT 1 FROM public.employee_documents WHERE company_id=$1::text AND employee_id=$2::uuid AND name=$3::text AND url=$5::text
                )`,
-              [oldEmployee.id, document.name, document.type || null, document.url, docUploadDate]
+              [companyId, oldEmployee.id, document.name, document.type || null, document.url, docUploadDate]
             );
           }
         }
 
         // 9. Keep company_settings.employee_profiles_data synchronized in PostgreSQL so stale snapshots never revert edits
         const csCheck = await client.query(
-          `SELECT setting_val FROM public.company_settings WHERE setting_key = 'employee_profiles_data' FOR UPDATE`
+          `SELECT setting_val FROM public.company_settings WHERE company_id = $1 AND setting_key = 'employee_profiles_data' FOR UPDATE`,
+          [companyId]
         );
         if (csCheck.rows.length > 0) {
           let profilesMap = csCheck.rows[0].setting_val || {};
@@ -1646,6 +1643,7 @@ export class EmployeeProfileSyncService {
               ...profileData,
               id: empUuid,
               employeeId: empCode,
+              companyId,
               firstName: updatedEmployee.first_name,
               lastName: updatedEmployee.last_name,
               email: updatedEmployee.email,
@@ -1699,8 +1697,8 @@ export class EmployeeProfileSyncService {
             if (empCode) profilesMap[empCode] = syncedExt;
             if (empUuid && profilesMap[empUuid]) profilesMap[empUuid] = syncedExt;
             await client.query(
-              `UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE setting_key = 'employee_profiles_data'`,
-              [JSON.stringify(profilesMap)]
+              `UPDATE public.company_settings SET setting_val = $1::jsonb, updated_at = NOW() WHERE company_id = $2 AND setting_key = 'employee_profiles_data'`,
+              [JSON.stringify(profilesMap), companyId]
             );
           }
         }
