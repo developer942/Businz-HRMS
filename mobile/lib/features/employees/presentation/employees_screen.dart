@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/utils/employee_filters.dart';
+import '../../../core/widgets/adaptive_components.dart';
 import '../../shared/presentation/async_content.dart';
 
 class EmployeesScreen extends ConsumerStatefulWidget {
@@ -215,20 +216,12 @@ class _ProfileSection extends StatelessWidget {
             Text(title, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 10),
             for (final row in visible)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 5),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: Text(row.key)),
-                    const SizedBox(width: 16),
-                    Flexible(
-                      child: Text(row.value,
-                          textAlign: TextAlign.end,
-                          style: const TextStyle(fontWeight: FontWeight.w600)),
-                    ),
-                  ],
-                ),
+              DetailKeyValueRow(
+                label: row.key,
+                value: row.value,
+                singleLineValue: row.key.toLowerCase() == 'email' ||
+                    row.key.toLowerCase() == 'phone' ||
+                    row.value.contains('@'),
               ),
           ],
         ),

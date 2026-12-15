@@ -492,7 +492,7 @@ class DetailKeyValueRow extends StatelessWidget {
             keepSingleLine ? CrossAxisAlignment.center : CrossAxisAlignment.start,
         children: [
           ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 128),
+            constraints: const BoxConstraints(maxWidth: 142),
             child: Text(
               label,
               maxLines: 1,

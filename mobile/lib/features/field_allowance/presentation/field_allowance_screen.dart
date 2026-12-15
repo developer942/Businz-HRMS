@@ -75,7 +75,7 @@ class _FieldAllowanceScreenState extends ConsumerState<FieldAllowanceScreen> {
   }
 
   Future<void> _create() async {
-    final saved = await showModalBottomSheet<bool>(
+    final result = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -83,7 +83,10 @@ class _FieldAllowanceScreenState extends ConsumerState<FieldAllowanceScreen> {
         proofPickerOverride: widget.proofPickerOverride,
       ),
     );
-    if (saved == true) _reload();
+    if (result != null && result.isNotEmpty) {
+      if (mounted) _message(result);
+      _reload();
+    }
   }
 
   Future<void> _openDetails(Map<String, dynamic> summaryRow) async {
@@ -1075,10 +1078,12 @@ class _FieldAllowanceScreenState extends ConsumerState<FieldAllowanceScreen> {
                 const SizedBox(height: 12),
                 Builder(
                   builder: (_) {
-                    final decisionAmount = (status == 'CLAIM_SUBMITTED' ||
-                            status == 'PENDING_SETTLEMENT_VERIFICATION')
-                        ? spent
-                        : requested;
+                    final decisionAmount =
+                        (normalizedStatus == 'CLAIM_SUBMITTED' ||
+                                normalizedStatus ==
+                                    'PENDING_SETTLEMENT_VERIFICATION')
+                            ? spent
+                            : requested;
                     return Wrap(
                       spacing: 8,
                       runSpacing: 8,
@@ -1354,8 +1359,10 @@ class _FieldClaimDetailSheetState
                     value: _FieldAllowanceScreenState._money(spent),
                   ),
                   _MiniStat(
-                    label: 'Balance',
-                    value: _FieldAllowanceScreenState._money(balance),
+                    label: !advReq && balance < 0 ? 'Reimburse' : 'Balance',
+                    value: !advReq && balance < 0
+                        ? _FieldAllowanceScreenState._money(balance.abs())
+                        : _FieldAllowanceScreenState._money(balance),
                   ),
                 ],
               ),
@@ -1735,11 +1742,24 @@ class _FieldRequestFormState extends ConsumerState<_FieldRequestForm> {
     'Other',
   ];
 
+  static const List<String> _travelModes = [
+    'Company Vehicle',
+    'Train',
+    'Flight',
+    'Bus',
+    'Taxi',
+    'Own Vehicle',
+    'Other',
+  ];
+
   final _form = GlobalKey<FormState>();
   late final String _idempotencyKey;
   String? _selectedPurpose;
   final _customPurpose = TextEditingController();
   final _destination = TextEditingController();
+  final _customerSiteName = TextEditingController();
+  String? _travelMode;
+  final _remarks = TextEditingController();
   final _amount = TextEditingController();
 
   // Initial Expense Claim fields (shown & required when Advance Required = NO)
@@ -1754,7 +1774,9 @@ class _FieldRequestFormState extends ConsumerState<_FieldRequestForm> {
 
   DateTime _start = DateTime.now();
   DateTime _end = DateTime.now();
-  bool _advance = true;
+  // Match Web FieldAllowanceModule: default to No Advance so employees can submit
+  // Visit + Initial Expense + Receipt Proof directly in the first form.
+  bool _advance = false;
   bool _saving = false;
   String? _error;
 
@@ -1938,11 +1960,17 @@ class _FieldRequestFormState extends ConsumerState<_FieldRequestForm> {
       _proofError = null;
     });
     try {
+      final customerSite = _customerSiteName.text.trim();
+      final remarks = _remarks.text.trim();
       final payload = <String, dynamic>{
         'purpose': resolvedPurpose,
         'destination': _destination.text.trim(),
+        if (customerSite.isNotEmpty) 'customerSiteName': customerSite,
         'startDate': startStr,
         'endDate': endStr,
+        if (_travelMode != null && _travelMode!.isNotEmpty)
+          'travelMode': _travelMode,
+        if (remarks.isNotEmpty) 'description': remarks,
         'advanceRequired': _advance,
         'requestedAmount': _advance ? double.parse(_amount.text.trim()) : 0,
         'idempotencyKey': _idempotencyKey,
@@ -1958,7 +1986,14 @@ class _FieldRequestFormState extends ConsumerState<_FieldRequestForm> {
         };
       }
       await ref.read(hrmsRepositoryProvider).createFieldAllowance(payload);
-      if (mounted) Navigator.pop(context, true);
+      if (mounted) {
+        Navigator.pop(
+          context,
+          _advance
+              ? 'Advance request submitted for CEO / HR approval.'
+              : 'Visit & initial expense claim submitted for CEO / HR approval.',
+        );
+      }
     } catch (error) {
       if (mounted) {
         setState(() =>
@@ -1973,6 +2008,8 @@ class _FieldRequestFormState extends ConsumerState<_FieldRequestForm> {
   void dispose() {
     _customPurpose.dispose();
     _destination.dispose();
+    _customerSiteName.dispose();
+    _remarks.dispose();
     _amount.dispose();
     _claimAmount.dispose();
     _claimDescription.dispose();
@@ -2053,45 +2090,114 @@ class _FieldRequestFormState extends ConsumerState<_FieldRequestForm> {
                         key: const ValueKey('fa_destination_field'),
                         controller: _destination,
                         decoration:
-                            const InputDecoration(labelText: 'Destination'),
+                            const InputDecoration(labelText: 'Destination *'),
                         validator: (value) =>
                             value == null || value.trim().length < 2
                                 ? 'Enter the destination.'
                                 : null,
                       ),
                       const SizedBox(height: 12),
+                      TextFormField(
+                        key: const ValueKey('fa_customer_site_field'),
+                        controller: _customerSiteName,
+                        decoration: const InputDecoration(
+                          labelText: 'Customer / Site Name (optional)',
+                          hintText: 'Optional site name',
+                        ),
+                      ),
+                      const SizedBox(height: 12),
                       Row(children: [
                         Expanded(
                             child: _FieldDate(
-                                label: 'Start',
+                                label: 'Start Date *',
                                 date: _start,
                                 tap: () => _pick(true))),
                         const SizedBox(width: 10),
                         Expanded(
                             child: _FieldDate(
-                                label: 'End',
+                                label: 'End Date *',
                                 date: _end,
                                 tap: () => _pick(false))),
                       ]),
-                      SwitchListTile.adaptive(
-                        key: const ValueKey('fa_advance_switch'),
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('Advance required'),
-                        subtitle: Text(
-                          _advance
-                              ? 'Request advance funds before the visit'
-                              : 'Submit initial expense & bill proof now',
-                          style: theme.textTheme.bodySmall,
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        key: const ValueKey('fa_travel_mode_dropdown'),
+                        initialValue: _travelMode,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Travel Mode (optional)',
                         ),
-                        value: _advance,
+                        items: _travelModes
+                            .map((mode) => DropdownMenuItem<String>(
+                                  value: mode,
+                                  child: Text(mode),
+                                ))
+                            .toList(),
                         onChanged: _saving
                             ? null
-                            : (value) => setState(() {
-                                  _advance = value;
-                                  _error = null;
-                                  _proofError = null;
-                                }),
+                            : (value) => setState(() => _travelMode = value),
                       ),
+                      const SizedBox(height: 14),
+                      Text(
+                        'Advance Required? *',
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        key: const ValueKey('fa_advance_toggle'),
+                        children: [
+                          Expanded(
+                            child: !_advance
+                                ? FilledButton(
+                                    key: const ValueKey('fa_advance_no_btn'),
+                                    onPressed: _saving ? null : () {},
+                                    child: const Text('No'),
+                                  )
+                                : OutlinedButton(
+                                    key: const ValueKey('fa_advance_no_btn'),
+                                    onPressed: _saving
+                                        ? null
+                                        : () => setState(() {
+                                              _advance = false;
+                                              _amount.clear();
+                                              _error = null;
+                                              _proofError = null;
+                                            }),
+                                    child: const Text('No'),
+                                  ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: _advance
+                                ? FilledButton(
+                                    key: const ValueKey('fa_advance_yes_btn'),
+                                    onPressed: _saving ? null : () {},
+                                    child: const Text('Yes'),
+                                  )
+                                : OutlinedButton(
+                                    key: const ValueKey('fa_advance_yes_btn'),
+                                    onPressed: _saving
+                                        ? null
+                                        : () => setState(() {
+                                              _advance = true;
+                                              _error = null;
+                                              _proofError = null;
+                                            }),
+                                    child: const Text('Yes'),
+                                  ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        _advance
+                            ? 'Sent to CEO/HR for advance approval, then Accounts distributes the approved amount.'
+                            : 'Saved with visit → goes directly to CEO/HR approval & Accounts reimbursement.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 12),
                       if (_advance)
                         TextFormField(
                           key: const ValueKey('fa_advance_amount_field'),
@@ -2099,7 +2205,7 @@ class _FieldRequestFormState extends ConsumerState<_FieldRequestForm> {
                           keyboardType: const TextInputType.numberWithOptions(
                               decimal: true),
                           decoration: const InputDecoration(
-                            labelText: 'Requested amount',
+                            labelText: 'Requested Advance Amount (\u20B9) *',
                             prefixIcon: Icon(Icons.currency_rupee_rounded),
                           ),
                           validator: (value) {
@@ -2361,6 +2467,16 @@ class _FieldRequestFormState extends ConsumerState<_FieldRequestForm> {
                             ],
                           ),
                         ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        key: const ValueKey('fa_remarks_field'),
+                        controller: _remarks,
+                        maxLines: 2,
+                        decoration: const InputDecoration(
+                          labelText: 'Remarks (optional)',
+                          hintText: 'Optional visit notes…',
+                        ),
+                      ),
                       if (_error != null)
                         Padding(
                           padding: const EdgeInsets.only(top: 10),

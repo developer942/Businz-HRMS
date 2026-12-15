@@ -261,6 +261,8 @@ class _HomeShellState extends ConsumerState<HomeShell>
       }
     }
 
+    void goHome() => selectTabIndex(0);
+
     _visitedTabs.add(_index);
     final pages = [
       for (var i = 0; i < tabs.length; i++)
@@ -274,11 +276,18 @@ class _HomeShellState extends ConsumerState<HomeShell>
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
     // Home dashboard uses the custom clean BusinzAppHeader inside SafeArea.
-    // Inner tabs display a crisp, GPU-light frosted glass AppBar (zero scroll blur stall).
+    // Inner tabs display a crisp, GPU-light frosted glass AppBar with a clear
+    // back button returning to Home (matching modules opened from More).
     final PreferredSizeWidget? appBar = _index == 0
         ? null
         : AppBar(
-            titleSpacing: 20,
+            leading: IconButton(
+              key: const ValueKey('shell_tab_back_button'),
+              tooltip: 'Back to Home',
+              onPressed: goHome,
+              icon: const Icon(Icons.arrow_back_rounded),
+            ),
+            titleSpacing: 4,
             backgroundColor: Colors.transparent,
             flexibleSpace: DecoratedBox(
               decoration: BoxDecoration(
@@ -397,13 +406,23 @@ class _HomeShellState extends ConsumerState<HomeShell>
       );
     }
 
-    return BusinzAppShell(
-      appBar: appBar,
-      tabs: tabs,
-      selectedIndex: _index,
-      onSelectTab: selectTabIndex,
-      hideBottomNavWhenKeyboardOpen: activeTab.key == 'chatbot',
-      body: IndexedStack(index: _index, children: pages),
+    return PopScope(
+      key: const ValueKey('home_shell_pop_scope'),
+      canPop: _index == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_index != 0) {
+          goHome();
+        }
+      },
+      child: BusinzAppShell(
+        appBar: appBar,
+        tabs: tabs,
+        selectedIndex: _index,
+        onSelectTab: selectTabIndex,
+        hideBottomNavWhenKeyboardOpen: activeTab.key == 'chatbot',
+        body: IndexedStack(index: _index, children: pages),
+      ),
     );
   }
 

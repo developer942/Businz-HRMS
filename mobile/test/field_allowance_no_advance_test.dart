@@ -193,13 +193,23 @@ void main() {
         await tester.tap(find.text('New Claim'));
         await tester.pumpAndSettle();
 
-        // Advance Required starts ON -> shows Requested amount, hides Initial Expense Claim
+        // Matches Web: Advance Required defaults to NO -> shows Initial Expense Claim immediately
+        expect(find.byKey(const ValueKey('fa_initial_expense_section')),
+            findsOneWidget);
+        expect(find.byKey(const ValueKey('fa_advance_amount_field')),
+            findsNothing);
+
+        // Toggle Advance Required = YES -> shows Requested Advance Amount, hides Initial Expense Claim
+        await tester.ensureVisible(find.byKey(const ValueKey('fa_advance_yes_btn')));
+        await tester.tap(find.byKey(const ValueKey('fa_advance_yes_btn')));
+        await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('fa_advance_amount_field')),
             findsOneWidget);
         expect(find.byKey(const ValueKey('fa_initial_expense_section')),
             findsNothing);
 
         // Select Purpose = Travel Expenses and enter Destination
+        await tester.ensureVisible(find.byKey(const ValueKey('fa_purpose_dropdown')));
         await tester.tap(find.byKey(const ValueKey('fa_purpose_dropdown')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Travel Expenses').last);
@@ -210,8 +220,9 @@ void main() {
           'Chennai',
         );
 
-        // Toggle Advance Required OFF -> Initial Expense Claim section appears
-        await tester.tap(find.byKey(const ValueKey('fa_advance_switch')));
+        // Toggle Advance Required = NO -> Initial Expense Claim section re-appears
+        await tester.ensureVisible(find.byKey(const ValueKey('fa_advance_no_btn')));
+        await tester.tap(find.byKey(const ValueKey('fa_advance_no_btn')));
         await tester.pumpAndSettle();
 
         expect(find.byKey(const ValueKey('fa_advance_amount_field')),
