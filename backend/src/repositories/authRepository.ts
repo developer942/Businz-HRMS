@@ -1274,7 +1274,11 @@ export class AuthRepository {
     }
   }
 
-  generateToken(user: UserAccount, authMethod: 'password' | 'email_otp' | 'mobile_otp' = 'password'): string {
+  generateToken(
+    user: UserAccount,
+    authMethod: 'password' | 'email_otp' | 'mobile_otp' = 'password',
+    options?: { expiresInOverride?: jwt.SignOptions['expiresIn']; sessionTimeoutMinutes?: number; mfaVerified?: boolean }
+  ): string {
     const activeCompanyId = user.company_id || 'company-a';
     const payload: AuthenticatedUser = {
       id: user.id,
@@ -1300,8 +1304,10 @@ export class AuthRepository {
       tokenVersion: user.tokenVersion || 1,
       passwordChangedAt: user.passwordChangedAt,
       authMethod,
+      sessionTimeoutMinutes: options?.sessionTimeoutMinutes,
+      mfaVerified: options?.mfaVerified,
     };
-    const accessExpiresIn = (env.JWT_ACCESS_EXPIRES_IN || '12h') as jwt.SignOptions['expiresIn'];
+    const accessExpiresIn = (options?.expiresInOverride || env.JWT_ACCESS_EXPIRES_IN || '12h') as jwt.SignOptions['expiresIn'];
     return jwt.sign(payload, env.JWT_SECRET, { expiresIn: accessExpiresIn });
   }
 

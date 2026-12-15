@@ -65,6 +65,23 @@ export const requirePlatformSuperAdmin = (req, res, next) => {
         });
         return;
     }
+    // Server-side defense-in-depth session timeout enforcement for Platform Super Admin tokens
+    const timeoutMins = Number(req.user.sessionTimeoutMinutes || 0);
+    const issuedAtSec = Number(req.user.iat || 0);
+    if (timeoutMins > 0 && issuedAtSec > 0) {
+        const maxAgeMs = timeoutMins * 60 * 1000;
+        if (Date.now() - issuedAtSec * 1000 > maxAgeMs) {
+            res.status(401).json({
+                success: false,
+                error: {
+                    code: 'SUPER_ADMIN_SESSION_TIMED_OUT',
+                    message: 'Your Platform Super Admin session timed out. Please sign in again.',
+                    details: [],
+                },
+            });
+            return;
+        }
+    }
     next();
 };
 /**

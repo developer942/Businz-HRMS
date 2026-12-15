@@ -49,91 +49,93 @@ export class TenantRepository {
             return null;
         const cleanLower = clean.toLowerCase();
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clean);
-        let result;
-        if (cleanLower.includes('@')) {
-            result = await query(`SELECT * FROM public.users WHERE LOWER(TRIM(email)) = $1 LIMIT 1`, [cleanLower]);
-        }
-        else if (isUuid) {
-            result = await query(`SELECT u.*
-         FROM public.users u
-         LEFT JOIN public.company_memberships cm ON cm.user_id = u.id
-         WHERE u.id = $1::uuid OR cm.employee_record_id = $1::uuid
-         ORDER BY cm.is_default DESC NULLS LAST, cm.created_at ASC NULLS LAST
-         LIMIT 1`, [clean]);
-        }
-        else if (targetCompanyId) {
-            result = await query(`SELECT u.*
-         FROM public.users u
-         JOIN public.company_memberships cm ON cm.user_id = u.id
-         WHERE LOWER(TRIM(cm.employee_code)) = $1
-           AND cm.company_id = $2
-         ORDER BY cm.is_default DESC, cm.created_at ASC
-         LIMIT 1`, [cleanLower, targetCompanyId]);
-        }
-        else {
-            result = await query(`SELECT u.*
-         FROM public.users u
-         JOIN public.company_memberships cm ON cm.user_id = u.id
-         WHERE LOWER(TRIM(cm.employee_code)) = $1
-         ORDER BY cm.is_default DESC, cm.created_at ASC
-         LIMIT 1`, [cleanLower]);
-        }
-        const row = result.rows[0];
-        if (!row)
-            return null;
-        return {
-            id: String(row.id),
-            email: String(row.email || '').trim().toLowerCase(),
-            phone: row.phone ? String(row.phone).trim() : undefined,
-            fullName: String(row.full_name || 'Staff').trim(),
-            passwordHash: String(row.password_hash || ''),
-            legacyPlainPassword: row.legacy_plain_password ? String(row.legacy_plain_password) : undefined,
-            isPlatformSuperAdmin: Boolean(row.is_platform_super_admin),
-            platformRole: row.platform_role === 'PLATFORM_SUPER_ADMIN' ? 'PLATFORM_SUPER_ADMIN' : null,
-            mfaEnabled: Boolean(row.mfa_enabled),
-            accountStatus: String(row.account_status || 'ACTIVE').toUpperCase() || 'ACTIVE',
-            mustChangePassword: Boolean(row.must_change_password),
-            tokenVersion: Number(row.token_version) || 1,
-            lastLoginAt: row.last_login_at ? new Date(row.last_login_at).toISOString() : undefined,
-            passwordChangedAt: row.password_changed_at ? new Date(row.password_changed_at).toISOString() : undefined,
-        };
+        return runWithTenantContext(null, true, async () => {
+            let result;
+            if (cleanLower.includes('@')) {
+                result = await query(`SELECT * FROM public.users WHERE LOWER(TRIM(email)) = $1 LIMIT 1`, [cleanLower]);
+            }
+            else if (isUuid) {
+                result = await query(`SELECT u.*
+           FROM public.users u
+           LEFT JOIN public.company_memberships cm ON cm.user_id = u.id
+           WHERE u.id = $1::uuid OR cm.employee_record_id = $1::uuid
+           ORDER BY cm.is_default DESC NULLS LAST, cm.created_at ASC NULLS LAST
+           LIMIT 1`, [clean]);
+            }
+            else if (targetCompanyId) {
+                result = await query(`SELECT u.*
+           FROM public.users u
+           JOIN public.company_memberships cm ON cm.user_id = u.id
+           WHERE LOWER(TRIM(cm.employee_code)) = $1
+             AND cm.company_id = $2
+           ORDER BY cm.is_default DESC, cm.created_at ASC
+           LIMIT 1`, [cleanLower, targetCompanyId]);
+            }
+            else {
+                result = await query(`SELECT u.*
+           FROM public.users u
+           JOIN public.company_memberships cm ON cm.user_id = u.id
+           WHERE LOWER(TRIM(cm.employee_code)) = $1
+           ORDER BY cm.is_default DESC, cm.created_at ASC
+           LIMIT 1`, [cleanLower]);
+            }
+            const row = result.rows[0];
+            if (!row)
+                return null;
+            return {
+                id: String(row.id),
+                email: String(row.email || '').trim().toLowerCase(),
+                phone: row.phone ? String(row.phone).trim() : undefined,
+                fullName: String(row.full_name || 'Staff').trim(),
+                passwordHash: String(row.password_hash || ''),
+                legacyPlainPassword: row.legacy_plain_password ? String(row.legacy_plain_password) : undefined,
+                isPlatformSuperAdmin: Boolean(row.is_platform_super_admin),
+                platformRole: row.platform_role === 'PLATFORM_SUPER_ADMIN' ? 'PLATFORM_SUPER_ADMIN' : null,
+                mfaEnabled: Boolean(row.mfa_enabled),
+                accountStatus: String(row.account_status || 'ACTIVE').toUpperCase() || 'ACTIVE',
+                mustChangePassword: Boolean(row.must_change_password),
+                tokenVersion: Number(row.token_version) || 1,
+                lastLoginAt: row.last_login_at ? new Date(row.last_login_at).toISOString() : undefined,
+                passwordChangedAt: row.password_changed_at ? new Date(row.password_changed_at).toISOString() : undefined,
+            };
+        });
     }
     async getAuthorizedMemberships(userId) {
         if (!userId || !(await this.isSaaSIdentityReady()))
             return [];
         const hasSubs = await hasDatabaseTable('company_subscriptions');
         const hasPlans = await hasDatabaseTable('subscription_plans');
-        const res = await query(`SELECT
-         cm.id AS membership_id,
-         cm.user_id,
-         cm.company_id,
-         cm.employee_record_id,
-         cm.employee_code,
-         cm.role_key,
-         cm.role_label,
-         cm.department_access,
-         cm.branch_access,
-         cm.status AS membership_status,
-         cm.is_billing_admin,
-         cm.is_default,
-         c.company_code,
-         c.name AS company_name,
-         c.legal_name,
-         c.display_name,
-         c.status AS company_status,
-         c.is_grandfathered,
-         c.timezone,
-         c.currency
-         ${hasSubs ? ', cs.status AS subscription_status' : ", 'ACTIVE'::text AS subscription_status"}
-         ${hasPlans ? ', sp.code AS plan_code, sp.name AS plan_name, sp.max_employees' : ", 'STANDARD'::text AS plan_code, 'Standard Plan'::text AS plan_name, NULL::integer AS max_employees"}
-       FROM public.company_memberships cm
-       JOIN public.companies c ON c.id = cm.company_id
-       ${hasSubs ? 'LEFT JOIN public.company_subscriptions cs ON cs.company_id = c.id' : ''}
-       ${hasPlans && hasSubs ? 'LEFT JOIN public.subscription_plans sp ON sp.id = cs.plan_id' : ''}
-       WHERE cm.user_id = $1::uuid
-         AND cm.status = 'ACTIVE'
-         AND c.status <> 'ARCHIVED'
-       ORDER BY cm.is_default DESC, c.is_grandfathered DESC, cm.created_at ASC`, [userId]);
+        const res = await runWithTenantContext(null, true, () => query(`SELECT
+           cm.id AS membership_id,
+           cm.user_id,
+           cm.company_id,
+           cm.employee_record_id,
+           cm.employee_code,
+           cm.role_key,
+           cm.role_label,
+           cm.department_access,
+           cm.branch_access,
+           cm.status AS membership_status,
+           cm.is_billing_admin,
+           cm.is_default,
+           c.company_code,
+           c.name AS company_name,
+           c.legal_name,
+           c.display_name,
+           c.status AS company_status,
+           c.is_grandfathered,
+           c.timezone,
+           c.currency
+           ${hasSubs ? ', cs.status AS subscription_status' : ", 'ACTIVE'::text AS subscription_status"}
+           ${hasPlans ? ', sp.code AS plan_code, sp.name AS plan_name, sp.max_employees' : ", 'STANDARD'::text AS plan_code, 'Standard Plan'::text AS plan_name, NULL::integer AS max_employees"}
+         FROM public.company_memberships cm
+         JOIN public.companies c ON c.id = cm.company_id
+         ${hasSubs ? 'LEFT JOIN public.company_subscriptions cs ON cs.company_id = c.id' : ''}
+         ${hasPlans && hasSubs ? 'LEFT JOIN public.subscription_plans sp ON sp.id = cs.plan_id' : ''}
+         WHERE cm.user_id = $1::uuid
+           AND cm.status = 'ACTIVE'
+           AND c.status <> 'ARCHIVED'
+         ORDER BY cm.is_default DESC, c.is_grandfathered DESC, cm.created_at ASC`, [userId]));
         const summaries = [];
         for (const row of res.rows) {
             const rowCompanyId = String(row.company_id);
@@ -198,13 +200,16 @@ export class TenantRepository {
         return all.find((m) => m.companyId === cleanCompanyId) || null;
     }
     async getEnabledModuleKeys(companyId) {
+        const cleanId = String(companyId || '').trim();
+        if (!cleanId)
+            return [];
         if (!(await hasDatabaseTable('company_module_entitlements'))) {
             return [];
         }
-        const res = await query(`SELECT module_key
-       FROM public.company_module_entitlements
-       WHERE company_id = $1 AND is_enabled = TRUE
-       ORDER BY module_key ASC`, [companyId]);
+        const res = await runWithTenantContext(cleanId, false, () => query(`SELECT module_key
+         FROM public.company_module_entitlements
+         WHERE company_id = $1 AND is_enabled = TRUE
+         ORDER BY module_key ASC`, [cleanId]));
         return res.rows.map((r) => String(r.module_key));
     }
     async getCompanyEntitlementSnapshot(companyId) {
@@ -222,34 +227,34 @@ export class TenantRepository {
             return null;
         const hasSubs = await hasDatabaseTable('company_subscriptions');
         const hasPlans = await hasDatabaseTable('subscription_plans');
-        const res = await query(`SELECT
-         c.id AS company_id,
-         c.company_code,
-         c.name AS company_name,
-         c.legal_name,
-         c.display_name,
-         c.status AS company_status,
-         c.is_grandfathered,
-         c.timezone,
-         c.currency
-         ${hasSubs
+        const res = await runWithTenantContext(cleanId, false, () => query(`SELECT
+           c.id AS company_id,
+           c.company_code,
+           c.name AS company_name,
+           c.legal_name,
+           c.display_name,
+           c.status AS company_status,
+           c.is_grandfathered,
+           c.timezone,
+           c.currency
+           ${hasSubs
             ? `, cs.id AS subscription_id, cs.status AS subscription_status, cs.auto_suspend_exempt,
-                cs.trial_days, cs.trial_start_at, cs.trial_end_at, cs.current_period_start,
-                cs.current_period_end, cs.grace_period_days, cs.grace_end_at,
-                cs.max_employees_override, cs.override_expires_at`
+                  cs.trial_days, cs.trial_start_at, cs.trial_end_at, cs.current_period_start,
+                  cs.current_period_end, cs.grace_period_days, cs.grace_end_at,
+                  cs.max_employees_override, cs.override_expires_at`
             : `, NULL::uuid AS subscription_id, 'ACTIVE'::text AS subscription_status, c.is_grandfathered AS auto_suspend_exempt,
-                0 AS trial_days, NULL::timestamptz AS trial_start_at, NULL::timestamptz AS trial_end_at,
-                NULL::timestamptz AS current_period_start, NULL::timestamptz AS current_period_end,
-                7 AS grace_period_days, NULL::timestamptz AS grace_end_at,
-                NULL::integer AS max_employees_override, NULL::timestamptz AS override_expires_at`}
-         ${hasPlans && hasSubs
+                  0 AS trial_days, NULL::timestamptz AS trial_start_at, NULL::timestamptz AS trial_end_at,
+                  NULL::timestamptz AS current_period_start, NULL::timestamptz AS current_period_end,
+                  7 AS grace_period_days, NULL::timestamptz AS grace_end_at,
+                  NULL::integer AS max_employees_override, NULL::timestamptz AS override_expires_at`}
+           ${hasPlans && hasSubs
             ? `, sp.id AS plan_id, sp.code AS plan_code, sp.name AS plan_name, sp.max_employees`
             : `, NULL::uuid AS plan_id, 'GRANDFATHERED_VRM'::text AS plan_code, 'VRM Legacy Enterprise'::text AS plan_name, NULL::integer AS max_employees`}
-       FROM public.companies c
-       ${hasSubs ? 'LEFT JOIN public.company_subscriptions cs ON cs.company_id = c.id' : ''}
-       ${hasPlans && hasSubs ? 'LEFT JOIN public.subscription_plans sp ON sp.id = cs.plan_id' : ''}
-       WHERE c.id = $1
-       LIMIT 1`, [cleanId]);
+         FROM public.companies c
+         ${hasSubs ? 'LEFT JOIN public.company_subscriptions cs ON cs.company_id = c.id' : ''}
+         ${hasPlans && hasSubs ? 'LEFT JOIN public.subscription_plans sp ON sp.id = cs.plan_id' : ''}
+         WHERE c.id = $1
+         LIMIT 1`, [cleanId]));
         const row = res.rows[0];
         if (!row)
             return null;

@@ -1,4 +1,4 @@
-import { query, withTransaction } from '../config/database.js';
+import { hasDatabaseColumn, query, withTransaction } from '../config/database.js';
 import { tenantRepository } from '../repositories/tenantRepository.js';
 
 export interface PlanRecord {
@@ -9,6 +9,8 @@ export interface PlanRecord {
   maxEmployees: number | null;
   monthlyPrice: number;
   annualPrice: number;
+  priceNotSet: boolean;
+  assignedCompaniesCount: number;
   currency: string;
   defaultTrialDays: number;
   defaultGraceDays: number;
@@ -45,12 +47,18 @@ export interface ChangeCompanyPlanInput {
   actorUserId?: string | null;
   actorEmail?: string;
   reason?: string;
+  ipAddress?: string | null;
 }
 
 export class SubscriptionPlanService {
   async listPlans(includeInactive = false): Promise<PlanRecord[]> {
     const res = await query(
       `SELECT sp.*,
+              (
+                SELECT COUNT(*)::int
+                FROM public.company_subscriptions cs
+                WHERE cs.plan_id = sp.id
+              ) AS assigned_companies_count,
               COALESCE(
                 ARRAY(
                   SELECT pmm.module_key
@@ -66,23 +74,32 @@ export class SubscriptionPlanService {
        ORDER BY sp.sort_order ASC, sp.code ASC`
     );
 
-    return res.rows.map((r: any) => ({
-      id: String(r.id),
-      code: String(r.code),
-      name: String(r.name),
-      description: r.description ? String(r.description) : null,
-      maxEmployees: r.max_employees !== null && r.max_employees !== undefined ? Number(r.max_employees) : null,
-      monthlyPrice: Number(r.monthly_price || 0),
-      annualPrice: Number(r.annual_price || 0),
-      currency: String(r.currency || 'INR'),
-      defaultTrialDays: Number(r.default_trial_days ?? 3),
-      defaultGraceDays: Number(r.default_grace_days ?? 7),
-      isCustom: Boolean(r.is_custom),
-      isSystem: Boolean(r.is_system),
-      isActive: Boolean(r.is_active),
-      sortOrder: Number(r.sort_order ?? 100),
-      modules: Array.isArray(r.modules) ? r.modules.map(String) : [],
-    }));
+    return res.rows.map((r: any) => {
+      const code = String(r.code);
+      const isCustom = Boolean(r.is_custom);
+      const monthlyPrice = Number(r.monthly_price || 0);
+      const annualPrice = Number(r.annual_price || 0);
+      const priceNotSet = !isCustom && code !== 'GRANDFATHERED_VRM' && monthlyPrice <= 0 && annualPrice <= 0;
+      return {
+        id: String(r.id),
+        code,
+        name: String(r.name),
+        description: r.description ? String(r.description) : null,
+        maxEmployees: r.max_employees !== null && r.max_employees !== undefined ? Number(r.max_employees) : null,
+        monthlyPrice,
+        annualPrice,
+        priceNotSet,
+        assignedCompaniesCount: Number(r.assigned_companies_count || 0),
+        currency: String(r.currency || 'INR'),
+        defaultTrialDays: Number(r.default_trial_days ?? 3),
+        defaultGraceDays: Number(r.default_grace_days ?? 7),
+        isCustom,
+        isSystem: Boolean(r.is_system),
+        isActive: Boolean(r.is_active),
+        sortOrder: Number(r.sort_order ?? 100),
+        modules: Array.isArray(r.modules) ? r.modules.map(String) : [],
+      };
+    });
   }
 
   async getPlanByCode(code: string): Promise<PlanRecord | null> {
@@ -94,14 +111,35 @@ export class SubscriptionPlanService {
 
   async upsertPlan(
     input: UpsertPlanInput,
-    actor: { userId?: string | null; email: string; reason?: string }
+    actor: { userId?: string | null; email: string; reason?: string; ipAddress?: string | null }
   ): Promise<PlanRecord> {
     const cleanCode = String(input.code || '').trim().toUpperCase();
     if (!cleanCode) {
       throw Object.assign(new Error('Plan code is required.'), { statusCode: 400, code: 'INVALID_PLAN_CODE' });
     }
 
+    const hasLockedCols = await hasDatabaseColumn('company_subscriptions', 'locked_max_employees').catch(() => false);
+
     await withTransaction(async (client) => {
+      // Preserve existing customer snapshots BEFORE modifying the plan template so editing a plan
+      // never silently alters existing companies' active seat limits, prices, or module entitlements.
+      const prevPlanRes = await client.query(
+        `SELECT * FROM public.subscription_plans WHERE code = $1 FOR UPDATE`,
+        [cleanCode]
+      );
+      const prevPlan = prevPlanRes.rows[0] || null;
+      if (prevPlan && hasLockedCols) {
+        await client.query(
+          `UPDATE public.company_subscriptions
+           SET locked_max_employees = COALESCE(locked_max_employees, $2),
+               locked_monthly_price = COALESCE(locked_monthly_price, $3),
+               locked_annual_price = COALESCE(locked_annual_price, $4),
+               updated_at = NOW()
+           WHERE plan_id = $1::uuid AND is_grandfathered = FALSE`,
+          [prevPlan.id, prevPlan.max_employees, prevPlan.monthly_price, prevPlan.annual_price]
+        );
+      }
+
       const planRes = await client.query(
         `INSERT INTO public.subscription_plans (
            code, name, description, max_employees, monthly_price, annual_price,
@@ -154,15 +192,28 @@ export class SubscriptionPlanService {
 
       await client.query(
         `INSERT INTO public.super_admin_audit_logs (
-           actor_user_id, actor_email, action, target_entity_type, target_entity_id, new_values, reason
+           actor_user_id, actor_email, action, target_entity_type, target_entity_id,
+           old_values, new_values, reason, ip_address
          )
-         VALUES ($1::uuid, $2, 'UPSERT_SUBSCRIPTION_PLAN', 'subscription_plans', $3, $4::jsonb, $5)`,
+         VALUES ($1::uuid, $2, 'UPSERT_SUBSCRIPTION_PLAN', 'subscription_plans', $3, $4::jsonb, $5::jsonb, $6, $7)`,
         [
           actor.userId || null,
           actor.email,
           cleanCode,
+          prevPlan
+            ? JSON.stringify({
+                name: prevPlan.name,
+                maxEmployees: prevPlan.max_employees,
+                monthlyPrice: Number(prevPlan.monthly_price || 0),
+                annualPrice: Number(prevPlan.annual_price || 0),
+                defaultTrialDays: prevPlan.default_trial_days,
+                defaultGraceDays: prevPlan.default_grace_days,
+                isActive: prevPlan.is_active,
+              })
+            : null,
           JSON.stringify(input),
           actor.reason || `Updated plan configuration for ${cleanCode}`,
+          actor.ipAddress || null,
         ]
       );
     });
@@ -200,13 +251,14 @@ export class SubscriptionPlanService {
       }
 
       const planRes = await client.query(
-        `SELECT id, code, max_employees FROM public.subscription_plans WHERE code = $1 AND is_active = TRUE LIMIT 1`,
+        `SELECT id, code, max_employees, monthly_price, annual_price FROM public.subscription_plans WHERE code = $1 AND is_active = TRUE LIMIT 1`,
         [cleanPlanCode]
       );
       if (!planRes.rows[0]) {
         throw Object.assign(new Error(`Subscription plan "${cleanPlanCode}" not found or inactive.`), { statusCode: 404, code: 'PLAN_NOT_FOUND' });
       }
       const planId = String(planRes.rows[0].id);
+      const hasLockedCols = await hasDatabaseColumn('company_subscriptions', 'locked_max_employees').catch(() => false);
 
       const prevSubRes = await client.query(
         `SELECT cs.*, sp.code AS prev_plan_code
@@ -232,18 +284,32 @@ export class SubscriptionPlanService {
                max_employees_override = COALESCE($4, CASE WHEN $5 THEN NULL ELSE max_employees_override END),
                custom_price = COALESCE($6, custom_price),
                custom_duration_days = COALESCE($7, custom_duration_days),
+               ${hasLockedCols ? 'locked_max_employees = $8, locked_monthly_price = $9, locked_annual_price = $10,' : ''}
                updated_at = NOW()
            WHERE company_id = $1
            RETURNING id`,
-          [
-            cleanCompanyId,
-            planId,
-            billingCycle,
-            customMax,
-            input.customMaxEmployees === null,
-            customPrice,
-            customDurationDays,
-          ]
+          hasLockedCols
+            ? [
+                cleanCompanyId,
+                planId,
+                billingCycle,
+                customMax,
+                input.customMaxEmployees === null,
+                customPrice,
+                customDurationDays,
+                planRes.rows[0].max_employees ?? null,
+                planRes.rows[0].monthly_price ?? null,
+                planRes.rows[0].annual_price ?? null,
+              ]
+            : [
+                cleanCompanyId,
+                planId,
+                billingCycle,
+                customMax,
+                input.customMaxEmployees === null,
+                customPrice,
+                customDurationDays,
+              ]
         );
         subId = String(upd.rows[0].id);
       } else {
@@ -327,9 +393,9 @@ export class SubscriptionPlanService {
       await client.query(
         `INSERT INTO public.super_admin_audit_logs (
            actor_user_id, actor_email, action, target_company_id, target_entity_type,
-           target_entity_id, old_values, new_values, reason
+           target_entity_id, old_values, new_values, reason, ip_address
          )
-         VALUES ($1::uuid, $2, 'CHANGE_COMPANY_PLAN', $3, 'company_subscriptions', $4, $5::jsonb, $6::jsonb, $7)`,
+         VALUES ($1::uuid, $2, 'CHANGE_COMPANY_PLAN', $3, 'company_subscriptions', $4, $5::jsonb, $6::jsonb, $7, $8)`,
         [
           input.actorUserId || null,
           input.actorEmail || 'PLATFORM_ADMIN',
@@ -338,6 +404,7 @@ export class SubscriptionPlanService {
           JSON.stringify({ planCode: prevSub?.prev_plan_code || null, maxEmployeesOverride: prevSub?.max_employees_override ?? null }),
           JSON.stringify({ planCode: cleanPlanCode, billingCycle, customMaxEmployees: customMax, customPrice, customDurationDays }),
           input.reason || `Changed company plan to ${cleanPlanCode}`,
+          input.ipAddress || null,
         ]
       );
     });

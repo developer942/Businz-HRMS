@@ -1,4 +1,4 @@
-import { query, withTransaction } from '../config/database.js';
+import { hasDatabaseColumn, query, withTransaction } from '../config/database.js';
 import { tenantRepository } from '../repositories/tenantRepository.js';
 
 export interface SubmitManualPaymentInput {
@@ -11,6 +11,11 @@ export interface SubmitManualPaymentInput {
   durationDays?: number;
   idempotencyKey?: string;
   submittedBy: string;
+  proofUrl?: string | null;
+  proofFilename?: string | null;
+  periodStart?: string | null;
+  periodEnd?: string | null;
+  ipAddress?: string | null;
 }
 
 export interface VerifyPaymentInput {
@@ -18,6 +23,7 @@ export interface VerifyPaymentInput {
   verifiedBy: string;
   verifiedUserId?: string | null;
   reason?: string;
+  ipAddress?: string | null;
 }
 
 export class SubscriptionPaymentService {
@@ -87,27 +93,55 @@ export class SubscriptionPaymentService {
       }
       const planId = String(planRes.rows[0].id);
 
+      const hasProofCols = await hasDatabaseColumn('subscription_payments', 'proof_url').catch(() => false);
       const ins = await client.query(
-        `INSERT INTO public.subscription_payments (
-           company_id, subscription_id, plan_id, plan_code, billing_period, duration_days,
-           amount, currency, payment_method, payment_reference, status, submitted_by, idempotency_key
-         )
-         VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, 'PAYMENT_PENDING', $11, $12)
-         RETURNING *`,
-        [
-          cleanCompanyId,
-          subId,
-          planId,
-          cleanPlanCode,
-          input.billingPeriod,
-          input.durationDays || null,
-          amount,
-          String(input.currency || 'INR').trim().toUpperCase(),
-          String(input.paymentMethod || 'BANK_TRANSFER').trim().toUpperCase(),
-          cleanRef,
-          input.submittedBy,
-          idemKey,
-        ]
+        hasProofCols
+          ? `INSERT INTO public.subscription_payments (
+               company_id, subscription_id, plan_id, plan_code, billing_period, duration_days,
+               amount, currency, payment_method, payment_reference, status, submitted_by, idempotency_key,
+               proof_url, proof_filename, period_start, period_end
+             )
+             VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, 'PAYMENT_PENDING', $11, $12, $13, $14, $15::timestamptz, $16::timestamptz)
+             RETURNING *`
+          : `INSERT INTO public.subscription_payments (
+               company_id, subscription_id, plan_id, plan_code, billing_period, duration_days,
+               amount, currency, payment_method, payment_reference, status, submitted_by, idempotency_key
+             )
+             VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, 'PAYMENT_PENDING', $11, $12)
+             RETURNING *`,
+        hasProofCols
+          ? [
+              cleanCompanyId,
+              subId,
+              planId,
+              cleanPlanCode,
+              input.billingPeriod,
+              input.durationDays || null,
+              amount,
+              String(input.currency || 'INR').trim().toUpperCase(),
+              String(input.paymentMethod || 'BANK_TRANSFER').trim().toUpperCase(),
+              cleanRef,
+              input.submittedBy,
+              idemKey,
+              input.proofUrl || null,
+              input.proofFilename || null,
+              input.periodStart || null,
+              input.periodEnd || null,
+            ]
+          : [
+              cleanCompanyId,
+              subId,
+              planId,
+              cleanPlanCode,
+              input.billingPeriod,
+              input.durationDays || null,
+              amount,
+              String(input.currency || 'INR').trim().toUpperCase(),
+              String(input.paymentMethod || 'BANK_TRANSFER').trim().toUpperCase(),
+              cleanRef,
+              input.submittedBy,
+              idemKey,
+            ]
       );
       paymentRow = ins.rows[0];
 
@@ -171,6 +205,13 @@ export class SubscriptionPaymentService {
       }
 
       if (input.action === 'REJECT') {
+        const cleanRejectReason = String(input.reason || '').trim();
+        if (cleanRejectReason.length < 3) {
+          throw Object.assign(new Error('A rejection reason is required (minimum 3 characters).'), {
+            statusCode: 400,
+            code: 'REASON_REQUIRED',
+          });
+        }
         const rejRes = await client.query(
           `UPDATE public.subscription_payments
            SET status = 'PAYMENT_REJECTED',
@@ -180,23 +221,25 @@ export class SubscriptionPaymentService {
                updated_at = NOW()
            WHERE id = $1::uuid
            RETURNING *`,
-          [cleanPaymentId, input.verifiedBy, input.reason || 'Payment could not be verified']
+          [cleanPaymentId, input.verifiedBy, cleanRejectReason]
         );
         updatedPayment = rejRes.rows[0];
 
         await client.query(
           `INSERT INTO public.super_admin_audit_logs (
              actor_user_id, actor_email, action, target_company_id, target_entity_type,
-             target_entity_id, new_values, reason
+             target_entity_id, old_values, new_values, reason, ip_address
            )
-           VALUES ($1::uuid, $2, 'REJECT_SUBSCRIPTION_PAYMENT', $3, 'subscription_payments', $4, $5::jsonb, $6)`,
+           VALUES ($1::uuid, $2, 'REJECT_SUBSCRIPTION_PAYMENT', $3, 'subscription_payments', $4, $5::jsonb, $6::jsonb, $7, $8)`,
           [
             input.verifiedUserId || null,
             input.verifiedBy,
             affectedCompanyId,
             cleanPaymentId,
-            JSON.stringify({ status: 'PAYMENT_REJECTED' }),
-            input.reason || 'Payment rejected',
+            JSON.stringify({ status: payment.status, amount: Number(payment.amount || 0), paymentReference: payment.payment_reference }),
+            JSON.stringify({ status: 'PAYMENT_REJECTED', rejectionReason: cleanRejectReason }),
+            cleanRejectReason,
+            input.ipAddress || null,
           ]
         );
         return;
@@ -215,15 +258,28 @@ export class SubscriptionPaymentService {
         : now;
       const periodEnd = new Date(periodStart.getTime() + periodDays * 24 * 60 * 60 * 1000);
 
+      const hasPeriodCols = await hasDatabaseColumn('subscription_payments', 'period_start').catch(() => false);
       const updPay = await client.query(
-        `UPDATE public.subscription_payments
-         SET status = 'RENEWAL_APPROVED',
-             verified_by = $2,
-             verified_at = NOW(),
-             updated_at = NOW()
-         WHERE id = $1::uuid
-         RETURNING *`,
-        [cleanPaymentId, input.verifiedBy]
+        hasPeriodCols
+          ? `UPDATE public.subscription_payments
+             SET status = 'RENEWAL_APPROVED',
+                 verified_by = $2,
+                 verified_at = NOW(),
+                 period_start = COALESCE(period_start, $3::timestamptz),
+                 period_end = COALESCE(period_end, $4::timestamptz),
+                 updated_at = NOW()
+             WHERE id = $1::uuid
+             RETURNING *`
+          : `UPDATE public.subscription_payments
+             SET status = 'RENEWAL_APPROVED',
+                 verified_by = $2,
+                 verified_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1::uuid
+             RETURNING *`,
+        hasPeriodCols
+          ? [cleanPaymentId, input.verifiedBy, periodStart.toISOString(), periodEnd.toISOString()]
+          : [cleanPaymentId, input.verifiedBy]
       );
       updatedPayment = updPay.rows[0];
 
@@ -294,16 +350,18 @@ export class SubscriptionPaymentService {
       await client.query(
         `INSERT INTO public.super_admin_audit_logs (
            actor_user_id, actor_email, action, target_company_id, target_entity_type,
-           target_entity_id, new_values, reason
+           target_entity_id, old_values, new_values, reason, ip_address
          )
-         VALUES ($1::uuid, $2, 'VERIFY_PAYMENT_AND_REACTIVATE', $3, 'subscription_payments', $4, $5::jsonb, $6)`,
+         VALUES ($1::uuid, $2, 'VERIFY_PAYMENT_AND_REACTIVATE', $3, 'subscription_payments', $4, $5::jsonb, $6::jsonb, $7, $8)`,
         [
           input.verifiedUserId || null,
           input.verifiedBy,
           affectedCompanyId,
           cleanPaymentId,
-          JSON.stringify({ status: 'RENEWAL_APPROVED', companyStatus: 'ACTIVE', periodEnd: periodEnd.toISOString() }),
+          JSON.stringify({ status: payment.status, subStatus: payment.sub_status }),
+          JSON.stringify({ status: 'RENEWAL_APPROVED', companyStatus: 'ACTIVE', amount: Number(payment.amount || 0), periodEnd: periodEnd.toISOString() }),
           input.reason || `Verified payment ${payment.payment_reference}`,
+          input.ipAddress || null,
         ]
       );
     });
@@ -314,12 +372,78 @@ export class SubscriptionPaymentService {
     return updatedPayment;
   }
 
-  async listPayments(companyId?: string): Promise<any[]> {
+  async listPayments(companyId?: string, tab?: string): Promise<any[]> {
+    const cleanTab = String(tab || '').trim().toUpperCase();
+    if (cleanTab === 'OVERDUE') {
+      const params: unknown[] = [];
+      const companyClause = companyId ? (params.push(companyId), `AND c.id = $1`) : '';
+      const res = await query(
+        `SELECT
+           c.id AS company_id,
+           c.company_code,
+           c.name AS company_name,
+           cs.id AS subscription_id,
+           cs.status AS subscription_status,
+           cs.billing_cycle,
+           cs.current_period_end,
+           cs.trial_end_at,
+           cs.grace_end_at,
+           sp.code AS plan_code,
+           sp.name AS plan_name,
+           COALESCE(cs.custom_price, CASE WHEN cs.billing_cycle = 'ANNUAL' THEN sp.annual_price ELSE sp.monthly_price END, 0)::numeric(12,2) AS expected_amount,
+           COALESCE(c.currency, 'INR') AS currency
+         FROM public.companies c
+         JOIN public.company_subscriptions cs ON cs.company_id = c.id
+         LEFT JOIN public.subscription_plans sp ON sp.id = cs.plan_id
+         WHERE c.is_grandfathered = FALSE
+           AND cs.is_grandfathered = FALSE
+           AND c.status <> 'ARCHIVED'
+           AND (
+             cs.status IN ('GRACE_PERIOD', 'SUSPENDED', 'TRIAL_EXPIRED', 'PAYMENT_PENDING')
+             OR (cs.current_period_end IS NOT NULL AND cs.current_period_end < NOW())
+           )
+           ${companyClause}
+         ORDER BY COALESCE(cs.current_period_end, cs.trial_end_at, c.created_at) ASC`,
+        params
+      );
+      return res.rows.map((r: any) => ({
+        id: `overdue-${r.company_id}`,
+        company_id: String(r.company_id),
+        company_name: String(r.company_name),
+        company_code: String(r.company_code),
+        plan_code: String(r.plan_code || 'STANDARD'),
+        plan_name: String(r.plan_name || 'Standard Plan'),
+        billing_period: String(r.billing_cycle || 'MONTHLY'),
+        amount: Number(r.expected_amount || 0),
+        currency: String(r.currency || 'INR'),
+        status: 'OVERDUE',
+        subscription_status: String(r.subscription_status),
+        due_date: r.current_period_end || r.trial_end_at || null,
+        grace_end_at: r.grace_end_at || null,
+        payment_reference: 'Renewal overdue',
+        isOverdueRow: true,
+      }));
+    }
+
     const params: unknown[] = [];
-    const where = companyId ? (params.push(companyId), `WHERE sp.company_id = $1`) : '';
+    const clauses: string[] = [];
+    if (companyId) {
+      params.push(companyId);
+      clauses.push(`sp.company_id = $${params.length}`);
+    }
+    if (cleanTab === 'TO_VERIFY') {
+      clauses.push(`sp.status = 'PAYMENT_PENDING'`);
+    } else if (cleanTab === 'APPROVED') {
+      clauses.push(`sp.status IN ('PAYMENT_VERIFIED', 'RENEWAL_APPROVED')`);
+    } else if (cleanTab === 'REJECTED') {
+      clauses.push(`sp.status = 'PAYMENT_REJECTED'`);
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const res = await query(
       `SELECT sp.*,
               c.name AS company_name,
+              c.company_code,
               COALESCE(sp.plan_code, p.code) AS plan_code,
               p.name AS plan_name
        FROM public.subscription_payments sp
@@ -330,6 +454,45 @@ export class SubscriptionPaymentService {
       params
     );
     return res.rows;
+  }
+
+  async recordAdminPayment(
+    companyId: string,
+    input: SubmitManualPaymentInput & { verifyImmediately?: boolean; actorUserId?: string | null; reason?: string }
+  ): Promise<any> {
+    const submitted = await this.submitManualPayment(companyId, input);
+    if (input.verifyImmediately) {
+      return this.verifyPaymentAndReactivate(String(submitted.id), {
+        action: 'VERIFY',
+        verifiedBy: input.submittedBy,
+        verifiedUserId: input.actorUserId || null,
+        reason: input.reason || `Recorded and approved payment ${input.paymentReference}`,
+        ipAddress: input.ipAddress || null,
+      });
+    }
+    await query(
+      `INSERT INTO public.super_admin_audit_logs (
+         actor_user_id, actor_email, action, target_company_id, target_entity_type,
+         target_entity_id, new_values, reason, ip_address
+       )
+       VALUES ($1::uuid, $2, 'RECORD_SUBSCRIPTION_PAYMENT', $3, 'subscription_payments', $4, $5::jsonb, $6, $7)`,
+      [
+        input.actorUserId || null,
+        input.submittedBy,
+        companyId,
+        String(submitted.id),
+        JSON.stringify({
+          planCode: input.planCode,
+          billingPeriod: input.billingPeriod,
+          amount: input.amount,
+          paymentReference: input.paymentReference,
+          status: 'PAYMENT_PENDING',
+        }),
+        input.reason || `Recorded payment ${input.paymentReference} for verification`,
+        input.ipAddress || null,
+      ]
+    ).catch(() => {});
+    return submitted;
   }
 }
 

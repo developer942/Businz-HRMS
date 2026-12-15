@@ -2,9 +2,13 @@
 import nodemailer from 'nodemailer';
 import { decryptCredential } from '../utils/crypto.js';
 import { settingsRepository } from '../repositories/settingsRepository.js';
+import { env } from '../config/env.js';
 const outboundEmailLog = [];
 let mailTransporter = null;
 export function getMailTransporter() {
+    if (env.DISABLE_OUTBOUND_MESSAGES || process.env.DISABLE_OUTBOUND_MESSAGES === 'true') {
+        return null;
+    }
     if (mailTransporter)
         return mailTransporter;
     const host = process.env.SMTP_HOST || 'smtp.hostinger.com';
@@ -33,6 +37,9 @@ export function getMailTransporter() {
  * Resolves company-specific verified SMTP configuration from database, with fallback to .env
  */
 export async function getCompanySmtpTransporter(companyId) {
+    if (env.DISABLE_OUTBOUND_MESSAGES || process.env.DISABLE_OUTBOUND_MESSAGES === 'true') {
+        return null;
+    }
     try {
         const config = (await settingsRepository.getCompanySmtpConfig(companyId)) ||
             (companyId && companyId !== 'company-a' ? await settingsRepository.getCompanySmtpConfig('company-a') : null);
@@ -111,6 +118,11 @@ export async function verifySmtpConnection(params) {
     // 2. Google Workspace SMTP specifications (smtp.gmail.com:587 with STARTTLS)
     const cleanHost = (params.smtpHost || saved?.smtpHost || 'smtp.gmail.com').trim() || 'smtp.gmail.com';
     const cleanPort = Number(params.smtpPort || saved?.smtpPort) || 587;
+    if (env.DISABLE_OUTBOUND_MESSAGES || process.env.DISABLE_OUTBOUND_MESSAGES === 'true') {
+        const err = new Error('Outbound email is disabled in local/test environments.');
+        err.code = 'OUTBOUND_DISABLED';
+        throw err;
+    }
     // Port 587 MUST use STARTTLS (secure: false). Port 465 uses direct SSL (secure: true).
     const secure = cleanPort === 465;
     const transporter = nodemailer.createTransport({

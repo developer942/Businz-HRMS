@@ -413,7 +413,11 @@ export class WorkspaceController {
         return;
       }
       const ok = await workspaceRepository.updateLeaveRequest(caller.companyId, String(req.params.id || ''), body, caller.isPrivileged);
-      res.json({ success: ok });
+      if (!ok) {
+        res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Leave request not found in your company workspace.' } });
+        return;
+      }
+      res.json({ success: true });
     } catch (err) {
       next(err);
     }
@@ -423,7 +427,11 @@ export class WorkspaceController {
     try {
       const caller = getCaller(req);
       const ok = await workspaceRepository.deleteLeaveRequest(caller.companyId, String(req.params.id || ''), caller);
-      res.json({ success: ok });
+      if (!ok) {
+        res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Leave request not found in your company workspace.' } });
+        return;
+      }
+      res.json({ success: true });
     } catch (err) {
       next(err);
     }
@@ -484,7 +492,11 @@ export class WorkspaceController {
         return;
       }
       const ok = await workspaceRepository.updateAttendanceRecord(caller.companyId, String(req.params.id || ''), req.body || {});
-      res.json({ success: ok });
+      if (!ok) {
+        res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Attendance record not found in your company workspace.' } });
+        return;
+      }
+      res.json({ success: true });
     } catch (err) {
       next(err);
     }

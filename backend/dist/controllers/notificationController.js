@@ -2,6 +2,15 @@ import { notificationRepository } from '../repositories/notificationRepository.j
 export const listNotifications = async (req, res, next) => {
     try {
         const user = req.user;
+        // Platform Super Admin sessions are separate from company tenant notification feeds
+        if (user.isPlatformSuperAdmin || user.company_id === 'platform' || req.tenant?.companyId === 'platform') {
+            res.json({
+                success: true,
+                data: [],
+                meta: { total: 0, unreadCount: 0, actionRequiredCount: 0 },
+            });
+            return;
+        }
         const filter = String(req.query.filter || 'all').toLowerCase();
         const moduleName = req.query.module ? String(req.query.module).trim() : undefined;
         const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));

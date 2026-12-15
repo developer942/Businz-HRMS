@@ -1,5 +1,5 @@
 import { PoolClient } from 'pg';
-import { query, withTransaction } from '../config/database.js';
+import { hasDatabaseColumn, query, withTransaction } from '../config/database.js';
 import { tenantRepository } from '../repositories/tenantRepository.js';
 
 export interface EmployeeUsageSummary {
@@ -36,9 +36,11 @@ export class EmployeeLimitService {
     const cleanCompanyId = String(companyId || '').trim() || 'company-a';
     const exec = client ? client.query.bind(client) : query;
 
+    const hasLockedMax = await hasDatabaseColumn('company_subscriptions', 'locked_max_employees').catch(() => false);
     const metaRes = await exec(
       `SELECT c.id, c.is_grandfathered,
               cs.max_employees_override, cs.override_expires_at,
+              ${hasLockedMax ? 'cs.locked_max_employees,' : 'NULL::integer AS locked_max_employees,'}
               sp.code AS plan_code, sp.max_employees
        FROM public.companies c
        LEFT JOIN public.company_subscriptions cs ON cs.company_id = c.id
@@ -93,7 +95,9 @@ export class EmployeeLimitService {
 
     const effectiveMax = overrideValid
       ? Number(meta.max_employees_override)
-      : (meta?.max_employees !== null && meta?.max_employees !== undefined ? Number(meta.max_employees) : null);
+      : meta?.locked_max_employees !== null && meta?.locked_max_employees !== undefined
+        ? Number(meta.locked_max_employees)
+        : (meta?.max_employees !== null && meta?.max_employees !== undefined ? Number(meta.max_employees) : null);
 
     const remainingSlots = effectiveMax === null ? null : Math.max(0, effectiveMax - activeCount);
     return {
@@ -161,6 +165,7 @@ export class EmployeeLimitService {
       reason: string;
       actorUserId?: string | null;
       actorEmail: string;
+      ipAddress?: string | null;
     }
   ): Promise<EmployeeUsageSummary> {
     const cleanCompanyId = String(companyId || '').trim();
@@ -195,9 +200,9 @@ export class EmployeeLimitService {
       await client.query(
         `INSERT INTO public.super_admin_audit_logs (
            actor_user_id, actor_email, action, target_company_id, target_entity_type,
-           target_entity_id, old_values, new_values, reason
+           target_entity_id, old_values, new_values, reason, ip_address
          )
-         VALUES ($1::uuid, $2, 'SET_EMPLOYEE_LIMIT_OVERRIDE', $3, 'company_subscriptions', $4, $5::jsonb, $6::jsonb, $7)`,
+         VALUES ($1::uuid, $2, 'SET_EMPLOYEE_LIMIT_OVERRIDE', $3, 'company_subscriptions', $4, $5::jsonb, $6::jsonb, $7, $8)`,
         [
           input.actorUserId || null,
           input.actorEmail,
@@ -206,6 +211,7 @@ export class EmployeeLimitService {
           JSON.stringify({ maxEmployeesOverride: prev.max_employees_override, overrideExpiresAt: prev.override_expires_at }),
           JSON.stringify({ maxEmployeesOverride: input.maxEmployeesOverride, overrideExpiresAt: input.overrideExpiresAt || null }),
           input.reason,
+          input.ipAddress || null,
         ]
       );
     });

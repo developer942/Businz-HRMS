@@ -78,7 +78,7 @@ export class ModuleEntitlementService {
     companyId: string,
     moduleKey: string,
     isEnabled: boolean,
-    actor: { userId?: string | null; email: string; reason?: string; autoEnableDependencies?: boolean }
+    actor: { userId?: string | null; email: string; reason?: string; autoEnableDependencies?: boolean; ipAddress?: string | null }
   ): Promise<CompanyModuleState[]> {
     const cleanCompanyId = String(companyId || '').trim();
     const cleanKey = String(moduleKey || '').trim();
@@ -163,6 +163,12 @@ export class ModuleEntitlementService {
         }
       }
 
+      const prevEntRes = await client.query(
+        `SELECT is_enabled, source FROM public.company_module_entitlements WHERE company_id = $1 AND module_key = $2 LIMIT 1`,
+        [cleanCompanyId, cleanKey]
+      );
+      const prevEnabled = prevEntRes.rows[0] ? Boolean(prevEntRes.rows[0].is_enabled) : false;
+
       await client.query(
         `INSERT INTO public.company_module_entitlements (company_id, module_key, is_enabled, source, updated_by, reason)
          VALUES ($1, $2, $3, 'OVERRIDE', $4, $5)
@@ -177,17 +183,20 @@ export class ModuleEntitlementService {
 
       await client.query(
         `INSERT INTO public.super_admin_audit_logs (
-           actor_user_id, actor_email, action, target_company_id, target_entity_type, target_entity_id, new_values, reason
+           actor_user_id, actor_email, action, target_company_id, target_entity_type,
+           target_entity_id, old_values, new_values, reason, ip_address
          )
-         VALUES ($1::uuid, $2, $3, $4, 'company_module_entitlements', $5, $6::jsonb, $7)`,
+         VALUES ($1::uuid, $2, $3, $4, 'company_module_entitlements', $5, $6::jsonb, $7::jsonb, $8, $9)`,
         [
           actor.userId || null,
           actor.email,
           isEnabled ? 'ENABLE_COMPANY_MODULE' : 'DISABLE_COMPANY_MODULE',
           cleanCompanyId,
           cleanKey,
+          JSON.stringify({ moduleKey: cleanKey, isEnabled: prevEnabled }),
           JSON.stringify({ moduleKey: cleanKey, isEnabled }),
           actor.reason || `${isEnabled ? 'Enabled' : 'Disabled'} module ${cleanKey}`,
+          actor.ipAddress || null,
         ]
       );
     });
@@ -198,7 +207,7 @@ export class ModuleEntitlementService {
 
   async restorePlanDefaults(
     companyId: string,
-    actor: { userId?: string | null; email: string; reason?: string }
+    actor: { userId?: string | null; email: string; reason?: string; ipAddress?: string | null }
   ): Promise<CompanyModuleState[]> {
     const cleanCompanyId = String(companyId || '').trim();
     await withTransaction(async (client) => {
@@ -230,10 +239,11 @@ export class ModuleEntitlementService {
 
       await client.query(
         `INSERT INTO public.super_admin_audit_logs (
-           actor_user_id, actor_email, action, target_company_id, target_entity_type, reason
+           actor_user_id, actor_email, action, target_company_id, target_entity_type,
+           new_values, reason, ip_address
          )
-         VALUES ($1::uuid, $2, 'RESTORE_PLAN_MODULE_DEFAULTS', $3, 'company_module_entitlements', $4)`,
-        [actor.userId || null, actor.email, cleanCompanyId, actor.reason || 'Restored plan defaults']
+         VALUES ($1::uuid, $2, 'RESTORE_PLAN_MODULE_DEFAULTS', $3, 'company_module_entitlements', $4::jsonb, $5, $6)`,
+        [actor.userId || null, actor.email, cleanCompanyId, JSON.stringify({ restoredToPlanDefaults: true }), actor.reason || 'Restored plan defaults', actor.ipAddress || null]
       );
     });
 

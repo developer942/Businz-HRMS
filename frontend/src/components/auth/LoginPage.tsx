@@ -90,7 +90,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, sessionNot
     return () => clearInterval(t);
   }, [authMode, otpStep, otpExpirySeconds]);
 
-  // First Login Forced Password Change States
+  // First Login Forced Password Change & Super Admin 2FA States
+  const [mfaChallenge, setMfaChallenge] = useState<{ token: string; email: string } | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
+  const [mfaError, setMfaError] = useState<string | null>(null);
+  const [verifyingMfa, setVerifyingMfa] = useState(false);
   const [companySelection, setCompanySelection] = useState<{
     token: string;
     companies: Array<{ companyId: string; companyCode: string; companyName: string; role: string }>;
@@ -214,6 +218,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, sessionNot
 
     try {
       const loginRes = await authService.login(cleanIdentifier, password);
+      if (loginRes.requiresMfa && loginRes.mfaChallengeToken) {
+        setIsLoading(false);
+        setMfaChallenge({ token: loginRes.mfaChallengeToken, email: loginRes.email || cleanIdentifier });
+        setMfaCode('');
+        setMfaError(null);
+        return;
+      }
       const selectableCompanies = loginRes.availableCompanies || [];
       if (loginRes.requiresCompanySelection && loginRes.companySelectionToken && selectableCompanies.length > 0) {
         setIsLoading(false);
@@ -1548,6 +1559,104 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, sessionNot
                   }}
                 >
                   {isChangingPassword ? 'Updating Password...' : 'Save Password & Enter Dashboard'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Super Admin Two-Factor Verification Modal */}
+      {mfaChallenge && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            background: 'rgba(15, 23, 42, 0.5)',
+            display: 'grid',
+            placeItems: 'center',
+            padding: 16,
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: 400,
+              background: '#FFFFFF',
+              borderRadius: 20,
+              padding: 24,
+              border: '1px solid #E7ECF3',
+              boxShadow: '0 20px 25px -5px rgba(0,0,0,0.14)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#0E7490', fontSize: 13, fontWeight: 700, marginBottom: 8 }}>
+              <KeyRound size={16} /> Two-Factor Verification
+            </div>
+            <h3 style={{ margin: 0, fontSize: 19, fontWeight: 700, color: '#1E293B' }}>
+              Enter Authenticator Code
+            </h3>
+            <p style={{ margin: '6px 0 16px', fontSize: 13, color: '#64748B' }}>
+              Enter the 6-digit code from your authenticator app or a one-time recovery code for <strong>{mfaChallenge.email}</strong>.
+            </p>
+            {mfaError && (
+              <div style={{ padding: '9px 12px', borderRadius: 10, background: '#FEE2E2', color: '#B91C1C', fontSize: 13, marginBottom: 12 }}>
+                {mfaError}
+              </div>
+            )}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!mfaCode.trim()) return;
+                setVerifyingMfa(true);
+                setMfaError(null);
+                try {
+                  const res = await authService.verifySuperAdminMfa(mfaChallenge.token, mfaCode.trim());
+                  setMfaChallenge(null);
+                  setMfaCode('');
+                  completeAuthenticatedSession(res.user);
+                } catch (err: any) {
+                  setMfaError(err?.message || 'Invalid verification code.');
+                } finally {
+                  setVerifyingMfa(false);
+                }
+              }}
+            >
+              <input
+                autoFocus
+                value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value)}
+                placeholder="123456 or backup code"
+                style={{
+                  width: '100%',
+                  padding: '11px 14px',
+                  borderRadius: 10,
+                  border: '1px solid #CBD5E1',
+                  fontSize: 16,
+                  letterSpacing: 2,
+                  textAlign: 'center',
+                  boxSizing: 'border-box',
+                  marginBottom: 14,
+                }}
+              />
+              <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMfaChallenge(null);
+                    setMfaCode('');
+                    setMfaError(null);
+                  }}
+                  style={{ padding: '9px 16px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#334155', fontWeight: 600, cursor: 'pointer' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={verifyingMfa || !mfaCode.trim()}
+                  style={{ padding: '9px 18px', borderRadius: 10, border: 'none', background: '#0E7490', color: '#FFFFFF', fontWeight: 600, cursor: 'pointer' }}
+                >
+                  {verifyingMfa ? 'Verifying…' : 'Verify & Sign In'}
                 </button>
               </div>
             </form>

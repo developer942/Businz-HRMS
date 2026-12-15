@@ -103,6 +103,8 @@ export interface AuthenticatedUser {
   attendanceMethod?: string;
   canonicalAttendanceMethod?: string;
   roleExplicitlySet?: boolean;
+  sessionTimeoutMinutes?: number;
+  mfaVerified?: boolean;
 }
 
 declare global {

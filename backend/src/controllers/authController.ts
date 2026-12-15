@@ -14,6 +14,12 @@ import {
 } from '../services/emailService.js';
 import { smsOtpService, normalizeMobileToE164 } from '../services/smsOtpService.js';
 import {
+  issueMfaChallengeToken,
+  recordSuperAdminAudit,
+  superAdminSecurityService,
+  verifyMfaChallengeToken,
+} from '../services/superAdminSecurityService.js';
+import {
   changePasswordSchema,
   loginSchema,
   selectCompanySchema,
@@ -157,8 +163,9 @@ async function issueAuthenticatedSessionResponse(params: {
   user: UserAccount;
   authMethod: 'password' | 'email_otp' | 'mobile_otp';
   requestedCompanyId?: string;
+  mfaVerified?: boolean;
 }): Promise<void> {
-  const { req, res, authMethod, requestedCompanyId } = params;
+  const { req, res, authMethod, requestedCompanyId, mfaVerified } = params;
   let sessionUser = params.user;
   let memberships: CompanyMembershipSummary[] = sessionUser.memberships || [];
 
@@ -254,17 +261,81 @@ async function issueAuthenticatedSessionResponse(params: {
     }
   }
 
+  let superAdminTimeoutMinutes: number | undefined;
+  let superAdminTotpEnabled = false;
+  if (sessionUser.isPlatformSuperAdmin) {
+    try {
+      const secRow = await superAdminSecurityService.resolveSuperAdminUserRow(
+        sessionUser.email,
+        sessionUser.platformUserId
+      );
+      if (secRow) {
+        superAdminTimeoutMinutes = secRow.sessionTimeoutMinutes || 30;
+        superAdminTotpEnabled = Boolean(secRow.totpEnabled);
+        if (superAdminTotpEnabled && !mfaVerified) {
+          const mfaChallengeToken = issueMfaChallengeToken({
+            userId: secRow.id,
+            email: secRow.email,
+            authMethod,
+          });
+          res.status(200).json({
+            success: true,
+            data: {
+              requiresMfa: true,
+              mfaChallengeToken,
+              email: secRow.email,
+              isPlatformSuperAdmin: true,
+              platformRole: 'PLATFORM_SUPER_ADMIN',
+            },
+          });
+          return;
+        }
+      } else {
+        superAdminTimeoutMinutes = 30;
+      }
+    } catch {
+      superAdminTimeoutMinutes = 30;
+    }
+  }
+
   await authRepository.recordLoginSuccess(sessionUser);
   if (sessionUser.isPlatformSuperAdmin) {
+    const ipAddress = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim() || null;
     await auditRepository
       .recordLog('PLATFORM_SUPER_ADMIN_LOGIN', sessionUser.employeeId || 'EMP-000', sessionUser.email, {
         authMethod,
-        ip: req.ip,
+        ip: ipAddress,
+        mfaVerified: Boolean(mfaVerified),
       })
       .catch(() => {});
+    await recordSuperAdminAudit({
+      actorUserId: sessionUser.platformUserId || null,
+      actorEmail: sessionUser.email,
+      action: 'SUPER_ADMIN_LOGIN',
+      targetEntityType: 'users',
+      targetEntityId: sessionUser.platformUserId || sessionUser.email,
+      newValues: {
+        authMethod,
+        mfaVerified: Boolean(mfaVerified || !superAdminTotpEnabled),
+        totpEnabled: superAdminTotpEnabled,
+        sessionTimeoutMinutes: superAdminTimeoutMinutes || 30,
+      },
+      reason: mfaVerified ? 'Platform Super Admin signed in with 2FA verification' : 'Platform Super Admin signed in',
+      ipAddress,
+    });
   }
 
-  const token = authRepository.generateToken(sessionUser, authMethod);
+  const token = authRepository.generateToken(
+    sessionUser,
+    authMethod,
+    sessionUser.isPlatformSuperAdmin
+      ? {
+          expiresInOverride: `${superAdminTimeoutMinutes || 30}m`,
+          sessionTimeoutMinutes: superAdminTimeoutMinutes || 30,
+          mfaVerified: Boolean(mfaVerified || !superAdminTotpEnabled),
+        }
+      : undefined
+  );
   const refreshSession = await refreshSessionRepository.createSession({
     userId: sessionUser.id,
     platformUserId: sessionUser.platformUserId,
@@ -282,10 +353,92 @@ async function issueAuthenticatedSessionResponse(params: {
     data: {
       accessToken: token,
       refreshToken: refreshSession.refreshToken,
-      user: buildSessionUserPayload(sessionUser, entitlementSnapshot, subscriptionAccess, memberships),
+      sessionTimeoutMinutes: superAdminTimeoutMinutes,
+      user: {
+        ...buildSessionUserPayload(sessionUser, entitlementSnapshot, subscriptionAccess, memberships),
+        ...(sessionUser.isPlatformSuperAdmin
+          ? { sessionTimeoutMinutes: superAdminTimeoutMinutes || 30, totpEnabled: superAdminTotpEnabled }
+          : {}),
+      },
     },
   });
 }
+
+export const verifySuperAdminMfa = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const mfaChallengeToken = String(req.body?.mfaChallengeToken || '').trim();
+    const code = String(req.body?.code || '').trim();
+    if (!mfaChallengeToken || !code) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'INVALID_MFA_INPUT', message: 'Verification code is required.', details: [] },
+      });
+      return;
+    }
+
+    const challenge = verifyMfaChallengeToken(mfaChallengeToken);
+    if (!challenge) {
+      res.status(401).json({
+        success: false,
+        error: { code: 'MFA_CHALLENGE_EXPIRED', message: '2FA verification session expired. Please sign in again.', details: [] },
+      });
+      return;
+    }
+
+    const valid = await superAdminSecurityService.verifyUserMfaCode(challenge.email, code, challenge.platformUserId);
+    const ipAddress = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim() || null;
+    if (!valid) {
+      await recordSuperAdminAudit({
+        actorUserId: challenge.platformUserId,
+        actorEmail: challenge.email,
+        action: 'SUPER_ADMIN_2FA_FAILED',
+        targetEntityType: 'users',
+        targetEntityId: challenge.platformUserId,
+        reason: 'Invalid 2FA verification code entered during login',
+        ipAddress,
+      });
+      res.status(401).json({
+        success: false,
+        error: { code: 'INVALID_MFA_CODE', message: 'Invalid authenticator or backup code. Please try again.', details: [] },
+      });
+      return;
+    }
+
+    const user = await authRepository.findByIdentifier(challenge.email);
+    if (!user || !user.isPlatformSuperAdmin) {
+      res.status(401).json({
+        success: false,
+        error: { code: 'HRMS_TOKEN_INVALID', message: 'Platform Super Admin account not found.', details: [] },
+      });
+      return;
+    }
+
+    await issueAuthenticatedSessionResponse({
+      req,
+      res,
+      user,
+      authMethod: (challenge.authMethod as 'password' | 'email_otp' | 'mobile_otp') || 'password',
+      mfaVerified: true,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const acceptCompanyAdminInvite = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const token = String(req.body?.token || '').trim();
+    const newPassword = String(req.body?.password || req.body?.newPassword || '');
+    const result = await superAdminSecurityService.acceptCompanyAdminInvite(token, newPassword);
+    res.status(200).json({
+      success: true,
+      message: 'Your password has been set. You can now sign in to your company HRMS workspace.',
+      data: result,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
 
 export const login = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
@@ -640,11 +793,18 @@ export const me = async (req: Request, res: Response, next: NextFunction): Promi
       memberships
     );
 
+    let superAdminTimeoutMinutes: number | undefined;
+    if (req.user.isPlatformSuperAdmin) {
+      const secRow = await superAdminSecurityService.resolveSuperAdminUserRow(req.user.email, req.user.platformUserId).catch(() => null);
+      superAdminTimeoutMinutes = secRow?.sessionTimeoutMinutes || req.user.sessionTimeoutMinutes || 30;
+    }
+
     res.status(200).json({
       success: true,
       data: {
         ...req.user,
         ...hydratedUser,
+        ...(req.user.isPlatformSuperAdmin ? { sessionTimeoutMinutes: superAdminTimeoutMinutes } : {}),
         ...(liveAccount
           ? {
               attendanceMethod: liveAccount.attendanceMethod || 'Face Attendance',
@@ -760,7 +920,22 @@ export const refreshSession = async (req: Request, res: Response, next: NextFunc
       ? tenantRepository.evaluateSubscriptionAccess(entitlementSnapshot)
       : null;
 
-    const accessToken = authRepository.generateToken(user, rotated.session.authMethod || 'password');
+    let superAdminTimeoutMinutes: number | undefined;
+    if (user.isPlatformSuperAdmin) {
+      const secRow = await superAdminSecurityService.resolveSuperAdminUserRow(user.email, user.platformUserId).catch(() => null);
+      superAdminTimeoutMinutes = secRow?.sessionTimeoutMinutes || 30;
+    }
+
+    const accessToken = authRepository.generateToken(
+      user,
+      rotated.session.authMethod || 'password',
+      user.isPlatformSuperAdmin
+        ? {
+            expiresInOverride: `${superAdminTimeoutMinutes || 30}m`,
+            sessionTimeoutMinutes: superAdminTimeoutMinutes || 30,
+          }
+        : undefined
+    );
     if (rotated.status === 'ROTATED' && rotated.newRefreshToken && rotated.newExpiresAt) {
       setRefreshCookie(res, rotated.newRefreshToken, rotated.newExpiresAt);
     }
@@ -770,7 +945,10 @@ export const refreshSession = async (req: Request, res: Response, next: NextFunc
       data: {
         accessToken,
         ...(rotated.status === 'ROTATED' && rotated.newRefreshToken ? { refreshToken: rotated.newRefreshToken } : {}),
-        user: buildSessionUserPayload(user, entitlementSnapshot, subscriptionAccess, user.memberships),
+        user: {
+          ...buildSessionUserPayload(user, entitlementSnapshot, subscriptionAccess, user.memberships),
+          ...(user.isPlatformSuperAdmin ? { sessionTimeoutMinutes: superAdminTimeoutMinutes || 30 } : {}),
+        },
       },
     });
   } catch (err) {

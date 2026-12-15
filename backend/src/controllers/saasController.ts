@@ -7,11 +7,15 @@ import { subscriptionLifecycleService } from '../services/subscriptionLifecycleS
 import { renewalAlertService } from '../services/renewalAlertService.js';
 import { subscriptionPaymentService } from '../services/subscriptionPaymentService.js';
 import { platformPortalService } from '../services/platformPortalService.js';
+import { saasSystemJobsService, type SaasSystemJobKey } from '../services/saasSystemJobsService.js';
+import { superAdminSecurityService } from '../services/superAdminSecurityService.js';
 
 function actorFromReq(req: Request) {
+  const ipAddress = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim() || null;
   return {
     userId: req.user?.platformUserId || null,
     email: req.user?.email || 'platform-admin@businz.com',
+    ipAddress,
   };
 }
 
@@ -139,6 +143,7 @@ export class SaasController {
         userId: actor.userId,
         email: actor.email,
         reason: req.body?.reason,
+        ipAddress: actor.ipAddress,
       });
       res.json({ success: true, data: plan });
     } catch (err) {
@@ -154,6 +159,7 @@ export class SaasController {
         ...(req.body || {}),
         actorUserId: actor.userId,
         actorEmail: actor.email,
+        ipAddress: actor.ipAddress,
       });
       const snapshot = await tenantRepository.getCompanyEntitlementSnapshot(companyId);
       res.json({ success: true, data: snapshot });
@@ -194,6 +200,7 @@ export class SaasController {
           email: actor.email,
           reason,
           autoEnableDependencies: Boolean(autoEnableDependencies),
+          ipAddress: actor.ipAddress,
         }
       );
       res.json({ success: true, data: modules });
@@ -209,6 +216,7 @@ export class SaasController {
         userId: actor.userId,
         email: actor.email,
         reason: req.body?.reason,
+        ipAddress: actor.ipAddress,
       });
       res.json({ success: true, data: modules });
     } catch (err) {
@@ -227,6 +235,7 @@ export class SaasController {
         reason: reason || 'Super Admin employee limit override',
         actorUserId: actor.userId,
         actorEmail: actor.email,
+        ipAddress: actor.ipAddress,
       });
       res.json({ success: true, data: summary });
     } catch (err) {
@@ -242,6 +251,7 @@ export class SaasController {
         ...(req.body || {}),
         actorUserId: actor.userId,
         actorEmail: actor.email,
+        ipAddress: actor.ipAddress,
       });
       res.status(201).json({ success: true, data: trial });
     } catch (err) {
@@ -257,6 +267,7 @@ export class SaasController {
         reason: String(req.body?.reason || ''),
         actorUserId: actor.userId,
         actorEmail: actor.email,
+        ipAddress: actor.ipAddress,
       });
       res.json({ success: true, data: trial });
     } catch (err) {
@@ -273,6 +284,7 @@ export class SaasController {
         userId: actor.userId,
         email: actor.email,
         reason: String(req.body?.reason || `${action} via Super Admin`),
+        ipAddress: actor.ipAddress,
       });
       res.json({ success: true, companyId, action });
     } catch (err) {
@@ -328,8 +340,52 @@ export class SaasController {
   async listPayments(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = typeof req.query.companyId === 'string' ? req.query.companyId : undefined;
-      const payments = await subscriptionPaymentService.listPayments(companyId);
+      const tab = typeof req.query.tab === 'string' ? req.query.tab : undefined;
+      const payments = await subscriptionPaymentService.listPayments(companyId, tab);
       res.json({ success: true, data: payments });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async recordPayment(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const actor = actorFromReq(req);
+      const {
+        companyId,
+        planCode,
+        billingPeriod,
+        amount,
+        currency,
+        paymentMethod,
+        paymentReference,
+        durationDays,
+        proofUrl,
+        proofFilename,
+        periodStart,
+        periodEnd,
+        verifyImmediately,
+        reason,
+      } = req.body || {};
+      const payment = await subscriptionPaymentService.recordAdminPayment(String(companyId || ''), {
+        planCode,
+        billingPeriod: billingPeriod || 'MONTHLY',
+        amount: Number(amount),
+        currency,
+        paymentMethod: paymentMethod || 'BANK_TRANSFER',
+        paymentReference,
+        durationDays: durationDays ? Number(durationDays) : undefined,
+        proofUrl: proofUrl || null,
+        proofFilename: proofFilename || null,
+        periodStart: periodStart || null,
+        periodEnd: periodEnd || null,
+        submittedBy: actor.email,
+        actorUserId: actor.userId,
+        verifyImmediately: Boolean(verifyImmediately),
+        reason,
+        ipAddress: actor.ipAddress,
+      });
+      res.status(201).json({ success: true, data: payment });
     } catch (err) {
       next(err);
     }
@@ -344,6 +400,7 @@ export class SaasController {
         verifiedBy: actor.email,
         verifiedUserId: actor.userId,
         reason: req.body?.reason,
+        ipAddress: actor.ipAddress,
       });
       res.json({ success: true, data: updated });
     } catch (err) {
@@ -354,8 +411,20 @@ export class SaasController {
   async listAuditLogs(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = typeof req.query.companyId === 'string' ? req.query.companyId : undefined;
-      const logs = await platformPortalService.listAuditLogs(companyId);
+      const action = typeof req.query.action === 'string' ? req.query.action : undefined;
+      const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+      const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 200;
+      const logs = await platformPortalService.listAuditLogs(companyId, action, search, limit);
       res.json({ success: true, data: logs });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getOverview(_req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const overview = await platformPortalService.getOverviewData();
+      res.json({ success: true, data: overview });
     } catch (err) {
       next(err);
     }
@@ -365,6 +434,89 @@ export class SaasController {
     try {
       const metrics = await platformPortalService.getDashboardMetrics();
       res.json({ success: true, data: metrics });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // ---- Platform Super Admin: System Jobs ----
+  async listSystemJobs(_req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const jobs = await saasSystemJobsService.listJobs();
+      res.json({ success: true, data: jobs });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async runSystemJob(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const actor = actorFromReq(req);
+      const jobKey = String(req.params.jobKey || '') as SaasSystemJobKey;
+      if (jobKey !== 'subscription_lifecycle_sweep' && jobKey !== 'renewal_alerts_sweep') {
+        res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_JOB_KEY', message: `Unknown system job "${jobKey}".`, details: [] },
+        });
+        return;
+      }
+      const result = await saasSystemJobsService.runJob(jobKey, actor.email, actor);
+      res.json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // ---- Platform Super Admin: Security (2FA & Session Timeout) ----
+  async getSecuritySettings(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const actor = actorFromReq(req);
+      const settings = await superAdminSecurityService.getSecuritySettings(actor.email, actor.userId);
+      res.json({ success: true, data: settings });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async initiate2faSetup(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const actor = actorFromReq(req);
+      const setup = await superAdminSecurityService.initiateTotpSetup(actor.email, actor.userId, actor.ipAddress);
+      res.json({ success: true, data: setup });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async confirm2faSetup(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const actor = actorFromReq(req);
+      const code = String(req.body?.code || '');
+      const result = await superAdminSecurityService.confirmTotpSetup(actor.email, code, actor.userId, actor.ipAddress);
+      res.json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async disable2fa(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const actor = actorFromReq(req);
+      const code = String(req.body?.code || '');
+      const reason = String(req.body?.reason || '');
+      const result = await superAdminSecurityService.disableTotp(actor.email, code, reason, actor.userId, actor.ipAddress);
+      res.json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async updateSessionTimeout(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const actor = actorFromReq(req);
+      const minutes = Number(req.body?.sessionTimeoutMinutes ?? req.body?.minutes);
+      const result = await superAdminSecurityService.updateSessionTimeout(actor.email, minutes, actor.userId, actor.ipAddress);
+      res.json({ success: true, data: result });
     } catch (err) {
       next(err);
     }

@@ -1,5 +1,6 @@
 import { getSupabaseAdmin, isRealSupabaseConfigured } from '../config/supabase.js';
 import { query } from '../config/database.js';
+import { env } from '../config/env.js';
 import { encryptCredential, decryptCredential } from '../utils/crypto.js';
 import { WhatsAppTemplateModel, WhatsAppMessageStatus } from '../types/customer.js';
 import { customerRepository } from '../repositories/customerRepository.js';
@@ -19,6 +20,9 @@ export class WhatsAppService {
 
   // 1. Retrieve company-specific WhatsApp credentials securely from backend storage
   async getCompanyWhatsAppConfig(companyId: string): Promise<WhatsAppConfig | null> {
+    if (env.DISABLE_OUTBOUND_MESSAGES || process.env.DISABLE_OUTBOUND_MESSAGES === 'true') {
+      return null;
+    }
     const cleanCompany = String(companyId || '').trim() || 'company-a';
     const settingKey = `whatsapp_integration_${cleanCompany}`;
 
@@ -130,6 +134,9 @@ export class WhatsAppService {
 
   // 3. Test Handshake with Meta Graph API
   async testConnection(config: WhatsAppConfig): Promise<{ success: boolean; message: string; verifiedNumber?: string; accountName?: string }> {
+    if (env.DISABLE_OUTBOUND_MESSAGES || process.env.DISABLE_OUTBOUND_MESSAGES === 'true') {
+      return { success: false, message: 'Outbound WhatsApp API calls are disabled in local/test environments.' };
+    }
     if (!config.phoneNumberId || !config.accessToken) {
       return { success: false, message: 'WhatsApp Phone Number ID and Permanent Access Token are required.' };
     }

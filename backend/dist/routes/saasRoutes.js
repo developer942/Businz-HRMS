@@ -10,6 +10,7 @@ saasRouter.get('/workspace/entitlements', requireTenantContext, requireActiveSub
 saasRouter.get('/billing/status', requireTenantContext, requireActiveSubscription({ allowRenewalRoutes: true }), (req, res, next) => saasController.getBillingStatus(req, res, next));
 saasRouter.post('/billing/payments', requireTenantContext, requireActiveSubscription({ allowRenewalRoutes: true }), (req, res, next) => saasController.submitBillingPayment(req, res, next));
 // Strictly protected BUSINZ Platform Super Admin endpoints (company CEO/HR rejected with 403)
+saasRouter.get('/overview', requirePlatformSuperAdmin, (req, res, next) => saasController.getOverview(req, res, next));
 saasRouter.get('/dashboard', requirePlatformSuperAdmin, (req, res, next) => saasController.getDashboard(req, res, next));
 saasRouter.get('/audit-logs', requirePlatformSuperAdmin, (req, res, next) => saasController.listAuditLogs(req, res, next));
 saasRouter.get('/companies', requirePlatformSuperAdmin, (req, res, next) => saasController.listCompanies(req, res, next));
@@ -33,6 +34,14 @@ saasRouter.get('/alert-rules', requirePlatformSuperAdmin, (req, res, next) => sa
 saasRouter.put('/alert-rules', requirePlatformSuperAdmin, (req, res, next) => saasController.updateAlertRules(req, res, next));
 saasRouter.post('/lifecycle/run-sweep', requirePlatformSuperAdmin, (req, res, next) => saasController.runLifecycleSweep(req, res, next));
 saasRouter.post('/alerts/run-sweep', requirePlatformSuperAdmin, (req, res, next) => saasController.runRenewalAlertsSweep(req, res, next));
+saasRouter.get('/system-jobs', requirePlatformSuperAdmin, (req, res, next) => saasController.listSystemJobs(req, res, next));
+saasRouter.post('/system-jobs/:jobKey/run', requirePlatformSuperAdmin, (req, res, next) => saasController.runSystemJob(req, res, next));
+saasRouter.get('/security', requirePlatformSuperAdmin, (req, res, next) => saasController.getSecuritySettings(req, res, next));
+saasRouter.post('/security/2fa/setup', requirePlatformSuperAdmin, (req, res, next) => saasController.initiate2faSetup(req, res, next));
+saasRouter.post('/security/2fa/confirm', requirePlatformSuperAdmin, (req, res, next) => saasController.confirm2faSetup(req, res, next));
+saasRouter.post('/security/2fa/disable', requirePlatformSuperAdmin, (req, res, next) => saasController.disable2fa(req, res, next));
+saasRouter.put('/security/session-timeout', requirePlatformSuperAdmin, (req, res, next) => saasController.updateSessionTimeout(req, res, next));
 saasRouter.get('/payments', requirePlatformSuperAdmin, (req, res, next) => saasController.listPayments(req, res, next));
+saasRouter.post('/payments/record', requirePlatformSuperAdmin, (req, res, next) => saasController.recordPayment(req, res, next));
 saasRouter.post('/payments/:paymentId/verify', requirePlatformSuperAdmin, (req, res, next) => saasController.verifyPayment(req, res, next));
 //# sourceMappingURL=saasRoutes.js.map

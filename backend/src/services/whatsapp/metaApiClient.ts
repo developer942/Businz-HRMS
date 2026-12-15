@@ -7,6 +7,7 @@
  */
 
 import { query } from '../../config/database.js';
+import { env } from '../../config/env.js';
 import { decryptCredential } from '../../utils/crypto.js';
 import { crmRepository } from '../../repositories/crmRepository.js';
 
@@ -66,6 +67,9 @@ export class MetaApiClient {
    * Fetches credentials from company_settings or environment variables
    */
   async getConfig(companyId = 'company-a'): Promise<MetaApiConfig | null> {
+    if (env.DISABLE_OUTBOUND_MESSAGES || process.env.DISABLE_OUTBOUND_MESSAGES === 'true') {
+      return null;
+    }
     try {
       const res = await query(
         `SELECT setting_val FROM public.company_settings 

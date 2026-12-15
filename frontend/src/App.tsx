@@ -1,4 +1,5 @@
 import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { LocalTestBanner } from './components/common/LocalTestBanner';
 import React, { Suspense, useEffect, useState } from 'react';
 import { HRMSProvider, useHRMS } from './context/HRMSContext';
 import { AppLayout } from './components/layout/AppLayout';
@@ -16,6 +17,9 @@ const SuperAdminPortal = React.lazy(() =>
 );
 const SubscriptionExpiredView = React.lazy(() =>
   import('./components/billing/SubscriptionExpiredView').then((m) => ({ default: m.SubscriptionExpiredView }))
+);
+const AcceptInvitePage = React.lazy(() =>
+  import('./components/auth/AcceptInvitePage').then((m) => ({ default: m.AcceptInvitePage }))
 );
 
 function resolvePublicPolicyRoute(pathname: string): PublicPolicyRoute | null {
@@ -64,10 +68,13 @@ const AuthenticatedApp: React.FC = () => {
       // Instant zero-latency boot when a valid non-expired local session exists:
       // paint the active workspace immediately and validate /auth/me + sync in parallel.
       if (cachedUser) {
-        updateCurrentUser(toAppUser(cachedUser));
+        const appCached = toAppUser(cachedUser);
+        updateCurrentUser(appCached);
         setActiveModule(restoredModule as any);
         setAuthState('authenticated');
-        void syncAllWithCloud?.();
+        if (!appCached.isPlatformSuperAdmin) {
+          void syncAllWithCloud?.();
+        }
       }
 
       // Always verify against authoritative backend (and support silent HttpOnly cookie restore)
@@ -80,7 +87,9 @@ const AuthenticatedApp: React.FC = () => {
         if (!cachedUser) {
           setActiveModule(restoredModule as any);
           setAuthState('authenticated');
-          void syncAllWithCloud?.();
+          if (!appUser.isPlatformSuperAdmin) {
+            void syncAllWithCloud?.();
+          }
         }
       } catch (err: any) {
         if (!active) return;
@@ -233,12 +242,15 @@ const AuthenticatedApp: React.FC = () => {
     <LoginPage
       sessionNotice={sessionNotice}
       onLoginSuccess={() => {
-        // Fresh login always starts from Dashboard and triggers a single authoritative sync
+        // Fresh login always starts from Dashboard and triggers a single authoritative sync (tenant workspaces only)
         setSessionNotice(null);
         resetToDashboard?.();
         setActiveModule('dashboard');
         setAuthState('authenticated');
-        void syncAllWithCloud?.();
+        const loggedUser = authService.getCachedSessionUser(false);
+        if (!loggedUser?.isPlatformSuperAdmin) {
+          void syncAllWithCloud?.();
+        }
       }}
     />
   );
@@ -249,9 +261,14 @@ export const App: React.FC = () => {
     typeof window !== 'undefined' ? resolvePublicPolicyRoute(window.location.pathname) : null
   );
 
+  const [isInviteRoute, setIsInviteRoute] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '').toLowerCase() === '/accept-invite'
+  );
+
   useEffect(() => {
     const syncRoute = () => {
       setPublicRoute(resolvePublicPolicyRoute(window.location.pathname));
+      setIsInviteRoute(window.location.pathname.replace(/\/+$/, '').toLowerCase() === '/accept-invite');
     };
     window.addEventListener('popstate', syncRoute);
     window.addEventListener('vrm-public-nav', syncRoute);
@@ -260,6 +277,24 @@ export const App: React.FC = () => {
       window.removeEventListener('vrm-public-nav', syncRoute);
     };
   }, []);
+
+  if (isInviteRoute) {
+    return (
+      <ErrorBoundary fallbackTitle="BUSINZ Admin Invite">
+        <LocalTestBanner />
+        <Suspense fallback={<div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', color: '#475569' }}>Loading…</div>}>
+          <AcceptInvitePage
+            onComplete={() => {
+              if (typeof window !== 'undefined') {
+                window.history.pushState({}, '', '/');
+                setIsInviteRoute(false);
+              }
+            }}
+          />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
 
   const handlePublicNavigate = (targetPath: string) => {
     if (typeof window !== 'undefined') {
@@ -281,6 +316,7 @@ export const App: React.FC = () => {
 
   return (
     <ErrorBoundary fallbackTitle="HRMS Portal Recovery">
+      <LocalTestBanner />
       <HRMSProvider>
         <AuthenticatedApp />
       </HRMSProvider>

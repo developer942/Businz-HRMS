@@ -1033,7 +1033,7 @@ export class AuthRepository {
             }
         }
     }
-    generateToken(user, authMethod = 'password') {
+    generateToken(user, authMethod = 'password', options) {
         const activeCompanyId = user.company_id || 'company-a';
         const payload = {
             id: user.id,
@@ -1059,8 +1059,10 @@ export class AuthRepository {
             tokenVersion: user.tokenVersion || 1,
             passwordChangedAt: user.passwordChangedAt,
             authMethod,
+            sessionTimeoutMinutes: options?.sessionTimeoutMinutes,
+            mfaVerified: options?.mfaVerified,
         };
-        const accessExpiresIn = (env.JWT_ACCESS_EXPIRES_IN || '12h');
+        const accessExpiresIn = (options?.expiresInOverride || env.JWT_ACCESS_EXPIRES_IN || '12h');
         return jwt.sign(payload, env.JWT_SECRET, { expiresIn: accessExpiresIn });
     }
     /**

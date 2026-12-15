@@ -3,6 +3,7 @@ import { env } from './config/env.js';
 import { expireOverdueAttendanceSessions } from './services/attendanceSessionExpiryService.js';
 import { migrateUnknownContactsToOptedIn } from './services/consentDefaultMigrationService.js';
 import { ensureGpsAlertSchemaAndConsolidate } from './services/gpsAlertEngine.js';
+import { saasSystemJobsService } from './services/saasSystemJobsService.js';
 const server = app.listen(env.PORT, () => {
     console.log(`=======================================================`);
     console.log(`🚀 Businz Enterprise HRMS Production Backend`);
@@ -10,6 +11,9 @@ const server = app.listen(env.PORT, () => {
     console.log(`🏥 Health Check: http://localhost:${env.PORT}/health`);
     console.log(`📊 API Base URL: http://localhost:${env.PORT}/api/v1`);
     console.log(`🌍 Environment:  ${env.NODE_ENV}`);
+    if (env.DISABLE_OUTBOUND_MESSAGES) {
+        console.log(`🛡️  Outbound Email/WhatsApp/Push: DISABLED (non-production safety)`);
+    }
     console.log(`=======================================================`);
     // One-time idempotent backfill: upgrade Unknown/Pending contacts to Opted In and set DB defaults
     migrateUnknownContactsToOptedIn().catch(() => { });
@@ -24,10 +28,31 @@ const expirySweepTimer = setInterval(() => {
     expireOverdueAttendanceSessions({ forceGlobal: true }).catch(() => { });
 }, EXPIRY_SWEEP_INTERVAL_MS);
 expirySweepTimer.unref?.();
+// Automated SaaS System Jobs (no manual sweep buttons needed on Overview):
+// 1) Subscription & Trial Lifecycle check every 15 minutes
+// 2) Renewal & Trial Expiry Alerts check every 60 minutes
+const SAAS_LIFECYCLE_INTERVAL_MS = 15 * 60 * 1000;
+const SAAS_ALERTS_INTERVAL_MS = 60 * 60 * 1000;
+const saasStartupTimer = setTimeout(() => {
+    saasSystemJobsService.runJob('subscription_lifecycle_sweep', 'SCHEDULER').catch(() => { });
+    saasSystemJobsService.runJob('renewal_alerts_sweep', 'SCHEDULER').catch(() => { });
+}, 15_000);
+saasStartupTimer.unref?.();
+const saasLifecycleTimer = setInterval(() => {
+    saasSystemJobsService.runJob('subscription_lifecycle_sweep', 'SCHEDULER').catch(() => { });
+}, SAAS_LIFECYCLE_INTERVAL_MS);
+saasLifecycleTimer.unref?.();
+const saasAlertsTimer = setInterval(() => {
+    saasSystemJobsService.runJob('renewal_alerts_sweep', 'SCHEDULER').catch(() => { });
+}, SAAS_ALERTS_INTERVAL_MS);
+saasAlertsTimer.unref?.();
 // Graceful shutdown handling
 const shutdown = () => {
     console.log('Shutting down server gracefully...');
     clearInterval(expirySweepTimer);
+    clearTimeout(saasStartupTimer);
+    clearInterval(saasLifecycleTimer);
+    clearInterval(saasAlertsTimer);
     server.close(() => {
         console.log('HTTP server closed.');
         process.exit(0);

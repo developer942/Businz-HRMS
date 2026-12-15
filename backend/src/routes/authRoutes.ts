@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import {
+  acceptCompanyAdminInvite,
   changePassword,
   forgotPassword,
   getOtpAuthConfig,
@@ -16,6 +17,7 @@ import {
   verifyEmailOtpLogin,
   verifyMobileOtpLogin,
   verifyResetOtp,
+  verifySuperAdminMfa,
 } from '../controllers/authController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import { authRateLimiter } from '../middleware/rateLimiter.js';
@@ -23,6 +25,8 @@ import { authRateLimiter } from '../middleware/rateLimiter.js';
 export const authRouter = Router();
 
 authRouter.post('/login', authRateLimiter, login);
+authRouter.post('/verify-mfa', authRateLimiter, verifySuperAdminMfa);
+authRouter.post('/accept-invite', authRateLimiter, acceptCompanyAdminInvite);
 authRouter.post('/select-company', authRateLimiter, selectCompany);
 authRouter.post('/switch-company', authenticateToken, switchCompany);
 authRouter.get('/companies', authenticateToken, listMyCompanies);

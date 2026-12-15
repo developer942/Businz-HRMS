@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcrypt';
-import { query, withTransaction } from '../config/database.js';
+import { hasDatabaseColumn, hasDatabaseTable, query, withTransaction } from '../config/database.js';
 import { env } from '../config/env.js';
 import { BCRYPT_ROUNDS } from '../repositories/authRepository.js';
 import { ACTIVE_EMPLOYEE_SQL_FILTER, employeeLimitService } from './employeeLimitService.js';
@@ -31,6 +31,7 @@ export interface RegisterCompanyInput {
   currency?: string;
   planCode?: string;
   startWithTrial?: boolean;
+  startTrial?: boolean;
   trialDays?: number;
   billingCycle?: 'MONTHLY' | 'ANNUAL' | 'CUSTOM';
   durationDays?: number;
@@ -41,6 +42,7 @@ export interface RegisterCompanyInput {
   adminEmail?: string;
   adminName?: string;
   adminPassword?: string;
+  sendInviteLink?: boolean;
 }
 
 export class PlatformPortalService {
@@ -108,6 +110,215 @@ export class PlatformPortalService {
     };
   }
 
+  async getOverviewData(): Promise<any> {
+    const [companies, payStatsRes, revMonthsRes, compMonthsRes, pendingPaysRes, recentLogsRes] = await Promise.all([
+      this.listCompanies(),
+      query(
+        `SELECT
+           COUNT(*) FILTER (WHERE status = 'PAYMENT_PENDING')::int AS payments_to_verify,
+           COALESCE(
+             SUM(amount) FILTER (
+               WHERE status IN ('PAYMENT_VERIFIED', 'RENEWAL_APPROVED')
+                 AND date_trunc('month', COALESCE(verified_at, created_at)) = date_trunc('month', NOW())
+             ),
+             0
+           )::numeric(14,2) AS monthly_revenue,
+           COALESCE(
+             SUM(amount) FILTER (WHERE status IN ('PAYMENT_VERIFIED', 'RENEWAL_APPROVED')),
+             0
+           )::numeric(14,2) AS total_verified_revenue
+         FROM public.subscription_payments`
+      ),
+      query(
+        `SELECT to_char(date_trunc('month', COALESCE(verified_at, created_at)), 'YYYY-MM') AS ym,
+                COALESCE(SUM(amount), 0)::numeric(14,2) AS revenue,
+                COUNT(*)::int AS payments_count
+         FROM public.subscription_payments
+         WHERE status IN ('PAYMENT_VERIFIED', 'RENEWAL_APPROVED')
+           AND COALESCE(verified_at, created_at) >= date_trunc('month', NOW()) - INTERVAL '5 months'
+         GROUP BY 1
+         ORDER BY 1 ASC`
+      ),
+      query(
+        `SELECT to_char(date_trunc('month', created_at), 'YYYY-MM') AS ym,
+                COUNT(*)::int AS companies_count
+         FROM public.companies
+         WHERE status <> 'ARCHIVED'
+           AND created_at >= date_trunc('month', NOW()) - INTERVAL '5 months'
+         GROUP BY 1
+         ORDER BY 1 ASC`
+      ),
+      query(
+        `SELECT sp.id, sp.company_id, c.name AS company_name, sp.amount, sp.currency,
+                sp.payment_reference, sp.plan_code, sp.billing_period, sp.created_at
+         FROM public.subscription_payments sp
+         LEFT JOIN public.companies c ON c.id = sp.company_id
+         WHERE sp.status = 'PAYMENT_PENDING'
+         ORDER BY sp.created_at ASC
+         LIMIT 20`
+      ),
+      query(
+        `SELECT sal.id, sal.actor_email, sal.action, sal.target_company_id,
+                c.name AS target_company_name, sal.reason, sal.ip_address, sal.created_at
+         FROM public.super_admin_audit_logs sal
+         LEFT JOIN public.companies c ON c.id = sal.target_company_id
+         ORDER BY sal.created_at DESC
+         LIMIT 5`
+      ),
+    ]);
+
+    const activeCompanies = companies.filter((c) => c.status === 'ACTIVE').length;
+    const trialCompanies = companies.filter((c) =>
+      ['TRIAL_PENDING', 'TRIAL_ACTIVE', 'TRIAL_EXPIRING'].includes(c.subscriptionStatus)
+    ).length;
+    const payStats = payStatsRes.rows[0] || {};
+    const monthlyRevenue = Number(payStats.monthly_revenue || 0);
+    const paymentsToVerify = Number(payStats.payments_to_verify || 0);
+
+    // Build last 6 calendar months buckets (UTC) with deterministic zero-fill
+    const now = new Date();
+    const revMap = new Map<string, { revenue: number; count: number }>();
+    for (const r of revMonthsRes.rows) {
+      revMap.set(String(r.ym), { revenue: Number(r.revenue || 0), count: Number(r.payments_count || 0) });
+    }
+    const compMap = new Map<string, number>();
+    for (const r of compMonthsRes.rows) {
+      compMap.set(String(r.ym), Number(r.companies_count || 0));
+    }
+
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const revenueLast6Months: Array<{ month: string; label: string; amount: number; count: number }> = [];
+    const newCompaniesLast6Months: Array<{ month: string; label: string; count: number }> = [];
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+      const ym = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      const label = `${monthNames[d.getUTCMonth()]} ${String(d.getUTCFullYear()).slice(-2)}`;
+      const rev = revMap.get(ym) || { revenue: 0, count: 0 };
+      revenueLast6Months.push({ month: ym, label, amount: rev.revenue, count: rev.count });
+      newCompaniesLast6Months.push({ month: ym, label, count: compMap.get(ym) || 0 });
+    }
+
+    // Build actionable "Needs Attention" list
+    const needsAttention: Array<{
+      id: string;
+      type: 'TRIAL_ENDING' | 'OVERDUE_PAYMENT' | 'PAYMENT_TO_VERIFY' | 'NEAR_EMPLOYEE_LIMIT' | 'SUSPENDED_COMPANY';
+      severity: 'high' | 'medium';
+      companyId: string;
+      companyName: string;
+      title: string;
+      subtitle: string;
+      actionLabel: string;
+      actionTarget: 'company' | 'payments';
+      paymentId?: string;
+    }> = [];
+
+    for (const p of pendingPaysRes.rows) {
+      needsAttention.push({
+        id: `pay-${p.id}`,
+        type: 'PAYMENT_TO_VERIFY',
+        severity: 'high',
+        companyId: String(p.company_id),
+        companyName: String(p.company_name || p.company_id),
+        title: `Payment pending review (${p.currency || 'INR'} ${Number(p.amount || 0).toLocaleString('en-IN')})`,
+        subtitle: `Ref: ${p.payment_reference} · ${p.plan_code || 'Plan'} (${p.billing_period || 'MONTHLY'})`,
+        actionLabel: 'Review Payment',
+        actionTarget: 'payments',
+        paymentId: String(p.id),
+      });
+    }
+
+    for (const c of companies) {
+      if (c.isGrandfathered) continue;
+      if (['TRIAL_ACTIVE', 'TRIAL_EXPIRING', 'TRIAL_EXPIRED'].includes(c.subscriptionStatus)) {
+        if (c.daysRemaining !== null && c.daysRemaining <= 3) {
+          needsAttention.push({
+            id: `trial-${c.id}`,
+            type: 'TRIAL_ENDING',
+            severity: c.daysRemaining <= 0 ? 'high' : 'medium',
+            companyId: c.id,
+            companyName: c.name,
+            title: c.daysRemaining <= 0 ? 'Free trial has ended' : `Trial ending in ${c.daysRemaining} day${c.daysRemaining === 1 ? '' : 's'}`,
+            subtitle: `${c.planLabel} · ${c.activeEmployees} active employees`,
+            actionLabel: 'Extend or Convert',
+            actionTarget: 'company',
+          });
+        }
+      }
+      if (c.subscriptionStatus === 'GRACE_PERIOD' || (c.subscriptionStatus === 'ACTIVE' && c.daysRemaining !== null && c.daysRemaining < 0)) {
+        needsAttention.push({
+          id: `overdue-${c.id}`,
+          type: 'OVERDUE_PAYMENT',
+          severity: 'high',
+          companyId: c.id,
+          companyName: c.name,
+          title: 'Renewal payment overdue',
+          subtitle: `Status: ${c.subscriptionStatus.replace(/_/g, ' ')} · ${c.planLabel}`,
+          actionLabel: 'Record Payment',
+          actionTarget: 'payments',
+        });
+      }
+      if (c.status === 'SUSPENDED' || c.subscriptionStatus === 'SUSPENDED') {
+        needsAttention.push({
+          id: `susp-${c.id}`,
+          type: 'SUSPENDED_COMPANY',
+          severity: 'high',
+          companyId: c.id,
+          companyName: c.name,
+          title: 'Company is suspended',
+          subtitle: 'Access is paused. All employee and payroll data is preserved.',
+          actionLabel: 'Manage Company',
+          actionTarget: 'company',
+        });
+      }
+      if (c.maxEmployees && c.maxEmployees > 0 && c.activeEmployees / c.maxEmployees >= 0.8) {
+        const pct = Math.round((c.activeEmployees / c.maxEmployees) * 100);
+        needsAttention.push({
+          id: `limit-${c.id}`,
+          type: 'NEAR_EMPLOYEE_LIMIT',
+          severity: pct >= 95 ? 'high' : 'medium',
+          companyId: c.id,
+          companyName: c.name,
+          title: `Near employee limit (${c.activeEmployees} / ${c.maxEmployees})`,
+          subtitle: `${pct}% of ${c.planLabel} seats used`,
+          actionLabel: 'Upgrade Plan',
+          actionTarget: 'company',
+        });
+      }
+    }
+
+    const recentCompanies = [...companies]
+      .sort((a, b) => {
+        const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return tb - ta;
+      })
+      .slice(0, 5);
+
+    return {
+      kpis: {
+        activeCompanies,
+        trialCompanies,
+        monthlyRevenue,
+        paymentsToVerify,
+        currency: 'INR',
+      },
+      needsAttention,
+      revenueLast6Months,
+      newCompaniesLast6Months,
+      recentCompanies,
+      recentActivity: recentLogsRes.rows.map((row: any) => ({
+        id: String(row.id),
+        actorEmail: String(row.actor_email),
+        action: String(row.action),
+        targetCompanyId: row.target_company_id ? String(row.target_company_id) : null,
+        targetCompanyName: row.target_company_name ? String(row.target_company_name) : null,
+        reason: row.reason ? String(row.reason) : null,
+        ipAddress: row.ip_address ? String(row.ip_address) : null,
+        createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
+      })),
+    };
+  }
+
   async listCompanies(search?: string, statusFilter?: string): Promise<any[]> {
     const params: unknown[] = [];
     const clauses: string[] = [];
@@ -127,6 +338,7 @@ export class PlatformPortalService {
       }
     }
 
+    const hasLockedMax = await hasDatabaseColumn('company_subscriptions', 'locked_max_employees').catch(() => false);
     const whereClause = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const res = await query(
       `SELECT
@@ -140,6 +352,7 @@ export class PlatformPortalService {
          cs.current_period_end,
          cs.grace_period_days,
          cs.max_employees_override,
+         ${hasLockedMax ? 'cs.locked_max_employees,' : 'NULL::integer AS locked_max_employees,'}
          cs.custom_price,
          cs.custom_duration_days,
          cs.billing_cycle,
@@ -151,6 +364,22 @@ export class PlatformPortalService {
            WHERE e.company_id = c.id AND ${ACTIVE_EMPLOYEE_SQL_FILTER}
          ) AS active_employees_count,
          (
+           SELECT COUNT(*)::int FROM public.employees e
+           WHERE e.company_id = c.id AND NOT (${ACTIVE_EMPLOYEE_SQL_FILTER})
+         ) AS inactive_employees_count,
+         (
+           SELECT COUNT(*)::int FROM public.employees e
+           WHERE e.company_id = c.id
+         ) AS total_employees_count,
+         (
+           SELECT COUNT(*)::int FROM public.company_memberships cm
+           WHERE cm.company_id = c.id AND cm.status = 'ACTIVE'
+         ) AS active_login_users_count,
+         (
+           SELECT COUNT(*)::int FROM public.company_memberships cm
+           WHERE cm.company_id = c.id
+         ) AS total_login_users_count,
+         (
            SELECT u.email
            FROM public.company_memberships cm
            JOIN public.users u ON u.id = cm.user_id
@@ -158,6 +387,20 @@ export class PlatformPortalService {
            ORDER BY cm.created_at ASC
            LIMIT 1
          ) AS ceo_email,
+         (
+           SELECT u.full_name
+           FROM public.company_memberships cm
+           JOIN public.users u ON u.id = cm.user_id
+           WHERE cm.company_id = c.id AND cm.status = 'ACTIVE' AND LOWER(cm.role_key) = 'ceo'
+           ORDER BY cm.created_at ASC
+           LIMIT 1
+         ) AS ceo_name,
+         (
+           SELECT MAX(u.last_login_at)
+           FROM public.company_memberships cm
+           JOIN public.users u ON u.id = cm.user_id
+           WHERE cm.company_id = c.id AND cm.status = 'ACTIVE'
+         ) AS last_active_at,
          (
            SELECT COUNT(*)::int
            FROM public.company_module_entitlements cme
@@ -187,6 +430,9 @@ export class PlatformPortalService {
         r.is_grandfathered || !expiryRaw
           ? null
           : Math.ceil((new Date(expiryRaw).getTime() - nowMs) / (24 * 60 * 60 * 1000));
+      const isGrandfathered = Boolean(r.is_grandfathered);
+      const planCode = String(r.plan_code || (isGrandfathered ? 'GRANDFATHERED_VRM' : 'BASIC'));
+      const planName = isGrandfathered ? 'Legacy plan' : String(r.plan_name || 'Basic Plan');
       return {
         id: String(r.id),
         companyCode: String(r.company_code),
@@ -194,26 +440,36 @@ export class PlatformPortalService {
         legalName: String(r.legal_name || r.name),
         displayName: String(r.display_name || r.name),
         status: String(r.status),
-        isGrandfathered: Boolean(r.is_grandfathered),
+        isGrandfathered,
+        isLegacyPlan: isGrandfathered,
         timezone: String(r.timezone || 'Asia/Kolkata'),
         currency: String(r.currency || 'INR'),
-        planCode: String(r.plan_code || (r.is_grandfathered ? 'GRANDFATHERED_VRM' : 'BASIC')),
-        planName: String(r.plan_name || 'Basic Plan'),
+        planCode,
+        planName,
+        planLabel: isGrandfathered ? 'Legacy plan' : planName,
         subscriptionStatus: subStatus,
         billingCycle: String(r.billing_cycle || 'MONTHLY'),
         activeEmployees: Number(r.active_employees_count || 0),
-        maxEmployees: r.is_grandfathered
+        inactiveEmployees: Number(r.inactive_employees_count || 0),
+        totalEmployees: Number(r.total_employees_count || 0),
+        activeLoginUsers: Number(r.active_login_users_count || 0),
+        totalLoginUsers: Number(r.total_login_users_count || 0),
+        maxEmployees: isGrandfathered
           ? null
-          : (r.max_employees_override ?? r.plan_max_employees ?? null),
+          : (r.max_employees_override ?? r.locked_max_employees ?? r.plan_max_employees ?? null),
         customPrice: r.custom_price !== null && r.custom_price !== undefined ? Number(r.custom_price) : null,
         customDurationDays: r.custom_duration_days !== null && r.custom_duration_days !== undefined ? Number(r.custom_duration_days) : null,
         trialDays: Number(r.trial_days ?? 0),
         trialStartAt: r.trial_start_at ? new Date(r.trial_start_at).toISOString() : null,
         trialEndAt: r.trial_end_at ? new Date(r.trial_end_at).toISOString() : null,
         currentPeriodEnd: r.current_period_end ? new Date(r.current_period_end).toISOString() : null,
+        renewalDate: isGrandfathered ? null : (expiryRaw ? new Date(expiryRaw).toISOString() : null),
         daysRemaining,
         gracePeriodDays: Number(r.grace_period_days ?? 7),
         ceoEmail: r.ceo_email ? String(r.ceo_email) : null,
+        adminEmail: r.ceo_email ? String(r.ceo_email) : null,
+        adminName: r.ceo_name ? String(r.ceo_name) : null,
+        lastActiveAt: r.last_active_at ? new Date(r.last_active_at).toISOString() : null,
         enabledModulesCount: Number(r.enabled_hrms_modules_count || 0),
         enabledIntegrationsCount: Number(r.enabled_integrations_count || 0),
         createdAt: r.created_at ? new Date(r.created_at).toISOString() : null,
@@ -228,7 +484,7 @@ export class PlatformPortalService {
       throw Object.assign(new Error(`Company "${cleanId}" not found.`), { statusCode: 404, code: 'COMPANY_NOT_FOUND' });
     }
 
-    const [usage, modules, historyRes, paymentsRes, auditRes, notifRes, membersRes, subMetaRes] = await Promise.all([
+    const [usage, modules, historyRes, paymentsRes, auditRes, notifRes, membersRes, subMetaRes, countsRes, entityCountsRes] = await Promise.all([
       employeeLimitService.getUsageSummary(cleanId),
       moduleEntitlementService.getCompanyEffectiveModules(cleanId),
       query(`SELECT * FROM public.subscription_history WHERE company_id = $1 ORDER BY created_at DESC LIMIT 50`, [cleanId]),
@@ -261,25 +517,65 @@ export class PlatformPortalService {
                     ELSE 5
                   END ASC,
                   cm.created_at ASC
-         LIMIT 100`,
+         LIMIT 200`,
         [cleanId]
       ).catch(() => ({ rows: [] as any[] })),
       query(
         `SELECT custom_price, custom_duration_days, billing_cycle FROM public.company_subscriptions WHERE company_id = $1 LIMIT 1`,
         [cleanId]
       ).catch(() => ({ rows: [] as any[] })),
+      query(
+        `SELECT
+           (SELECT COUNT(*)::int FROM public.employees WHERE company_id = $1 AND ${ACTIVE_EMPLOYEE_SQL_FILTER}) AS active_employees,
+           (SELECT COUNT(*)::int FROM public.employees WHERE company_id = $1 AND NOT (${ACTIVE_EMPLOYEE_SQL_FILTER})) AS inactive_employees,
+           (SELECT COUNT(*)::int FROM public.employees WHERE company_id = $1) AS total_employees,
+           (SELECT COUNT(*)::int FROM public.company_memberships WHERE company_id = $1 AND status = 'ACTIVE') AS active_login_users,
+           (SELECT COUNT(*)::int FROM public.company_memberships WHERE company_id = $1 AND status <> 'ACTIVE') AS inactive_login_users,
+           (SELECT COUNT(*)::int FROM public.company_memberships WHERE company_id = $1) AS total_login_users`,
+        [cleanId]
+      ).catch(() => ({ rows: [{}] as any[] })),
+      Promise.all([
+        query(`SELECT COUNT(*)::int AS cnt FROM public.departments WHERE company_id = $1`, [cleanId]).catch(() => ({ rows: [{ cnt: 0 }] })),
+        query(`SELECT COUNT(*)::int AS cnt FROM public.attendance_records WHERE company_id = $1`, [cleanId]).catch(() => ({ rows: [{ cnt: 0 }] })),
+        query(`SELECT COUNT(*)::int AS cnt FROM public.leave_requests WHERE company_id = $1`, [cleanId]).catch(() => ({ rows: [{ cnt: 0 }] })),
+        query(`SELECT COUNT(*)::int AS cnt FROM public.payroll_records WHERE company_id = $1`, [cleanId]).catch(() => ({ rows: [{ cnt: 0 }] })),
+        query(`SELECT COUNT(*)::int AS cnt FROM public.assets WHERE company_id = $1`, [cleanId]).catch(() => ({ rows: [{ cnt: 0 }] })),
+      ]),
     ]);
 
     const subMeta = subMetaRes.rows[0] || {};
+    const cRow = countsRes.rows[0] || {};
+    const [deptCnt, attCnt, leaveCnt, payCnt, assetCnt] = entityCountsRes;
+    const isLegacy = Boolean(snapshot.isGrandfathered);
     return {
       company: {
         ...snapshot,
+        isLegacyPlan: isLegacy,
+        planLabel: isLegacy ? 'Legacy plan' : snapshot.planName,
         customPrice: subMeta.custom_price !== null && subMeta.custom_price !== undefined ? Number(subMeta.custom_price) : null,
         customDurationDays: subMeta.custom_duration_days !== null && subMeta.custom_duration_days !== undefined ? Number(subMeta.custom_duration_days) : null,
         billingCycle: subMeta.billing_cycle ? String(subMeta.billing_cycle) : 'MONTHLY',
       },
       usage,
+      employeeCounts: {
+        active: Number(cRow.active_employees ?? usage.activeCount ?? 0),
+        inactive: Number(cRow.inactive_employees ?? 0),
+        total: Number(cRow.total_employees ?? usage.activeCount ?? 0),
+      },
+      loginUserCounts: {
+        active: Number(cRow.active_login_users ?? 0),
+        inactive: Number(cRow.inactive_login_users ?? 0),
+        total: Number(cRow.total_login_users ?? 0),
+      },
+      entityCounts: {
+        departments: Number(deptCnt.rows[0]?.cnt || 0),
+        attendance: Number(attCnt.rows[0]?.cnt || 0),
+        leave: Number(leaveCnt.rows[0]?.cnt || 0),
+        payroll: Number(payCnt.rows[0]?.cnt || 0),
+        assets: Number(assetCnt.rows[0]?.cnt || 0),
+      },
       modules,
+      // Strict privacy guard: expose ONLY login-user identity metadata (never salary, bank, documents, or GPS coordinates)
       members: membersRes.rows.map((m: any) => ({
         membershipId: String(m.membership_id),
         userId: String(m.user_id),
@@ -304,7 +600,7 @@ export class PlatformPortalService {
 
   async registerNewCompany(
     input: RegisterCompanyInput,
-    actor: { userId?: string | null; email: string }
+    actor: { userId?: string | null; email: string; ipAddress?: string | null }
   ): Promise<any> {
     const cleanCode = String(input.companyCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
     const cleanName = String(input.name || '').trim();
@@ -316,7 +612,12 @@ export class PlatformPortalService {
     }
 
     const planCode = String(input.planCode || 'STANDARD').trim().toUpperCase();
-    const startWithTrial = input.startWithTrial !== false;
+    const startWithTrial =
+      input.startWithTrial !== undefined
+        ? Boolean(input.startWithTrial)
+        : input.startTrial !== undefined
+          ? Boolean(input.startTrial)
+          : true;
     const trialDays = input.trialDays !== undefined ? Number(input.trialDays) : 3;
     if (startWithTrial && (!Number.isInteger(trialDays) || trialDays < 1 || trialDays > 365)) {
       throw Object.assign(new Error('Trial days must be a whole number between 1 and 365.'), {
@@ -354,22 +655,24 @@ export class PlatformPortalService {
     const rawAdminEmail = String(input.adminEmail || '').trim().toLowerCase();
     const rawAdminPassword = String(input.adminPassword || '').trim();
     const rawAdminName = String(input.adminName || '').trim();
+    const useInviteLink = Boolean(rawAdminEmail && (!rawAdminPassword || input.sendInviteLink));
+
     if (rawAdminEmail || rawAdminPassword) {
       if (!rawAdminEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawAdminEmail)) {
-        throw Object.assign(new Error('Please enter a valid Initial Company CEO email address.'), {
+        throw Object.assign(new Error('Please enter a valid Initial Company Admin email address.'), {
           statusCode: 400,
           code: 'INVALID_CEO_EMAIL',
         });
       }
-      if (!rawAdminPassword || rawAdminPassword.length < 8) {
-        throw Object.assign(new Error('Initial Company CEO password must be at least 8 characters long.'), {
+      if (!useInviteLink && rawAdminPassword.length < 8) {
+        throw Object.assign(new Error('Initial Company Admin password must be at least 8 characters long.'), {
           statusCode: 400,
           code: 'WEAK_CEO_PASSWORD',
         });
       }
       if (rawAdminEmail === env.SYSTEM_SUPER_ADMIN_EMAIL.trim().toLowerCase()) {
         throw Object.assign(
-          new Error('Cannot assign the Platform Super Admin email as a Company CEO. Please use a dedicated email for this company.'),
+          new Error('Cannot assign the Platform Super Admin email as a Company Admin. Please use a dedicated email for this company.'),
           { statusCode: 400, code: 'PLATFORM_ADMIN_EMAIL_FORBIDDEN' }
         );
       }
@@ -386,6 +689,9 @@ export class PlatformPortalService {
         : (billingCycle === 'ANNUAL' ? 365 : 30);
 
     const companyId = `comp-${cleanCode.toLowerCase().slice(0, 12)}-${crypto.randomBytes(3).toString('hex')}`;
+    const hasLockedCols = await hasDatabaseColumn('company_subscriptions', 'locked_max_employees').catch(() => false);
+    const hasInvitesTable = await hasDatabaseTable('company_admin_invites').catch(() => false);
+    let generatedInvite: { email: string; invitePath: string; expiresAt: string } | null = null;
 
     await withTransaction(async (client) => {
       const dupCode = await client.query(`SELECT id FROM public.companies WHERE UPPER(company_code) = $1 LIMIT 1`, [cleanCode]);
@@ -400,24 +706,41 @@ export class PlatformPortalService {
         );
         if (superCheck.rows[0]?.is_platform_super_admin) {
           throw Object.assign(
-            new Error('Cannot assign a Platform Super Admin account as a Company CEO. Please use a dedicated company CEO email.'),
+            new Error('Cannot assign a Platform Super Admin account as a Company Admin. Please use a dedicated company email.'),
             { statusCode: 400, code: 'PLATFORM_ADMIN_EMAIL_FORBIDDEN' }
           );
         }
       }
 
       const planRes = await client.query(
-        `SELECT id, code, default_grace_days FROM public.subscription_plans WHERE code = $1 AND is_active = TRUE LIMIT 1`,
+        `SELECT id, code, name, max_employees, monthly_price, annual_price, is_custom, default_grace_days
+         FROM public.subscription_plans WHERE code = $1 AND is_active = TRUE LIMIT 1`,
         [planCode]
       );
       if (!planRes.rows[0]) {
         throw Object.assign(new Error(`Subscription plan "${planCode}" not found.`), { statusCode: 404, code: 'PLAN_NOT_FOUND' });
       }
-      const planId = String(planRes.rows[0].id);
+      const plan = planRes.rows[0];
+      const isPriceNotSet =
+        !plan.is_custom &&
+        plan.code !== 'GRANDFATHERED_VRM' &&
+        Number(plan.monthly_price || 0) <= 0 &&
+        Number(plan.annual_price || 0) <= 0;
+
+      if (!startWithTrial && isPriceNotSet) {
+        throw Object.assign(
+          new Error(
+            `Plan "${plan.name}" has no price set yet ("Price not set"). Set its monthly or yearly price in Plans before assigning it as a paid plan to a new customer, or start a free trial instead.`
+          ),
+          { statusCode: 400, code: 'PLAN_PRICE_NOT_SET' }
+        );
+      }
+
+      const planId = String(plan.id);
       const graceDays =
         input.gracePeriodDays !== undefined && Number.isFinite(Number(input.gracePeriodDays))
           ? Math.max(0, Math.floor(Number(input.gracePeriodDays)))
-          : Number(planRes.rows[0].default_grace_days ?? 7);
+          : Number(plan.default_grace_days ?? 7);
 
       const initialStatus = startWithTrial ? 'TRIAL_ACTIVE' : 'ACTIVE';
       const now = new Date();
@@ -440,29 +763,58 @@ export class PlatformPortalService {
       );
 
       const subRes = await client.query(
-        `INSERT INTO public.company_subscriptions (
-           company_id, plan_id, status, is_grandfathered, auto_suspend_exempt,
-           trial_days, trial_start_at, trial_end_at, current_period_start,
-           current_period_end, grace_period_days, max_employees_override,
-           custom_price, custom_duration_days, billing_cycle
-         )
-         VALUES ($1, $2::uuid, $3, FALSE, FALSE, $4, $5::timestamptz, $6::timestamptz, $7::timestamptz, $8::timestamptz, $9, $10, $11, $12, $13)
-         RETURNING id`,
-        [
-          companyId,
-          planId,
-          initialStatus,
-          startWithTrial ? trialDays : 0,
-          startWithTrial ? now.toISOString() : null,
-          startWithTrial ? endAt.toISOString() : null,
-          now.toISOString(),
-          endAt.toISOString(),
-          graceDays,
-          maxEmployeesOverride,
-          customPrice,
-          billingCycle === 'CUSTOM' ? periodDays : null,
-          billingCycle,
-        ]
+        hasLockedCols
+          ? `INSERT INTO public.company_subscriptions (
+               company_id, plan_id, status, is_grandfathered, auto_suspend_exempt,
+               trial_days, trial_start_at, trial_end_at, current_period_start,
+               current_period_end, grace_period_days, max_employees_override,
+               custom_price, custom_duration_days, billing_cycle,
+               locked_max_employees, locked_monthly_price, locked_annual_price
+             )
+             VALUES ($1, $2::uuid, $3, FALSE, FALSE, $4, $5::timestamptz, $6::timestamptz, $7::timestamptz, $8::timestamptz, $9, $10, $11, $12, $13, $14, $15, $16)
+             RETURNING id`
+          : `INSERT INTO public.company_subscriptions (
+               company_id, plan_id, status, is_grandfathered, auto_suspend_exempt,
+               trial_days, trial_start_at, trial_end_at, current_period_start,
+               current_period_end, grace_period_days, max_employees_override,
+               custom_price, custom_duration_days, billing_cycle
+             )
+             VALUES ($1, $2::uuid, $3, FALSE, FALSE, $4, $5::timestamptz, $6::timestamptz, $7::timestamptz, $8::timestamptz, $9, $10, $11, $12, $13)
+             RETURNING id`,
+        hasLockedCols
+          ? [
+              companyId,
+              planId,
+              initialStatus,
+              startWithTrial ? trialDays : 0,
+              startWithTrial ? now.toISOString() : null,
+              startWithTrial ? endAt.toISOString() : null,
+              now.toISOString(),
+              endAt.toISOString(),
+              graceDays,
+              maxEmployeesOverride,
+              customPrice,
+              billingCycle === 'CUSTOM' ? periodDays : null,
+              billingCycle,
+              plan.max_employees ?? null,
+              plan.monthly_price ?? null,
+              plan.annual_price ?? null,
+            ]
+          : [
+              companyId,
+              planId,
+              initialStatus,
+              startWithTrial ? trialDays : 0,
+              startWithTrial ? now.toISOString() : null,
+              startWithTrial ? endAt.toISOString() : null,
+              now.toISOString(),
+              endAt.toISOString(),
+              graceDays,
+              maxEmployeesOverride,
+              customPrice,
+              billingCycle === 'CUSTOM' ? periodDays : null,
+              billingCycle,
+            ]
       );
 
       // Provision company module entitlements (supports Custom Plan / Custom Trial module lists + automatic core & dependency resolution)
@@ -536,9 +888,12 @@ export class PlatformPortalService {
         [mgmtDeptId, companyId, crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
       );
 
-      // Provision initial company CEO user (strictly isolated to this company, never Platform Super Admin)
-      if (rawAdminEmail && rawAdminPassword) {
-        const pwHash = await bcrypt.hash(rawAdminPassword, BCRYPT_ROUNDS);
+      // Provision initial company CEO user (strictly isolated to this company, never Platform Super Admin).
+      // In invite-link mode (default from Add Company Wizard), we NEVER set or expose a plain password —
+      // instead we issue a 48-hour single-use invite token hashed with SHA-256 so the admin sets their own password.
+      if (rawAdminEmail && (rawAdminPassword || useInviteLink)) {
+        const secretToHash = useInviteLink ? crypto.randomBytes(32).toString('base64url') : rawAdminPassword;
+        const pwHash = await bcrypt.hash(secretToHash, BCRYPT_ROUNDS);
         const empUuid = crypto.randomUUID();
         const empCode = `${cleanCode}-001`;
         const fullName = rawAdminName || `${cleanName} CEO`;
@@ -570,8 +925,8 @@ export class PlatformPortalService {
              designation, status, password, must_change_password, account_status,
              role_id, attendance_method, gps_allowed, payroll_eligible, profile_data
            )
-           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, 'CEO', 'Active', $8, FALSE, 'ACTIVE', '42a8b0c3-22e5-40a0-bf78-2dd14475c6d6'::uuid, 'Exempt', FALSE, TRUE, $9::jsonb)`,
-          [empUuid, companyId, empCode, firstName, lastName, rawAdminEmail, mgmtDeptId, pwHash, JSON.stringify(ceoProfileData)]
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, 'CEO', 'Active', $8, $10, 'ACTIVE', '42a8b0c3-22e5-40a0-bf78-2dd14475c6d6'::uuid, 'Exempt', FALSE, TRUE, $9::jsonb)`,
+          [empUuid, companyId, empCode, firstName, lastName, rawAdminEmail, mgmtDeptId, pwHash, JSON.stringify(ceoProfileData), useInviteLink]
         );
 
         const existingUser = await client.query(
@@ -583,9 +938,9 @@ export class PlatformPortalService {
         if (!userId) {
           const uIns = await client.query(
             `INSERT INTO public.users (email, full_name, password_hash, is_platform_super_admin, platform_role, account_status, must_change_password)
-             VALUES ($1, $2, $3, FALSE, NULL, 'ACTIVE', FALSE)
+             VALUES ($1, $2, $3, FALSE, NULL, 'ACTIVE', $4)
              RETURNING id`,
-            [rawAdminEmail, fullName, pwHash]
+            [rawAdminEmail, fullName, pwHash, useInviteLink]
           );
           userId = uIns.rows[0].id;
         } else {
@@ -614,6 +969,22 @@ export class PlatformPortalService {
              updated_at = NOW()`,
           [String(userId), companyId, empUuid, empCode, isDefaultMembership]
         );
+
+        if (useInviteLink && hasInvitesTable) {
+          const rawToken = crypto.randomBytes(32).toString('base64url');
+          const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+          const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+          await client.query(
+            `INSERT INTO public.company_admin_invites (company_id, user_id, email, token_hash, expires_at, created_by_email)
+             VALUES ($1, $2::uuid, $3, $4, $5::timestamptz, $6)`,
+            [companyId, String(userId), rawAdminEmail, tokenHash, expiresAt, actor.email]
+          );
+          generatedInvite = {
+            email: rawAdminEmail,
+            invitePath: `/accept-invite?token=${rawToken}`,
+            expiresAt,
+          };
+        }
       }
 
       await client.query(
@@ -644,9 +1015,10 @@ export class PlatformPortalService {
 
       await client.query(
         `INSERT INTO public.super_admin_audit_logs (
-           actor_user_id, actor_email, action, target_company_id, target_entity_type, target_entity_id, new_values, reason
+           actor_user_id, actor_email, action, target_company_id, target_entity_type,
+           target_entity_id, new_values, reason, ip_address
          )
-         VALUES ($1::uuid, $2, 'REGISTER_COMPANY', $3, 'companies', $3, $4::jsonb, 'Onboarded new SaaS tenant company')`,
+         VALUES ($1::uuid, $2, 'REGISTER_COMPANY', $3, 'companies', $3, $4::jsonb, 'Onboarded new SaaS tenant company', $5)`,
         [
           actor.userId || null,
           actor.email,
@@ -661,19 +1033,22 @@ export class PlatformPortalService {
             customPrice,
             customModulesCount: requestedKeys.length || null,
             ceoEmail: rawAdminEmail || null,
+            inviteLinkIssued: Boolean(generatedInvite),
           }),
+          actor.ipAddress || null,
         ]
       );
     });
 
     tenantRepository.invalidateEntitlementCache(companyId);
-    return this.getCompanyDetail(companyId);
+    const detail = await this.getCompanyDetail(companyId);
+    return generatedInvite ? { ...detail, adminInvite: generatedInvite } : detail;
   }
 
   async updateCompanyDetails(
     companyId: string,
-    updates: { name?: string; legalName?: string; displayName?: string; timezone?: string; currency?: string },
-    actor: { userId?: string | null; email: string }
+    updates: { name?: string; legalName?: string; displayName?: string; timezone?: string; currency?: string; reason?: string },
+    actor: { userId?: string | null; email: string; ipAddress?: string | null }
   ): Promise<any> {
     const cleanId = String(companyId || '').trim();
     await withTransaction(async (client) => {
@@ -681,6 +1056,7 @@ export class PlatformPortalService {
       if (!existing.rows[0]) {
         throw Object.assign(new Error(`Company "${cleanId}" not found.`), { statusCode: 404, code: 'COMPANY_NOT_FOUND' });
       }
+      const prev = existing.rows[0];
       await client.query(
         `UPDATE public.companies
          SET name = COALESCE($2, name),
@@ -702,10 +1078,25 @@ export class PlatformPortalService {
 
       await client.query(
         `INSERT INTO public.super_admin_audit_logs (
-           actor_user_id, actor_email, action, target_company_id, target_entity_type, target_entity_id, new_values, reason
+           actor_user_id, actor_email, action, target_company_id, target_entity_type,
+           target_entity_id, old_values, new_values, reason, ip_address
          )
-         VALUES ($1::uuid, $2, 'UPDATE_COMPANY_DETAILS', $3, 'companies', $3, $4::jsonb, 'Updated company metadata')`,
-        [actor.userId || null, actor.email, cleanId, JSON.stringify(updates)]
+         VALUES ($1::uuid, $2, 'UPDATE_COMPANY_DETAILS', $3, 'companies', $3, $4::jsonb, $5::jsonb, $6, $7)`,
+        [
+          actor.userId || null,
+          actor.email,
+          cleanId,
+          JSON.stringify({
+            name: prev.name,
+            legalName: prev.legal_name,
+            displayName: prev.display_name,
+            timezone: prev.timezone,
+            currency: prev.currency,
+          }),
+          JSON.stringify(updates),
+          updates.reason || 'Updated company details',
+          actor.ipAddress || null,
+        ]
       );
     });
 
@@ -713,11 +1104,34 @@ export class PlatformPortalService {
     return this.getCompanyDetail(cleanId);
   }
 
-  async listAuditLogs(companyId?: string): Promise<any[]> {
+  async listAuditLogs(companyId?: string, actionFilter?: string, search?: string, limit = 200): Promise<any[]> {
     const params: unknown[] = [];
-    const where = companyId ? (params.push(companyId), `WHERE target_company_id = $1`) : '';
+    const clauses: string[] = [];
+    if (companyId) {
+      params.push(companyId);
+      clauses.push(`sal.target_company_id = $${params.length}`);
+    }
+    if (actionFilter && actionFilter.trim() && actionFilter.trim().toUpperCase() !== 'ALL') {
+      params.push(actionFilter.trim().toUpperCase());
+      clauses.push(`UPPER(sal.action) = $${params.length}`);
+    }
+    if (search && search.trim()) {
+      params.push(`%${search.trim().toLowerCase()}%`);
+      const idx = params.length;
+      clauses.push(
+        `(LOWER(sal.actor_email) LIKE $${idx} OR LOWER(sal.action) LIKE $${idx} OR LOWER(COALESCE(sal.reason, '')) LIKE $${idx} OR LOWER(COALESCE(sal.target_company_id, '')) LIKE $${idx} OR LOWER(COALESCE(c.name, '')) LIKE $${idx})`
+      );
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 500);
+    params.push(safeLimit);
     const res = await query(
-      `SELECT * FROM public.super_admin_audit_logs ${where} ORDER BY created_at DESC LIMIT 100`,
+      `SELECT sal.*, c.name AS target_company_name
+       FROM public.super_admin_audit_logs sal
+       LEFT JOIN public.companies c ON c.id = sal.target_company_id
+       ${where}
+       ORDER BY sal.created_at DESC
+       LIMIT $${params.length}`,
       params
     );
     return res.rows;

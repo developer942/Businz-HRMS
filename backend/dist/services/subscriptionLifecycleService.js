@@ -124,15 +124,17 @@ export class SubscriptionLifecycleService {
             ]);
             await client.query(`INSERT INTO public.super_admin_audit_logs (
            actor_user_id, actor_email, action, target_company_id, target_entity_type,
-           target_entity_id, new_values, reason
+           target_entity_id, old_values, new_values, reason, ip_address
          )
-         VALUES ($1::uuid, $2, 'START_COMPANY_TRIAL', $3, 'company_subscriptions', $4, $5::jsonb, $6)`, [
+         VALUES ($1::uuid, $2, 'START_COMPANY_TRIAL', $3, 'company_subscriptions', $4, $5::jsonb, $6::jsonb, $7, $8)`, [
                 input.actorUserId || null,
                 input.actorEmail,
                 cleanCompanyId,
                 String(resultRow.id),
+                existingSubRes.rows[0] ? JSON.stringify({ status: existingSubRes.rows[0].status, trialStartAt: existingSubRes.rows[0].trial_start_at }) : null,
                 JSON.stringify({ planCode, trialDays, startAt: startAt.toISOString(), endAt: endAt.toISOString() }),
                 input.reason || `Configured ${trialDays}-day trial`,
+                input.ipAddress || null,
             ]);
         });
         tenantRepository.invalidateEntitlementCache(cleanCompanyId);
@@ -189,9 +191,9 @@ export class SubscriptionLifecycleService {
             ]);
             await client.query(`INSERT INTO public.super_admin_audit_logs (
            actor_user_id, actor_email, action, target_company_id, target_entity_type,
-           target_entity_id, old_values, new_values, reason
+           target_entity_id, old_values, new_values, reason, ip_address
          )
-         VALUES ($1::uuid, $2, 'EXTEND_TRIAL', $3, 'company_subscriptions', $4, $5::jsonb, $6::jsonb, $7)`, [
+         VALUES ($1::uuid, $2, 'EXTEND_TRIAL', $3, 'company_subscriptions', $4, $5::jsonb, $6::jsonb, $7, $8)`, [
                 input.actorUserId || null,
                 input.actorEmail,
                 cleanCompanyId,
@@ -199,6 +201,7 @@ export class SubscriptionLifecycleService {
                 JSON.stringify({ status: sub.status, trialEndAt: sub.trial_end_at }),
                 JSON.stringify({ status: 'TRIAL_ACTIVE', trialEndAt: newEndIso, extraDays }),
                 input.reason,
+                input.ipAddress || null,
             ]);
         });
         tenantRepository.invalidateEntitlementCache(cleanCompanyId);
@@ -358,15 +361,18 @@ export class SubscriptionLifecycleService {
                 actor.reason,
             ]);
             await client.query(`INSERT INTO public.super_admin_audit_logs (
-           actor_user_id, actor_email, action, target_company_id, target_entity_type, target_entity_id, new_values, reason
+           actor_user_id, actor_email, action, target_company_id, target_entity_type,
+           target_entity_id, old_values, new_values, reason, ip_address
          )
-         VALUES ($1::uuid, $2, $3, $4, 'companies', $4, $5::jsonb, $6)`, [
+         VALUES ($1::uuid, $2, $3, $4, 'companies', $4, $5::jsonb, $6::jsonb, $7, $8)`, [
                 actor.userId || null,
                 actor.email,
                 action === 'SUSPEND' ? 'SUSPEND_COMPANY' : 'REACTIVATE_COMPANY',
                 cleanCompanyId,
+                JSON.stringify({ status: row.sub_status || 'ACTIVE' }),
                 JSON.stringify({ status: nextStatus }),
                 actor.reason,
+                actor.ipAddress || null,
             ]);
         });
         tenantRepository.invalidateEntitlementCache(cleanCompanyId);

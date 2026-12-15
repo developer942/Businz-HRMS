@@ -1,12 +1,16 @@
 import { Router } from 'express';
 import { checkDatabaseHealth } from '../services/databaseHealthService.js';
 import { query } from '../config/database.js';
+import { env } from '../config/env.js';
 export const healthRouter = Router();
 healthRouter.get('/health', (_req, res) => {
     res.json({
         success: true,
         status: 'healthy',
         service: 'Businz Enterprise HRMS Engine',
+        environment: env.NODE_ENV,
+        isNonProduction: env.isNonProduction,
+        outboundDisabled: env.DISABLE_OUTBOUND_MESSAGES,
         timestamp: new Date().toISOString(),
     });
 });

@@ -221,6 +221,8 @@ export interface AuthUser {
   mustChangePassword?: boolean;
   attendanceMethod?: string;
   canonicalAttendanceMethod?: string;
+  sessionTimeoutMinutes?: number;
+  totpEnabled?: boolean;
 }
 
 interface ApiResponse<T> {
@@ -559,6 +561,9 @@ export const authService = {
     user?: AuthUser;
     accessToken?: string;
     refreshToken?: string;
+    requiresMfa?: boolean;
+    mfaChallengeToken?: string;
+    email?: string;
     requiresCompanySelection?: boolean;
     companySelectionToken?: string;
     availableCompanies?: Array<{
@@ -583,6 +588,9 @@ export const authService = {
       accessToken?: string;
       refreshToken?: string;
       user?: AuthUser;
+      requiresMfa?: boolean;
+      mfaChallengeToken?: string;
+      email?: string;
       requiresCompanySelection?: boolean;
       companySelectionToken?: string;
       memberships?: Array<{
@@ -602,6 +610,9 @@ export const authService = {
         planCode?: string;
       }>;
     }>;
+    if (body.data?.requiresMfa && body.data?.mfaChallengeToken) {
+      return body.data;
+    }
     if (body.data?.requiresCompanySelection && body.data?.companySelectionToken) {
       const companies = body.data.availableCompanies || body.data.memberships || [];
       return {
@@ -618,6 +629,50 @@ export const authService = {
     safeSetStorageItem('vrm_active_company_id', body.data.user.company_id || body.data.user.companyId || 'company-a', true);
     safeSetStorageItem('vrm_hrms_current_user', JSON.stringify(toAppUser(body.data.user)));
     emitSessionUpdated();
+    return body.data;
+  },
+
+  async verifySuperAdminMfa(
+    mfaChallengeToken: string,
+    code: string
+  ): Promise<{ user: AuthUser; accessToken: string; refreshToken?: string; sessionTimeoutMinutes?: number }> {
+    const response = await safeFetch(`${getApiBase()}/auth/verify-mfa`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mfaChallengeToken, code }),
+    });
+    if (!response.ok) throw new Error(await readError(response, 'Invalid verification code.'));
+    const body = (await response.json()) as ApiResponse<{
+      accessToken: string;
+      refreshToken?: string;
+      user: AuthUser;
+      sessionTimeoutMinutes?: number;
+    }>;
+    if (!body.data?.accessToken || !body.data.user) throw new Error('2FA verification response was incomplete.');
+    clearTenantLocalStorageCaches();
+    safeSetStorageItem(TOKEN_KEY, body.data.accessToken, true);
+    if (body.data.refreshToken) {
+      safeSetStorageItem(REFRESH_TOKEN_KEY, body.data.refreshToken, true);
+    }
+    safeSetStorageItem('vrm_active_company_id', body.data.user.company_id || body.data.user.companyId || 'platform', true);
+    safeSetStorageItem('vrm_hrms_current_user', JSON.stringify(toAppUser(body.data.user)));
+    emitSessionUpdated();
+    return body.data;
+  },
+
+  async acceptCompanyAdminInvite(
+    token: string,
+    password: string
+  ): Promise<{ email: string; companyId: string; companyName: string }> {
+    const response = await safeFetch(`${getApiBase()}/auth/accept-invite`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, password }),
+    });
+    if (!response.ok) throw new Error(await readError(response, 'Could not complete invite setup.'));
+    const body = (await response.json()) as ApiResponse<{ email: string; companyId: string; companyName: string }>;
+    if (!body.data) throw new Error('Invalid server response.');
     return body.data;
   },
 

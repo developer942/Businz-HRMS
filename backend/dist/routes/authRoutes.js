@@ -1,9 +1,11 @@
 import { Router } from 'express';
-import { changePassword, forgotPassword, getOtpAuthConfig, listMyCompanies, login, logout, me, refreshSession, requestEmailOtpLogin, requestMobileOtpLogin, resetPassword, selectCompany, switchCompany, verifyEmailOtpLogin, verifyMobileOtpLogin, verifyResetOtp, } from '../controllers/authController.js';
+import { acceptCompanyAdminInvite, changePassword, forgotPassword, getOtpAuthConfig, listMyCompanies, login, logout, me, refreshSession, requestEmailOtpLogin, requestMobileOtpLogin, resetPassword, selectCompany, switchCompany, verifyEmailOtpLogin, verifyMobileOtpLogin, verifyResetOtp, verifySuperAdminMfa, } from '../controllers/authController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import { authRateLimiter } from '../middleware/rateLimiter.js';
 export const authRouter = Router();
 authRouter.post('/login', authRateLimiter, login);
+authRouter.post('/verify-mfa', authRateLimiter, verifySuperAdminMfa);
+authRouter.post('/accept-invite', authRateLimiter, acceptCompanyAdminInvite);
 authRouter.post('/select-company', authRateLimiter, selectCompany);
 authRouter.post('/switch-company', authenticateToken, switchCompany);
 authRouter.get('/companies', authenticateToken, listMyCompanies);

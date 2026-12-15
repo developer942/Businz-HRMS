@@ -1,0 +1,170 @@
+import type React from 'react';
+
+export const formatCurrencyINR = (amount?: number | null, currency = 'INR'): string => {
+  const num = Number(amount || 0);
+  const symbol = currency === 'INR' ? '₹' : `${currency} `;
+  return `${symbol}${num.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+};
+
+export const formatDateDDMMYYYY = (iso?: string | null): string => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  return `${dd}-${mm}-${yyyy}`;
+};
+
+export const formatDateTimeDDMMYYYY = (iso?: string | null): string => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}-${mm}-${yyyy} ${hh}:${min}`;
+};
+
+export const formatRelativeTime = (iso?: string | null): string => {
+  if (!iso) return 'Never';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const diffMs = Date.now() - d.getTime();
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 30) return `${days}d ago`;
+  return formatDateDDMMYYYY(iso);
+};
+
+export const formatStatusLabel = (raw?: string | null): string => {
+  const s = String(raw || '').trim().toUpperCase();
+  const map: Record<string, string> = {
+    ACTIVE: 'Active',
+    TRIAL_ACTIVE: 'On Trial',
+    TRIAL_EXPIRING: 'Trial Ending',
+    TRIAL_EXPIRED: 'Trial Expired',
+    TRIAL_PENDING: 'Trial Scheduled',
+    CONVERTED_TO_PAID: 'Active',
+    EXPIRING: 'Expiring Soon',
+    GRACE_PERIOD: 'Grace Period',
+    SUSPENDED: 'Suspended',
+    REACTIVATION_PENDING: 'Pending Renewal',
+    CANCELLED: 'Cancelled',
+    PAYMENT_PENDING: 'To Verify',
+    PAYMENT_VERIFIED: 'Approved',
+    RENEWAL_APPROVED: 'Approved',
+    PAYMENT_REJECTED: 'Rejected',
+    OVERDUE: 'Overdue',
+    SUCCESS: 'Success',
+    FAILED: 'Failed',
+    RUNNING: 'Running',
+    IDLE: 'Not run yet',
+  };
+  return map[s] || s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) || '—';
+};
+
+export const getStatusBadgeStyle = (raw?: string | null): React.CSSProperties => {
+  const s = String(raw || '').trim().toUpperCase();
+  if (['ACTIVE', 'CONVERTED_TO_PAID', 'RENEWAL_APPROVED', 'PAYMENT_VERIFIED', 'SUCCESS'].includes(s)) {
+    return { background: '#DCFCE7', color: '#15803D', border: '1px solid #BBF7D0' };
+  }
+  if (['TRIAL_ACTIVE', 'TRIAL_PENDING', 'RUNNING'].includes(s)) {
+    return { background: '#ECFEFF', color: '#0E7490', border: '1px solid #A5F3FC' };
+  }
+  if (['TRIAL_EXPIRING', 'EXPIRING', 'GRACE_PERIOD', 'PAYMENT_PENDING', 'REACTIVATION_PENDING'].includes(s)) {
+    return { background: '#FEF3C7', color: '#B45309', border: '1px solid #FDE68A' };
+  }
+  if (['IDLE'].includes(s)) {
+    return { background: '#F1F5F9', color: '#475569', border: '1px solid #E2E8F0' };
+  }
+  return { background: '#FEE2E2', color: '#B91C1C', border: '1px solid #FECACA' };
+};
+
+export const formatPlanName = (planCode?: string | null, planName?: string | null, isLegacy?: boolean): string => {
+  if (isLegacy || String(planCode || '').toUpperCase() === 'GRANDFATHERED_VRM') {
+    return 'Legacy plan';
+  }
+  if (planName && !/grandfathered/i.test(planName)) return planName;
+  const c = String(planCode || '').toUpperCase();
+  if (c === 'BASIC') return 'Basic Plan';
+  if (c === 'STANDARD') return 'Standard Plan';
+  if (c === 'ADVANCED') return 'Advanced Plan';
+  if (c === 'CUSTOM') return 'Custom Plan';
+  return planName || c || '—';
+};
+
+export const formatActionLabel = (action?: string | null): string => {
+  const map: Record<string, string> = {
+    SUPER_ADMIN_LOGIN: 'Super Admin Sign-In',
+    SUPER_ADMIN_2FA_SETUP_INITIATED: '2FA Setup Started',
+    SUPER_ADMIN_2FA_ENABLED: '2FA Enabled',
+    SUPER_ADMIN_2FA_DISABLED: '2FA Disabled',
+    SUPER_ADMIN_2FA_FAILED: '2FA Failed Attempt',
+    SUPER_ADMIN_SESSION_TIMEOUT_UPDATED: 'Session Timeout Changed',
+    REGISTER_COMPANY: 'Added Company',
+    UPDATE_COMPANY_DETAILS: 'Updated Company Details',
+    SUSPEND_COMPANY: 'Suspended Company',
+    REACTIVATE_COMPANY: 'Reactivated Company',
+    START_COMPANY_TRIAL: 'Started Free Trial',
+    EXTEND_TRIAL: 'Extended Free Trial',
+    CHANGE_COMPANY_PLAN: 'Changed Company Plan',
+    SET_EMPLOYEE_LIMIT_OVERRIDE: 'Updated Employee Limit',
+    ENABLE_COMPANY_MODULE: 'Enabled Module',
+    DISABLE_COMPANY_MODULE: 'Disabled Module',
+    RESTORE_PLAN_MODULE_DEFAULTS: 'Restored Plan Modules',
+    UPSERT_SUBSCRIPTION_PLAN: 'Updated Plan',
+    RECORD_SUBSCRIPTION_PAYMENT: 'Recorded Payment',
+    VERIFY_PAYMENT_AND_REACTIVATE: 'Approved Payment',
+    REJECT_SUBSCRIPTION_PAYMENT: 'Rejected Payment',
+    UPDATE_RENEWAL_ALERT_RULES: 'Updated Alert Rules',
+    RUN_SYSTEM_JOB_SUBSCRIPTION_LIFECYCLE_SWEEP: 'Ran Lifecycle Job',
+    RUN_SYSTEM_JOB_RENEWAL_ALERTS_SWEEP: 'Ran Renewal Alerts Job',
+  };
+  const key = String(action || '').toUpperCase();
+  if (map[key]) return map[key];
+  return key
+    .toLowerCase()
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase()) || '—';
+};
+
+export const summarizeJsonDiff = (val: unknown): string => {
+  if (val === null || val === undefined) return '—';
+  if (typeof val === 'string') return val;
+  if (typeof val !== 'object') return String(val);
+  const entries = Object.entries(val as Record<string, unknown>).filter(([, v]) => v !== null && v !== undefined && v !== '');
+  if (entries.length === 0) return '—';
+  return entries
+    .slice(0, 4)
+    .map(([k, v]) => {
+      const label = k.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ').trim();
+      const formatted = typeof v === 'boolean' ? (v ? 'Yes' : 'No') : typeof v === 'object' ? JSON.stringify(v) : String(v);
+      return `${label}: ${formatted}`;
+    })
+    .join(' · ');
+};
+
+export const downloadCsvFile = (filename: string, headers: string[], rows: Array<Array<string | number | null | undefined>>) => {
+  const escapeCell = (val: string | number | null | undefined) => {
+    const raw = val === null || val === undefined ? '' : String(val);
+    const safe = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
+  const lines = [headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))];
+  const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+};

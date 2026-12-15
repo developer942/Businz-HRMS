@@ -23,6 +23,7 @@ const envSchema = z.object({
     CORS_ORIGINS: z.string().default('http://localhost:5173,http://localhost:3000,*'),
     DATABASE_URL: z.string().default('postgresql://postgres:postgres@localhost:5432/hrms'),
     DATABASE_SSL: z.enum(['true', 'false']).default('false'),
+    DISABLE_OUTBOUND_MESSAGES: z.enum(['true', 'false']).optional(),
     RATE_LIMIT_WINDOW_MS: z.coerce.number().default(900000), // 15 mins default
     RATE_LIMIT_MAX: z.coerce.number().default(25000), // high capacity for 100+ req/s
     OCR_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000), // 1 min rolling window for quick recovery
@@ -36,6 +37,10 @@ if (!parsedEnv.success) {
 }
 export const env = {
     ...parsedEnv.data,
+    // Hard safety guard: outbound email, WhatsApp, and push messages are disabled in non-production unless explicitly opted in
+    DISABLE_OUTBOUND_MESSAGES: parsedEnv.data.DISABLE_OUTBOUND_MESSAGES === 'true' ||
+        (parsedEnv.data.NODE_ENV !== 'production' && parsedEnv.data.DISABLE_OUTBOUND_MESSAGES !== 'false'),
+    isNonProduction: parsedEnv.data.NODE_ENV !== 'production',
     // Compatibility aliases while repositories still use the Supabase JS PostgREST client.
     SUPABASE_URL: parsedEnv.data.DB_REST_URL,
     SUPABASE_ANON_KEY: parsedEnv.data.DB_REST_KEY,

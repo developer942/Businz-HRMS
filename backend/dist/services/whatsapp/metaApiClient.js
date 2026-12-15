@@ -6,6 +6,7 @@
  * Reuses existing BUSINZ HRMS Meta Cloud API credentials from company_settings
  */
 import { query } from '../../config/database.js';
+import { env } from '../../config/env.js';
 import { decryptCredential } from '../../utils/crypto.js';
 import { crmRepository } from '../../repositories/crmRepository.js';
 const PUBLIC_MEDIA_ASSET_REGEX = /\/api(?:\/v1)?\/crm\/public-media\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
@@ -36,6 +37,9 @@ export class MetaApiClient {
      * Fetches credentials from company_settings or environment variables
      */
     async getConfig(companyId = 'company-a') {
+        if (env.DISABLE_OUTBOUND_MESSAGES || process.env.DISABLE_OUTBOUND_MESSAGES === 'true') {
+            return null;
+        }
         try {
             const res = await query(`SELECT setting_val FROM public.company_settings 
          WHERE setting_key = $1 LIMIT 1`, [`whatsapp_integration_${companyId}`]);
