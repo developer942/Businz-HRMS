@@ -71,12 +71,16 @@ export function verifyIndianDltCompliance(config) {
     return { compliant: true };
 }
 class SmsOtpService {
+    normalizeCompanyId(companyId = 'company-a') {
+        const clean = String(companyId || 'company-a').trim();
+        return clean || 'company-a';
+    }
     getSettingKey(companyId = 'company-a') {
-        const isCompanyB = companyId === 'company-b' || companyId.toLowerCase().includes('nexus');
-        return isCompanyB ? 'sms_otp_config_company-b' : 'sms_otp_config_company-a';
+        const cId = this.normalizeCompanyId(companyId);
+        return `sms_otp_config_${cId}`;
     }
     async getRawConfig(companyId = 'company-a') {
-        const cId = companyId === 'company-b' ? 'company-b' : 'company-a';
+        const cId = this.normalizeCompanyId(companyId);
         const isTestEnv = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
         if (isTestEnv) {
             return inMemorySmsConfigs[cId] || null;
@@ -105,7 +109,7 @@ class SmsOtpService {
      * Returns admin configuration view with API credentials strictly masked.
      */
     async getAdminConfigView(companyId = 'company-a') {
-        const cId = companyId === 'company-b' ? 'company-b' : 'company-a';
+        const cId = this.normalizeCompanyId(companyId);
         const raw = await this.getRawConfig(cId);
         if (!raw) {
             return {
@@ -161,7 +165,7 @@ class SmsOtpService {
      * Saves SMS OTP provider configuration with AES-256-GCM encrypted API key.
      */
     async saveConfig(companyId = 'company-a', input) {
-        const cId = companyId === 'company-b' ? 'company-b' : 'company-a';
+        const cId = this.normalizeCompanyId(companyId);
         const settingKey = this.getSettingKey(cId);
         const existing = await this.getRawConfig(cId);
         const dltCheck = verifyIndianDltCompliance(input);

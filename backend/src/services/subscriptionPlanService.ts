@@ -1,5 +1,6 @@
 import { hasDatabaseColumn, query, withTransaction } from '../config/database.js';
 import { tenantRepository } from '../repositories/tenantRepository.js';
+import { calculateBillingPeriodEnd } from '../utils/billingDates.js';
 
 export interface PlanRecord {
   id: string;
@@ -39,7 +40,7 @@ export interface UpsertPlanInput {
 
 export interface ChangeCompanyPlanInput {
   planCode: string;
-  billingCycle?: 'MONTHLY' | 'ANNUAL' | 'CUSTOM';
+  billingCycle?: 'MONTHLY' | 'ANNUAL' | 'YEARLY' | 'CUSTOM';
   customMaxEmployees?: number | null;
   customPrice?: number | null;
   customDurationDays?: number | null;
@@ -321,7 +322,13 @@ export class SubscriptionPlanService {
       );
       const prevSub = prevSubRes.rows[0];
 
-      const billingCycle = input.billingCycle || (cleanPlanCode === 'CUSTOM' ? 'CUSTOM' : 'MONTHLY');
+      const rawCycle = String(input.billingCycle || (cleanPlanCode === 'CUSTOM' ? 'CUSTOM' : 'MONTHLY')).trim().toUpperCase();
+      const billingCycle: 'MONTHLY' | 'ANNUAL' | 'CUSTOM' =
+        rawCycle === 'ANNUAL' || rawCycle === 'YEARLY'
+          ? 'ANNUAL'
+          : rawCycle === 'CUSTOM'
+            ? 'CUSTOM'
+            : 'MONTHLY';
       const customMax = input.customMaxEmployees !== undefined ? input.customMaxEmployees : null;
       const customPrice = input.customPrice !== undefined ? input.customPrice : null;
       const customDurationDays = input.customDurationDays !== undefined ? input.customDurationDays : null;
@@ -364,15 +371,16 @@ export class SubscriptionPlanService {
         );
         subId = String(upd.rows[0].id);
       } else {
-        const durationDays = customDurationDays || (billingCycle === 'ANNUAL' ? 365 : 30);
+        const now = new Date();
+        const { endUtc } = calculateBillingPeriodEnd(now, billingCycle, { customDays: customDurationDays });
         const ins = await client.query(
           `INSERT INTO public.company_subscriptions (
              company_id, plan_id, status, billing_cycle, current_period_start,
              current_period_end, max_employees_override, custom_price, custom_duration_days
            )
-           VALUES ($1, $2::uuid, 'ACTIVE', $3, NOW(), NOW() + ($4 || ' days')::interval, $5, $6, $7)
+           VALUES ($1, $2::uuid, 'ACTIVE', $3, $4::timestamptz, $5::timestamptz, $6, $7, $8)
            RETURNING id`,
-          [cleanCompanyId, planId, billingCycle, String(durationDays), customMax, customPrice, customDurationDays]
+          [cleanCompanyId, planId, billingCycle, now.toISOString(), endUtc.toISOString(), customMax, customPrice, customDurationDays]
         );
         subId = String(ins.rows[0].id);
       }

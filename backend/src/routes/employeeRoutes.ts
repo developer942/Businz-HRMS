@@ -11,6 +11,7 @@ import {
   getEmployeeAuditHistory,
   getEmployeeIntegritySummary,
   resetEmployeeLogin,
+  resendEmployeeInvite,
   updateEmployeeLoginStatus,
   getEmployeeLoginAccount,
   sendEmployeeCredentials,
@@ -49,5 +50,6 @@ employeeRouter.delete('/:id', requirePermission('employees', 'delete'), deleteEm
 
 // Login Account Management (HR Admin / CEO / Super Admin / Admin)
 employeeRouter.post('/:id/reset-login', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'ERP Administrator']), resetEmployeeLogin);
+employeeRouter.post('/:id/resend-invite', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'ERP Administrator']), resendEmployeeInvite);
 employeeRouter.put('/:id/login-status', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'ERP Administrator']), updateEmployeeLoginStatus);
 employeeRouter.get('/:id/login-account', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'ERP Administrator']), getEmployeeLoginAccount);

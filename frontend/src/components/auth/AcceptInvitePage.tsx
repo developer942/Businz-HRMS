@@ -17,7 +17,7 @@ export const AcceptInvitePage: React.FC<AcceptInvitePageProps> = ({ onComplete }
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<{ email: string; companyName: string } | null>(null);
+  const [done, setDone] = useState<{ email: string; companyName: string; roleLabel?: string } | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -37,7 +37,7 @@ export const AcceptInvitePage: React.FC<AcceptInvitePageProps> = ({ onComplete }
     setLoading(true);
     try {
       const res = await authService.acceptCompanyAdminInvite(token, password);
-      setDone({ email: res.email, companyName: res.companyName });
+      setDone({ email: res.email, companyName: res.companyName, roleLabel: res.roleLabel });
     } catch (err: any) {
       setError(err?.message || 'This invite link could not be completed.');
     } finally {
@@ -80,7 +80,7 @@ export const AcceptInvitePage: React.FC<AcceptInvitePageProps> = ({ onComplete }
               <CheckCircle2 size={22} /> Password Set Successfully
             </div>
             <p style={{ margin: 0, fontSize: 14, color: '#475569' }}>
-              Your admin account <strong>{done.email}</strong> for <strong>{done.companyName}</strong> is ready.
+              Your {done.roleLabel ? <strong>{done.roleLabel}</strong> : 'HRMS'} account <strong>{done.email}</strong> for <strong>{done.companyName}</strong> is ready.
             </p>
             <button
               type="button"
@@ -104,11 +104,11 @@ export const AcceptInvitePage: React.FC<AcceptInvitePageProps> = ({ onComplete }
         ) : (
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#0E7490', fontSize: 13, fontWeight: 700 }}>
-              <ShieldCheck size={16} /> Secure One-Time Admin Setup
+              <ShieldCheck size={16} /> Secure One-Time Account Setup
             </div>
             <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700, color: '#1E293B' }}>Set Your Password</h1>
             <p style={{ margin: 0, fontSize: 13, color: '#64748B' }}>
-              Choose a strong password for your new company HRMS workspace. This invite link can only be used once.
+              Choose a strong password for your company HRMS workspace. This invite link can only be used once.
             </p>
 
             {error && (

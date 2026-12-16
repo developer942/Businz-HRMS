@@ -8,9 +8,9 @@ import { buildTenantContext } from './tenantContext.js';
 import { runWithTenantContext } from '../config/tenantTxContext.js';
 
 export const authenticateToken = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  // Security: NEVER accept bearer JWTs in URL query parameters (?token=...) so tokens are never saved in access/proxy logs.
   const authHeader = req.headers['authorization'];
-  const queryToken = typeof req.query?.token === 'string' ? req.query.token : null;
-  const token = (authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null) || queryToken;
+  const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.split(' ')[1] : null;
 
   if (!token) {
     res.status(401).json({

@@ -5116,56 +5116,86 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // ========================================================
   // 5 CORE SETTINGS MODULES & POLICY ENGINE STATE
   // ========================================================
+  const buildBlankTenantCompanyProfile = (cId: string, name?: string, code?: string): CompanyInfo => ({
+    ...COMPANY_A_PROFILE,
+    id: `comp-${cId}`,
+    company_id: cId,
+    companyName: name || 'Company Workspace',
+    companyCode: code || cId.slice(0, 8).toUpperCase(),
+    legalCompanyName: name || 'Company Workspace',
+    logoUrl: '',
+    registrationNumber: '',
+    gstNumber: '',
+    panNumber: '',
+    cinNumber: '',
+    website: '',
+    officialEmail: '',
+    officialPhone: '',
+    registeredAddress: '',
+    branchAddress: '',
+    ownerName: '',
+    authorizedSignatoryName: '',
+    authorizedSignatoryDesignation: '',
+    signatureImageUrl: '',
+    stampImageUrl: '',
+  });
+
   const [companyInfo, setCompanyInfo] = useState<CompanyInfo>(() => {
     const savedUser = localStorage.getItem('vrm_hrms_current_user');
-    let isCompB = false;
+    let activeCid = 'company-a';
+    let tenantName: string | undefined;
     if (savedUser) {
       try {
         const p = JSON.parse(savedUser);
-        if (p.company_id === 'company-b' || p.companyId === 'company-b' || p.email?.includes('nexus') || p.employeeId?.startsWith('EMP-B')) {
-          isCompB = true;
-        }
+        activeCid = String(p.company_id || p.companyId || 'company-a').trim() || 'company-a';
+        tenantName = p.companyName || p.activeCompanyName || undefined;
       } catch { }
     }
-    const defaultProfile = isCompB ? { ...COMPANY_B_PROFILE } : { ...COMPANY_A_PROFILE };
-    const savedKey = isCompB ? 'vrm_hrms_company_info_company-b' : 'vrm_hrms_company_info';
+    const defaultProfile =
+      activeCid === 'company-a'
+        ? { ...COMPANY_A_PROFILE }
+        : activeCid === 'company-b'
+          ? { ...COMPANY_B_PROFILE }
+          : buildBlankTenantCompanyProfile(activeCid, tenantName);
+    const savedKey = activeCid === 'company-a' ? 'vrm_hrms_company_info_company-a' : `vrm_hrms_company_info_${activeCid}`;
     try {
-      const cached = localStorage.getItem(savedKey) || localStorage.getItem('vrm_hrms_company_info');
+      const cached =
+        localStorage.getItem(savedKey) ||
+        (activeCid === 'company-a' ? localStorage.getItem('vrm_hrms_company_info') : null);
       if (cached) {
         const parsed = JSON.parse(cached);
         if (parsed && typeof parsed === 'object' && (parsed.companyName || parsed.companyCode)) {
-          return { ...defaultProfile, ...parsed };
+          return { ...defaultProfile, ...parsed, company_id: activeCid };
         }
       }
     } catch { }
     return defaultProfile;
   });
 
-  // Keep company branding in sync when user logs in or switches company context
+  // Keep company branding strictly isolated per active tenant when user logs in or switches company context
   useEffect(() => {
-    const cId = currentUser.company_id || currentUser.companyId || 'company-a';
-    if (cId === 'company-b' && companyInfo.company_id !== 'company-b') {
-      try {
-        const cached = localStorage.getItem('vrm_hrms_company_info_company-b');
-        setCompanyInfo(cached ? { ...COMPANY_B_PROFILE, ...JSON.parse(cached) } : { ...COMPANY_B_PROFILE });
-      } catch {
-        setCompanyInfo({ ...COMPANY_B_PROFILE });
-      }
-    } else if (cId === 'company-a' && companyInfo.company_id !== 'company-a') {
-      try {
-        const cached = localStorage.getItem('vrm_hrms_company_info');
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (parsed && typeof parsed === 'object' && (parsed.companyName || parsed.companyCode)) {
-            setCompanyInfo({ ...COMPANY_A_PROFILE, ...parsed });
-            return;
-          }
+    const cId = String(currentUser.company_id || currentUser.companyId || 'company-a').trim() || 'company-a';
+    if (companyInfo.company_id === cId) return;
+    const savedKey = cId === 'company-a' ? 'vrm_hrms_company_info_company-a' : `vrm_hrms_company_info_${cId}`;
+    const fallbackProfile =
+      cId === 'company-a'
+        ? { ...COMPANY_A_PROFILE }
+        : cId === 'company-b'
+          ? { ...COMPANY_B_PROFILE }
+          : buildBlankTenantCompanyProfile(cId, (currentUser as any).companyName);
+    try {
+      const cached =
+        localStorage.getItem(savedKey) ||
+        (cId === 'company-a' ? localStorage.getItem('vrm_hrms_company_info') : null);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (parsed && typeof parsed === 'object' && (parsed.companyName || parsed.companyCode)) {
+          setCompanyInfo({ ...fallbackProfile, ...parsed, company_id: cId });
+          return;
         }
-        setCompanyInfo({ ...COMPANY_A_PROFILE });
-      } catch {
-        setCompanyInfo({ ...COMPANY_A_PROFILE });
       }
-    }
+    } catch { }
+    setCompanyInfo(fallbackProfile);
   }, [currentUser.company_id, currentUser.companyId]);
 
 
@@ -6111,14 +6141,21 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const updateCompanyInfo = async (info: Partial<CompanyInfo>): Promise<CompanyInfo> => {
     const userDisplayName = `${currentUser.name} (${currentUser.role === 'Super Admin' ? 'CEO' : currentUser.role})`;
-    const isCompB = (currentUser.company_id === 'company-b' || info.company_id === 'company-b');
-    const settingKey = isCompB ? 'company_info_company-b' : 'company_info';
-    const localKey = isCompB ? 'vrm_hrms_company_info_company-b' : 'vrm_hrms_company_info';
+    const activeCid = String(currentUser.company_id || currentUser.companyId || 'company-a').trim() || 'company-a';
+    const settingKey = activeCid === 'company-a' ? 'company_info' : `company_info_${activeCid}`;
+    const localKey = `vrm_hrms_company_info_${activeCid}`;
 
-    const currentBase = companyInfo || (isCompB ? COMPANY_B_PROFILE : COMPANY_A_PROFILE);
+    const currentBase =
+      companyInfo ||
+      (activeCid === 'company-a'
+        ? COMPANY_A_PROFILE
+        : activeCid === 'company-b'
+          ? COMPANY_B_PROFILE
+          : buildBlankTenantCompanyProfile(activeCid));
     const updated: CompanyInfo = {
       ...currentBase,
       ...info,
+      company_id: activeCid,
       updatedAt: new Date().toISOString(),
       updatedBy: userDisplayName
     };
@@ -6127,7 +6164,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     try {
       localStorage.setItem(localKey, JSON.stringify(updated));
-      localStorage.setItem('vrm_hrms_company_info', JSON.stringify(updated));
+      if (activeCid === 'company-a') {
+        localStorage.setItem('vrm_hrms_company_info', JSON.stringify(updated));
+      }
     } catch (e) {
       console.warn('Failed to save company info to localStorage:', e);
     }
@@ -15224,29 +15263,29 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             // Note: Authoritative employee data comes directly from GET /api/v1/employees (PostgreSQL public.employees).
             // Do NOT re-overwrite React employees state in Tier 2 with stale Tier 1 closures or legacy employee_profiles_data.
 
-            // Company Details (cached across polls unless company_info updated_at changes)
-            const activeCId = currentUser.company_id || currentUser.companyId || 'company-a';
-            if (activeCId === 'company-b') {
-              const dbInfoB = mergedHeavy['company_info_company-b'];
-              if (dbInfoB && typeof dbInfoB === 'object' && (dbInfoB.companyName || dbInfoB.companyCode)) {
-                const mergedB = { ...COMPANY_B_PROFILE, ...dbInfoB };
-                if (hasSliceChanged('company_info', mergedB)) {
-                  setCompanyInfo(mergedB);
-                }
-              }
-            } else {
-              const dbInfo = mergedHeavy.company_info;
-              if (dbInfo && typeof dbInfo === 'object') {
-                const isCompBData = dbInfo.company_id === 'company-b' || dbInfo.companyName?.toLowerCase().includes('nexus');
-                if (!isCompBData && (dbInfo.companyName || dbInfo.companyCode)) {
-                  const mergedA = { ...COMPANY_A_PROFILE, ...dbInfo };
-                  if (hasSliceChanged('company_info', mergedA)) {
-                    setCompanyInfo(mergedA);
-                    try {
-                      localStorage.setItem('vrm_hrms_company_info', JSON.stringify(mergedA));
-                      localStorage.setItem('vrm_hrms_company_info_company-a', JSON.stringify(mergedA));
-                    } catch { }
-                  }
+            // Company Details (strictly tenant-isolated across all companies)
+            const activeCId = String(currentUser.company_id || currentUser.companyId || 'company-a').trim() || 'company-a';
+            const dbInfo = activeCId === 'company-a'
+              ? mergedHeavy.company_info
+              : (mergedHeavy[`company_info_${activeCId}`] || mergedHeavy.company_info);
+            if (dbInfo && typeof dbInfo === 'object' && (dbInfo.companyName || dbInfo.companyCode)) {
+              const infoCid = String(dbInfo.company_id || '').trim();
+              if (!infoCid || infoCid === activeCId) {
+                const baseProfile =
+                  activeCId === 'company-a'
+                    ? COMPANY_A_PROFILE
+                    : activeCId === 'company-b'
+                      ? COMPANY_B_PROFILE
+                      : buildBlankTenantCompanyProfile(activeCId);
+                const mergedTenantInfo = { ...baseProfile, ...dbInfo, company_id: activeCId };
+                if (hasSliceChanged('company_info', mergedTenantInfo)) {
+                  setCompanyInfo(mergedTenantInfo);
+                  try {
+                    localStorage.setItem(`vrm_hrms_company_info_${activeCId}`, JSON.stringify(mergedTenantInfo));
+                    if (activeCId === 'company-a') {
+                      localStorage.setItem('vrm_hrms_company_info', JSON.stringify(mergedTenantInfo));
+                    }
+                  } catch { }
                 }
               }
             }
@@ -15935,12 +15974,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const visibleEmployees = useMemo(() => {
     return employees.filter(emp => {
       const empCId = String(emp.company_id || emp.companyId || '').trim();
-      if (activeCompanyId === 'company-b') {
-        return empCId === 'company-b' || (!empCId && Boolean(emp.employeeId?.startsWith('EMP-B')));
-      }
       if (activeCompanyId === 'company-a') {
-        // Never hide employees with empty or custom UUID company_id unless explicitly belonging to company-b
-        return empCId !== 'company-b';
+        return !empCId || empCId === 'company-a';
       }
       return !empCId || empCId === activeCompanyId;
     });
@@ -15951,11 +15986,11 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     // Groups attendance, leaves, loans, rewards, and OT by employee ONCE before the loop
     // and does NOT depend on activeModule, so sidebar tab switches incur 0ms recalculation.
     const companyFiltered = payrollRecords.filter(rec => {
-      const recCId = rec.company_id || rec.companyId;
-      if (activeCompanyId === 'company-b') {
-        return recCId === 'company-b';
+      const recCId = String(rec.company_id || rec.companyId || '').trim();
+      if (activeCompanyId === 'company-a') {
+        return !recCId || recCId === 'company-a';
       }
-      return recCId === 'company-a' || !recCId;
+      return !recCId || recCId === activeCompanyId;
     });
 
     if (companyFiltered.length === 0) return companyFiltered;

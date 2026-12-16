@@ -1,5 +1,6 @@
 import { hasDatabaseColumn, query, withTransaction } from '../config/database.js';
 import { tenantRepository } from '../repositories/tenantRepository.js';
+import { calculateBillingPeriodEnd } from '../utils/billingDates.js';
 
 export interface SubmitManualPaymentInput {
   planCode: string;
@@ -218,8 +219,8 @@ export class SubscriptionPaymentService {
 
     await withTransaction(async (client) => {
       const payRes = await client.query(
-        `SELECT sp.*, sub.status AS sub_status, sub.current_period_end, sub.is_grandfathered,
-                p.code AS resolved_plan_code, p.default_grace_days
+        `SELECT sp.*, sub.status AS sub_status, sub.current_period_start, sub.current_period_end,
+                sub.is_grandfathered, p.code AS resolved_plan_code, p.default_grace_days
          FROM public.subscription_payments sp
          JOIN public.company_subscriptions sub ON sub.id = sp.subscription_id
          LEFT JOIN public.subscription_plans p ON p.id = sp.plan_id
@@ -282,18 +283,31 @@ export class SubscriptionPaymentService {
         return;
       }
 
-      // VERIFY & REACTIVATE atomically
-      const periodDays =
-        payment.duration_days ||
-        (payment.billing_period === 'ANNUAL' ? 365 : 30);
+      // VERIFY & REACTIVATE atomically using exact calendar months/years
+      const hasAnchorCol = await hasDatabaseColumn('company_subscriptions', 'billing_anchor_day').catch(() => false);
+      let existingAnchorDay: number | null = null;
+      if (hasAnchorCol) {
+        const ancRes = await client.query<{ billing_anchor_day: number | null }>(
+          `SELECT billing_anchor_day FROM public.company_subscriptions WHERE id = $1::uuid`,
+          [String(payment.subscription_id)]
+        );
+        existingAnchorDay = ancRes.rows[0]?.billing_anchor_day ?? null;
+      }
 
       const now = new Date();
       // If renewing early while still active in future, extend from current_period_end; if expired/suspended, start from NOW UTC
       const existingEndMs = payment.current_period_end ? new Date(payment.current_period_end).getTime() : 0;
-      const periodStart = existingEndMs > now.getTime() && !['SUSPENDED', 'TRIAL_EXPIRED', 'GRACE_PERIOD'].includes(payment.sub_status)
-        ? new Date(existingEndMs)
-        : now;
-      const periodEnd = new Date(periodStart.getTime() + periodDays * 24 * 60 * 60 * 1000);
+      const isExtending = existingEndMs > now.getTime() && !['SUSPENDED', 'TRIAL_EXPIRED', 'GRACE_PERIOD'].includes(payment.sub_status);
+      const periodStart = isExtending ? new Date(existingEndMs) : now;
+      const billingPeriodVal: 'MONTHLY' | 'ANNUAL' | 'CUSTOM' =
+        payment.billing_period === 'ANNUAL' ? 'ANNUAL' : payment.billing_period === 'CUSTOM' ? 'CUSTOM' : 'MONTHLY';
+      const anchorDayToUse = isExtending
+        ? (existingAnchorDay ?? (payment.current_period_start ? new Date(payment.current_period_start).getUTCDate() : periodStart.getUTCDate()))
+        : periodStart.getUTCDate();
+      const { endUtc: periodEnd, anchorDay: resolvedAnchorDay } = calculateBillingPeriodEnd(periodStart, billingPeriodVal, {
+        anchorDay: anchorDayToUse,
+        customDays: payment.duration_days ? Number(payment.duration_days) : null,
+      });
 
       const hasPeriodCols = await hasDatabaseColumn('subscription_payments', 'period_start').catch(() => false);
       const updPay = await client.query(
@@ -321,23 +335,44 @@ export class SubscriptionPaymentService {
       updatedPayment = updPay.rows[0];
 
       await client.query(
-        `UPDATE public.company_subscriptions
-         SET plan_id = COALESCE($2::uuid, plan_id),
-             status = 'ACTIVE',
-             billing_cycle = $3,
-             current_period_start = $4::timestamptz,
-             current_period_end = $5::timestamptz,
-             grace_end_at = NULL,
-             last_reactivated_at = NOW(),
-             updated_at = NOW()
-         WHERE id = $1::uuid`,
-        [
-          String(payment.subscription_id),
-          payment.plan_id || null,
-          payment.billing_period || 'MONTHLY',
-          periodStart.toISOString(),
-          periodEnd.toISOString(),
-        ]
+        hasAnchorCol
+          ? `UPDATE public.company_subscriptions
+             SET plan_id = COALESCE($2::uuid, plan_id),
+                 status = 'ACTIVE',
+                 billing_cycle = $3,
+                 current_period_start = $4::timestamptz,
+                 current_period_end = $5::timestamptz,
+                 billing_anchor_day = $6,
+                 grace_end_at = NULL,
+                 last_reactivated_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1::uuid`
+          : `UPDATE public.company_subscriptions
+             SET plan_id = COALESCE($2::uuid, plan_id),
+                 status = 'ACTIVE',
+                 billing_cycle = $3,
+                 current_period_start = $4::timestamptz,
+                 current_period_end = $5::timestamptz,
+                 grace_end_at = NULL,
+                 last_reactivated_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1::uuid`,
+        hasAnchorCol
+          ? [
+              String(payment.subscription_id),
+              payment.plan_id || null,
+              payment.billing_period || 'MONTHLY',
+              periodStart.toISOString(),
+              periodEnd.toISOString(),
+              resolvedAnchorDay,
+            ]
+          : [
+              String(payment.subscription_id),
+              payment.plan_id || null,
+              payment.billing_period || 'MONTHLY',
+              periodStart.toISOString(),
+              periodEnd.toISOString(),
+            ]
       );
 
       await client.query(
@@ -542,10 +577,12 @@ export class SubscriptionPaymentService {
     opts?: { billingPeriod?: 'MONTHLY' | 'ANNUAL' | 'CUSTOM'; durationDays?: number; planCode?: string }
   ): Promise<RenewalPreviewResult> {
     const cleanCompanyId = String(companyId || '').trim();
+    const hasAnchorCol = await hasDatabaseColumn('company_subscriptions', 'billing_anchor_day').catch(() => false);
     const res = await query(
       `SELECT c.id, c.name, c.currency, c.is_grandfathered,
-              cs.status AS sub_status, cs.billing_cycle, cs.current_period_end, cs.trial_end_at,
+              cs.status AS sub_status, cs.billing_cycle, cs.current_period_start, cs.current_period_end, cs.trial_end_at,
               cs.custom_price, cs.custom_duration_days,
+              ${hasAnchorCol ? 'cs.billing_anchor_day,' : 'NULL::smallint AS billing_anchor_day,'}
               sp.code AS plan_code, sp.name AS plan_name, sp.monthly_price, sp.annual_price
        FROM public.companies c
        JOIN public.company_subscriptions cs ON cs.company_id = c.id
@@ -590,15 +627,6 @@ export class SubscriptionPaymentService {
             ? (String(row.billing_cycle).toUpperCase() as 'MONTHLY' | 'ANNUAL' | 'CUSTOM')
             : 'MONTHLY');
 
-    const durationDays =
-      opts?.durationDays && Number(opts.durationDays) > 0
-        ? Math.floor(Number(opts.durationDays))
-        : billingPeriod === 'ANNUAL'
-          ? 365
-          : billingPeriod === 'CUSTOM' && Number(row.custom_duration_days) > 0
-            ? Math.floor(Number(row.custom_duration_days))
-            : 30;
-
     const now = new Date();
     const currentEndRaw = row.current_period_end || row.trial_end_at || null;
     const currentEndMs = currentEndRaw ? new Date(currentEndRaw).getTime() : 0;
@@ -607,7 +635,19 @@ export class SubscriptionPaymentService {
       !['SUSPENDED', 'TRIAL_EXPIRED', 'GRACE_PERIOD', 'CANCELLED'].includes(String(row.sub_status || '').toUpperCase());
 
     const newPeriodStart = isActiveUnexpired ? new Date(currentEndMs) : now;
-    const newPeriodEnd = new Date(newPeriodStart.getTime() + durationDays * 24 * 60 * 60 * 1000);
+    const anchorDayToUse = isActiveUnexpired
+      ? (row.billing_anchor_day ? Number(row.billing_anchor_day) : (row.current_period_start ? new Date(row.current_period_start).getUTCDate() : newPeriodStart.getUTCDate()))
+      : newPeriodStart.getUTCDate();
+    const customDays =
+      opts?.durationDays && Number(opts.durationDays) > 0
+        ? Math.floor(Number(opts.durationDays))
+        : billingPeriod === 'CUSTOM' && Number(row.custom_duration_days) > 0
+          ? Math.floor(Number(row.custom_duration_days))
+          : null;
+    const { endUtc: newPeriodEnd, durationDays } = calculateBillingPeriodEnd(newPeriodStart, billingPeriod, {
+      anchorDay: anchorDayToUse,
+      customDays,
+    });
 
     const expectedAmount =
       row.custom_price !== null && row.custom_price !== undefined && resolvedPlanCode === 'CUSTOM'
@@ -706,14 +746,26 @@ export class SubscriptionPaymentService {
       }
       const planId = String(planRes.rows[0].id);
 
-      // Recompute authoritative period inside transaction lock
+      // Recompute authoritative calendar-month/year period inside transaction lock
+      const hasAnchorColTx = await hasDatabaseColumn('company_subscriptions', 'billing_anchor_day').catch(() => false);
       const now = new Date();
       const existingEndMs = sub.current_period_end ? new Date(sub.current_period_end).getTime() : 0;
       const isExtending =
         existingEndMs > now.getTime() &&
         !['SUSPENDED', 'TRIAL_EXPIRED', 'GRACE_PERIOD', 'CANCELLED'].includes(String(sub.status || '').toUpperCase());
       const periodStart = isExtending ? new Date(existingEndMs) : now;
-      const periodEnd = new Date(periodStart.getTime() + preview.durationDays * 24 * 60 * 60 * 1000);
+      const anchorDayToUse = isExtending
+        ? (sub.billing_anchor_day ? Number(sub.billing_anchor_day) : (sub.current_period_start ? new Date(sub.current_period_start).getUTCDate() : periodStart.getUTCDate()))
+        : periodStart.getUTCDate();
+      const { endUtc: periodEnd, durationDays: calcDurationDays, anchorDay: resolvedAnchorDay } = calculateBillingPeriodEnd(
+        periodStart,
+        preview.billingPeriod,
+        {
+          anchorDay: anchorDayToUse,
+          customDays: input.durationDays || (preview.billingPeriod === 'CUSTOM' ? preview.durationDays : null),
+        }
+      );
+      preview.durationDays = calcDurationDays;
       preview.newPeriodStart = periodStart.toISOString();
       preview.newPeriodEnd = periodEnd.toISOString();
       preview.isExtendingFromCurrentEnd = isExtending;
@@ -756,17 +808,31 @@ export class SubscriptionPaymentService {
       paymentRow = ins.rows[0];
 
       await client.query(
-        `UPDATE public.company_subscriptions
-         SET plan_id = $2::uuid,
-             status = 'ACTIVE',
-             billing_cycle = $3,
-             current_period_start = $4::timestamptz,
-             current_period_end = $5::timestamptz,
-             grace_end_at = NULL,
-             last_reactivated_at = NOW(),
-             updated_at = NOW()
-         WHERE id = $1::uuid`,
-        [String(sub.id), planId, preview.billingPeriod, periodStart.toISOString(), periodEnd.toISOString()]
+        hasAnchorColTx
+          ? `UPDATE public.company_subscriptions
+             SET plan_id = $2::uuid,
+                 status = 'ACTIVE',
+                 billing_cycle = $3,
+                 current_period_start = $4::timestamptz,
+                 current_period_end = $5::timestamptz,
+                 billing_anchor_day = $6,
+                 grace_end_at = NULL,
+                 last_reactivated_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1::uuid`
+          : `UPDATE public.company_subscriptions
+             SET plan_id = $2::uuid,
+                 status = 'ACTIVE',
+                 billing_cycle = $3,
+                 current_period_start = $4::timestamptz,
+                 current_period_end = $5::timestamptz,
+                 grace_end_at = NULL,
+                 last_reactivated_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1::uuid`,
+        hasAnchorColTx
+          ? [String(sub.id), planId, preview.billingPeriod, periodStart.toISOString(), periodEnd.toISOString(), resolvedAnchorDay]
+          : [String(sub.id), planId, preview.billingPeriod, periodStart.toISOString(), periodEnd.toISOString()]
       );
 
       await client.query(

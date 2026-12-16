@@ -6,6 +6,7 @@ import { BCRYPT_ROUNDS } from '../repositories/authRepository.js';
 import { ACTIVE_EMPLOYEE_SQL_FILTER, employeeLimitService } from './employeeLimitService.js';
 import { moduleEntitlementService } from './moduleEntitlementService.js';
 import { tenantRepository } from '../repositories/tenantRepository.js';
+import { calculateBillingPeriodEnd, normalizeBillingPeriod } from '../utils/billingDates.js';
 
 export interface PlatformDashboardMetrics {
   totalCompanies: number;
@@ -835,10 +836,10 @@ export class PlatformPortalService {
       }
     }
 
-    const billingCycle: 'MONTHLY' | 'ANNUAL' | 'CUSTOM' =
-      input.billingCycle && ['MONTHLY', 'ANNUAL', 'CUSTOM'].includes(String(input.billingCycle).toUpperCase())
-        ? (String(input.billingCycle).toUpperCase() as 'MONTHLY' | 'ANNUAL' | 'CUSTOM')
-        : (startWithTrial || planCode === 'CUSTOM' ? 'CUSTOM' : 'MONTHLY');
+    const billingCycle: 'MONTHLY' | 'ANNUAL' | 'CUSTOM' = normalizeBillingPeriod(
+      input.billingCycle,
+      startWithTrial || planCode === 'CUSTOM' ? 'CUSTOM' : 'MONTHLY'
+    );
 
     const requestedDurationDays =
       input.durationDays !== undefined && input.durationDays !== null && Number(input.durationDays) > 0
@@ -954,8 +955,18 @@ export class PlatformPortalService {
 
       const initialStatus = startWithTrial ? 'TRIAL_ACTIVE' : 'ACTIVE';
       const now = new Date();
-      const periodDays = startWithTrial ? trialDays : requestedDurationDays;
-      const endAt = new Date(now.getTime() + periodDays * 24 * 60 * 60 * 1000);
+      const billingCalc = startWithTrial
+        ? {
+            endUtc: new Date(now.getTime() + trialDays * 24 * 60 * 60 * 1000),
+            durationDays: trialDays,
+            anchorDay: now.getUTCDate(),
+          }
+        : calculateBillingPeriodEnd(now, billingCycle, {
+            customDays: billingCycle === 'CUSTOM' ? requestedDurationDays : null,
+          });
+      const periodDays = billingCalc.durationDays;
+      const endAt = billingCalc.endUtc;
+      const hasAnchorCol = await hasDatabaseColumn('company_subscriptions', 'billing_anchor_day').catch(() => false);
       const companyMetadata = {
         gstin: cleanGstin,
         address: cleanAddress,
@@ -995,17 +1006,17 @@ export class PlatformPortalService {
                trial_days, trial_start_at, trial_end_at, current_period_start,
                current_period_end, grace_period_days, max_employees_override,
                custom_price, custom_duration_days, billing_cycle,
-               locked_max_employees, locked_monthly_price, locked_annual_price
+               locked_max_employees, locked_monthly_price, locked_annual_price${hasAnchorCol ? ', billing_anchor_day' : ''}
              )
-             VALUES ($1, $2::uuid, $3, FALSE, FALSE, $4, $5::timestamptz, $6::timestamptz, $7::timestamptz, $8::timestamptz, $9, $10, $11, $12, $13, $14, $15, $16)
+             VALUES ($1, $2::uuid, $3, FALSE, FALSE, $4, $5::timestamptz, $6::timestamptz, $7::timestamptz, $8::timestamptz, $9, $10, $11, $12, $13, $14, $15, $16${hasAnchorCol ? ', $17' : ''})
              RETURNING id`
           : `INSERT INTO public.company_subscriptions (
                company_id, plan_id, status, is_grandfathered, auto_suspend_exempt,
                trial_days, trial_start_at, trial_end_at, current_period_start,
                current_period_end, grace_period_days, max_employees_override,
-               custom_price, custom_duration_days, billing_cycle
+               custom_price, custom_duration_days, billing_cycle${hasAnchorCol ? ', billing_anchor_day' : ''}
              )
-             VALUES ($1, $2::uuid, $3, FALSE, FALSE, $4, $5::timestamptz, $6::timestamptz, $7::timestamptz, $8::timestamptz, $9, $10, $11, $12, $13)
+             VALUES ($1, $2::uuid, $3, FALSE, FALSE, $4, $5::timestamptz, $6::timestamptz, $7::timestamptz, $8::timestamptz, $9, $10, $11, $12, $13${hasAnchorCol ? ', $14' : ''})
              RETURNING id`,
         hasLockedCols
           ? [
@@ -1025,6 +1036,7 @@ export class PlatformPortalService {
               plan.max_employees ?? null,
               plan.monthly_price ?? null,
               plan.annual_price ?? null,
+              ...(hasAnchorCol ? [billingCalc.anchorDay] : []),
             ]
           : [
               companyId,
@@ -1040,6 +1052,7 @@ export class PlatformPortalService {
               customPrice,
               billingCycle === 'CUSTOM' ? periodDays : null,
               billingCycle,
+              ...(hasAnchorCol ? [billingCalc.anchorDay] : []),
             ]
       );
 

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { acceptCompanyAdminInvite, changePassword, forgotPassword, getOtpAuthConfig, listMyCompanies, login, logout, me, refreshSession, requestEmailOtpLogin, requestMobileOtpLogin, resetPassword, selectCompany, switchCompany, verifyEmailOtpLogin, verifyMobileOtpLogin, verifyResetOtp, verifySuperAdminMfa, } from '../controllers/authController.js';
+import { acceptCompanyAdminInvite, changePassword, forgotPassword, getDevCapturedEmails, getOtpAuthConfig, listMyCompanies, login, logout, me, refreshSession, requestEmailOtpLogin, requestMobileOtpLogin, resetPassword, selectCompany, switchCompany, verifyEmailOtpLogin, verifyMobileOtpLogin, verifyResetOtp, verifySuperAdminMfa, } from '../controllers/authController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import { authRateLimiter } from '../middleware/rateLimiter.js';
 export const authRouter = Router();
@@ -15,6 +15,8 @@ authRouter.get('/me', authenticateToken, me);
 authRouter.post('/change-password', authenticateToken, changePassword);
 // Public OTP Capability Status (exposes no credentials)
 authRouter.get('/otp-config', getOtpAuthConfig);
+// Non-production loopback-only captured email inspector (404 in production)
+authRouter.get('/dev-captured-emails', getDevCapturedEmails);
 // Requirement 1: Secure Email OTP Password Reset Lifecycle Routes
 authRouter.post('/forgot-password', authRateLimiter, forgotPassword);
 authRouter.post('/verify-reset-otp', authRateLimiter, verifyResetOtp);

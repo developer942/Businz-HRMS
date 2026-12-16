@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { query } from '../config/database.js';
+import { runWithTenantContext } from '../config/tenantTxContext.js';
 const inMemoryResets = [];
 const consumedResetTokenIds = new Set();
 function buildStorageKey(employeeId, purpose = 'password_reset') {
@@ -26,16 +27,17 @@ export class PasswordResetRepository {
     isIsolatedTestEnv() {
         return (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') && !query?.mock;
     }
-    async countRecentRequests(employeeId, windowMinutes = 15, purpose = 'password_reset') {
+    async countRecentRequests(employeeId, windowMinutes = 15, purpose = 'password_reset', companyId = 'company-a') {
         const key = buildStorageKey(employeeId, purpose);
         const cutoff = new Date(Date.now() - windowMinutes * 60 * 1000);
         if (this.isIsolatedTestEnv()) {
             return inMemoryResets.filter((r) => r.employeeId.toLowerCase() === key.toLowerCase() && r.createdAt >= cutoff).length;
         }
         try {
-            const result = await query(`SELECT COUNT(*)::text AS count FROM password_resets
-         WHERE LOWER(employee_id) = LOWER($1)
-           AND created_at >= NOW() - ($2::text || ' minutes')::interval`, [key, windowMinutes]);
+            const result = await runWithTenantContext(companyId || 'company-a', false, () => query(`SELECT COUNT(*)::text AS count FROM password_resets
+           WHERE company_id = $3
+             AND LOWER(employee_id) = LOWER($1)
+             AND created_at >= NOW() - ($2::text || ' minutes')::interval`, [key, windowMinutes, companyId || 'company-a']));
             return Number(result.rows[0]?.count) || 0;
         }
         catch {
@@ -48,6 +50,7 @@ export class PasswordResetRepository {
      */
     async createResetRecord(params) {
         const key = buildStorageKey(params.employeeId, params.purpose || 'password_reset');
+        const cleanCompanyId = String(params.companyId || 'company-a').trim() || 'company-a';
         const now = new Date();
         // Always invalidate in-memory records for this key
         for (const r of inMemoryResets) {
@@ -71,16 +74,18 @@ export class PasswordResetRepository {
             return { ...fallbackRecord };
         }
         try {
-            // Invalidate any prior active OTPs for this employee/purpose
-            await query(`UPDATE password_resets
-         SET is_used = TRUE, updated_at = NOW()
-         WHERE LOWER(employee_id) = LOWER($1) AND is_used = FALSE`, [key]);
-            const result = await query(`INSERT INTO password_resets (employee_id, otp_hash, expires_at)
-         VALUES ($1, $2, $3)
-         RETURNING *`, [key, params.otpHash, params.expiresAt.toISOString()]);
-            const created = mapReset(result.rows[0]);
-            inMemoryResets.push({ ...created });
-            return created;
+            return await runWithTenantContext(cleanCompanyId, false, async () => {
+                // Invalidate any prior active OTPs for this employee/purpose within this company
+                await query(`UPDATE password_resets
+           SET is_used = TRUE, updated_at = NOW()
+           WHERE company_id = $2 AND LOWER(employee_id) = LOWER($1) AND is_used = FALSE`, [key, cleanCompanyId]);
+                const result = await query(`INSERT INTO password_resets (company_id, employee_id, otp_hash, expires_at)
+           VALUES ($1, $2, $3, $4)
+           RETURNING *`, [cleanCompanyId, key, params.otpHash, params.expiresAt.toISOString()]);
+                const created = mapReset(result.rows[0]);
+                inMemoryResets.push({ ...created });
+                return created;
+            });
         }
         catch {
             const fallbackRecord = {
@@ -100,7 +105,7 @@ export class PasswordResetRepository {
     /**
      * Removes or invalidates a newly created OTP record if outbound delivery (SMTP/SMS) fails.
      */
-    async rollbackFailedDispatch(id) {
+    async rollbackFailedDispatch(id, companyId = 'company-a') {
         const idx = inMemoryResets.findIndex((r) => r.id === id);
         if (idx !== -1) {
             inMemoryResets.splice(idx, 1);
@@ -108,14 +113,15 @@ export class PasswordResetRepository {
         if (this.isIsolatedTestEnv())
             return;
         try {
-            await query(`DELETE FROM password_resets WHERE id = $1`, [id]);
+            await runWithTenantContext(companyId || 'company-a', false, () => query(`DELETE FROM password_resets WHERE id = $1 AND company_id = $2`, [id, companyId || 'company-a']));
         }
         catch {
             // Ignore in offline test mode
         }
     }
-    async getLatestActiveReset(employeeId, purpose = 'password_reset') {
+    async getLatestActiveReset(employeeId, purpose = 'password_reset', companyId = 'company-a') {
         const key = buildStorageKey(employeeId, purpose);
+        const cleanCompanyId = String(companyId || 'company-a').trim() || 'company-a';
         if (this.isIsolatedTestEnv()) {
             const candidates = inMemoryResets
                 .filter((r) => r.employeeId.toLowerCase() === key.toLowerCase() && !r.isUsed)
@@ -123,10 +129,10 @@ export class PasswordResetRepository {
             return candidates[0] ? { ...candidates[0] } : null;
         }
         try {
-            const result = await query(`SELECT * FROM password_resets
-         WHERE LOWER(employee_id) = LOWER($1) AND is_used = FALSE
-         ORDER BY created_at DESC
-         LIMIT 1`, [key]);
+            const result = await runWithTenantContext(cleanCompanyId, false, () => query(`SELECT * FROM password_resets
+           WHERE company_id = $2 AND LOWER(employee_id) = LOWER($1) AND is_used = FALSE
+           ORDER BY created_at DESC
+           LIMIT 1`, [key, cleanCompanyId]));
             return result.rows[0] ? mapReset(result.rows[0]) : null;
         }
         catch {
@@ -136,7 +142,7 @@ export class PasswordResetRepository {
             return candidates[0] ? { ...candidates[0] } : null;
         }
     }
-    async incrementAttempt(id) {
+    async incrementAttempt(id, companyId = 'company-a') {
         const mem = inMemoryResets.find((r) => r.id === id);
         if (mem) {
             mem.attemptCount += 1;
@@ -148,10 +154,10 @@ export class PasswordResetRepository {
             return mem.attemptCount;
         }
         try {
-            const result = await query(`UPDATE password_resets
-         SET attempt_count = attempt_count + 1, updated_at = NOW()
-         WHERE id = $1
-         RETURNING attempt_count`, [id]);
+            const result = await runWithTenantContext(companyId || 'company-a', false, () => query(`UPDATE password_resets
+           SET attempt_count = attempt_count + 1, updated_at = NOW()
+           WHERE id = $1 AND company_id = $2
+           RETURNING attempt_count`, [id, companyId || 'company-a']));
             if (!result.rows[0])
                 throw new Error('Password reset request not found');
             return Number(result.rows[0].attempt_count);
@@ -162,7 +168,7 @@ export class PasswordResetRepository {
             return mem.attemptCount;
         }
     }
-    async markAsUsed(id) {
+    async markAsUsed(id, companyId = 'company-a') {
         const mem = inMemoryResets.find((r) => r.id === id);
         let memMarked = false;
         if (mem && !mem.isUsed) {
@@ -174,8 +180,8 @@ export class PasswordResetRepository {
             return memMarked;
         }
         try {
-            const result = await query(`UPDATE password_resets SET is_used = TRUE, updated_at = NOW()
-         WHERE id = $1 AND is_used = FALSE`, [id]);
+            const result = await runWithTenantContext(companyId || 'company-a', false, () => query(`UPDATE password_resets SET is_used = TRUE, updated_at = NOW()
+           WHERE id = $1 AND company_id = $2 AND is_used = FALSE`, [id, companyId || 'company-a']));
             return Boolean(result.rowCount && result.rowCount > 0);
         }
         catch {

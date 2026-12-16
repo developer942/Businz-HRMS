@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getEmployees, getAssignableEmployeeDirectory, getEmployeeById, createEmployee, bulkImportEmployees, updateEmployee, syncEmployeeProfile, deleteEmployee, getEmployeeAuditHistory, getEmployeeIntegritySummary, resetEmployeeLogin, updateEmployeeLoginStatus, getEmployeeLoginAccount, sendEmployeeCredentials, sendEmployeeOfferLetter, } from '../controllers/employeeController.js';
+import { getEmployees, getAssignableEmployeeDirectory, getEmployeeById, createEmployee, bulkImportEmployees, updateEmployee, syncEmployeeProfile, deleteEmployee, getEmployeeAuditHistory, getEmployeeIntegritySummary, resetEmployeeLogin, resendEmployeeInvite, updateEmployeeLoginStatus, getEmployeeLoginAccount, sendEmployeeCredentials, sendEmployeeOfferLetter, } from '../controllers/employeeController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import { requireActiveSubscription, requireModuleEntitlement } from '../middleware/tenantContext.js';
 import { requireRoles, requirePermission, scopeDataAccess } from '../middleware/rbacMiddleware.js';
@@ -23,6 +23,7 @@ employeeRouter.put('/:id/profile-sync', requirePermission('employees', 'edit'), 
 employeeRouter.delete('/:id', requirePermission('employees', 'delete'), deleteEmployee);
 // Login Account Management (HR Admin / CEO / Super Admin / Admin)
 employeeRouter.post('/:id/reset-login', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'ERP Administrator']), resetEmployeeLogin);
+employeeRouter.post('/:id/resend-invite', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'ERP Administrator']), resendEmployeeInvite);
 employeeRouter.put('/:id/login-status', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'ERP Administrator']), updateEmployeeLoginStatus);
 employeeRouter.get('/:id/login-account', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin', 'ERP Administrator']), getEmployeeLoginAccount);
 //# sourceMappingURL=employeeRoutes.js.map

@@ -248,7 +248,7 @@ export class AuthRepository {
                             passwordHash: platformUser.passwordHash || empAccount?.passwordHash || '',
                             plainPassword: platformUser.legacyPlainPassword || empAccount?.plainPassword,
                             name: empAccount?.name || platformUser.fullName,
-                            role: selected.role,
+                            role: selected.role || empAccount?.role || 'Employee',
                             employeeId: selected.employeeCode || empAccount?.employeeId || 'STAFF',
                             department: empAccount?.department || selected.departmentAccess || 'General',
                             designation: empAccount?.designation || selected.roleLabel || 'Staff',
@@ -816,21 +816,37 @@ export class AuthRepository {
         }
         let dbUpdated = false;
         try {
-            const updateResult = await query(`UPDATE employees 
-         SET password = $1, 
-             must_change_password = FALSE, 
-             profile_data = jsonb_set(
-               jsonb_set(
-                 (COALESCE(profile_data, '{}'::jsonb) - 'portalPassword' - 'password' - 'plainPassword'),
-                 '{tokenVersion}',
-                 to_jsonb($3::int)
+            const targetCompanyId = user.company_id || 'company-a';
+            const updateResult = await runWithTenantContext(targetCompanyId, false, () => query(`UPDATE employees 
+           SET password = $1, 
+               must_change_password = FALSE, 
+               profile_data = jsonb_set(
+                 jsonb_set(
+                   (COALESCE(profile_data, '{}'::jsonb) - 'portalPassword' - 'password' - 'plainPassword'),
+                   '{tokenVersion}',
+                   to_jsonb($3::int)
+                 ),
+                 '{passwordChangedAt}',
+                 to_jsonb($4::text)
                ),
-               '{passwordChangedAt}',
-               to_jsonb($4::text)
-             ),
-             updated_at = NOW()
-         WHERE LOWER(employee_id) = LOWER($2) OR LOWER(email) = LOWER($2)`, [newPasswordHash, user.employeeId, nextTokenVersion, changedAt]);
-            dbUpdated = Boolean(updateResult.rowCount && updateResult.rowCount > 0);
+               updated_at = NOW()
+           WHERE company_id = $5
+             AND (LOWER(employee_id) = LOWER($2) OR LOWER(email) = LOWER($2))`, [newPasswordHash, user.employeeId, nextTokenVersion, changedAt, targetCompanyId]));
+            if (await hasDatabaseTable('users')) {
+                const uUpd = await runWithTenantContext(null, true, () => query(`UPDATE public.users
+             SET password_hash = $1,
+                 legacy_plain_password = NULL,
+                 must_change_password = FALSE,
+                 token_version = $2,
+                 password_changed_at = $3::timestamptz,
+                 updated_at = NOW()
+             WHERE LOWER(TRIM(email)) = LOWER(TRIM($4))`, [newPasswordHash, nextTokenVersion, changedAt, user.email])).catch(() => ({ rowCount: 0 }));
+                if (uUpd.rowCount && uUpd.rowCount > 0)
+                    dbUpdated = true;
+            }
+            if (updateResult.rowCount && updateResult.rowCount > 0)
+                dbUpdated = true;
+            this.invalidateUserCache(user);
         }
         catch {
             if (!hasInMemoryOverride) {

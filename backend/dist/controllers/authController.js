@@ -6,7 +6,8 @@ import { tenantRepository } from '../repositories/tenantRepository.js';
 import { passwordResetRepository } from '../repositories/passwordResetRepository.js';
 import { REFRESH_COOKIE_NAME, refreshSessionRepository } from '../repositories/refreshSessionRepository.js';
 import { env } from '../config/env.js';
-import { sendPasswordResetOtpEmail, sendEmailLoginOtpEmail, sendPasswordChangedNotificationEmail, } from '../services/emailService.js';
+import { runWithTenantContext } from '../config/tenantTxContext.js';
+import { sendPasswordResetOtpEmail, sendEmailLoginOtpEmail, sendPasswordChangedNotificationEmail, getCapturedLocalEmails, isLocalEmailCaptureEnabled, } from '../services/emailService.js';
 import { smsOtpService, normalizeMobileToE164 } from '../services/smsOtpService.js';
 import { issueMfaChallengeToken, recordSuperAdminAudit, superAdminSecurityService, verifyMfaChallengeToken, } from '../services/superAdminSecurityService.js';
 import { changePasswordSchema, loginSchema, selectCompanySchema, switchCompanySchema, forgotPasswordSchema, verifyResetOtpSchema, resetPasswordSchema, emailOtpLoginRequestSchema, emailOtpLoginVerifySchema, mobileOtpLoginRequestSchema, mobileOtpLoginVerifySchema, } from '../validators/authValidators.js';
@@ -387,6 +388,28 @@ export const acceptCompanyAdminInvite = async (req, res, next) => {
     catch (err) {
         next(err);
     }
+};
+/**
+ * Strictly non-production loopback-only helper to inspect emails captured while
+ * DISABLE_OUTBOUND_MESSAGES=true & CAPTURE_LOCAL_EMAILS=true during local verification.
+ * Always returns 404 in production or when local capture is not explicitly enabled.
+ */
+export const getDevCapturedEmails = (req, res) => {
+    if (env.NODE_ENV === 'production' || !isLocalEmailCaptureEnabled()) {
+        res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Not found', details: [] } });
+        return;
+    }
+    const remoteIp = String(req.ip || req.socket?.remoteAddress || '').trim();
+    const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
+    if (!isLoopback) {
+        res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Loopback access only.', details: [] } });
+        return;
+    }
+    const emailFilter = typeof req.query?.email === 'string' ? req.query.email : undefined;
+    res.status(200).json({
+        success: true,
+        data: getCapturedLocalEmails(emailFilter),
+    });
 };
 export const login = async (req, res, next) => {
     try {
@@ -899,7 +922,7 @@ export const forgotPassword = async (req, res, next) => {
             return;
         }
         // Check rate limit: Max 3 requests within 15 minutes
-        const recentCount = await passwordResetRepository.countRecentRequests(user.employeeId, OTP_RATE_WINDOW_MINUTES, 'password_reset');
+        const recentCount = await passwordResetRepository.countRecentRequests(user.employeeId, OTP_RATE_WINDOW_MINUTES, 'password_reset', user.company_id || 'company-a');
         if (recentCount >= MAX_OTP_REQUESTS_PER_WINDOW) {
             await auditRepository.recordLog('FORGOT_PASSWORD_RATE_LIMITED', user.employeeId, user.email || 'unknown', {
                 recentCount,
@@ -934,11 +957,13 @@ export const forgotPassword = async (req, res, next) => {
         const otpHash = await bcrypt.hash(rawOtp, 10);
         const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS); // 5 minutes
         // Store in password_resets table (automatically invalidates prior active OTPs for this employee)
+        const userCompanyId = user.company_id || 'company-a';
         const createdReset = await passwordResetRepository.createResetRecord({
             employeeId: user.employeeId,
             otpHash,
             expiresAt,
             purpose: 'password_reset',
+            companyId: userCompanyId,
         });
         // Dispatch email via existing configured SMTP service
         const emailResult = await sendPasswordResetOtpEmail({
@@ -946,11 +971,11 @@ export const forgotPassword = async (req, res, next) => {
             employeeName: user.name,
             employeeCode: user.employeeId,
             otp: rawOtp,
-            companyId: user.company_id,
+            companyId: userCompanyId,
             purpose: 'PASSWORD_RESET',
         });
         if (emailResult.status === 'FAILED') {
-            await passwordResetRepository.rollbackFailedDispatch(createdReset.id);
+            await passwordResetRepository.rollbackFailedDispatch(createdReset.id, userCompanyId);
             await auditRepository.recordLog('FORGOT_PASSWORD_ATTEMPT', user.employeeId, user.email, {
                 reason: 'SMTP delivery failed',
                 ip: req.ip,
@@ -1002,7 +1027,8 @@ export const verifyResetOtp = async (req, res, next) => {
             });
             return;
         }
-        const resetRecord = await passwordResetRepository.getLatestActiveReset(user.employeeId, 'password_reset');
+        const userCompanyId = user.company_id || 'company-a';
+        const resetRecord = await passwordResetRepository.getLatestActiveReset(user.employeeId, 'password_reset', userCompanyId);
         if (!resetRecord) {
             res.status(400).json({
                 success: false,
@@ -1015,7 +1041,7 @@ export const verifyResetOtp = async (req, res, next) => {
         }
         // Check expiry (5 minutes)
         if (new Date() > resetRecord.expiresAt) {
-            await passwordResetRepository.markAsUsed(resetRecord.id);
+            await passwordResetRepository.markAsUsed(resetRecord.id, userCompanyId);
             res.status(400).json({
                 success: false,
                 error: {
@@ -1027,7 +1053,7 @@ export const verifyResetOtp = async (req, res, next) => {
         }
         // Check attempt limit (max 5)
         if (resetRecord.attemptCount >= MAX_OTP_ATTEMPTS) {
-            await passwordResetRepository.markAsUsed(resetRecord.id);
+            await passwordResetRepository.markAsUsed(resetRecord.id, userCompanyId);
             res.status(400).json({
                 success: false,
                 error: {
@@ -1040,9 +1066,9 @@ export const verifyResetOtp = async (req, res, next) => {
         // Compare OTP hash using bcrypt
         const isMatch = await bcrypt.compare(otp, resetRecord.otpHash);
         if (!isMatch) {
-            const attempts = await passwordResetRepository.incrementAttempt(resetRecord.id);
+            const attempts = await passwordResetRepository.incrementAttempt(resetRecord.id, userCompanyId);
             if (attempts >= MAX_OTP_ATTEMPTS) {
-                await passwordResetRepository.markAsUsed(resetRecord.id);
+                await passwordResetRepository.markAsUsed(resetRecord.id, userCompanyId);
             }
             await auditRepository.recordLog('PASSWORD_RESET_OTP_FAILED', user.employeeId, user.email, {
                 attempt: attempts,
@@ -1061,7 +1087,7 @@ export const verifyResetOtp = async (req, res, next) => {
             return;
         }
         // Atomically mark OTP used to prevent replay attacks
-        const wasMarked = await passwordResetRepository.markAsUsed(resetRecord.id);
+        const wasMarked = await passwordResetRepository.markAsUsed(resetRecord.id, userCompanyId);
         if (!wasMarked) {
             res.status(400).json({
                 success: false,
@@ -1134,7 +1160,8 @@ export const resetPassword = async (req, res, next) => {
             return;
         }
         // Update password securely, scrub legacy plaintext fields, and increment tokenVersion to revoke sessions
-        await authRepository.updatePasswordDirectly(user.employeeId, new_password, user.email);
+        const resetCompanyId = user.company_id || 'company-a';
+        await runWithTenantContext(resetCompanyId, false, () => authRepository.updatePasswordDirectly(user.employeeId, new_password, user.email));
         // Send password-change notification email via existing SMTP service
         if (user.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email)) {
             const notifResult = await sendPasswordChangedNotificationEmail({
@@ -1201,21 +1228,23 @@ export const requestEmailOtpLogin = async (req, res, next) => {
         const rawOtp = crypto.randomInt(100000, 1000000).toString();
         const otpHash = await bcrypt.hash(rawOtp, 10);
         const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS);
+        const otpCompanyId = user.company_id || 'company-a';
         const createdRecord = await passwordResetRepository.createResetRecord({
             employeeId: user.employeeId,
             otpHash,
             expiresAt,
             purpose: 'email_otp_login',
+            companyId: otpCompanyId,
         });
         const emailResult = await sendEmailLoginOtpEmail({
             to: user.email,
             employeeName: user.name,
             employeeCode: user.employeeId,
             otp: rawOtp,
-            companyId: user.company_id,
+            companyId: otpCompanyId,
         });
         if (emailResult.status === 'FAILED') {
-            await passwordResetRepository.rollbackFailedDispatch(createdRecord.id);
+            await passwordResetRepository.rollbackFailedDispatch(createdRecord.id, otpCompanyId);
             res.status(503).json({
                 success: false,
                 error: {
@@ -1261,7 +1290,8 @@ export const verifyEmailOtpLogin = async (req, res, next) => {
             });
             return;
         }
-        const resetRecord = await passwordResetRepository.getLatestActiveReset(user.employeeId, 'email_otp_login');
+        const otpVerifyCompanyId = user.company_id || 'company-a';
+        const resetRecord = await passwordResetRepository.getLatestActiveReset(user.employeeId, 'email_otp_login', otpVerifyCompanyId);
         if (!resetRecord) {
             res.status(401).json({
                 success: false,
@@ -1273,7 +1303,7 @@ export const verifyEmailOtpLogin = async (req, res, next) => {
             return;
         }
         if (new Date() > resetRecord.expiresAt) {
-            await passwordResetRepository.markAsUsed(resetRecord.id);
+            await passwordResetRepository.markAsUsed(resetRecord.id, otpVerifyCompanyId);
             res.status(401).json({
                 success: false,
                 error: {
@@ -1284,7 +1314,7 @@ export const verifyEmailOtpLogin = async (req, res, next) => {
             return;
         }
         if (resetRecord.attemptCount >= MAX_OTP_ATTEMPTS) {
-            await passwordResetRepository.markAsUsed(resetRecord.id);
+            await passwordResetRepository.markAsUsed(resetRecord.id, otpVerifyCompanyId);
             res.status(401).json({
                 success: false,
                 error: {
@@ -1296,9 +1326,9 @@ export const verifyEmailOtpLogin = async (req, res, next) => {
         }
         const isMatch = await bcrypt.compare(otp, resetRecord.otpHash);
         if (!isMatch) {
-            const attempts = await passwordResetRepository.incrementAttempt(resetRecord.id);
+            const attempts = await passwordResetRepository.incrementAttempt(resetRecord.id, otpVerifyCompanyId);
             if (attempts >= MAX_OTP_ATTEMPTS) {
-                await passwordResetRepository.markAsUsed(resetRecord.id);
+                await passwordResetRepository.markAsUsed(resetRecord.id, otpVerifyCompanyId);
             }
             await auditRepository.recordLog('EMAIL_OTP_LOGIN_FAILED', user.employeeId, user.email, {
                 attempt: attempts,
@@ -1314,7 +1344,7 @@ export const verifyEmailOtpLogin = async (req, res, next) => {
             });
             return;
         }
-        const wasMarked = await passwordResetRepository.markAsUsed(resetRecord.id);
+        const wasMarked = await passwordResetRepository.markAsUsed(resetRecord.id, otpVerifyCompanyId);
         if (!wasMarked) {
             res.status(401).json({
                 success: false,
@@ -1444,7 +1474,8 @@ export const requestMobileOtpLogin = async (req, res, next) => {
             });
             return;
         }
-        const recentCount = await passwordResetRepository.countRecentRequests(user.employeeId, OTP_RATE_WINDOW_MINUTES, 'mobile_otp_login');
+        const mobileCompanyId = user.company_id || 'company-a';
+        const recentCount = await passwordResetRepository.countRecentRequests(user.employeeId, OTP_RATE_WINDOW_MINUTES, 'mobile_otp_login', mobileCompanyId);
         if (recentCount >= MAX_OTP_REQUESTS_PER_WINDOW) {
             res.status(429).json({
                 success: false,
@@ -1463,15 +1494,16 @@ export const requestMobileOtpLogin = async (req, res, next) => {
             otpHash,
             expiresAt,
             purpose: 'mobile_otp_login',
+            companyId: mobileCompanyId,
         });
         const smsResult = await smsOtpService.sendSmsOtp({
-            companyId: user.company_id,
+            companyId: mobileCompanyId,
             toE164: normalizedPhone,
             otp: rawOtp,
             employeeCode: user.employeeId,
         });
         if (smsResult.status === 'FAILED') {
-            await passwordResetRepository.rollbackFailedDispatch(createdRecord.id);
+            await passwordResetRepository.rollbackFailedDispatch(createdRecord.id, mobileCompanyId);
             res.status(503).json({
                 success: false,
                 error: {
@@ -1560,7 +1592,8 @@ export const verifyMobileOtpLogin = async (req, res, next) => {
             });
             return;
         }
-        const resetRecord = await passwordResetRepository.getLatestActiveReset(user.employeeId, 'mobile_otp_login');
+        const mobileVerifyCompanyId = user.company_id || 'company-a';
+        const resetRecord = await passwordResetRepository.getLatestActiveReset(user.employeeId, 'mobile_otp_login', mobileVerifyCompanyId);
         if (!resetRecord) {
             res.status(401).json({
                 success: false,
@@ -1572,7 +1605,7 @@ export const verifyMobileOtpLogin = async (req, res, next) => {
             return;
         }
         if (new Date() > resetRecord.expiresAt) {
-            await passwordResetRepository.markAsUsed(resetRecord.id);
+            await passwordResetRepository.markAsUsed(resetRecord.id, mobileVerifyCompanyId);
             res.status(401).json({
                 success: false,
                 error: {
@@ -1583,7 +1616,7 @@ export const verifyMobileOtpLogin = async (req, res, next) => {
             return;
         }
         if (resetRecord.attemptCount >= MAX_OTP_ATTEMPTS) {
-            await passwordResetRepository.markAsUsed(resetRecord.id);
+            await passwordResetRepository.markAsUsed(resetRecord.id, mobileVerifyCompanyId);
             res.status(401).json({
                 success: false,
                 error: {
@@ -1595,9 +1628,9 @@ export const verifyMobileOtpLogin = async (req, res, next) => {
         }
         const isMatch = await bcrypt.compare(otp, resetRecord.otpHash);
         if (!isMatch) {
-            const attempts = await passwordResetRepository.incrementAttempt(resetRecord.id);
+            const attempts = await passwordResetRepository.incrementAttempt(resetRecord.id, mobileVerifyCompanyId);
             if (attempts >= MAX_OTP_ATTEMPTS) {
-                await passwordResetRepository.markAsUsed(resetRecord.id);
+                await passwordResetRepository.markAsUsed(resetRecord.id, mobileVerifyCompanyId);
             }
             await auditRepository.recordLog('MOBILE_OTP_LOGIN_FAILED', user.employeeId, normalizedPhone, {
                 attempt: attempts,
@@ -1613,7 +1646,7 @@ export const verifyMobileOtpLogin = async (req, res, next) => {
             });
             return;
         }
-        const wasMarked = await passwordResetRepository.markAsUsed(resetRecord.id);
+        const wasMarked = await passwordResetRepository.markAsUsed(resetRecord.id, mobileVerifyCompanyId);
         if (!wasMarked) {
             res.status(401).json({
                 success: false,

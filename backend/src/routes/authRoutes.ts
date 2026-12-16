@@ -3,6 +3,7 @@ import {
   acceptCompanyAdminInvite,
   changePassword,
   forgotPassword,
+  getDevCapturedEmails,
   getOtpAuthConfig,
   listMyCompanies,
   login,
@@ -37,6 +38,8 @@ authRouter.post('/change-password', authenticateToken, changePassword);
 
 // Public OTP Capability Status (exposes no credentials)
 authRouter.get('/otp-config', getOtpAuthConfig);
+// Non-production loopback-only captured email inspector (404 in production)
+authRouter.get('/dev-captured-emails', getDevCapturedEmails);
 
 // Requirement 1: Secure Email OTP Password Reset Lifecycle Routes
 authRouter.post('/forgot-password', authRateLimiter, forgotPassword);

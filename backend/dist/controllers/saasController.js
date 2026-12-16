@@ -1,4 +1,5 @@
 import { query } from '../config/database.js';
+import { normalizeBillingPeriod } from '../utils/billingDates.js';
 import { tenantRepository } from '../repositories/tenantRepository.js';
 import { subscriptionPlanService } from '../services/subscriptionPlanService.js';
 import { moduleEntitlementService } from '../services/moduleEntitlementService.js';
@@ -140,7 +141,7 @@ export class SaasController {
             const { planCode, billingPeriod, amount, currency, paymentMethod, paymentReference, durationDays, idempotencyKey } = req.body || {};
             const payment = await subscriptionPaymentService.submitManualPayment(companyId, {
                 planCode,
-                billingPeriod: billingPeriod || 'MONTHLY',
+                billingPeriod: normalizeBillingPeriod(billingPeriod, 'MONTHLY'),
                 amount: Number(amount),
                 currency,
                 paymentMethod: paymentMethod || 'BANK_TRANSFER',
@@ -342,7 +343,7 @@ export class SaasController {
         try {
             const companyId = String(req.params.companyId);
             const billingPeriod = typeof req.query.billingPeriod === 'string'
-                ? req.query.billingPeriod.toUpperCase()
+                ? normalizeBillingPeriod(req.query.billingPeriod)
                 : undefined;
             const durationDays = typeof req.query.durationDays === 'string' && Number(req.query.durationDays) > 0
                 ? Number(req.query.durationDays)
@@ -368,7 +369,7 @@ export class SaasController {
             const { planCode, billingPeriod, durationDays, amount, currency, paymentDate, paymentMethod, paymentReference, proofUrl, proofFilename, idempotencyKey, reason, } = req.body || {};
             const result = await subscriptionPaymentService.renewCompanySubscription(companyId, {
                 planCode,
-                billingPeriod: billingPeriod || 'MONTHLY',
+                billingPeriod: normalizeBillingPeriod(billingPeriod, 'MONTHLY'),
                 durationDays: durationDays ? Number(durationDays) : undefined,
                 amount: Number(amount),
                 currency,
@@ -402,7 +403,8 @@ export class SaasController {
     }
     async runLifecycleSweep(req, res, next) {
         try {
-            const nowUtc = req.body?.nowUtc ? new Date(req.body.nowUtc) : new Date();
+            const allowClockOverride = process.env.NODE_ENV !== 'production';
+            const nowUtc = allowClockOverride && req.body?.nowUtc ? new Date(req.body.nowUtc) : new Date();
             const result = await subscriptionLifecycleService.evaluateAndTransitionSubscriptions(nowUtc);
             res.json({ success: true, data: result });
         }
@@ -436,7 +438,8 @@ export class SaasController {
     }
     async runRenewalAlertsSweep(req, res, next) {
         try {
-            const nowUtc = req.body?.nowUtc ? new Date(req.body.nowUtc) : new Date();
+            const allowClockOverride = process.env.NODE_ENV !== 'production';
+            const nowUtc = allowClockOverride && req.body?.nowUtc ? new Date(req.body.nowUtc) : new Date();
             const result = await renewalAlertService.processDueRenewalAlerts(nowUtc);
             res.json({ success: true, data: result });
         }
@@ -462,7 +465,7 @@ export class SaasController {
             const { companyId, planCode, billingPeriod, amount, currency, paymentDate, paymentMethod, paymentReference, durationDays, proofUrl, proofFilename, periodStart, periodEnd, verifyImmediately, reason, } = req.body || {};
             const payment = await subscriptionPaymentService.recordAdminPayment(String(companyId || ''), {
                 planCode,
-                billingPeriod: billingPeriod || 'MONTHLY',
+                billingPeriod: normalizeBillingPeriod(billingPeriod, 'MONTHLY'),
                 amount: Number(amount),
                 currency,
                 paymentDate: paymentDate || null,

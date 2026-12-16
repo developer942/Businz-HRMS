@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { saasService, type SaasPlanRecord } from '../../services/saasService';
+import { calculateCalendarBillingEnd } from '../../utils/billingDates';
 import { formatCurrencyINR, formatDateDDMMYYYY, isLocalTestEnvironment } from './portalHelpers';
 import { PortalStateCard } from './PortalStateCard';
 
@@ -144,12 +145,16 @@ export const AddCompanyWizard: React.FC<AddCompanyWizardProps> = ({
 
   const periodPreview = useMemo(() => {
     const start = new Date();
-    const days = startWithTrial ? Math.max(1, Number(trialDays || 3)) : billingCycle === 'ANNUAL' ? 365 : 30;
-    const end = new Date(start.getTime() + days * 24 * 60 * 60 * 1000);
+    if (startWithTrial) {
+      const days = Math.max(1, Number(trialDays || 3));
+      const end = new Date(start.getTime() + days * 24 * 60 * 60 * 1000);
+      return { startIso: start.toISOString(), endIso: end.toISOString(), days };
+    }
+    const { endUtc, durationDays } = calculateCalendarBillingEnd(start, billingCycle);
     return {
       startIso: start.toISOString(),
-      endIso: end.toISOString(),
-      days,
+      endIso: endUtc.toISOString(),
+      days: durationDays,
     };
   }, [startWithTrial, trialDays, billingCycle]);
 

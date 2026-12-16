@@ -297,34 +297,107 @@ export const trackingApiService = {
   },
 
   /**
-   * Subscribes to real-time Server-Sent Events (SSE) live telemetry stream.
-   * Returns a cleanup function to close the EventSource.
+   * Subscribes to real-time Server-Sent Events (SSE) live telemetry stream using
+   * an authenticated fetch stream with the Authorization Bearer header.
+   * Never places login tokens in URL query parameters so tokens never appear in server/proxy logs.
+   * Returns a cleanup function to abort the stream and stop reconnection.
    */
   subscribeToLiveStream(
     onEvent: (event: any) => void,
     onError?: (err: any) => void
   ): () => void {
-    const token = getAuthToken();
-    const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : '';
-    const sseUrl = `${getApiBase()}/tracking/live-stream${tokenQuery}`;
+    const sseUrl = `${getApiBase()}/tracking/live-stream`;
+    let closed = false;
+    let activeController: AbortController | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryDelayMs = 2000;
 
-    const eventSource = new EventSource(sseUrl);
+    const scheduleReconnect = () => {
+      if (closed) return;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        void connect();
+      }, retryDelayMs);
+      retryDelayMs = Math.min(retryDelayMs * 2, 15000);
+    };
 
-    eventSource.onmessage = (e) => {
+    const connect = async () => {
+      if (closed) return;
+      const controller = new AbortController();
+      activeController = controller;
       try {
-        const parsed = JSON.parse(e.data);
-        onEvent(parsed);
-      } catch (parseErr) {
-        console.warn('[trackingApiService] SSE parse error:', parseErr);
+        const res = await trackingFetch(sseUrl, {
+          method: 'GET',
+          headers: {
+            Accept: 'text/event-stream',
+            'Cache-Control': 'no-cache',
+          },
+          signal: controller.signal,
+        });
+
+        if (!res.ok || !res.body) {
+          const err = new Error(`Live tracking stream unavailable (HTTP ${res.status})`);
+          if (onError) onError(err);
+          if (res.status !== 401 && res.status !== 403) {
+            scheduleReconnect();
+          }
+          return;
+        }
+
+        retryDelayMs = 2000;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+
+        while (!closed) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          // SSE frames are separated by blank lines (\n\n or \r\n\r\n)
+          const frames = buffer.split(/\r?\n\r?\n/);
+          buffer = frames.pop() ?? '';
+
+          for (const frame of frames) {
+            const dataLines = frame
+              .split(/\r?\n/)
+              .filter((line) => line.startsWith('data:'))
+              .map((line) => line.slice(5).trimStart());
+            if (dataLines.length === 0) continue;
+            const rawData = dataLines.join('\n').trim();
+            if (!rawData) continue;
+            try {
+              const parsed = JSON.parse(rawData);
+              onEvent(parsed);
+            } catch (parseErr) {
+              console.warn('[trackingApiService] SSE parse error:', parseErr);
+            }
+          }
+        }
+
+        if (!closed) {
+          scheduleReconnect();
+        }
+      } catch (err: any) {
+        if (closed || err?.name === 'AbortError') return;
+        if (onError) onError(err);
+        scheduleReconnect();
       }
     };
 
-    eventSource.onerror = (err) => {
-      if (onError) onError(err);
-    };
+    void connect();
 
     return () => {
-      eventSource.close();
+      closed = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (activeController) {
+        activeController.abort();
+        activeController = null;
+      }
     };
   },
 };

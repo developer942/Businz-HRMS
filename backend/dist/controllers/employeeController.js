@@ -13,6 +13,18 @@ import { updateAccountStatusSchema } from '../validators/authValidators.js';
 import { env } from '../config/env.js';
 import { withTransaction } from '../config/database.js';
 import { employeeLimitService, isActiveEmployeeRecord } from '../services/employeeLimitService.js';
+import { superAdminSecurityService } from '../services/superAdminSecurityService.js';
+const resolveAppOrigin = (req) => {
+    const originHeader = String(req.headers.origin || '').trim();
+    if (originHeader && /^https?:\/\//i.test(originHeader)) {
+        return originHeader.replace(/\/+$/, '');
+    }
+    const envOrigin = String(process.env.FRONTEND_URL || '').trim();
+    if (envOrigin && /^https?:\/\//i.test(envOrigin)) {
+        return envOrigin.replace(/\/+$/, '');
+    }
+    return 'https://hrms.businz.com';
+};
 const sendOfferLetterSchema = z.object({
     to: z.string().email(),
     candidateName: z.string().trim().min(1),
@@ -308,8 +320,15 @@ export const createEmployee = async (req, res, next) => {
         const cleanEmail = validated.email.toLowerCase().trim();
         const performer = req.user?.email || 'HR Department';
         const companyId = resolveScopedCompanyId(req);
-        // Generate or accept provided temporary password (hashed once inside the atomic DB transaction)
-        const temporaryPassword = (req.body.password || validated.password)?.trim() || generateTemporaryPassword();
+        // Use secure one-time invite link onboarding by default (or when no explicit password is provided).
+        // Backward-compatible: legacy API callers/tests that explicitly pass a password without useInviteLink=true continue working.
+        const rawProvidedPassword = typeof (req.body.password ?? validated.password) === 'string'
+            ? String(req.body.password ?? validated.password).trim()
+            : '';
+        const useInviteLink = req.body.useInviteLink === true || !rawProvidedPassword;
+        const temporaryPassword = useInviteLink
+            ? crypto.randomBytes(24).toString('base64url')
+            : rawProvidedPassword;
         // Determine role strictly from explicit role selection when provided (CEO, HR, Accounts, Employee)
         const rawExplicitRole = String(req.body.role || req.body.systemAccess?.role || '').trim();
         const hasExplicitRole = rawExplicitRole.length > 0;
@@ -406,12 +425,33 @@ export const createEmployee = async (req, res, next) => {
             authUserId: newEmp.id,
             requestId,
         });
-        // Dispatch credential email ONLY AFTER database transaction has committed
+        // Issue one-time 48h invite link (SHA-256 hashed in DB) when onboarding via invite link
+        let generatedInvite = null;
+        if (useInviteLink) {
+            try {
+                generatedInvite = await superAdminSecurityService.issueEmployeeOnboardingInvite({
+                    companyId,
+                    employeeRecordId: newEmp.id,
+                    email: cleanEmail,
+                    fullName: `${validated.firstName} ${validated.lastName || ''}`.trim(),
+                    employeeCode,
+                    roleLabel: userRole,
+                    actorEmail: performer,
+                    expiresHours: 48,
+                });
+            }
+            catch (inviteErr) {
+                console.warn('[EmployeeInvite] Could not generate one-time invite link:', inviteErr?.message || inviteErr);
+            }
+        }
+        const setupUrl = generatedInvite ? `${resolveAppOrigin(req)}${generatedInvite.invitePath}` : undefined;
+        // Dispatch onboarding invite / credential email ONLY AFTER database transaction has committed
         const emailResult = await sendCredentialEmail({
             to: cleanEmail,
             employeeName: `${validated.firstName} ${validated.lastName || ''}`.trim(),
             employeeCode,
-            temporaryPassword,
+            ...(setupUrl ? { setupUrl } : { temporaryPassword }),
+            companyId,
         });
         newEmp.credentialEmailStatus = emailResult.status;
         newEmp.credentialEmailSentAt = emailResult.sentAt;
@@ -424,6 +464,7 @@ export const createEmployee = async (req, res, next) => {
         await auditRepository.recordLog(emailResult.status === 'SENT' ? 'CREDENTIAL_EMAIL_SENT' : 'CREDENTIAL_EMAIL_FAILED', employeeCode, performer, {
             email: cleanEmail,
             deliveryStatus: emailResult.status,
+            inviteIssued: Boolean(generatedInvite),
             error: emailResult.error,
             requestId,
         });
@@ -436,6 +477,7 @@ export const createEmployee = async (req, res, next) => {
             mustChangePassword: true,
             credentialEmailStatus: emailResult.status,
             credentialEmailSentAt: emailResult.sentAt,
+            ...(generatedInvite ? { invite: generatedInvite } : {}),
         };
         delete safeResponse.password;
         delete safeResponse.portalPassword;
@@ -445,9 +487,13 @@ export const createEmployee = async (req, res, next) => {
         res.status(201).json({
             success: true,
             status: isEmailOk ? 'CREATED' : 'EMAIL_FAILED',
-            message: isEmailOk
-                ? 'Employee onboarded and login account credentials sent successfully.'
-                : 'Employee created successfully, but login credential email could not be delivered.',
+            message: generatedInvite
+                ? isEmailOk
+                    ? 'Employee onboarded and one-time account setup invite link sent.'
+                    : 'Employee created and one-time invite link generated (email delivery unavailable — copy and share the link).'
+                : isEmailOk
+                    ? 'Employee onboarded and login account credentials sent successfully.'
+                    : 'Employee created successfully, but login credential email could not be delivered.',
             data: safeResponse,
         });
     }
@@ -959,6 +1005,89 @@ export const sendEmployeeCredentials = async (req, res, next) => {
             sentAt: emailResult.sentAt,
             error: emailResult.error,
             message: 'Secure one-time account setup link dispatched to employee registered email.',
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+};
+/**
+ * Reissues a fresh 48-hour single-use onboarding invite link for an existing employee/HR/manager
+ * inside the caller's company, invalidating any previous unused invite link.
+ */
+export const resendEmployeeInvite = async (req, res, next) => {
+    try {
+        const id = String(req.params.id || '').trim();
+        const companyId = resolveScopedCompanyId(req);
+        const emp = await employeeRepository.getEmployeeById(id, companyId);
+        if (!emp) {
+            res.status(404).json({
+                success: false,
+                error: {
+                    code: 'NOT_FOUND',
+                    message: `Employee with ID ${id} not found`,
+                    details: [],
+                },
+            });
+            return;
+        }
+        const cleanEmail = String(emp.email || '').trim().toLowerCase();
+        if (!cleanEmail || !cleanEmail.includes('@')) {
+            res.status(400).json({
+                success: false,
+                error: {
+                    code: 'NO_VALID_EMAIL',
+                    message: `Employee ${emp.employeeId} does not have a valid registered email address.`,
+                    details: [],
+                },
+            });
+            return;
+        }
+        const performer = req.user?.email || 'HR Department';
+        const roleLabel = String(emp.role || emp.profile_data?.role || 'Employee').trim();
+        const invite = await superAdminSecurityService.issueEmployeeOnboardingInvite({
+            companyId,
+            employeeRecordId: emp.id,
+            email: cleanEmail,
+            fullName: `${emp.firstName || ''} ${emp.lastName || ''}`.trim() || emp.employeeId,
+            employeeCode: emp.employeeId,
+            roleLabel,
+            actorEmail: performer,
+            expiresHours: 48,
+        });
+        const setupUrl = `${resolveAppOrigin(req)}${invite.invitePath}`;
+        const emailResult = await sendCredentialEmail({
+            to: cleanEmail,
+            employeeName: `${emp.firstName || ''} ${emp.lastName || ''}`.trim() || 'Employee',
+            employeeCode: emp.employeeId,
+            setupUrl,
+            companyId,
+        });
+        try {
+            await authRepository.updateEmailStatus(cleanEmail, emailResult.status, emailResult.sentAt);
+        }
+        catch {
+            // Non-fatal
+        }
+        await auditRepository.recordLog('EMPLOYEE_INVITE_RESENT', emp.employeeId, performer, {
+            email: cleanEmail,
+            roleLabel,
+            deliveryStatus: emailResult.status,
+            expiresAt: invite.expiresAt,
+        });
+        res.status(200).json({
+            success: true,
+            message: emailResult.status === 'SENT'
+                ? `Fresh one-time invite link sent to ${cleanEmail}.`
+                : `Fresh one-time invite link generated for ${cleanEmail}. Copy and share it securely.`,
+            data: {
+                email: invite.email,
+                invitePath: invite.invitePath,
+                expiresAt: invite.expiresAt,
+                roleLabel: invite.roleLabel,
+                emailStatus: emailResult.status,
+                emailSentAt: emailResult.sentAt,
+            },
         });
     }
     catch (err) {

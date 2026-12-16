@@ -296,6 +296,13 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
   const [emailDeliveryStatus, setEmailDeliveryStatus] = useState<'SENT' | 'FAILED'>('SENT');
   const [resendStatusMessage, setResendStatusMessage] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [createdInvite, setCreatedInvite] = useState<{
+    email: string;
+    invitePath: string;
+    expiresAt: string;
+    roleLabel?: string;
+  } | null>(null);
+  const [isResendingInvite, setIsResendingInvite] = useState<boolean>(false);
 
   const copyToClipboard = (text: string, key: string) => {
     if (navigator?.clipboard?.writeText) {
@@ -1247,6 +1254,8 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
     setStep(1);
     setIsSuccess(false);
     setCreatedEmployee(null);
+    setCreatedInvite(null);
+    setResendStatusMessage(null);
     setSalaryInputDrafts({});
     onClose();
   };
@@ -1296,8 +1305,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       return;
     }
 
-    // STEP 3 & 4: Set employee initial portal login password (defaults to Password@123)
-    const targetPassword = formData.password.trim() || 'Password@123';
+    // STEP 3 & 4: Onboard using secure one-time invite link (never sets a hardcoded default password)
     const targetEmail = primaryEmail;
 
     const resolvedRole = canonicalizeRoleValue(formData.role);
@@ -1482,7 +1490,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       lastName: newEmp.lastName || '',
       email: primaryEmail,
       personalEmail: targetEmail,
-      password: targetPassword,
+      useInviteLink: true,
       phone: newEmp.phone || formData.phone || (formData as any).mobile || null,
       mobile: newEmp.phone || formData.phone || (formData as any).mobile || null,
       department: newEmp.department,
@@ -1577,6 +1585,16 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
         const body = await apiRes.json().catch(() => ({}));
         emailStatus = body.status === 'EMAIL_FAILED' ? 'FAILED' : 'SENT';
         if (body.data && typeof body.data === 'object') {
+          if (body.data.invite && body.data.invite.invitePath) {
+            setCreatedInvite({
+              email: body.data.invite.email || primaryEmail,
+              invitePath: body.data.invite.invitePath,
+              expiresAt: body.data.invite.expiresAt,
+              roleLabel: body.data.invite.roleLabel || resolvedRole,
+            });
+          } else {
+            setCreatedInvite(null);
+          }
           const {
             password: _resPwd,
             portalPassword: _resPortalPwd,
@@ -1631,8 +1649,43 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
   // Success Celebration Screen
   if (isSuccess && createdEmployee) {
     const destEmail = (createdEmployee.personalEmail || createdEmployee.email).toLowerCase();
+    const fullInviteUrl = createdInvite?.invitePath
+      ? `${typeof window !== 'undefined' ? window.location.origin : ''}${createdInvite.invitePath}`
+      : '';
+
+    const handleResendInvite = async () => {
+      if (isResendingInvite) return;
+      setIsResendingInvite(true);
+      try {
+        const res = await authService.authFetch(
+          `${API_BASE_URL}/employees/${encodeURIComponent(createdEmployee.id || createdEmployee.employeeId)}/resend-invite`,
+          { method: 'POST', headers: { 'Content-Type': 'application/json' } }
+        );
+        const body = await res.json().catch(() => ({}));
+        if (res.ok && body?.data?.invitePath) {
+          setCreatedInvite({
+            email: body.data.email || destEmail,
+            invitePath: body.data.invitePath,
+            expiresAt: body.data.expiresAt,
+            roleLabel: body.data.roleLabel,
+          });
+          setEmailDeliveryStatus(body.data.emailStatus === 'SENT' ? 'SENT' : 'FAILED');
+          setResendStatusMessage(`Fresh 48-hour one-time invite link generated for ${destEmail} (previous link invalidated).`);
+        } else {
+          setResendStatusMessage(body?.error?.message || body?.message || `Failed to regenerate invite link for ${destEmail}`);
+        }
+      } catch (err: any) {
+        setResendStatusMessage(err?.message || `Failed to regenerate invite link for ${destEmail}`);
+      } finally {
+        setIsResendingInvite(false);
+      }
+    };
 
     const handleResend = async () => {
+      if (createdInvite?.invitePath) {
+        await handleResendInvite();
+        return;
+      }
       try {
         const res = await resetEmployeeLogin(createdEmployee.id || createdEmployee.employeeId);
         if (res.success) {
@@ -1725,24 +1778,92 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                 </div>
               </div>
 
-              {/* Password Security Status (never stored or shown in plaintext after commit) */}
+              {/* Password Security Status (one-time invite link; never plaintext) */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <span style={{ fontSize: '0.74rem', fontWeight: 600, color: 'var(--color-text-secondary)' }}>Login Password</span>
+                <span style={{ fontSize: '0.74rem', fontWeight: 600, color: 'var(--color-text-secondary)' }}>Account Activation</span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#0F172A', backgroundColor: '#F1F5F9', padding: '4px 10px', borderRadius: '6px', border: '1px solid #E2E8F0', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    <Lock size={13} color="#0E7490" /> Encrypted (bcrypt) — Sent via Email
+                    <Lock size={13} color="#0E7490" /> One-Time Password Setup Link (48h)
                   </span>
                 </div>
               </div>
 
               {/* Security Policy */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <span style={{ fontSize: '0.74rem', fontWeight: 600, color: 'var(--color-text-secondary)' }}>First Login Rule</span>
+                <span style={{ fontSize: '0.74rem', fontWeight: 600, color: 'var(--color-text-secondary)' }}>Security Rule</span>
                 <div style={{ fontSize: '0.8rem', color: '#0E7490', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '5px', marginTop: '3px' }}>
-                  <Lock size={13} /> Password Change Prompted on 1st Login
+                  <Lock size={13} /> User Sets Own Password via Invite Link
                 </div>
               </div>
             </div>
+
+            {fullInviteUrl && (
+              <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid #E2E8F0' }}>
+                <div style={{ fontSize: '0.74rem', fontWeight: 700, color: '#0E7490', marginBottom: '6px' }}>
+                  One-Time Account Setup Invite Link
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <code
+                    data-testid="employee-invite-link"
+                    style={{
+                      flex: 1,
+                      minWidth: '220px',
+                      fontSize: '0.76rem',
+                      color: '#0F172A',
+                      backgroundColor: '#FFFFFF',
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      border: '1px solid #CBD5E1',
+                      wordBreak: 'break-all',
+                    }}
+                  >
+                    {fullInviteUrl}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(fullInviteUrl, 'invite')}
+                    style={{
+                      border: '1px solid #0E7490',
+                      background: copiedKey === 'invite' ? '#0E7490' : '#ECFEFF',
+                      color: copiedKey === 'invite' ? '#FFFFFF' : '#0E7490',
+                      borderRadius: '8px',
+                      padding: '7px 12px',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      fontSize: '0.76rem',
+                      fontWeight: 700,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {copiedKey === 'invite' ? <Check size={13} /> : <Copy size={13} />}
+                    {copiedKey === 'invite' ? 'Copied Link' : 'Copy Link'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResendInvite}
+                    disabled={isResendingInvite}
+                    style={{
+                      border: '1px solid #CBD5E1',
+                      background: '#FFFFFF',
+                      color: '#334155',
+                      borderRadius: '8px',
+                      padding: '7px 12px',
+                      cursor: isResendingInvite ? 'wait' : 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      fontSize: '0.76rem',
+                      fontWeight: 700,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <RefreshCw size={12} /> {isResendingInvite ? 'Resending…' : 'Resend Invite'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Email Delivery & 1-Click Action Hub */}
@@ -1763,10 +1884,12 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                 )}
                 <div>
                   <div style={{ fontSize: '0.88rem', fontWeight: 700, color: emailDeliveryStatus === 'SENT' ? '#166534' : '#991B1B' }}>
-                    {emailDeliveryStatus === 'SENT' ? 'Credential Email Automatically Sent!' : 'Email Delivery Queued'}
+                    {emailDeliveryStatus === 'SENT' ? 'One-Time Invite Email Sent!' : 'Share Invite Link Directly'}
                   </div>
                   <div style={{ fontSize: '0.8rem', color: emailDeliveryStatus === 'SENT' ? '#15803D' : '#B91C1C', marginTop: '2px' }}>
-                    Sent automatically to <strong>{destEmail}</strong> with User ID (<strong>{createdEmployee.employeeId}</strong>), Registered Email, and Login Password.
+                    {emailDeliveryStatus === 'SENT'
+                      ? <>Sent to <strong>{destEmail}</strong> with User ID (<strong>{createdEmployee.employeeId}</strong>) and a secure one-time link to set their own password.</>
+                      : <>Email delivery is currently unavailable. Use <strong>Copy Link</strong> above to share the one-time setup link securely with <strong>{destEmail}</strong>.</>}
                   </div>
                 </div>
               </div>
@@ -1774,6 +1897,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
               <button
                 type="button"
                 onClick={handleResend}
+                disabled={isResendingInvite}
                 style={{
                   backgroundColor: emailDeliveryStatus === 'SENT' ? '#FFFFFF' : '#DC2626',
                   color: emailDeliveryStatus === 'SENT' ? '#0E7490' : '#FFFFFF',
@@ -1789,7 +1913,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                   flexShrink: 0
                 }}
               >
-                <RefreshCw size={12} /> Re-send Email
+                <RefreshCw size={12} /> Resend Invite
               </button>
             </div>
           </div>

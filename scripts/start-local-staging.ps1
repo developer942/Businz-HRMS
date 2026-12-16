@@ -239,6 +239,7 @@ $backendWrapperCode = @"
 `$env:PG_IDLE_TIMEOUT_MS = '120000'
 `$env:AUTH_RATE_LIMIT_MAX = '300'
 `$env:DISABLE_OUTBOUND_MESSAGES = 'true'
+`$env:CAPTURE_LOCAL_EMAILS = 'true'
 `$env:CORS_ORIGINS = 'http://localhost:${FrontendPort},http://127.0.0.1:${FrontendPort},http://localhost:3000'
 Set-Location '$RepoRoot\backend'
 & npx tsx src/server.ts

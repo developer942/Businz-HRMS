@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
-import { query, withTransaction } from '../config/database.js';
+import { hasDatabaseColumn, hasDatabaseTable, query, withTransaction } from '../config/database.js';
 import { env } from '../config/env.js';
 import { runWithTenantContext } from '../config/tenantTxContext.js';
 import { encryptCredential, decryptCredential } from '../utils/crypto.js';
@@ -326,7 +326,110 @@ export class SuperAdminSecurityService {
         return { sessionTimeoutMinutes: cleanMins };
     }
     /**
-     * Validates a one-time company admin invite token and lets the invited user set their own password.
+     * Issues a 48-hour single-use SHA-256 hashed onboarding invite link for any company user
+     * (CEO, HR Manager, Department Manager, Finance Manager, or Employee).
+     * Invalidates any prior unused invite for the same email in the same company.
+     */
+    async issueEmployeeOnboardingInvite(params) {
+        const cleanCompanyId = String(params.companyId || '').trim();
+        const cleanEmail = String(params.email || '').trim().toLowerCase();
+        const roleLabel = String(params.roleLabel || 'Employee').trim() || 'Employee';
+        const expiresHours = Math.max(1, Math.min(168, Math.floor(params.expiresHours || 48)));
+        if (!cleanCompanyId || !cleanEmail || !cleanEmail.includes('@')) {
+            throw Object.assign(new Error('Valid company and recipient email are required to issue an invite link.'), {
+                statusCode: 400,
+                code: 'INVALID_INVITE_INPUT',
+            });
+        }
+        if (!(await hasDatabaseTable('company_admin_invites'))) {
+            throw Object.assign(new Error('Onboarding invite storage is not available.'), {
+                statusCode: 500,
+                code: 'INVITES_UNAVAILABLE',
+            });
+        }
+        const hasEmpCol = await hasDatabaseColumn('company_admin_invites', 'employee_record_id').catch(() => false);
+        const hasRoleCol = await hasDatabaseColumn('company_admin_invites', 'invite_role').catch(() => false);
+        const rawToken = crypto.randomBytes(32).toString('base64url');
+        const tokenHash = sha256Hex(rawToken);
+        const expiresAt = new Date(Date.now() + expiresHours * 60 * 60 * 1000).toISOString();
+        await runWithTenantContext(cleanCompanyId, true, () => withTransaction(async (client) => {
+            let userId = null;
+            const userRes = await client.query(`SELECT id FROM public.users WHERE LOWER(TRIM(email)) = $1 LIMIT 1`, [cleanEmail]);
+            if (userRes.rows[0]?.id) {
+                userId = String(userRes.rows[0].id);
+            }
+            else {
+                const placeholderHash = await bcrypt.hash(crypto.randomBytes(24).toString('base64url'), BCRYPT_ROUNDS);
+                const uIns = await client.query(`INSERT INTO public.users (email, full_name, password_hash, is_platform_super_admin, platform_role, account_status, must_change_password)
+             VALUES ($1, $2, $3, FALSE, NULL, 'ACTIVE', TRUE)
+             RETURNING id`, [cleanEmail, String(params.fullName || cleanEmail).trim(), placeholderHash]);
+                userId = String(uIns.rows[0].id);
+            }
+            // Ensure company_memberships row exists for this company
+            const roleKey = roleLabel.toLowerCase().includes('ceo')
+                ? 'ceo'
+                : roleLabel.toLowerCase().includes('hr')
+                    ? 'hr_manager'
+                    : roleLabel.toLowerCase().includes('finance') || roleLabel.toLowerCase().includes('account')
+                        ? 'finance_manager'
+                        : roleLabel.toLowerCase().includes('manager')
+                            ? 'department_manager'
+                            : 'employee';
+            await client.query(`INSERT INTO public.company_memberships (
+             user_id, company_id, employee_record_id, employee_code,
+             role_key, role_label, status, is_billing_admin, is_default
+           )
+           VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, 'ACTIVE', $7, FALSE)
+           ON CONFLICT (user_id, company_id) DO UPDATE SET
+             employee_record_id = COALESCE(EXCLUDED.employee_record_id, public.company_memberships.employee_record_id),
+             employee_code = COALESCE(EXCLUDED.employee_code, public.company_memberships.employee_code),
+             role_key = EXCLUDED.role_key,
+             role_label = EXCLUDED.role_label,
+             status = 'ACTIVE',
+             revoked_at = NULL,
+             updated_at = NOW()`, [
+                userId,
+                cleanCompanyId,
+                params.employeeRecordId || null,
+                params.employeeCode || null,
+                roleKey,
+                roleLabel,
+                roleKey === 'ceo',
+            ]);
+            // Invalidate any prior unused invite for this user in this company
+            await client.query(`UPDATE public.company_admin_invites
+           SET expires_at = NOW() - INTERVAL '1 second'
+           WHERE company_id = $1 AND LOWER(TRIM(email)) = $2 AND used_at IS NULL`, [cleanCompanyId, cleanEmail]);
+            if (hasEmpCol && hasRoleCol) {
+                await client.query(`INSERT INTO public.company_admin_invites (
+               company_id, user_id, employee_record_id, email, invite_role, token_hash, expires_at, created_by_email
+             )
+             VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7::timestamptz, $8)`, [
+                    cleanCompanyId,
+                    userId,
+                    params.employeeRecordId || null,
+                    cleanEmail,
+                    roleLabel,
+                    tokenHash,
+                    expiresAt,
+                    params.actorEmail,
+                ]);
+            }
+            else {
+                await client.query(`INSERT INTO public.company_admin_invites (company_id, user_id, email, token_hash, expires_at, created_by_email)
+             VALUES ($1, $2::uuid, $3, $4, $5::timestamptz, $6)`, [cleanCompanyId, userId, cleanEmail, tokenHash, expiresAt, params.actorEmail]);
+            }
+        }));
+        return {
+            email: cleanEmail,
+            invitePath: `/accept-invite?token=${rawToken}`,
+            expiresAt,
+            roleLabel,
+        };
+    }
+    /**
+     * Validates a one-time onboarding invite token (CEO, HR, Manager, or Employee) and lets the
+     * invited user choose their own password securely.
      */
     async acceptCompanyAdminInvite(token, newPassword) {
         const cleanToken = String(token || '').trim();
@@ -362,7 +465,7 @@ export class SuperAdminSecurityService {
                 });
             }
             if (new Date(invite.expires_at).getTime() < Date.now()) {
-                throw Object.assign(new Error('This invite link has expired. Ask your BUSINZ administrator to issue a new invite.'), {
+                throw Object.assign(new Error('This invite link has expired. Ask your HR or company administrator to resend a new invite.'), {
                     statusCode: 410,
                     code: 'INVITE_EXPIRED',
                 });
@@ -384,6 +487,7 @@ export class SuperAdminSecurityService {
                 email: String(invite.email),
                 companyId: String(invite.company_id),
                 companyName: String(invite.company_name),
+                roleLabel: String(invite.invite_role || 'HRMS'),
             };
         }));
     }

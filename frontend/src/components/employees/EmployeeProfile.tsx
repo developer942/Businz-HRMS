@@ -304,6 +304,9 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
   const [showResetConfirmModal, setShowResetConfirmModal] = useState<boolean>(false);
   const [showStatusConfirmModal, setShowStatusConfirmModal] = useState<boolean>(false);
   const [statusToSet, setStatusToSet] = useState<'ACTIVE' | 'DEACTIVATED' | 'DISABLED'>('DEACTIVATED');
+  const [issuedInviteUrl, setIssuedInviteUrl] = useState<string | null>(null);
+  const [inviteCopied, setInviteCopied] = useState<boolean>(false);
+  const [isResendingInvite, setIsResendingInvite] = useState<boolean>(false);
   const resolveDialCode = (raw?: string): string => {
     if (raw?.startsWith('+')) {
       const matched = COUNTRY_CODES.find(c => raw.startsWith(c.dialCode));
@@ -424,6 +427,8 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       setShowOfferLetterModal(false);
       setShowResetConfirmModal(false);
       setShowStatusConfirmModal(false);
+      setIssuedInviteUrl(null);
+      setInviteCopied(false);
       setShowAuditHistory(false);
       setAuditHistory([]);
       setAuditError(null);
@@ -1722,6 +1727,46 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     const d = currentEmp.educationalDetails?.degreeName;
     setIsCustomDegree(Boolean(d && !ALL_DEGREE_OPTIONS.includes(d)));
     setIsEditing(false);
+  };
+
+  // Issue / Resend One-Time Onboarding Invite Link (48h, single-use, invalidates previous link)
+  const handleResendInviteLink = async () => {
+    if (isResendingInvite || isProcessingAction) return;
+    setIsResendingInvite(true);
+    setValidationError(null);
+    try {
+      const targetId = currentEmp.id || currentEmp.employeeId;
+      const res = await authService.authFetch(`${API_BASE_URL}/employees/${encodeURIComponent(targetId)}/resend-invite`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body?.data?.invitePath) {
+        const origin = typeof window !== 'undefined' ? window.location.origin : '';
+        const fullUrl = `${origin}${body.data.invitePath}`;
+        setIssuedInviteUrl(fullUrl);
+        setInviteCopied(false);
+        const emailStat = body.data.emailStatus === 'SENT' ? 'SENT' : 'FAILED';
+        setFormData(prev => ({
+          ...prev,
+          credentialEmailStatus: emailStat,
+          credentialEmailSentAt: body.data.emailSentAt || new Date().toISOString(),
+        }));
+        setCurrentEmp(prev => ({
+          ...prev,
+          credentialEmailStatus: emailStat,
+          credentialEmailSentAt: body.data.emailSentAt || new Date().toISOString(),
+        }));
+        setSaveNotice(`Fresh 48-hour one-time invite link generated for ${body.data.email}. Copy and share it securely.`);
+        setTimeout(() => setSaveNotice(null), 6000);
+      } else {
+        setValidationError(body?.error?.message || body?.message || 'Failed to generate one-time invite link.');
+      }
+    } catch (err: any) {
+      setValidationError(err?.message || 'Failed to generate one-time invite link.');
+    } finally {
+      setIsResendingInvite(false);
+    }
   };
 
   // Reset Credentials Action (strictly separated from profile saves; backend hashes & emails securely)
@@ -4048,6 +4093,28 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <button
                 type="button"
+                id="btn-resend-employee-invite"
+                onClick={handleResendInviteLink}
+                disabled={isResendingInvite}
+                className="ep-header-btn-outline"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '7px 13px',
+                  borderRadius: '8px',
+                  fontSize: '0.8rem',
+                  fontWeight: 600,
+                  color: '#0E7490',
+                  borderColor: '#A5F3FC',
+                  backgroundColor: '#ECFEFF',
+                  cursor: isResendingInvite ? 'wait' : 'pointer'
+                }}
+              >
+                <RefreshCw size={14} /> {isResendingInvite ? 'Sending Invite…' : 'Resend Invite Link'}
+              </button>
+              <button
+                type="button"
                 id="btn-reset-portal-password"
                 onClick={() => setShowResetConfirmModal(true)}
                 className="ep-header-btn-outline"
@@ -4091,6 +4158,60 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
             </div>
           )}
         </div>
+
+        {issuedInviteUrl && (
+          <div style={{
+            marginBottom: '16px',
+            padding: '12px 14px',
+            borderRadius: '10px',
+            backgroundColor: '#ECFEFF',
+            border: '1px solid #A5F3FC',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '10px',
+            flexWrap: 'wrap',
+          }}>
+            <div style={{ flex: 1, minWidth: '220px' }}>
+              <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#0E7490', marginBottom: '4px' }}>
+                One-Time Account Setup Invite Link (valid 48 hours)
+              </div>
+              <code
+                data-testid="profile-invite-link"
+                style={{ fontSize: '0.76rem', color: '#0F172A', wordBreak: 'break-all' }}
+              >
+                {issuedInviteUrl}
+              </code>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (navigator?.clipboard?.writeText) {
+                  navigator.clipboard.writeText(issuedInviteUrl);
+                }
+                setInviteCopied(true);
+                setTimeout(() => setInviteCopied(false), 2500);
+              }}
+              style={{
+                border: '1px solid #0E7490',
+                backgroundColor: inviteCopied ? '#0E7490' : '#FFFFFF',
+                color: inviteCopied ? '#FFFFFF' : '#0E7490',
+                borderRadius: '8px',
+                padding: '6px 12px',
+                fontSize: '0.76rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                flexShrink: 0,
+              }}
+            >
+              {inviteCopied ? <Check size={13} /> : <Copy size={13} />}
+              {inviteCopied ? 'Copied Link' : 'Copy Link'}
+            </button>
+          </div>
+        )}
 
         <div className="ep-grid-3">
           {/* User ID */}

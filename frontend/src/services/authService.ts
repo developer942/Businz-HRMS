@@ -266,7 +266,7 @@ export const isCeoOrHrUser = (user?: any): boolean => {
 };
 
 export const toAppUser = (user: AuthUser): User => {
-  const compId = user.company_id || user.companyId || (user.email?.toLowerCase().includes('nexus') || user.email?.toLowerCase().includes('companyb') ? 'company-b' : 'company-a');
+  const compId = user.company_id || user.companyId || 'company-a';
   return {
     id: user.id,
     name: user.name,
@@ -677,14 +677,14 @@ export const authService = {
   async acceptCompanyAdminInvite(
     token: string,
     password: string
-  ): Promise<{ email: string; companyId: string; companyName: string }> {
+  ): Promise<{ email: string; companyId: string; companyName: string; roleLabel?: string }> {
     const response = await safeFetch(`${getApiBase()}/auth/accept-invite`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token, password }),
     });
     if (!response.ok) throw new Error(await readError(response, 'Could not complete invite setup.'));
-    const body = (await response.json()) as ApiResponse<{ email: string; companyId: string; companyName: string }>;
+    const body = (await response.json()) as ApiResponse<{ email: string; companyId: string; companyName: string; roleLabel?: string }>;
     if (!body.data) throw new Error('Invalid server response.');
     return body.data;
   },

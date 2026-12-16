@@ -4,9 +4,50 @@ import { decryptCredential } from '../utils/crypto.js';
 import { settingsRepository } from '../repositories/settingsRepository.js';
 import { env } from '../config/env.js';
 const outboundEmailLog = [];
+const capturedLocalEmails = [];
+const MAX_CAPTURED_LOCAL_EMAILS = 200;
+function isNodemailerMocked() {
+    return typeof nodemailer.createTransport?.mock !== 'undefined';
+}
+function isOutboundDisabled() {
+    if (isNodemailerMocked())
+        return false;
+    return env.DISABLE_OUTBOUND_MESSAGES || process.env.DISABLE_OUTBOUND_MESSAGES === 'true';
+}
+export function isLocalEmailCaptureEnabled() {
+    if (env.NODE_ENV === 'production')
+        return false;
+    if (isNodemailerMocked())
+        return false;
+    return process.env.CAPTURE_LOCAL_EMAILS === 'true';
+}
+function recordLocalCapturedEmail(entry) {
+    const item = {
+        ...entry,
+        id: `local-mail-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        capturedAt: new Date().toISOString(),
+    };
+    capturedLocalEmails.push(item);
+    if (capturedLocalEmails.length > MAX_CAPTURED_LOCAL_EMAILS) {
+        capturedLocalEmails.splice(0, capturedLocalEmails.length - MAX_CAPTURED_LOCAL_EMAILS);
+    }
+    return item;
+}
+export function getCapturedLocalEmails(recipientEmail) {
+    if (env.NODE_ENV === 'production')
+        return [];
+    if (recipientEmail && recipientEmail.trim()) {
+        const target = recipientEmail.trim().toLowerCase();
+        return capturedLocalEmails.filter((e) => e.to.toLowerCase() === target);
+    }
+    return [...capturedLocalEmails];
+}
+export function clearCapturedLocalEmails() {
+    capturedLocalEmails.length = 0;
+}
 let mailTransporter = null;
 export function getMailTransporter() {
-    if (env.DISABLE_OUTBOUND_MESSAGES || process.env.DISABLE_OUTBOUND_MESSAGES === 'true') {
+    if (isOutboundDisabled()) {
         return null;
     }
     if (mailTransporter)
@@ -37,7 +78,9 @@ export function getMailTransporter() {
  * Resolves company-specific verified SMTP configuration from database, with fallback to .env
  */
 export async function getCompanySmtpTransporter(companyId) {
-    if (env.DISABLE_OUTBOUND_MESSAGES || process.env.DISABLE_OUTBOUND_MESSAGES === 'true') {
+    // Block real outbound SMTP construction outside unit tests when outbound is disabled.
+    // Note: actual sendMail/verify calls remain strictly guarded by isOutboundDisabled() even in test mode.
+    if (isOutboundDisabled() && process.env.NODE_ENV !== 'test') {
         return null;
     }
     try {
@@ -118,7 +161,7 @@ export async function verifySmtpConnection(params) {
     // 2. Google Workspace SMTP specifications (smtp.gmail.com:587 with STARTTLS)
     const cleanHost = (params.smtpHost || saved?.smtpHost || 'smtp.gmail.com').trim() || 'smtp.gmail.com';
     const cleanPort = Number(params.smtpPort || saved?.smtpPort) || 587;
-    if (env.DISABLE_OUTBOUND_MESSAGES || process.env.DISABLE_OUTBOUND_MESSAGES === 'true') {
+    if (isOutboundDisabled()) {
         const err = new Error('Outbound email is disabled in local/test environments.');
         err.code = 'OUTBOUND_DISABLED';
         throw err;
@@ -289,13 +332,36 @@ export async function sendCredentialEmail(payload) {
         };
     }
     // Attempt real SMTP dispatch via company-configured SMTP (Settings -> Integrations) or .env fallback
-    const smtpDetails = await getCompanySmtpTransporter();
+    const smtpDetails = await getCompanySmtpTransporter(payload.companyId);
     const transporter = smtpDetails?.transporter || getMailTransporter();
     const senderAddress = smtpDetails?.senderEmail || process.env.SMTP_USER || 'developer@businz.com';
     const senderDisplay = smtpDetails?.senderName || 'Businz HRMS';
     const mailFrom = process.env.SMTP_FROM || `"${senderDisplay}" <${senderAddress}>`;
     const bodyText = formatCredentialEmailBody(payload);
-    if (!transporter) {
+    const subject = payload.setupUrl
+        ? 'Welcome to Businz HRMS – Set Up Your Account'
+        : 'Welcome to Businz HRMS – Your Login Credentials';
+    if (isLocalEmailCaptureEnabled() && !transporter) {
+        recordLocalCapturedEmail({
+            to: payload.to.trim().toLowerCase(),
+            subject,
+            text: bodyText,
+            html: `<p>${bodyText.replace(/\n/g, '<br />')}</p>`,
+            category: 'CREDENTIAL_INVITE',
+            employeeCode: payload.employeeCode,
+            companyId: payload.companyId,
+        });
+        outboundEmailLog.push({
+            id: `mail-local-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+            to: payload.to,
+            subject,
+            employeeCode: payload.employeeCode,
+            status: 'SENT',
+            sentAt,
+        });
+        return { status: 'SENT', sentAt };
+    }
+    if (!transporter || isOutboundDisabled()) {
         const unconfiguredRecord = {
             id: `mail-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
             to: payload.to,
@@ -458,7 +524,27 @@ Businz HRMS Security Team`;
     const senderAddress = smtpDetails?.senderEmail || process.env.SMTP_USER || 'developer@businz.com';
     const senderDisplay = smtpDetails?.senderName || 'Businz HRMS';
     const mailFrom = process.env.SMTP_FROM || `"${senderDisplay}" <${senderAddress}>`;
-    if (!transporter) {
+    if (isLocalEmailCaptureEnabled() && !transporter) {
+        recordLocalCapturedEmail({
+            to: payload.to.trim().toLowerCase(),
+            subject,
+            text: body,
+            html: `<p>${body.replace(/\n/g, '<br />')}</p>`,
+            category: isLoginOtp ? 'EMAIL_LOGIN_OTP' : 'PASSWORD_RESET_OTP',
+            employeeCode: payload.employeeCode,
+            companyId: payload.companyId,
+        });
+        outboundEmailLog.push({
+            id: `mail-otp-local-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+            to: payload.to,
+            subject,
+            employeeCode: payload.employeeCode,
+            status: 'SENT',
+            sentAt,
+        });
+        return { status: 'SENT', sentAt };
+    }
+    if (!transporter || isOutboundDisabled()) {
         const unconfiguredRecord = {
             id: `mail-otp-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
             to: payload.to,
@@ -557,7 +643,19 @@ export async function sendPasswordChangedNotificationEmail(payload) {
     const senderAddress = smtpDetails?.senderEmail || process.env.SMTP_USER || 'developer@businz.com';
     const senderDisplay = smtpDetails?.senderName || 'Businz HRMS';
     const mailFrom = process.env.SMTP_FROM || `"${senderDisplay}" <${senderAddress}>`;
-    if (!transporter) {
+    if (isLocalEmailCaptureEnabled() && !transporter) {
+        recordLocalCapturedEmail({
+            to: payload.to.trim().toLowerCase(),
+            subject,
+            text: `Hello ${payload.employeeName}, your Businz HRMS password was changed on ${new Date(sentAt).toUTCString()}.`,
+            html: `<p>Your Businz HRMS password was changed on ${new Date(sentAt).toUTCString()}.</p>`,
+            category: 'PASSWORD_CHANGED',
+            employeeCode: payload.employeeCode,
+            companyId: payload.companyId,
+        });
+        return { status: 'SENT', sentAt };
+    }
+    if (!transporter || isOutboundDisabled()) {
         return {
             status: 'FAILED',
             sentAt,
