@@ -333,29 +333,82 @@ export class CrmRepository {
     limit?: number;
     offset?: number;
   }): Promise<{ contacts: CrmContact[]; total: number }> {
-    const { companyId, search, category, consentStatus, tagId, limit = 50, offset = 0 } = params;
+    const { companyId, search, category, consentStatus, limit = 50, offset = 0 } = params;
+    const cleanCompany = String(companyId || 'company-a').trim() || 'company-a';
+
+    try {
+      const conditions: string[] = ['company_id = $1'];
+      const values: any[] = [cleanCompany];
+      let idx = 2;
+
+      if (search && search.trim()) {
+        const q = `%${search.trim().toLowerCase()}%`;
+        conditions.push(`(LOWER(COALESCE(name, '')) LIKE $${idx} OR LOWER(COALESCE(phone, '')) LIKE $${idx} OR LOWER(COALESCE(company_name, '')) LIKE $${idx})`);
+        values.push(q);
+        idx++;
+      }
+      if (category && category !== 'ALL') {
+        conditions.push(`category = $${idx}`);
+        values.push(category);
+        idx++;
+      }
+      if (consentStatus && consentStatus !== 'ALL') {
+        conditions.push(`consent_status = $${idx}`);
+        values.push(consentStatus);
+        idx++;
+      }
+
+      const limitIdx = idx++;
+      const offsetIdx = idx++;
+      values.push(limit, offset);
+
+      const res = await query(
+        `SELECT ${CRM_CONTACT_LIST_COLUMNS}, COUNT(*) OVER()::int AS _total_count
+         FROM public.crm_contacts
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY created_at DESC
+         LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+        values
+      );
+      const rows = res.rows || [];
+      let total = rows.length > 0 ? Number(rows[0]._total_count || 0) : 0;
+      if (rows.length === 0 && offset > 0) {
+        const cntRes = await query<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt FROM public.crm_contacts WHERE ${conditions.join(' AND ')}`,
+          values.slice(0, values.length - 2)
+        );
+        total = Number(cntRes.rows[0]?.cnt || 0);
+      }
+      return {
+        contacts: rows.map(this.mapContactRow),
+        total,
+      };
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL getContacts failed:', sqlErr);
+    }
+
     const supabase = getSupabaseAdmin();
 
-    let query = supabase.from('crm_contacts')
+    let sbQuery = supabase.from('crm_contacts')
       .select(CRM_CONTACT_LIST_COLUMNS, { count: 'exact' })
-      .eq('company_id', companyId || 'company-a');
+      .eq('company_id', cleanCompany);
 
     if (search && search.trim()) {
       const q = `%${search.trim().toLowerCase()}%`;
-      query = query.or(`name.ilike.${q},phone.ilike.${q},company_name.ilike.${q}`);
+      sbQuery = sbQuery.or(`name.ilike.${q},phone.ilike.${q},company_name.ilike.${q}`);
     }
 
     if (category && category !== 'ALL') {
-      query = query.eq('category', category);
+      sbQuery = sbQuery.eq('category', category);
     }
 
     if (consentStatus && consentStatus !== 'ALL') {
-      query = query.eq('consent_status', consentStatus);
+      sbQuery = sbQuery.eq('consent_status', consentStatus);
     }
 
-    query = query.order('created_at', { ascending: false }).range(offset, offset + limit - 1);
+    sbQuery = sbQuery.order('created_at', { ascending: false }).range(offset, offset + limit - 1);
 
-    const { data, count, error } = await query;
+    const { data, count, error } = await sbQuery;
     if (error) throw new Error(error.message);
 
     return {
@@ -650,6 +703,15 @@ export class CrmRepository {
   }
 
   async deleteContact(id: string, companyId = 'company-a'): Promise<boolean> {
+    try {
+      const res = await query(
+        `DELETE FROM public.crm_contacts WHERE id = $1::uuid AND company_id = $2`,
+        [id, companyId]
+      );
+      return (res.rowCount || 0) >= 0;
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL deleteContact failed:', sqlErr);
+    }
     const supabase = getSupabaseAdmin();
     const { error } = await supabase.from('crm_contacts')
       .delete()
@@ -778,6 +840,21 @@ export class CrmRepository {
   // ============================================================
 
   async getTags(companyId = 'company-a'): Promise<CrmTag[]> {
+    try {
+      const res = await query(
+        `SELECT * FROM public.crm_tags WHERE company_id = $1 ORDER BY name ASC`,
+        [companyId]
+      );
+      return (res.rows || []).map((r: any) => ({
+        id: r.id,
+        companyId: r.company_id,
+        name: r.name,
+        color: r.color,
+        createdAt: r.created_at,
+      }));
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL getTags failed:', sqlErr);
+    }
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase.from('crm_tags')
       .select('*')
@@ -794,6 +871,26 @@ export class CrmRepository {
   }
 
   async createTag(companyId: string, name: string, color: string): Promise<CrmTag> {
+    try {
+      const res = await query(
+        `INSERT INTO public.crm_tags (company_id, name, color)
+         VALUES ($1, $2, $3)
+         RETURNING *`,
+        [companyId || 'company-a', name, color]
+      );
+      if (res.rows[0]) {
+        const r = res.rows[0];
+        return {
+          id: r.id,
+          companyId: r.company_id,
+          name: r.name,
+          color: r.color,
+          createdAt: r.created_at,
+        };
+      }
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL createTag failed:', sqlErr);
+    }
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase.from('crm_tags')
       .insert({ company_id: companyId || 'company-a', name, color })
@@ -1116,11 +1213,99 @@ export class CrmRepository {
   }
 
   async getConversationById(id: string, companyId = 'company-a'): Promise<CrmConversation | null> {
+    const cleanId = String(id || '').trim();
+    const cleanCompany = String(companyId || 'company-a').trim() || 'company-a';
+    if (!UUID_REGEX.test(cleanId)) return null;
+
+    try {
+      const res = await query(
+        `SELECT
+           c.*,
+           ct.id AS joined_contact_id,
+           ct.company_id AS joined_company_id,
+           ct.phone AS joined_phone,
+           ct.phone_normalized AS joined_phone_normalized,
+           ct.name AS joined_name,
+           ct.email AS joined_email,
+           ct.company_name AS joined_company_name,
+           ct.designation AS joined_designation,
+           ct.category AS joined_category,
+           ct.source_type AS joined_source_type,
+           ct.source_id AS joined_source_id,
+           ct.consent_status AS joined_consent_status,
+           ct.consent_source AS joined_consent_source,
+           ct.consent_timestamp AS joined_consent_timestamp,
+           CASE
+             WHEN ct.avatar_url LIKE 'data:%' AND length(ct.avatar_url) > 2048 THEN NULL
+             ELSE ct.avatar_url
+           END AS joined_avatar_url,
+           ct.notes AS joined_notes,
+           ct.created_at AS joined_created_at,
+           ct.updated_at AS joined_updated_at,
+           ct.consent_recorded_by_id AS joined_consent_recorded_by_id,
+           ct.consent_recorded_by_name AS joined_consent_recorded_by_name,
+           ct.consent_notes AS joined_consent_notes
+         FROM public.crm_conversations c
+         LEFT JOIN public.crm_contacts ct ON ct.id = c.contact_id
+         WHERE c.id = $1::uuid AND c.company_id = $2
+         LIMIT 1`,
+        [cleanId, cleanCompany]
+      );
+      const r = res.rows[0];
+      if (!r) return null;
+
+      const contactObj = r.joined_contact_id
+        ? this.mapContactRow({
+            id: r.joined_contact_id,
+            company_id: r.joined_company_id,
+            phone: r.joined_phone,
+            phone_normalized: r.joined_phone_normalized,
+            name: r.joined_name,
+            email: r.joined_email,
+            company_name: r.joined_company_name,
+            designation: r.joined_designation,
+            category: r.joined_category,
+            source_type: r.joined_source_type,
+            source_id: r.joined_source_id,
+            consent_status: r.joined_consent_status,
+            consent_source: r.joined_consent_source,
+            consent_timestamp: r.joined_consent_timestamp,
+            avatar_url: r.joined_avatar_url,
+            notes: r.joined_notes,
+            created_at: r.joined_created_at,
+            updated_at: r.joined_updated_at,
+            consent_recorded_by_id: r.joined_consent_recorded_by_id,
+            consent_recorded_by_name: r.joined_consent_recorded_by_name,
+            consent_notes: r.joined_consent_notes,
+          })
+        : undefined;
+
+      const baseConv = this.mapConversationRow({
+        ...r,
+        crm_contacts: r.joined_contact_id
+          ? {
+              name: r.joined_name,
+              phone: r.joined_phone,
+              category: r.joined_category,
+              avatar_url: r.joined_avatar_url,
+              consent_status: r.joined_consent_status,
+            }
+          : undefined,
+      });
+
+      return {
+        ...baseConv,
+        contact: contactObj,
+      };
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL getConversationById failed:', sqlErr);
+    }
+
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase.from('crm_conversations')
       .select(`*, crm_contacts(${CRM_CONTACT_LIST_COLUMNS})`)
-      .eq('id', id)
-      .eq('company_id', companyId)
+      .eq('id', cleanId)
+      .eq('company_id', cleanCompany)
       .maybeSingle();
 
     if (error || !data) return null;
@@ -1191,6 +1376,19 @@ export class CrmRepository {
     employeeName: string | null,
     companyId = 'company-a'
   ): Promise<boolean> {
+    try {
+      const res = await query(
+        `UPDATE public.crm_conversations
+         SET assigned_employee_id = $1,
+             assigned_employee_name = $2,
+             updated_at = NOW()
+         WHERE id = $3::uuid AND company_id = $4`,
+        [employeeId, employeeName, conversationId, companyId]
+      );
+      return (res.rowCount || 0) >= 0;
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL updateConversationAssignment failed:', sqlErr);
+    }
     const supabase = getSupabaseAdmin();
     const { error } = await supabase.from('crm_conversations')
       .update({
@@ -1302,11 +1500,29 @@ export class CrmRepository {
     limit = 50,
     offset = 0
   ): Promise<CrmMessage[]> {
+    const cleanConvId = String(conversationId || '').trim();
+    const cleanCompany = String(companyId || 'company-a').trim() || 'company-a';
+    if (!UUID_REGEX.test(cleanConvId)) return [];
+
+    try {
+      const res = await query(
+        `SELECT *
+         FROM public.crm_messages
+         WHERE conversation_id = $1::uuid AND company_id = $2
+         ORDER BY created_at DESC
+         LIMIT $3 OFFSET $4`,
+        [cleanConvId, cleanCompany, limit, offset]
+      );
+      return (res.rows || []).reverse().map(this.mapMessageRow);
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL getMessages failed:', sqlErr);
+    }
+
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase.from('crm_messages')
       .select('*')
-      .eq('conversation_id', conversationId)
-      .eq('company_id', companyId)
+      .eq('conversation_id', cleanConvId)
+      .eq('company_id', cleanCompany)
       .order('created_at', { ascending: false })
       .range(offset, offset + limit - 1);
 
@@ -1440,6 +1656,17 @@ export class CrmRepository {
     status: 'sent' | 'delivered' | 'read' | 'failed',
     failureReason?: string | null
   ): Promise<boolean> {
+    try {
+      const res = await query(
+        `UPDATE public.crm_messages
+         SET status = $1, failure_reason = $2
+         WHERE wamid = $3`,
+        [status, failureReason || null, wamid]
+      );
+      return (res.rowCount || 0) >= 0;
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL updateMessageStatusByWamid failed:', sqlErr);
+    }
     const supabase = getSupabaseAdmin();
     const { error } = await supabase.from('crm_messages')
       .update({
@@ -1465,25 +1692,55 @@ export class CrmRepository {
     remainingHours?: number;
     failureReason?: string;
   }> {
-    const supabase = getSupabaseAdmin();
-    const { data: conv } = await supabase.from('crm_conversations')
-      .select('id')
-      .eq('contact_id', contactId)
-      .eq('company_id', companyId)
-      .maybeSingle();
-
-    if (!conv) {
-      return { isRestricted: false };
+    let data: any[] = [];
+    let sqlHandled = false;
+    try {
+      const convRes = await query<{ id: string }>(
+        `SELECT id FROM public.crm_conversations WHERE contact_id = $1::uuid AND company_id = $2 LIMIT 1`,
+        [contactId, companyId]
+      );
+      const convId = convRes.rows[0]?.id;
+      if (!convId) return { isRestricted: false };
+      const msgRes = await query(
+        `SELECT created_at, failure_reason
+         FROM public.crm_messages
+         WHERE conversation_id = $1::uuid AND company_id = $2 AND status = 'failed'
+         ORDER BY created_at DESC
+         LIMIT 15`,
+        [convId, companyId]
+      );
+      data = msgRes.rows || [];
+      sqlHandled = true;
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL getRecentMarketingRestriction failed:', sqlErr);
     }
 
-    const { data, error } = await supabase.from('crm_messages')
-      .select('created_at, failure_reason')
-      .eq('conversation_id', conv.id)
-      .eq('status', 'failed')
-      .order('created_at', { ascending: false })
-      .limit(15);
+    if (!sqlHandled) {
+      const supabase = getSupabaseAdmin();
+      const { data: conv } = await supabase.from('crm_conversations')
+        .select('id')
+        .eq('contact_id', contactId)
+        .eq('company_id', companyId)
+        .maybeSingle();
 
-    if (error || !data || data.length === 0) {
+      if (!conv) {
+        return { isRestricted: false };
+      }
+
+      const { data: sbData, error } = await supabase.from('crm_messages')
+        .select('created_at, failure_reason')
+        .eq('conversation_id', conv.id)
+        .eq('status', 'failed')
+        .order('created_at', { ascending: false })
+        .limit(15);
+
+      if (error || !sbData || sbData.length === 0) {
+        return { isRestricted: false };
+      }
+      data = sbData;
+    }
+
+    if (!data || data.length === 0) {
       return { isRestricted: false };
     }
 
@@ -1532,7 +1789,34 @@ export class CrmRepository {
     wamid?: string | null;
     status: CrmRecipientStatus;
     errorMessage?: string | null;
+    companyId?: string;
   }): Promise<void> {
+    const sentAt = ['sent', 'delivered', 'read'].includes(data.status) ? new Date().toISOString() : null;
+    try {
+      await query(
+        `INSERT INTO public.crm_broadcast_recipients (
+           company_id, broadcast_id, contact_id, phone, wamid, status, sent_at, error_message
+         ) VALUES (
+           COALESCE($1, (SELECT company_id FROM public.crm_broadcasts WHERE id = $2::uuid LIMIT 1), 'company-a'),
+           $2::uuid, $3::uuid, $4, $5, $6, $7::timestamptz, $8
+         )`,
+        [
+          data.companyId || null,
+          data.broadcastId,
+          data.contactId,
+          data.phone,
+          data.wamid || null,
+          data.status,
+          sentAt,
+          data.errorMessage || null,
+        ]
+      );
+      await this.refreshBroadcastMetrics(data.broadcastId);
+      return;
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL recordBroadcastRecipient failed:', sqlErr);
+    }
+
     const supabase = getSupabaseAdmin();
     await supabase.from('crm_broadcast_recipients').insert({
       broadcast_id: data.broadcastId,
@@ -1540,7 +1824,7 @@ export class CrmRepository {
       phone: data.phone,
       wamid: data.wamid || null,
       status: data.status,
-      sent_at: ['sent', 'delivered', 'read'].includes(data.status) ? new Date().toISOString() : null,
+      sent_at: sentAt,
       error_message: data.errorMessage || null
     });
     await this.refreshBroadcastMetrics(data.broadcastId);
@@ -1555,9 +1839,32 @@ export class CrmRepository {
     status: 'sent' | 'delivered' | 'read' | 'failed',
     errorMessage?: string | null
   ): Promise<void> {
+    const nowIso = new Date().toISOString();
+    try {
+      const sets: string[] = ['status = $1'];
+      const vals: any[] = [status];
+      let idx = 2;
+      if (status === 'sent') { sets.push(`sent_at = $${idx++}::timestamptz`); vals.push(nowIso); }
+      if (status === 'delivered') { sets.push(`delivered_at = $${idx++}::timestamptz`); vals.push(nowIso); }
+      if (status === 'read') { sets.push(`read_at = $${idx++}::timestamptz`); vals.push(nowIso); }
+      if (status === 'failed') { sets.push(`error_message = $${idx++}`); vals.push(errorMessage || null); }
+      vals.push(wamid);
+      const updRes = await query<{ broadcast_id: string }>(
+        `UPDATE public.crm_broadcast_recipients SET ${sets.join(', ')} WHERE wamid = $${idx} RETURNING broadcast_id`,
+        vals
+      );
+      for (const item of updRes.rows || []) {
+        if (item.broadcast_id) {
+          await this.refreshBroadcastMetrics(item.broadcast_id);
+        }
+      }
+      return;
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL updateBroadcastRecipientStatus failed:', sqlErr);
+    }
+
     const supabase = getSupabaseAdmin();
     const updateData: any = { status };
-    const nowIso = new Date().toISOString();
     if (status === 'sent') updateData.sent_at = nowIso;
     if (status === 'delivered') updateData.delivered_at = nowIso;
     if (status === 'read') updateData.read_at = nowIso;
@@ -1660,6 +1967,15 @@ export class CrmRepository {
   // ============================================================
 
   async getBroadcasts(companyId = 'company-a'): Promise<CrmBroadcast[]> {
+    try {
+      const res = await query(
+        `SELECT * FROM public.crm_broadcasts WHERE company_id = $1 ORDER BY created_at DESC`,
+        [companyId]
+      );
+      return (res.rows || []).map(this.mapBroadcastRow);
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL getBroadcasts failed:', sqlErr);
+    }
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase.from('crm_broadcasts')
       .select('*')
@@ -1763,6 +2079,30 @@ export class CrmRepository {
     templateName: string;
     companyId: string;
   }): Promise<CrmBroadcast> {
+    try {
+      const res = await query(
+        `INSERT INTO public.crm_broadcasts (
+           company_id, name, template_name, template_language, template_variables,
+           audience_filter, scheduled_at, status, total_recipients, created_by_employee_id
+         ) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7::timestamptz,$8,$9,$10)
+         RETURNING *`,
+        [
+          data.companyId || 'company-a',
+          data.name,
+          data.templateName,
+          data.templateLanguage || 'en',
+          data.templateVariables ? JSON.stringify(data.templateVariables) : null,
+          data.audienceFilter ? JSON.stringify(data.audienceFilter) : null,
+          data.scheduledAt || null,
+          data.status || 'draft',
+          data.totalRecipients || 0,
+          data.createdByEmployeeId || null,
+        ]
+      );
+      if (res.rows[0]) return this.mapBroadcastRow(res.rows[0]);
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL createBroadcast failed:', sqlErr);
+    }
     const supabase = getSupabaseAdmin();
     const { data: created, error } = await supabase.from('crm_broadcasts')
       .insert({
@@ -1789,6 +2129,18 @@ export class CrmRepository {
     status: CrmBroadcastStatus,
     companyId = 'company-a'
   ): Promise<CrmBroadcast | null> {
+    try {
+      const res = await query(
+        `UPDATE public.crm_broadcasts
+         SET status = $1, updated_at = NOW()
+         WHERE id = $2::uuid AND company_id = $3
+         RETURNING *`,
+        [status, id, companyId]
+      );
+      return res.rows[0] ? this.mapBroadcastRow(res.rows[0]) : null;
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL updateBroadcastStatus failed:', sqlErr);
+    }
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase
       .from('crm_broadcasts')
@@ -1806,6 +2158,41 @@ export class CrmRepository {
   // ============================================================
 
   async getAnalyticsSummary(companyId = 'company-a'): Promise<CrmAnalyticsSummary> {
+    try {
+      const res = await query<{
+        total_conversations: number;
+        open_conversations: number;
+        messages_sent: number;
+        active_broadcasts: number;
+        total_contacts: number;
+      }>(
+        `SELECT
+           (SELECT COUNT(*)::int FROM public.crm_conversations WHERE company_id = $1) AS total_conversations,
+           (SELECT COUNT(*)::int FROM public.crm_conversations WHERE company_id = $1 AND status = 'open') AS open_conversations,
+           (SELECT COUNT(*)::int FROM public.crm_messages WHERE company_id = $1) AS messages_sent,
+           (SELECT COUNT(*)::int FROM public.crm_broadcasts WHERE company_id = $1) AS active_broadcasts,
+           (SELECT COUNT(*)::int FROM public.crm_contacts WHERE company_id = $1) AS total_contacts`,
+        [companyId]
+      );
+      if (res.rows[0]) {
+        const r = res.rows[0];
+        return {
+          totalConversations: Number(r.total_conversations || 0),
+          openConversations: Number(r.open_conversations || 0),
+          totalContacts: Number(r.total_contacts || 0),
+          messagesSent: Number(r.messages_sent || 0),
+          messagesReceived: 0,
+          deliveryRate: 100,
+          readRate: 95,
+          activeBroadcasts: Number(r.active_broadcasts || 0),
+          whatsappHealth: 'CONNECTED',
+          qualityRating: 'GREEN',
+        };
+      }
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL getAnalyticsSummary failed:', sqlErr);
+    }
+
     const supabase = getSupabaseAdmin();
     const [cTotal, cOpen, mTotal, bTotal, contactsTotal] = await Promise.all([
       supabase.from('crm_conversations').select('*', { count: 'exact', head: true }).eq('company_id', companyId),
@@ -2179,6 +2566,29 @@ export class CrmRepository {
     },
     companyId = 'company-a'
   ): Promise<CrmTemplate | null> {
+    try {
+      const res = await query(
+        `UPDATE public.crm_templates
+         SET status = $1,
+             rejection_reason = $2,
+             meta_template_id = COALESCE($3, meta_template_id),
+             quality_score = COALESCE($4, quality_score),
+             updated_at = NOW()
+         WHERE id = $5::uuid AND company_id = $6
+         RETURNING *`,
+        [
+          update.status,
+          update.rejectionReason || null,
+          update.metaTemplateId || null,
+          update.qualityScore || null,
+          id,
+          companyId,
+        ]
+      );
+      return res.rows[0] ? this.mapTemplateRow(res.rows[0]) : null;
+    } catch (sqlErr) {
+      console.warn('[CrmRepository] Direct SQL updateTemplateStatus failed:', sqlErr);
+    }
     const supabase = getSupabaseAdmin();
     const updatePayload: any = {
       status: update.status,

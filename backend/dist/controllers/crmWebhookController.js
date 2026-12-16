@@ -6,6 +6,7 @@
  */
 import crypto from 'crypto';
 import { query } from '../config/database.js';
+import { runWithTenantContext } from '../config/tenantTxContext.js';
 import { metaApiClient } from '../services/whatsapp/metaApiClient.js';
 import { crmRepository } from '../repositories/crmRepository.js';
 export class CrmWebhookController {
@@ -15,10 +16,10 @@ export class CrmWebhookController {
             return 'company-a';
         }
         try {
-            const res = await query(`SELECT company_id, setting_key, setting_val
-           FROM public.company_settings
-          WHERE setting_key LIKE 'whatsapp_integration%'
-             OR setting_key = 'whatsapp_config'`);
+            const res = await runWithTenantContext(null, true, () => query(`SELECT company_id, setting_key, setting_val
+             FROM public.company_settings
+            WHERE setting_key LIKE 'whatsapp_integration%'
+               OR setting_key = 'whatsapp_config'`));
             const rows = res.rows || [];
             let configuredCount = 0;
             for (const row of rows) {
@@ -64,7 +65,7 @@ export class CrmWebhookController {
         const token = req.query['hub.verify_token'];
         const challenge = req.query['hub.challenge'];
         const companyId = String(req.query['companyId'] || 'company-a').trim() || 'company-a';
-        const config = await metaApiClient.getConfig(companyId);
+        const config = await runWithTenantContext(companyId, false, () => metaApiClient.getConfig(companyId));
         const expectedToken = config?.webhookSecret || process.env.WHATSAPP_WEBHOOK_SECRET || 'businz_hrms_webhook_secret';
         if (mode === 'subscribe' && token === expectedToken) {
             console.log('[WhatsApp Webhook] Handshake verified successfully for company:', companyId);
@@ -120,147 +121,147 @@ export class CrmWebhookController {
                     const value = change.value;
                     if (!value)
                         continue;
-                    // 1. Process Message Delivery Status Updates (sent, delivered, read, failed)
-                    // Processed independently so any status error never blocks incoming customer messages
-                    const statuses = value.statuses || [];
-                    for (const st of statuses) {
-                        try {
-                            const wamid = st.id;
-                            const status = st.status; // 'sent' | 'delivered' | 'read' | 'failed'
-                            const failureReason = st.errors ? JSON.stringify(st.errors) : undefined;
-                            if (wamid && status) {
-                                console.log(`[CrmWebhook] Status update: wamid=${wamid}, status=${status}`);
-                                await crmRepository.updateMessageStatusByWamid(wamid, status, failureReason);
-                                await crmRepository.updateBroadcastRecipientStatus(wamid, status, failureReason);
-                            }
-                        }
-                        catch (err) {
-                            console.warn('[CrmWebhook] Error updating message status:', err);
-                        }
-                    }
-                    // Resolve target tenant companyId securely from Meta metadata.phone_number_id
+                    // Resolve target tenant companyId securely from Meta metadata.phone_number_id BEFORE any DB access
                     const resolvedCompanyId = await this.resolveCompanyIdForPhoneNumberId(value?.metadata?.phone_number_id);
                     if (!resolvedCompanyId) {
                         console.warn('[CrmWebhook] Dropping inbound webhook event for unmapped phone_number_id:', value?.metadata?.phone_number_id);
                         continue;
                     }
-                    // 2. Process Inbound Messages from Customers
-                    // Processed independently from statuses
-                    const messages = value.messages || [];
-                    const contactsMeta = value.contacts || [];
-                    for (const msg of messages) {
-                        try {
-                            const senderPhone = msg.from;
-                            const wamid = msg.id;
-                            const contactMeta = contactsMeta.find((c) => c.wa_id === senderPhone);
-                            const customerName = contactMeta?.profile?.name || `Customer ${senderPhone}`;
-                            console.log(`[CrmWebhook] Inbound customer message from ${customerName} (${senderPhone}), company=${resolvedCompanyId}, wamid: ${wamid}`);
-                            // Find or create contact using normalized matching across phone formats within resolvedCompanyId
-                            let contact = await crmRepository.getContactById(senderPhone, resolvedCompanyId);
-                            if (!contact) {
-                                console.log(`[CrmWebhook] No existing contact found for ${senderPhone}. Upserting new contact...`);
-                                contact = await crmRepository.upsertContact({
+                    await runWithTenantContext(resolvedCompanyId, false, async () => {
+                        // 1. Process Message Delivery Status Updates (sent, delivered, read, failed)
+                        const statuses = value.statuses || [];
+                        for (const st of statuses) {
+                            try {
+                                const wamid = st.id;
+                                const status = st.status; // 'sent' | 'delivered' | 'read' | 'failed'
+                                const failureReason = st.errors ? JSON.stringify(st.errors) : undefined;
+                                if (wamid && status) {
+                                    console.log(`[CrmWebhook] Status update: wamid=${wamid}, status=${status}`);
+                                    await crmRepository.updateMessageStatusByWamid(wamid, status, failureReason);
+                                    await crmRepository.updateBroadcastRecipientStatus(wamid, status, failureReason);
+                                }
+                            }
+                            catch (err) {
+                                console.warn('[CrmWebhook] Error updating message status:', err);
+                            }
+                        }
+                        // 2. Process Inbound Messages from Customers
+                        const messages = value.messages || [];
+                        const contactsMeta = value.contacts || [];
+                        for (const msg of messages) {
+                            try {
+                                const senderPhone = msg.from;
+                                const wamid = msg.id;
+                                const contactMeta = contactsMeta.find((c) => c.wa_id === senderPhone);
+                                const customerName = contactMeta?.profile?.name || `Customer ${senderPhone}`;
+                                console.log(`[CrmWebhook] Inbound customer message from ${customerName} (${senderPhone}), company=${resolvedCompanyId}, wamid: ${wamid}`);
+                                // Find or create contact using normalized matching across phone formats within resolvedCompanyId
+                                let contact = await crmRepository.getContactById(senderPhone, resolvedCompanyId);
+                                if (!contact) {
+                                    console.log(`[CrmWebhook] No existing contact found for ${senderPhone}. Upserting new contact...`);
+                                    contact = await crmRepository.upsertContact({
+                                        companyId: resolvedCompanyId,
+                                        phone: senderPhone,
+                                        name: customerName,
+                                        category: 'Customers',
+                                        sourceType: 'INBOUND_CHAT',
+                                        consentStatus: 'Opted In', // Inbound customer initiation provides explicit communication consent
+                                        consentSource: 'Inbound WhatsApp Message',
+                                        consentTimestamp: new Date().toISOString()
+                                    });
+                                }
+                                else {
+                                    console.log(`[CrmWebhook] Matched existing contact: ${contact.id} (${contact.name}, ${contact.phone})`);
+                                }
+                                // Get or create conversation thread
+                                const conv = await crmRepository.getOrCreateConversation(contact.id, resolvedCompanyId);
+                                console.log(`[CrmWebhook] Conversation ID: ${conv.id} for contact: ${contact.id}`);
+                                // Determine message content
+                                let contentType = 'text';
+                                let contentText = '';
+                                let mediaUrl;
+                                let interactivePayload;
+                                if (msg.type === 'text') {
+                                    contentType = 'text';
+                                    contentText = msg.text?.body || '';
+                                }
+                                else if (msg.type === 'image') {
+                                    contentType = 'image';
+                                    contentText = msg.image?.caption || '';
+                                    mediaUrl = msg.image?.id; // Meta Media ID
+                                    interactivePayload = {
+                                        mediaId: msg.image?.id,
+                                        mimeType: msg.image?.mime_type || 'image/jpeg',
+                                        sha256: msg.image?.sha256,
+                                    };
+                                }
+                                else if (msg.type === 'sticker') {
+                                    contentType = 'image';
+                                    contentText = '';
+                                    mediaUrl = msg.sticker?.id;
+                                    interactivePayload = {
+                                        mediaId: msg.sticker?.id,
+                                        mimeType: msg.sticker?.mime_type || 'image/webp',
+                                        isSticker: true,
+                                    };
+                                }
+                                else if (msg.type === 'document') {
+                                    contentType = 'document';
+                                    contentText = msg.document?.caption || msg.document?.filename || 'Document';
+                                    mediaUrl = msg.document?.id;
+                                    interactivePayload = {
+                                        mediaId: msg.document?.id,
+                                        filename: msg.document?.filename,
+                                        mimeType: msg.document?.mime_type || 'application/pdf',
+                                        sha256: msg.document?.sha256,
+                                    };
+                                }
+                                else if (msg.type === 'video') {
+                                    contentType = 'video';
+                                    contentText = msg.video?.caption || '';
+                                    mediaUrl = msg.video?.id;
+                                    interactivePayload = {
+                                        mediaId: msg.video?.id,
+                                        mimeType: msg.video?.mime_type || 'video/mp4',
+                                        sha256: msg.video?.sha256,
+                                    };
+                                }
+                                else if (msg.type === 'audio') {
+                                    contentType = 'audio';
+                                    mediaUrl = msg.audio?.id;
+                                    interactivePayload = {
+                                        mediaId: msg.audio?.id,
+                                        mimeType: msg.audio?.mime_type || 'audio/ogg',
+                                        voice: Boolean(msg.audio?.voice),
+                                    };
+                                }
+                                else if (msg.type === 'button') {
+                                    contentType = 'interactive';
+                                    contentText = msg.button?.text || '';
+                                }
+                                else if (msg.type === 'interactive') {
+                                    contentType = 'interactive';
+                                    contentText = msg.interactive?.button_reply?.title || msg.interactive?.list_reply?.title || 'Interactive Response';
+                                }
+                                // Save inbound message
+                                const saved = await crmRepository.insertMessage({
+                                    conversationId: conv.id,
                                     companyId: resolvedCompanyId,
-                                    phone: senderPhone,
-                                    name: customerName,
-                                    category: 'Customers',
-                                    sourceType: 'INBOUND_CHAT',
-                                    consentStatus: 'Opted In', // Inbound customer initiation provides explicit communication consent
-                                    consentSource: 'Inbound WhatsApp Message',
-                                    consentTimestamp: new Date().toISOString()
+                                    senderType: 'customer',
+                                    contentType,
+                                    contentText,
+                                    mediaUrl,
+                                    interactivePayload,
+                                    wamid,
+                                    status: 'delivered'
                                 });
+                                console.log(`[CrmWebhook] Recorded inbound message: id=${saved.id}, conversationId=${conv.id}, sender=${customerName}, text="${contentText}"`);
                             }
-                            else {
-                                console.log(`[CrmWebhook] Matched existing contact: ${contact.id} (${contact.name}, ${contact.phone})`);
+                            catch (msgErr) {
+                                console.error('[CrmWebhook] Error processing individual inbound message:', msgErr);
                             }
-                            // Get or create conversation thread
-                            const conv = await crmRepository.getOrCreateConversation(contact.id, resolvedCompanyId);
-                            console.log(`[CrmWebhook] Conversation ID: ${conv.id} for contact: ${contact.id}`);
-                            // Determine message content
-                            let contentType = 'text';
-                            let contentText = '';
-                            let mediaUrl;
-                            let interactivePayload;
-                            if (msg.type === 'text') {
-                                contentType = 'text';
-                                contentText = msg.text?.body || '';
-                            }
-                            else if (msg.type === 'image') {
-                                contentType = 'image';
-                                contentText = msg.image?.caption || '';
-                                mediaUrl = msg.image?.id; // Meta Media ID
-                                interactivePayload = {
-                                    mediaId: msg.image?.id,
-                                    mimeType: msg.image?.mime_type || 'image/jpeg',
-                                    sha256: msg.image?.sha256,
-                                };
-                            }
-                            else if (msg.type === 'sticker') {
-                                contentType = 'image';
-                                contentText = '';
-                                mediaUrl = msg.sticker?.id;
-                                interactivePayload = {
-                                    mediaId: msg.sticker?.id,
-                                    mimeType: msg.sticker?.mime_type || 'image/webp',
-                                    isSticker: true,
-                                };
-                            }
-                            else if (msg.type === 'document') {
-                                contentType = 'document';
-                                contentText = msg.document?.caption || msg.document?.filename || 'Document';
-                                mediaUrl = msg.document?.id;
-                                interactivePayload = {
-                                    mediaId: msg.document?.id,
-                                    filename: msg.document?.filename,
-                                    mimeType: msg.document?.mime_type || 'application/pdf',
-                                    sha256: msg.document?.sha256,
-                                };
-                            }
-                            else if (msg.type === 'video') {
-                                contentType = 'video';
-                                contentText = msg.video?.caption || '';
-                                mediaUrl = msg.video?.id;
-                                interactivePayload = {
-                                    mediaId: msg.video?.id,
-                                    mimeType: msg.video?.mime_type || 'video/mp4',
-                                    sha256: msg.video?.sha256,
-                                };
-                            }
-                            else if (msg.type === 'audio') {
-                                contentType = 'audio';
-                                mediaUrl = msg.audio?.id;
-                                interactivePayload = {
-                                    mediaId: msg.audio?.id,
-                                    mimeType: msg.audio?.mime_type || 'audio/ogg',
-                                    voice: Boolean(msg.audio?.voice),
-                                };
-                            }
-                            else if (msg.type === 'button') {
-                                contentType = 'interactive';
-                                contentText = msg.button?.text || '';
-                            }
-                            else if (msg.type === 'interactive') {
-                                contentType = 'interactive';
-                                contentText = msg.interactive?.button_reply?.title || msg.interactive?.list_reply?.title || 'Interactive Response';
-                            }
-                            // Save inbound message
-                            const saved = await crmRepository.insertMessage({
-                                conversationId: conv.id,
-                                companyId: resolvedCompanyId,
-                                senderType: 'customer',
-                                contentType,
-                                contentText,
-                                mediaUrl,
-                                interactivePayload,
-                                wamid,
-                                status: 'delivered'
-                            });
-                            console.log(`[CrmWebhook] Recorded inbound message: id=${saved.id}, conversationId=${conv.id}, sender=${customerName}, text="${contentText}"`);
                         }
-                        catch (msgErr) {
-                            console.error('[CrmWebhook] Error processing individual inbound message:', msgErr);
-                        }
-                    }
+                    });
                 }
             }
         }

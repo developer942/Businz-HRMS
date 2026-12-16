@@ -47,18 +47,32 @@ export const buildShiftAssignmentSummary = (shifts, assignmentRows, companyId, b
 const SHIFT_REQUESTS_KEY = 'shift_requests_vps_data';
 export class ShiftRepository {
     async getAssignmentSummary(companyId, businessDate, scope) {
-        if (!isRealSupabaseConfigured())
-            throw new Error('Database is not configured');
-        const supabase = getSupabaseAdmin();
-        const { data, error } = await supabase.rpc('get_shift_assignment_summary', {
-            p_company_id: companyId,
-            p_business_date: businessDate,
-            p_scope_level: scope?.level || 'all',
-            p_scope_employee_id: scope?.employeeId || null,
-            p_scope_department: scope?.department || null,
-        });
-        if (error)
-            throw new Error(`Shift assignment summary query failed: ${error.message}`);
+        let data = null;
+        try {
+            const rpcRes = await query(`SELECT * FROM public.get_shift_assignment_summary($1, $2::date, $3, $4, $5)`, [
+                companyId,
+                businessDate,
+                scope?.level || 'all',
+                scope?.employeeId || null,
+                scope?.department || null,
+            ]);
+            data = rpcRes.rows || [];
+        }
+        catch (sqlErr) {
+            if (!isRealSupabaseConfigured())
+                throw sqlErr;
+            const supabase = getSupabaseAdmin();
+            const { data: sbData, error } = await supabase.rpc('get_shift_assignment_summary', {
+                p_company_id: companyId,
+                p_business_date: businessDate,
+                p_scope_level: scope?.level || 'all',
+                p_scope_employee_id: scope?.employeeId || null,
+                p_scope_department: scope?.department || null,
+            });
+            if (error)
+                throw new Error(`Shift assignment summary query failed: ${error.message}`);
+            data = sbData || [];
+        }
         const summaryRows = (data || []).map((row) => {
             const employees = Array.isArray(row.employees) ? row.employees : [];
             return {
@@ -70,10 +84,13 @@ export class ShiftRepository {
         });
         // Ensure all active non-exempt employees are accounted for across shifts (e.g. 31 active employees)
         try {
-            const { data: activeEmps } = await supabase
-                .from('employees')
-                .select('id, employee_id, first_name, last_name, department, designation, email, status, account_status, work_shift, profile_data')
-                .eq('company_id', companyId);
+            const empRes = await query(`SELECT e.id, e.employee_id, e.first_name, e.last_name,
+                COALESCE(d.name, '') AS department,
+                e.designation, e.email, e.status, e.account_status, e.work_shift, e.profile_data
+         FROM public.employees e
+         LEFT JOIN public.departments d ON d.id = e.department_id
+         WHERE e.company_id = $1`, [companyId]);
+            const activeEmps = empRes.rows || [];
             if (Array.isArray(activeEmps) && summaryRows.length > 0) {
                 const assignedSet = new Set();
                 for (const sRow of summaryRows) {
@@ -435,25 +452,48 @@ export class ShiftRepository {
         return all.find((s) => s.id === id) || null;
     }
     async createShift(data, companyId = 'company-a') {
-        if (!isRealSupabaseConfigured())
-            throw new Error('Database is not configured');
-        const supabase = getSupabaseAdmin();
-        const { data: row, error } = await supabase
-            .from('shifts')
-            .insert({
-            company_id: companyId,
-            shift_name: data.shiftName || 'Shift',
-            start_time: data.startTime || '09:00',
-            end_time: data.endTime || '18:00',
-            break_duration_mins: data.breakDurationMins || 45,
-            working_hours: data.workingHours || 8,
-            grace_period_mins: data.gracePeriodMins || 40,
-            color: data.color || '#0E7490',
-        })
-            .select('*')
-            .single();
-        if (error || !row)
-            throw new Error(`Shift could not be saved: ${error?.message || 'No row returned'}`);
+        let row = null;
+        try {
+            const insRes = await query(`INSERT INTO public.shifts (
+           company_id, shift_name, start_time, end_time,
+           break_duration_mins, working_hours, grace_period_mins, color
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         RETURNING *`, [
+                companyId,
+                data.shiftName || 'Shift',
+                data.startTime || '09:00',
+                data.endTime || '18:00',
+                data.breakDurationMins || 45,
+                data.workingHours || 8,
+                data.gracePeriodMins || 40,
+                data.color || '#0E7490',
+            ]);
+            row = insRes.rows[0] || null;
+        }
+        catch (sqlErr) {
+            if (!isRealSupabaseConfigured())
+                throw sqlErr;
+            const supabase = getSupabaseAdmin();
+            const { data: sbRow, error } = await supabase
+                .from('shifts')
+                .insert({
+                company_id: companyId,
+                shift_name: data.shiftName || 'Shift',
+                start_time: data.startTime || '09:00',
+                end_time: data.endTime || '18:00',
+                break_duration_mins: data.breakDurationMins || 45,
+                working_hours: data.workingHours || 8,
+                grace_period_mins: data.gracePeriodMins || 40,
+                color: data.color || '#0E7490',
+            })
+                .select('*')
+                .single();
+            if (error || !sbRow)
+                throw new Error(`Shift could not be saved: ${error?.message || 'No row returned'}`);
+            row = sbRow;
+        }
+        if (!row)
+            throw new Error('Shift could not be saved: No row returned');
         this.invalidateShiftCache();
         return {
             id: row.id,

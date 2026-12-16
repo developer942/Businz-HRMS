@@ -71,6 +71,14 @@ export class CustomerRepository {
     async generateCustomerId(companyId) {
         const year = new Date().getFullYear();
         const prefix = `CUST-${year}`;
+        try {
+            const sqlRes = await pgQuery(`SELECT public.next_customer_contact_id($1) AS id`, [companyId]);
+            if (sqlRes.rows[0]?.id)
+                return String(sqlRes.rows[0].id);
+        }
+        catch (sqlErr) {
+            console.warn('[CustomerRepository] Direct SQL generateCustomerId fallback:', sqlErr);
+        }
         if (isRealSupabaseConfigured()) {
             const supabase = getSupabaseAdmin();
             const { data, error } = await supabase.rpc('next_customer_contact_id', { p_company_id: companyId });
@@ -85,9 +93,25 @@ export class CustomerRepository {
     // 2. Find duplicates by phone within company
     async findDuplicateCustomer(companyId, phone, excludeId) {
         const normalized = this.normalizePhoneNumber(phone);
+        const variants = Array.from(new Set([phone, normalized, `+${normalized}`].filter(Boolean)));
+        try {
+            const params = [companyId, variants];
+            let sql = `SELECT * FROM public.customer_contacts WHERE company_id = $1 AND contact_number = ANY($2::text[])`;
+            if (excludeId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(excludeId)) {
+                sql += ` AND id <> $3::uuid`;
+                params.push(excludeId);
+            }
+            sql += ` LIMIT 1`;
+            const res = await pgQuery(sql, params);
+            if (res.rows[0])
+                return this.mapContactRow(res.rows[0]);
+            return null;
+        }
+        catch (sqlErr) {
+            console.warn('[CustomerRepository] Direct SQL findDuplicateCustomer fallback:', sqlErr);
+        }
         if (isRealSupabaseConfigured()) {
             const supabase = getSupabaseAdmin();
-            const variants = Array.from(new Set([phone, normalized, `+${normalized}`].filter(Boolean)));
             let query = supabase
                 .from('customer_contacts')
                 .select('*')
@@ -112,6 +136,15 @@ export class CustomerRepository {
         const cleanKey = scanIdempotencyKey.trim();
         if (!cleanKey)
             return null;
+        try {
+            const res = await pgQuery(`SELECT * FROM public.customer_contacts WHERE company_id = $1 AND scan_idempotency_key = $2 LIMIT 1`, [companyId, cleanKey]);
+            if (res.rows[0])
+                return this.mapContactRow(res.rows[0]);
+            return null;
+        }
+        catch (sqlErr) {
+            console.warn('[CustomerRepository] Direct SQL findCustomerByScanIdempotencyKey fallback:', sqlErr);
+        }
         if (isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
@@ -126,7 +159,6 @@ export class CustomerRepository {
                     return this.mapContactRow(data);
             }
             catch (err) {
-                // Older database without migration 044 applied yet — fall through safely
                 console.warn('Idempotency key lookup fallback:', err);
             }
         }
@@ -138,7 +170,64 @@ export class CustomerRepository {
         const companyId = data.companyId || 'company-a';
         const now = new Date().toISOString();
         if (data.id) {
-            // Update existing
+            // Update existing (Direct PostgreSQL first — FORCE RLS safe!)
+            const consentVal = !data.consentStatus || data.consentStatus === 'Unknown' ? 'Opted In' : data.consentStatus;
+            try {
+                const sets = [
+                    'customer_name = $1',
+                    'company_name = $2',
+                    'designation = $3',
+                    'contact_number = $4',
+                    'alternate_contact_number = $5',
+                    'email = $6',
+                    'address = $7',
+                    'website = $8',
+                    'consent_status = $9::hr_whatsapp_consent_status',
+                    'consent_timestamp = COALESCE($10::timestamptz, consent_timestamp)',
+                    'consent_source = COALESCE($11, consent_source)',
+                    'consent_purpose = COALESCE($12, consent_purpose)',
+                    'notes = $13',
+                    'updated_at = $14::timestamptz',
+                ];
+                const vals = [
+                    data.customerName,
+                    data.companyName || null,
+                    data.designation || null,
+                    data.contactNumber,
+                    data.alternateContactNumber || null,
+                    data.email || null,
+                    data.address || null,
+                    data.website || null,
+                    consentVal,
+                    data.consentTimestamp || null,
+                    data.consentSource || null,
+                    data.consentPurpose || null,
+                    data.notes || null,
+                    now,
+                ];
+                let idx = 15;
+                if (data.visitingCardUrl !== undefined) {
+                    sets.push(`visiting_card_url = $${idx++}`);
+                    vals.push(data.visitingCardUrl);
+                }
+                if (data.visitingCardBackUrl !== undefined) {
+                    sets.push(`visiting_card_back_url = $${idx++}`);
+                    vals.push(data.visitingCardBackUrl);
+                }
+                if (data.additionalContactDetails !== undefined) {
+                    sets.push(`additional_contact_details = $${idx++}::jsonb`);
+                    vals.push(JSON.stringify(data.additionalContactDetails || {}));
+                }
+                vals.push(data.id, companyId);
+                const updRes = await pgQuery(`UPDATE public.customer_contacts SET ${sets.join(', ')}
+           WHERE id = $${idx}::uuid AND company_id = $${idx + 1}
+           RETURNING *`, vals);
+                if (updRes.rows[0])
+                    return this.mapContactRow(updRes.rows[0]);
+            }
+            catch (sqlErr) {
+                console.warn('[CustomerRepository] Direct SQL update customer fallback:', sqlErr);
+            }
             if (isRealSupabaseConfigured()) {
                 const supabase = getSupabaseAdmin();
                 const baseUpdate = {
@@ -220,6 +309,52 @@ export class CustomerRepository {
             createdAt: now,
             updatedAt: now
         };
+        try {
+            const insRes = await pgQuery(`INSERT INTO public.customer_contacts (
+           company_id, customer_id, customer_name, company_name, designation,
+           contact_number, alternate_contact_number, email, address, website,
+           visiting_card_url, visiting_card_back_url, additional_contact_details, scan_idempotency_key,
+           collected_by_id, collected_by_name, collected_date,
+           consent_status, consent_timestamp, consent_source, consent_purpose, notes
+         ) VALUES (
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,$17::timestamptz,
+           $18::hr_whatsapp_consent_status,$19::timestamptz,$20,$21,$22
+         )
+         RETURNING *`, [
+                newRecord.companyId,
+                newRecord.customerId,
+                newRecord.customerName,
+                newRecord.companyName || null,
+                newRecord.designation || null,
+                newRecord.contactNumber,
+                newRecord.alternateContactNumber || null,
+                newRecord.email || null,
+                newRecord.address || null,
+                newRecord.website || null,
+                newRecord.visitingCardUrl || null,
+                newRecord.visitingCardBackUrl || null,
+                JSON.stringify(newRecord.additionalContactDetails || {}),
+                newRecord.scanIdempotencyKey || null,
+                newRecord.collectedById && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(newRecord.collectedById) ? newRecord.collectedById : null,
+                newRecord.collectedByName || null,
+                newRecord.collectedDate,
+                newRecord.consentStatus,
+                newRecord.consentTimestamp || null,
+                newRecord.consentSource || null,
+                newRecord.consentPurpose || null,
+                newRecord.notes || null,
+            ]);
+            if (insRes.rows[0])
+                return this.mapContactRow(insRes.rows[0]);
+        }
+        catch (sqlErr) {
+            if (newRecord.scanIdempotencyKey && /uq_customer_contacts_scan_idem|duplicate key/i.test(sqlErr?.message || '')) {
+                const raced = await this.findCustomerByScanIdempotencyKey(companyId, newRecord.scanIdempotencyKey);
+                if (raced)
+                    return raced;
+            }
+            console.warn('[CustomerRepository] Direct SQL insert customer fallback:', sqlErr?.message || sqlErr);
+        }
         if (isRealSupabaseConfigured()) {
             const supabase = getSupabaseAdmin();
             const baseInsert = {
@@ -282,6 +417,32 @@ export class CustomerRepository {
             ...data,
             timestamp: now
         };
+        try {
+            await pgQuery(`INSERT INTO public.customer_consent_records (
+           company_id, customer_contact_id, consent_status, source, purpose,
+           recorded_by_id, recorded_by_name, ip_address, notes
+         ) VALUES ($1,$2::uuid,$3::hr_whatsapp_consent_status,$4,$5,$6,$7,$8,$9)`, [
+                record.companyId,
+                record.customerContactId,
+                record.consentStatus,
+                record.source || null,
+                record.purpose || null,
+                record.recordedById && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(record.recordedById) ? record.recordedById : null,
+                record.recordedByName || null,
+                record.ipAddress || null,
+                record.notes || null,
+            ]);
+            await pgQuery(`UPDATE public.customer_contacts
+         SET consent_status = $1::hr_whatsapp_consent_status,
+             consent_timestamp = $2::timestamptz,
+             consent_source = $3,
+             consent_purpose = $4
+         WHERE id = $5::uuid AND company_id = $6`, [record.consentStatus, now, record.source || null, record.purpose || null, record.customerContactId, record.companyId]);
+            return record;
+        }
+        catch (sqlErr) {
+            console.warn('[CustomerRepository] Direct SQL recordConsent fallback:', sqlErr);
+        }
         if (isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
@@ -489,6 +650,17 @@ export class CustomerRepository {
         if (!cleanId)
             return null;
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanId);
+        try {
+            const res = await pgQuery(isUuid
+                ? `SELECT * FROM public.customer_contacts WHERE id = $1::uuid AND company_id = $2 LIMIT 1`
+                : `SELECT * FROM public.customer_contacts WHERE customer_id = $1 AND company_id = $2 LIMIT 1`, [cleanId, companyId]);
+            if (res.rows[0])
+                return this.mapContactRow(res.rows[0]);
+            return null;
+        }
+        catch (sqlErr) {
+            console.warn('[CustomerRepository] Direct SQL getCustomerById fallback:', sqlErr);
+        }
         if (isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
@@ -515,6 +687,27 @@ export class CustomerRepository {
         const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
         const uuidIds = uniqueIds.filter(v => uuidRegex.test(v));
         const codeIds = uniqueIds.filter(v => !uuidRegex.test(v));
+        try {
+            const foundById = new Map();
+            if (uuidIds.length > 0) {
+                const res = await pgQuery(`SELECT * FROM public.customer_contacts WHERE company_id = $1 AND id = ANY($2::uuid[])`, [companyId, uuidIds]);
+                for (const row of res.rows || []) {
+                    const mapped = this.mapContactRow(row);
+                    foundById.set(mapped.id, mapped);
+                }
+            }
+            if (codeIds.length > 0) {
+                const res = await pgQuery(`SELECT * FROM public.customer_contacts WHERE company_id = $1 AND customer_id = ANY($2::text[])`, [companyId, codeIds]);
+                for (const row of res.rows || []) {
+                    const mapped = this.mapContactRow(row);
+                    foundById.set(mapped.id, mapped);
+                }
+            }
+            return Array.from(foundById.values());
+        }
+        catch (sqlErr) {
+            console.warn('[CustomerRepository] Direct SQL getCustomersByIds fallback:', sqlErr);
+        }
         if (isRealSupabaseConfigured()) {
             const supabase = getSupabaseAdmin();
             const foundById = new Map();
@@ -553,6 +746,21 @@ export class CustomerRepository {
         const cleanId = id.trim();
         if (!cleanId)
             return null;
+        try {
+            const existing = await this.getCustomerById(cleanId, companyId);
+            if (!existing)
+                return null;
+            const delRes = await pgQuery(`DELETE FROM public.customer_contacts WHERE id = $1::uuid AND company_id = $2 RETURNING *`, [existing.id, companyId]);
+            if (!delRes.rows[0])
+                return null;
+            const memIdx = inMemoryCustomers.findIndex(c => c.companyId === companyId && (c.id === existing.id || c.customerId === existing.customerId));
+            if (memIdx !== -1)
+                inMemoryCustomers.splice(memIdx, 1);
+            return this.mapContactRow(delRes.rows[0]);
+        }
+        catch (sqlErr) {
+            console.warn('[CustomerRepository] Direct SQL deleteCustomer fallback:', sqlErr);
+        }
         if (isRealSupabaseConfigured()) {
             const existing = await this.getCustomerById(cleanId, companyId);
             if (!existing)
@@ -593,6 +801,24 @@ export class CustomerRepository {
             return { deletedCount: 0, deletedIds: [], deletedCustomers: [] };
         }
         const matchedIds = matches.map(m => m.id);
+        try {
+            const delRes = await pgQuery(`DELETE FROM public.customer_contacts WHERE id = ANY($1::uuid[]) AND company_id = $2 RETURNING *`, [matchedIds, companyId]);
+            const deletedCustomers = (delRes.rows || []).map(row => this.mapContactRow(row));
+            const deletedIdSet = new Set(deletedCustomers.map(c => c.id));
+            for (let i = inMemoryCustomers.length - 1; i >= 0; i--) {
+                if (inMemoryCustomers[i].companyId === companyId && deletedIdSet.has(inMemoryCustomers[i].id)) {
+                    inMemoryCustomers.splice(i, 1);
+                }
+            }
+            return {
+                deletedCount: deletedCustomers.length,
+                deletedIds: deletedCustomers.map(c => c.id),
+                deletedCustomers,
+            };
+        }
+        catch (sqlErr) {
+            console.warn('[CustomerRepository] Direct SQL deleteCustomers fallback:', sqlErr);
+        }
         if (isRealSupabaseConfigured()) {
             const supabase = getSupabaseAdmin();
             const { data, error } = await supabase
@@ -637,6 +863,15 @@ export class CustomerRepository {
     }
     // 7. WhatsApp Templates: List
     async getTemplates(companyId) {
+        try {
+            const res = await pgQuery(`SELECT * FROM public.whatsapp_templates WHERE company_id = $1 ORDER BY created_at DESC`, [companyId]);
+            if (res.rows && res.rows.length > 0) {
+                return res.rows.map(this.mapTemplateRow);
+            }
+        }
+        catch (sqlErr) {
+            console.warn('[CustomerRepository] Direct SQL getTemplates fallback:', sqlErr);
+        }
         if (isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
@@ -660,6 +895,35 @@ export class CustomerRepository {
         const now = new Date().toISOString();
         const companyId = template.companyId || 'company-a';
         if (template.id) {
+            try {
+                const res = await pgQuery(`UPDATE public.whatsapp_templates
+           SET template_name = $1, meta_template_name = $2, meta_template_id = $3,
+               category = $4, language = $5, body_text = $6,
+               variable_mapping = $7::jsonb, sample_values = $8::jsonb,
+               status = $9, rejection_reason = $10, is_active = $11, updated_at = $12::timestamptz
+           WHERE id = $13::uuid AND company_id = $14
+           RETURNING *`, [
+                    template.templateName,
+                    template.metaTemplateName || null,
+                    template.metaTemplateId || null,
+                    template.category || 'MARKETING',
+                    template.language || 'en',
+                    template.bodyText || '',
+                    JSON.stringify(template.variableMapping || []),
+                    JSON.stringify(template.sampleValues || {}),
+                    template.status || 'DRAFT',
+                    template.rejectionReason || null,
+                    template.isActive !== undefined ? template.isActive : true,
+                    now,
+                    template.id,
+                    companyId,
+                ]);
+                if (res.rows[0])
+                    return this.mapTemplateRow(res.rows[0]);
+            }
+            catch (sqlErr) {
+                console.warn('[CustomerRepository] Direct SQL update template fallback:', sqlErr);
+            }
             if (isRealSupabaseConfigured()) {
                 try {
                     const supabase = getSupabaseAdmin();
@@ -714,6 +978,33 @@ export class CustomerRepository {
             createdAt: now,
             updatedAt: now
         };
+        try {
+            const res = await pgQuery(`INSERT INTO public.whatsapp_templates (
+           company_id, template_name, meta_template_name, meta_template_id,
+           category, language, body_text, variable_mapping, sample_values,
+           status, rejection_reason, is_active, created_by_id
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13)
+         RETURNING *`, [
+                newTmpl.companyId,
+                newTmpl.templateName,
+                newTmpl.metaTemplateName || null,
+                newTmpl.metaTemplateId || null,
+                newTmpl.category || 'MARKETING',
+                newTmpl.language || 'en',
+                newTmpl.bodyText || '',
+                JSON.stringify(newTmpl.variableMapping || []),
+                JSON.stringify(newTmpl.sampleValues || {}),
+                newTmpl.status || 'DRAFT',
+                newTmpl.rejectionReason || null,
+                newTmpl.isActive,
+                newTmpl.createdById || null,
+            ]);
+            if (res.rows[0])
+                return this.mapTemplateRow(res.rows[0]);
+        }
+        catch (sqlErr) {
+            console.warn('[CustomerRepository] Direct SQL insert template fallback:', sqlErr);
+        }
         if (isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
@@ -771,6 +1062,39 @@ export class CustomerRepository {
             createdAt: now,
             updatedAt: now
         };
+        try {
+            const res = await pgQuery(`INSERT INTO public.whatsapp_messages (
+           company_id, customer_contact_id, customer_name, recipient_phone,
+           template_id, template_name, rendered_body, sent_by_id, sent_by_name,
+           provider_message_id, status, error_code, error_message, sent_at, raw_response
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::timestamptz,$15::jsonb)
+         RETURNING *`, [
+                newMsg.companyId,
+                newMsg.customerContactId || null,
+                newMsg.customerName || null,
+                newMsg.recipientPhone,
+                newMsg.templateId || null,
+                newMsg.templateName || null,
+                newMsg.renderedBody || null,
+                newMsg.sentById || null,
+                newMsg.sentByName || null,
+                newMsg.providerMessageId || null,
+                newMsg.status,
+                newMsg.errorCode || null,
+                newMsg.errorMessage || null,
+                newMsg.sentAt,
+                newMsg.rawResponse ? JSON.stringify(newMsg.rawResponse) : null,
+            ]);
+            if (res.rows[0]) {
+                if (newMsg.customerContactId) {
+                    await pgQuery(`UPDATE public.customer_contacts SET last_whatsapp_status = $1 WHERE id = $2::uuid AND company_id = $3`, [newMsg.status, newMsg.customerContactId, newMsg.companyId]).catch(() => { });
+                }
+                return this.mapMessageRow(res.rows[0]);
+            }
+        }
+        catch (sqlErr) {
+            console.warn('[CustomerRepository] Direct SQL saveMessage fallback:', sqlErr);
+        }
         if (isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
@@ -820,6 +1144,37 @@ export class CustomerRepository {
     // 10. Update WhatsApp Delivery Status via Webhook
     async updateMessageStatusByProviderId(providerMessageId, status, timestamp, errorInfo) {
         const now = timestamp || new Date().toISOString();
+        try {
+            const sets = ['status = $1', 'updated_at = NOW()'];
+            const vals = [status];
+            let idx = 2;
+            if (status === 'delivered') {
+                sets.push(`delivered_at = $${idx++}::timestamptz`);
+                vals.push(now);
+            }
+            if (status === 'read') {
+                sets.push(`read_at = $${idx++}::timestamptz`);
+                vals.push(now);
+            }
+            if (errorInfo?.code) {
+                sets.push(`error_code = $${idx++}`);
+                vals.push(errorInfo.code);
+            }
+            if (errorInfo?.message) {
+                sets.push(`error_message = $${idx++}`);
+                vals.push(errorInfo.message);
+            }
+            vals.push(providerMessageId);
+            const updRes = await pgQuery(`UPDATE public.whatsapp_messages SET ${sets.join(', ')} WHERE provider_message_id = $${idx} RETURNING customer_contact_id, company_id`, vals);
+            const updatedRow = updRes.rows[0];
+            if (updatedRow?.customer_contact_id) {
+                await pgQuery(`UPDATE public.customer_contacts SET last_whatsapp_status = $1 WHERE id = $2::uuid AND company_id = $3`, [status, updatedRow.customer_contact_id, updatedRow.company_id]).catch(() => { });
+            }
+            return true;
+        }
+        catch (sqlErr) {
+            console.warn('[CustomerRepository] Direct SQL updateMessageStatusByProviderId fallback:', sqlErr);
+        }
         if (isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
@@ -875,6 +1230,55 @@ export class CustomerRepository {
     // 11. Get Message History with Filters
     async getMessages(options) {
         const { companyId, customerName, employeeName, templateName, status, dateFrom, dateTo, page = 1, pageSize = 15 } = options;
+        try {
+            const conditions = ['company_id = $1'];
+            const vals = [companyId];
+            let idx = 2;
+            if (customerName && customerName.trim()) {
+                conditions.push(`customer_name ILIKE $${idx++}`);
+                vals.push(`%${customerName.trim()}%`);
+            }
+            if (employeeName && employeeName !== 'All') {
+                conditions.push(`sent_by_name = $${idx++}`);
+                vals.push(employeeName);
+            }
+            if (templateName && templateName !== 'All') {
+                conditions.push(`template_name = $${idx++}`);
+                vals.push(templateName);
+            }
+            if (status && status !== 'All') {
+                conditions.push(`status = $${idx++}`);
+                vals.push(status);
+            }
+            if (dateFrom) {
+                conditions.push(`sent_at >= $${idx++}::timestamptz`);
+                vals.push(dateFrom);
+            }
+            if (dateTo) {
+                conditions.push(`sent_at <= $${idx++}::timestamptz`);
+                vals.push(`${dateTo}T23:59:59.999Z`);
+            }
+            const offsetVal = Math.max(0, (page - 1) * pageSize);
+            const limitIdx = idx++;
+            const offsetIdx = idx++;
+            vals.push(pageSize, offsetVal);
+            const res = await pgQuery(`SELECT *, COUNT(*) OVER()::int AS _total_count
+         FROM public.whatsapp_messages
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY sent_at DESC
+         LIMIT $${limitIdx} OFFSET $${offsetIdx}`, vals);
+            const rows = res.rows || [];
+            const total = rows.length > 0 ? Number(rows[0]._total_count || 0) : 0;
+            return {
+                messages: rows.map(this.mapMessageRow),
+                total,
+                page,
+                pageSize,
+            };
+        }
+        catch (sqlErr) {
+            console.warn('[CustomerRepository] Direct SQL getMessages fallback:', sqlErr);
+        }
         if (isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
