@@ -14390,14 +14390,11 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       // Strictly authoritative authenticated Employee Directory fetch (zero direct PostgREST fallback;
       // preserves last-known employees and surfaces retryable error banner if API is unreachable)
       const fetchAuthoritativeEmployees = async (): Promise<{ ok: boolean; rows: any[]; error?: string }> => {
-        const token = authService.getToken();
-        if (!token) {
+        if (!authService.getToken() && !authService.getRefreshToken()) {
           return { ok: false, rows: [], error: 'Authentication required to load employees.' };
         }
         try {
-          const res = await fetch(`${API_BASE_URL}/employees?includeInactive=true`, {
-            headers: { 'Authorization': `Bearer ${token}` },
-          });
+          const res = await authService.authFetch(`${API_BASE_URL}/employees?includeInactive=true`);
           if (res.ok) {
             const body = await res.json().catch(() => null);
             if (body && body.success === true && Array.isArray(body.data)) {

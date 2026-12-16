@@ -42,6 +42,63 @@ const resolveScopedCompanyId = (req) => {
     }
     return tenantCompany;
 };
+const SENSITIVE_EMPLOYEE_VIEW_ROLES = new Set([
+    'Super Admin',
+    'CEO',
+    'Admin',
+    'ERP Administrator',
+    'HR Manager',
+    'HR Admin',
+    'HR',
+    'Finance Manager',
+    'Finance',
+    'Accountant',
+    'Accounts',
+]);
+const SENSITIVE_EMPLOYEE_EDIT_ROLES = new Set([
+    'Super Admin',
+    'CEO',
+    'Admin',
+    'ERP Administrator',
+    'HR Manager',
+    'HR Admin',
+    'HR',
+    'Finance Manager',
+    'Finance',
+    'Accountant',
+    'Accounts',
+]);
+const SENSITIVE_EMP_FIELD_RE = /aadha+r|bank|account_?num|ifsc|salary|ctc|allowance|pan_?num|^pan$|uan|pf_?num|esi_?num|with_?pf|payroll_?elig|password|secret|token|document|kyc|identity|_versionHistory|last_?drawn|emergency_?contact|address|pincode|dob|personal_?email/i;
+function redactColleagueSensitiveFields(emp) {
+    if (!emp || typeof emp !== 'object')
+        return emp;
+    const scrubDeep = (val, depth = 0) => {
+        if (depth > 8 || val === null || val === undefined || typeof val !== 'object')
+            return val;
+        if (Array.isArray(val))
+            return val.map((item) => scrubDeep(item, depth + 1));
+        const out = {};
+        for (const [k, v] of Object.entries(val)) {
+            if (SENSITIVE_EMP_FIELD_RE.test(k))
+                continue;
+            out[k] = scrubDeep(v, depth + 1);
+        }
+        return out;
+    };
+    return scrubDeep(emp);
+}
+function hasSensitiveProfileMutation(payload) {
+    if (!payload || typeof payload !== 'object')
+        return false;
+    const sensitiveKeys = [
+        'salaryDetails', 'basicSalary', 'grossSalary', 'monthlyCtc', 'allowances', 'withPf',
+        'bankDetails', 'bankName', 'accountNumber', 'ifscCode',
+        'panNumber', 'uanNumber', 'aadhaarNumber', 'aadhaar', 'aadharNumber', 'aadhar', 'documents',
+        'basic_salary', 'gross_salary', 'bank_name', 'account_number', 'ifsc_code',
+        'pan_number', 'uan_number', 'aadhaar_number', 'aadhar_number',
+    ];
+    return sensitiveKeys.some((k) => payload[k] !== undefined);
+}
 export const getEmployees = async (req, res, next) => {
     try {
         const companyId = resolveScopedCompanyId(req);
@@ -75,6 +132,16 @@ export const getEmployees = async (req, res, next) => {
                         (callerCode && (emp.id.toLowerCase() === callerCode || emp.employeeId.toLowerCase() === callerCode || mgrId === callerCode)));
                 });
             }
+        }
+        const canViewColleagueSensitive = Boolean(req.user && SENSITIVE_EMPLOYEE_VIEW_ROLES.has(req.user.role));
+        if (!canViewColleagueSensitive) {
+            const callerUuid = String(req.user?.id || '').trim().toLowerCase();
+            const callerCode = String(req.user?.employeeId || '').trim().toLowerCase();
+            list = list.map((emp) => {
+                const isSelf = (callerUuid && emp.id.toLowerCase() === callerUuid) ||
+                    (callerCode && (emp.id.toLowerCase() === callerCode || emp.employeeId.toLowerCase() === callerCode));
+                return isSelf ? emp : redactColleagueSensitiveFields(emp);
+            });
         }
         res.status(200).json({
             success: true,
@@ -203,9 +270,14 @@ export const getEmployeeById = async (req, res, next) => {
                 }
             }
         }
+        const canViewColleagueSensitive = Boolean(req.user && SENSITIVE_EMPLOYEE_VIEW_ROLES.has(req.user.role));
+        const callerUuid = String(req.user?.id || '').trim().toLowerCase();
+        const callerCode = String(req.user?.employeeId || '').trim().toLowerCase();
+        const isSelfEmp = (callerUuid && emp.id.toLowerCase() === callerUuid) ||
+            (callerCode && (emp.id.toLowerCase() === callerCode || emp.employeeId.toLowerCase() === callerCode));
         res.status(200).json({
             success: true,
-            data: emp,
+            data: (canViewColleagueSensitive || isSelfEmp) ? emp : redactColleagueSensitiveFields(emp),
         });
     }
     catch (err) {
@@ -407,6 +479,17 @@ export const updateEmployee = async (req, res, next) => {
             delete safeBody.systemAccess.password;
             delete safeBody.systemAccess.portalPassword;
         }
+        if (hasSensitiveProfileMutation(safeBody) && (!req.user || !SENSITIVE_EMPLOYEE_EDIT_ROLES.has(req.user.role))) {
+            res.status(403).json({
+                success: false,
+                error: {
+                    code: 'SENSITIVE_PROFILE_FORBIDDEN',
+                    message: 'Salary, bank, and Aadhaar/KYC changes require an authorized HR, payroll, finance, or administrator role.',
+                    details: [],
+                },
+            });
+            return;
+        }
         const validated = updateEmployeeSchema.parse(safeBody);
         const requestedUpdateRole = String(safeBody.role || safeBody.systemAccess?.role || '').trim().toLowerCase();
         if (requestedUpdateRole === 'ceo' || requestedUpdateRole === 'super admin' || requestedUpdateRole === 'super_admin') {
@@ -511,10 +594,9 @@ export const syncEmployeeProfile = async (req, res, next) => {
             ...(validated.lastName !== undefined ? { lastName: validated.lastName } : {}),
             ...(validated.phone !== undefined ? { phone: validated.phone } : {}),
         };
-        const sensitiveChange = mergedPayload.salaryDetails !== undefined || mergedPayload.basicSalary !== undefined || mergedPayload.bankDetails !== undefined;
-        const sensitiveRoles = ['Super Admin', 'CEO', 'Admin', 'ERP Administrator', 'HR Manager', 'HR Admin', 'Finance Manager', 'HR', 'Department Manager'];
-        if (sensitiveChange && (!req.user || !sensitiveRoles.includes(req.user.role))) {
-            res.status(403).json({ success: false, error: { code: 'SENSITIVE_PROFILE_FORBIDDEN', message: 'Salary and bank changes require an authorized HR, payroll, finance, or administrator role.', details: [] } });
+        const sensitiveChange = hasSensitiveProfileMutation(mergedPayload);
+        if (sensitiveChange && (!req.user || !SENSITIVE_EMPLOYEE_EDIT_ROLES.has(req.user.role))) {
+            res.status(403).json({ success: false, error: { code: 'SENSITIVE_PROFILE_FORBIDDEN', message: 'Salary, bank, and Aadhaar/KYC changes require an authorized HR, payroll, finance, or administrator role.', details: [] } });
             return;
         }
         const actorContext = {

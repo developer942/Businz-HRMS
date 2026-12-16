@@ -83,6 +83,24 @@ const FINANCE_ADMIN_ROLES = new Set([
   'ERP Administrator',
 ]);
 
+const SENSITIVE_COLLEAGUE_KEY_RE =
+  /aadha+r|bank|account_?num|ifsc|salary|ctc|allowance|pan_?num|^pan$|uan|pf_?num|esi_?num|with_?pf|payroll_?elig|password|secret|token|document|kyc|identity|_versionHistory|last_?drawn|emergency_?contact|address|pincode|dob|personal_?email/i;
+
+function scrubSensitiveEmployeeFieldsDeep(value: unknown, depth = 0): any {
+  if (depth > 8 || value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => scrubSensitiveEmployeeFieldsDeep(item, depth + 1));
+  }
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(value as Record<string, any>)) {
+    if (SENSITIVE_COLLEAGUE_KEY_RE.test(k)) continue;
+    out[k] = scrubSensitiveEmployeeFieldsDeep(v, depth + 1);
+  }
+  return out;
+}
+
 function sanitizeEmployeeRowForDirectory(row: Record<string, any>, isSelfOrPrivileged: boolean): Record<string, any> {
   const copy = { ...row };
   delete copy.password;
@@ -98,47 +116,24 @@ function sanitizeEmployeeRowForDirectory(row: Record<string, any>, isSelfOrPrivi
     return copy;
   }
 
-  // Standard employee viewing colleague directory entry: redact confidential PII, salary, and banking fields
-  delete copy.basic_salary;
-  delete copy.gross_salary;
-  delete copy.allowances_hra;
-  delete copy.allowances_transport;
-  delete copy.allowances_medical;
-  delete copy.allowances_special;
-  delete copy.bank_name;
-  delete copy.account_number;
-  delete copy.ifsc_code;
-  delete copy.pan_number;
-  delete copy.uan_number;
-  delete copy.address;
-  delete copy.address_line1;
-  delete copy.address_line2;
-  delete copy.pincode;
-  delete copy.dob;
-  delete copy.last_drawn_salary;
-
-  if (copy.profile_data && typeof copy.profile_data === 'object') {
-    const safeProfile = { ...copy.profile_data };
-    delete safeProfile.basicSalary;
-    delete safeProfile.grossSalary;
-    delete safeProfile.allowances;
-    delete safeProfile.salaryDetails;
-    delete safeProfile.bankDetails;
-    delete safeProfile.bankName;
-    delete safeProfile.accountNumber;
-    delete safeProfile.ifscCode;
-    delete safeProfile.panNumber;
-    delete safeProfile.uanNumber;
-    delete safeProfile.currentAddress;
-    delete safeProfile.permanentAddress;
-    delete safeProfile.emergencyContact;
-    delete safeProfile.documents;
-    delete safeProfile.dob;
-    delete safeProfile.lastDrawnSalary;
-    copy.profile_data = safeProfile;
+  // Standard employee / non-HR viewing colleague directory entry:
+  // Recursively redact ALL salary, bank, Aadhaar, PAN, UAN, KYC, document, PII, and version history fields.
+  const safeCopy = scrubSensitiveEmployeeFieldsDeep(copy) as Record<string, any>;
+  delete safeCopy.phone;
+  delete safeCopy.mobile;
+  delete safeCopy.mobile_number;
+  delete safeCopy.experience_profile;
+  delete safeCopy.previous_company;
+  delete safeCopy.previous_designation;
+  delete safeCopy.previous_department;
+  delete safeCopy.previous_company_location;
+  if (safeCopy.profile_data && typeof safeCopy.profile_data === 'object') {
+    delete safeCopy.profile_data.phone;
+    delete safeCopy.profile_data.mobile;
+    delete safeCopy.profile_data.experienceDetails;
   }
 
-  return copy;
+  return safeCopy;
 }
 
 function sanitizeCompanySettingsRow(
@@ -146,10 +141,24 @@ function sanitizeCompanySettingsRow(
   isPrivileged: boolean,
   isFinanceAdmin: boolean,
   callerEmpCode: string,
-  callerUuid: string
+  callerUuid: string,
+  teamIdentifiers?: Set<string>
 ): Record<string, any> {
   if (!row || typeof row !== 'object') return row;
   const copy = { ...row };
+  const matchesCallerOrTeam = (entry: any, allowTeam: boolean): boolean => {
+    if (!entry || typeof entry !== 'object') return false;
+    const empId = String(entry.employeeId || entry.employee_id || '').trim().toLowerCase();
+    if (!empId) return false;
+    if ((callerEmpCode && empId === callerEmpCode) || (callerUuid && empId === callerUuid)) {
+      return true;
+    }
+    if (allowTeam && teamIdentifiers && teamIdentifiers.has(empId)) {
+      return true;
+    }
+    return false;
+  };
+
   if (copy.setting_key === 'employee_profiles_data' && copy.setting_val && typeof copy.setting_val === 'object') {
     const cleanedMap: Record<string, any> = {};
     for (const [key, val] of Object.entries(copy.setting_val)) {
@@ -164,54 +173,46 @@ function sanitizeCompanySettingsRow(
       if (isPrivileged || isSelf) {
         cleanedMap[key] = cleanedEntry;
       } else {
-        // Redact sensitive fields for colleagues in employee_profiles_data
-        const dirEntry = { ...cleanedEntry };
-        delete dirEntry.basicSalary;
-        delete dirEntry.grossSalary;
-        delete dirEntry.allowances;
-        delete dirEntry.salaryDetails;
-        delete dirEntry.bankDetails;
-        delete dirEntry.bankName;
-        delete dirEntry.accountNumber;
-        delete dirEntry.ifscCode;
-        delete dirEntry.panNumber;
-        delete dirEntry.uanNumber;
-        delete dirEntry.currentAddress;
-        delete dirEntry.permanentAddress;
-        delete dirEntry.emergencyContact;
-        delete dirEntry.documents;
-        delete dirEntry.dob;
+        // Recursively redact salary, bank, Aadhaar, PAN, UAN, documents, PII & _versionHistory for colleagues
+        const dirEntry = scrubSensitiveEmployeeFieldsDeep(cleanedEntry) as Record<string, any>;
+        delete dirEntry.phone;
+        delete dirEntry.mobile;
+        delete dirEntry.experienceDetails;
         cleanedMap[key] = dirEntry;
       }
     }
     copy.setting_val = cleanedMap;
   } else if (copy.setting_key === 'payroll_records_data' && Array.isArray(copy.setting_val)) {
     if (!isPrivileged && !isFinanceAdmin) {
-      copy.setting_val = copy.setting_val.filter((entry: any) => {
-        if (!entry || typeof entry !== 'object') return false;
-        const empId = String(entry.employeeId || entry.employee_id || '').trim().toLowerCase();
-        return Boolean(
-          (callerEmpCode && empId === callerEmpCode) ||
-          (callerUuid && empId === callerUuid)
-        );
-      });
+      copy.setting_val = copy.setting_val.filter((entry: any) => matchesCallerOrTeam(entry, false));
     }
   } else if (
     (copy.setting_key === 'loan_records_data' ||
-      copy.setting_key === 'leave_requests_data' ||
-      copy.setting_key === 'overtime_records_data') &&
+      copy.setting_key === 'expenses_data') &&
     Array.isArray(copy.setting_val)
   ) {
-    const canSeeAll = copy.setting_key === 'loan_records_data' ? (isPrivileged || isFinanceAdmin) : isPrivileged;
-    if (!canSeeAll) {
-      copy.setting_val = copy.setting_val.filter((entry: any) => {
-        if (!entry || typeof entry !== 'object') return false;
-        const empId = String(entry.employeeId || entry.employee_id || '').trim().toLowerCase();
-        return Boolean(
-          (callerEmpCode && empId === callerEmpCode) ||
-          (callerUuid && empId === callerUuid)
-        );
-      });
+    if (!isPrivileged && !isFinanceAdmin) {
+      copy.setting_val = copy.setting_val.filter((entry: any) => matchesCallerOrTeam(entry, false));
+    }
+  } else if (
+    (copy.setting_key === 'leave_requests_data' ||
+      copy.setting_key === 'attendance_records_data') &&
+    Array.isArray(copy.setting_val)
+  ) {
+    if (!isPrivileged) {
+      copy.setting_val = copy.setting_val.filter((entry: any) => matchesCallerOrTeam(entry, true));
+    }
+  } else if (
+    (copy.setting_key === 'overtime_records_data' ||
+      copy.setting_key === 'face_logs_data' ||
+      copy.setting_key === 'employee_rewards_data' ||
+      copy.setting_key === 'field_assignments_data' ||
+      copy.setting_key === 'trip_sessions_data' ||
+      copy.setting_key === 'tracking_alerts_data') &&
+    Array.isArray(copy.setting_val)
+  ) {
+    if (!isPrivileged) {
+      copy.setting_val = copy.setting_val.filter((entry: any) => matchesCallerOrTeam(entry, false));
     }
   }
   return copy;
@@ -226,7 +227,129 @@ const SECRET_COMPANY_SETTING_PATTERNS = [
   /^accounting_config/i,
   /^biometrics_config/i,
   /^data_deletion_requests_data$/i,
+  /^candidates_data$/i,
 ];
+
+const STANDARD_EMPLOYEE_WRITABLE_SETTINGS = new Set([
+  'shared_notifications_data',
+  'shift_requests_vps_data',
+  'shift_requests_data',
+  'loan_records_data',
+  'leave_requests_data',
+  'face_logs_data',
+  'employee_profiles_data',
+]);
+
+async function resolveManagerTeamIdentifiers(
+  callerEmpCode: string,
+  callerUuid: string
+): Promise<Set<string>> {
+  const result = new Set<string>();
+  if (!callerEmpCode && !callerUuid) return result;
+  const cacheKey = `dg_team_${callerUuid}_${callerEmpCode}`;
+  const cached = memoryCache.get<string[]>(cacheKey);
+  if (cached) {
+    cached.forEach((v) => result.add(v));
+    return result;
+  }
+  try {
+    const res = await query(
+      `SELECT id, employee_id FROM public.employees
+       WHERE (LOWER(COALESCE(reporting_manager_id::text, '')) = $1 AND $1 <> '')
+          OR (LOWER(COALESCE(reporting_manager_id::text, '')) = $2 AND $2 <> '')
+          OR (LOWER(COALESCE(profile_data->>'reportingManagerId', '')) = $1 AND $1 <> '')
+          OR (LOWER(COALESCE(profile_data->>'reportingManagerId', '')) = $2 AND $2 <> '')`,
+      [callerEmpCode, callerUuid]
+    );
+    const list: string[] = [];
+    for (const row of res.rows || []) {
+      if (row.id) {
+        const v = String(row.id).trim().toLowerCase();
+        result.add(v);
+        list.push(v);
+      }
+      if (row.employee_id) {
+        const v = String(row.employee_id).trim().toLowerCase();
+        result.add(v);
+        list.push(v);
+      }
+    }
+    memoryCache.set(cacheKey, list, 60);
+  } catch {
+    // Fail closed with empty team set on query error
+  }
+  return result;
+}
+
+function mergeOwnPendingArraySetting(params: {
+  existing: any[];
+  incoming: any[];
+  canManageAll: boolean;
+  callerEmpCode: string;
+  callerUuid: string;
+  callerName: string;
+  teamIdentifiers?: Set<string>;
+  canApproveTeam?: boolean;
+}): any[] {
+  const existingList = Array.isArray(params.existing)
+    ? params.existing.filter((r) => r && typeof r === 'object' && r.id)
+    : [];
+  const incomingList = Array.isArray(params.incoming)
+    ? params.incoming.filter((r) => r && typeof r === 'object' && r.id)
+    : [];
+
+  if (params.canManageAll) {
+    return incomingList;
+  }
+
+  const existingById = new Map<string, any>();
+  for (const rec of existingList) {
+    existingById.set(String(rec.id), rec);
+  }
+
+  const selfIds = new Set(
+    [params.callerEmpCode, params.callerUuid].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean)
+  );
+  const cleanCallerName = String(params.callerName || '').trim().toLowerCase();
+  const getEmpId = (rec: any) => String(rec.employeeId || rec.employee_id || '').trim().toLowerCase();
+  const isSelfRec = (rec: any): boolean => {
+    const eid = getEmpId(rec);
+    if (eid && selfIds.has(eid)) return true;
+    const ename = String(rec.employeeName || rec.employee_name || '').trim().toLowerCase();
+    return Boolean(cleanCallerName && ename && ename === cleanCallerName);
+  };
+  const isTeamRec = (rec: any): boolean => {
+    if (!params.canApproveTeam || !params.teamIdentifiers || params.teamIdentifiers.size === 0) return false;
+    const eid = getEmpId(rec);
+    return Boolean(eid && !selfIds.has(eid) && params.teamIdentifiers.has(eid));
+  };
+
+  const updatedExisting = existingList.map((existingRec) => {
+    if (!isTeamRec(existingRec)) return existingRec;
+    const inc = incomingList.find((r) => String(r.id) === String(existingRec.id));
+    if (!inc) return existingRec;
+    return {
+      ...existingRec,
+      status: inc.status ?? existingRec.status,
+      approvedBy: inc.approvedBy ?? existingRec.approvedBy,
+      approvedAt: inc.approvedAt ?? existingRec.approvedAt,
+      rejectionReason: inc.rejectionReason ?? existingRec.rejectionReason,
+      comments: inc.comments ?? existingRec.comments,
+    };
+  });
+
+  const newlySubmittedByCaller: any[] = [];
+  for (const rec of incomingList) {
+    const id = String(rec.id);
+    if (existingById.has(id)) continue;
+    if (!isSelfRec(rec)) continue;
+    newlySubmittedByCaller.push({
+      ...rec,
+      status: 'Pending',
+    });
+  }
+  return [...newlySubmittedByCaller, ...updatedExisting];
+}
 
 function isSecretCompanySettingKey(key: unknown): boolean {
   const normalized = String(key || '').trim();
@@ -847,24 +970,18 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
               return;
             }
             if (payload && typeof payload === 'object') {
-              // Strictly prevent self-privilege escalation & protected field tampering
-              delete payload.role_id;
-              delete payload.designation;
-              delete payload.department_id;
-              delete payload.email;
-              delete payload.employee_id;
-              delete payload.company_id;
-              delete payload.basic_salary;
-              delete payload.gross_salary;
-              delete payload.allowances_hra;
-              delete payload.allowances_transport;
-              delete payload.allowances_medical;
-              delete payload.allowances_special;
-              delete payload.account_status;
-              delete payload.status;
-              delete payload.payroll_eligible;
+              // Strictly prevent self-privilege escalation & salary/bank/Aadhaar/KYC tampering
+              const protectedTopKeys = [
+                'role_id', 'designation', 'department_id', 'email', 'employee_id', 'company_id',
+                'basic_salary', 'gross_salary', 'allowances_hra', 'allowances_transport',
+                'allowances_medical', 'allowances_special', 'bank_name', 'account_number',
+                'ifsc_code', 'branch', 'pan_number', 'uan_number', 'aadhaar_number', 'aadhaar',
+                'aadhar_number', 'aadhar', 'account_status', 'status', 'payroll_eligible',
+                'is_archived', 'deactivated_at', 'deactivated_by',
+              ];
+              for (const k of protectedTopKeys) delete payload[k];
               if (payload.profile_data && typeof payload.profile_data === 'object') {
-                delete payload.profile_data.salaryDetails;
+                payload.profile_data = scrubSensitiveEmployeeFieldsDeep(payload.profile_data);
                 delete payload.profile_data.systemAccess;
                 delete payload.profile_data.role;
               }
@@ -898,7 +1015,7 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
           error: { code: 'FORBIDDEN', message: 'Direct modifications to roles through the data gateway are disabled. Use /api/v1/rbac.' },
         });
         return;
-      } else if (table === 'shifts' || table === 'departments' || table === 'designations' || table === 'job_openings' || table === 'announcements' || table === 'shift_assignments' || table === 'field_duty_assignments') {
+      } else if (table === 'shifts' || table === 'departments' || table === 'designations' || table === 'job_openings' || table === 'announcements' || table === 'field_duty_assignments' || table === 'employee_documents') {
         if (!isHrAdmin && !isCeoUser) {
           res.status(403).json({
             success: false,
@@ -906,11 +1023,20 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
           });
           return;
         }
-      } else if (table === 'candidates') {
-        if (method !== 'POST' && !isHrAdmin && !isCeoUser) {
+      } else if (table === 'shift_assignments') {
+        const shiftActions = rolePermissions?.modulePermissions.shift || [];
+        if (!isHrAdmin && !isCeoUser && !shiftActions.includes('assign') && !shiftActions.includes('edit')) {
           res.status(403).json({
             success: false,
-            error: { code: 'FORBIDDEN', message: 'Only HR/CEO administrators can update or delete recruitment candidates.' },
+            error: { code: 'FORBIDDEN', message: 'Only authorized HR/Manager roles can modify shift assignments.' },
+          });
+          return;
+        }
+      } else if (table === 'candidates') {
+        if (!isHrAdmin && !isCeoUser) {
+          res.status(403).json({
+            success: false,
+            error: { code: 'FORBIDDEN', message: 'Only HR/CEO administrators can modify recruitment candidates.' },
           });
           return;
         }
@@ -936,7 +1062,20 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
             return;
           }
         }
-      } else if (table === 'face_logs' || table === 'shift_requests' || table === 'field_trip_sessions' || table === 'field_location_points' || table === 'field_tracking_alerts') {
+      } else if (table === 'face_logs') {
+        if (!isHrAdmin && !isCeoUser) {
+          if (method !== 'POST' || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            res.status(403).json({
+              success: false,
+              error: { code: 'FORBIDDEN', message: 'Only HR/CEO administrators can edit or delete face logs.' },
+            });
+            return;
+          }
+          if (callerUuid) {
+            payload.employee_id = callerUuid;
+          }
+        }
+      } else if (table === 'shift_requests' || table === 'field_trip_sessions' || table === 'field_location_points' || table === 'field_tracking_alerts') {
         if (!isHrAdmin && !isCeoUser) {
           if (method === 'DELETE' || method === 'PUT') {
             res.status(403).json({
@@ -970,17 +1109,54 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
           }
         }
       } else if (table === 'leave_requests' && !isHrAdmin) {
-        res.status(403).json({
-          success: false,
-          error: { code: 'FORBIDDEN', message: 'Direct mutations on leave_requests through the data gateway require HR/CEO authority. Use /api/v1/leaves.' },
-        });
-        return;
+        const leaveActions = rolePermissions?.modulePermissions.leave || [];
+        const canApproveTeamLeave = leaveActions.includes('approve') || leaveActions.includes('reject');
+        if (method === 'POST' && payload && typeof payload === 'object' && !Array.isArray(payload) && callerUuid) {
+          // Allow standard employee/manager to submit their OWN Pending leave request via Web
+          payload.employee_id = callerUuid;
+          payload.status = 'Pending';
+          delete payload.approved_by;
+          delete payload.approved_at;
+        } else if (method === 'PATCH' && canApproveTeamLeave && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+          const leaveIdFilter = new URLSearchParams(queryString).get('id') || '';
+          const leaveId = leaveIdFilter.startsWith('eq.') ? leaveIdFilter.slice(3).trim() : '';
+          const teamIds = await resolveManagerTeamIdentifiers(callerEmpCode, callerUuid);
+          const leaveRowRes = leaveId
+            ? await query(`SELECT id, employee_id FROM public.leave_requests WHERE id::text = $1 LIMIT 1`, [leaveId])
+            : { rows: [] };
+          const targetLeave = leaveRowRes.rows[0];
+          const targetEmpId = String(targetLeave?.employee_id || '').trim().toLowerCase();
+          const isOwnLeave = Boolean(targetEmpId && (targetEmpId === callerUuid || targetEmpId === callerEmpCode));
+          if (!targetLeave || isOwnLeave || !teamIds.has(targetEmpId)) {
+            res.status(403).json({
+              success: false,
+              error: { code: 'FORBIDDEN', message: 'You can only review leave requests for your direct team.' },
+            });
+            return;
+          }
+          const allowedPatch = new Set(['status', 'approved_by', 'approved_at', 'rejection_reason', 'comments', 'updated_at']);
+          for (const k of Object.keys(payload)) {
+            if (!allowedPatch.has(k)) delete payload[k];
+          }
+        } else {
+          res.status(403).json({
+            success: false,
+            error: { code: 'FORBIDDEN', message: 'Direct mutations on leave_requests through the data gateway require HR/CEO authority. Use /api/v1/leaves.' },
+          });
+          return;
+        }
       } else if (table === 'expenses' && !isHrAdmin && !isFinanceAdmin) {
-        res.status(403).json({
-          success: false,
-          error: { code: 'FORBIDDEN', message: 'Direct mutations on expenses through the data gateway require HR/Finance authority. Use /api/v1/expenses.' },
-        });
-        return;
+        if (method === 'POST' && payload && typeof payload === 'object' && !Array.isArray(payload) && callerUuid) {
+          payload.employee_id = callerUuid;
+          payload.status = 'Pending';
+          delete payload.approved_by;
+        } else {
+          res.status(403).json({
+            success: false,
+            error: { code: 'FORBIDDEN', message: 'Direct mutations on expenses through the data gateway require HR/Finance authority. Use /api/v1/expenses.' },
+          });
+          return;
+        }
       } else if (table === 'attendance_records' && !isHrAdmin) {
         res.status(403).json({
           success: false,
@@ -1110,17 +1286,12 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
         }
         if (
           !isHrAdmin &&
-          (
-            targetSettingKey === 'geofence_config' ||
-            targetSettingKey === 'attendance_config_data' ||
-            targetSettingKey === 'rbac_permissions' ||
-            targetSettingKey === 'overtime_records_data' ||
-            (targetSettingKey === 'payroll_records_data' && !isFinanceAdmin)
-          )
+          !(targetSettingKey === 'payroll_records_data' && isFinanceAdmin) &&
+          !STANDARD_EMPLOYEE_WRITABLE_SETTINGS.has(targetSettingKey)
         ) {
           res.status(403).json({
             success: false,
-            error: { code: 'FORBIDDEN', message: `Only authorized administrators can modify '${targetSettingKey}'.` },
+            error: { code: 'FORBIDDEN', message: `Only authorized administrators can modify '${targetSettingKey || 'company_settings'}'.` },
           });
           return;
         }
@@ -1187,6 +1358,7 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
             };
 
             const safeMergedMap: Record<string, any> = { ...existingMap };
+            let selfEntryFound = false;
             for (const [k, v] of Object.entries(incomingVal)) {
               if (!v || typeof v !== 'object') continue;
               const scrubbedEntry = scrubProfilePasswordFields(v as Record<string, any>);
@@ -1197,14 +1369,120 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
                 (callerEmpCode && (keyLower === callerEmpCode || entryEmpId === callerEmpCode)) ||
                 (callerUuid && (keyLower === callerUuid || entryUuid === callerUuid));
 
-              // Non-HR callers can only merge their own profile entry, never overwriting colleagues with redacted directory data
+              // Non-HR callers can only merge non-sensitive fields on their own entry, never colleagues' salary/bank/Aadhaar
               if (!isHrAdmin && !isSelfEntry) {
                 continue;
               }
-              safeMergedMap[k] = deepMergeNonBlank(existingMap[k], scrubbedEntry);
+              if (isSelfEntry) selfEntryFound = true;
+              const sanitizedForRole = isHrAdmin
+                ? scrubbedEntry
+                : (() => {
+                    const s = scrubSensitiveEmployeeFieldsDeep(scrubbedEntry) as Record<string, any>;
+                    delete s.systemAccess;
+                    delete s.role;
+                    delete s.status;
+                    delete s.accountStatus;
+                    delete s.employeeId;
+                    delete s.email;
+                    return s;
+                  })();
+              safeMergedMap[k] = deepMergeNonBlank(existingMap[k], sanitizedForRole);
+            }
+            if (!isHrAdmin && !selfEntryFound) {
+              res.status(403).json({
+                success: false,
+                error: { code: 'FORBIDDEN', message: 'You cannot modify other employees\' profiles, salary, bank, or Aadhaar details.' },
+              });
+              return;
             }
             payload.setting_val = safeMergedMap;
           }
+        }
+
+        // Safely merge leave_requests_data & shift_requests_vps_data for non-HR callers so standard employees
+        // can submit their own Pending requests without ever modifying or overwriting others' records.
+        if (
+          !isHrAdmin &&
+          (targetSettingKey === 'leave_requests_data' ||
+            targetSettingKey === 'shift_requests_vps_data' ||
+            targetSettingKey === 'shift_requests_data') &&
+          payload &&
+          typeof payload === 'object' &&
+          Array.isArray(payload.setting_val)
+        ) {
+          let existingArr: any[] = [];
+          try {
+            const existingRes = await query(
+              `SELECT setting_val FROM public.company_settings WHERE setting_key = $1 LIMIT 1`,
+              [targetSettingKey]
+            );
+            if (Array.isArray(existingRes.rows[0]?.setting_val)) {
+              existingArr = existingRes.rows[0].setting_val;
+            }
+          } catch {
+            // keep empty fallback
+          }
+          const leaveActions = rolePermissions?.modulePermissions.leave || [];
+          const shiftActions = rolePermissions?.modulePermissions.shift || [];
+          const canApproveTeam = targetSettingKey === 'leave_requests_data'
+            ? (leaveActions.includes('approve') || leaveActions.includes('reject'))
+            : (shiftActions.includes('edit') || shiftActions.includes('assign'));
+          const teamIds = canApproveTeam ? await resolveManagerTeamIdentifiers(callerEmpCode, callerUuid) : undefined;
+          payload.setting_val = mergeOwnPendingArraySetting({
+            existing: existingArr,
+            incoming: payload.setting_val,
+            canManageAll: false,
+            callerEmpCode,
+            callerUuid,
+            callerName,
+            teamIdentifiers: teamIds,
+            canApproveTeam,
+          });
+          if (!payload.updated_at) payload.updated_at = new Date().toISOString();
+        }
+
+        // Safely merge shared_notifications_data & face_logs_data for non-HR callers (append/readBy merge, never wipe)
+        if (
+          !isHrAdmin &&
+          (targetSettingKey === 'shared_notifications_data' || targetSettingKey === 'face_logs_data') &&
+          payload &&
+          typeof payload === 'object' &&
+          Array.isArray(payload.setting_val)
+        ) {
+          let existingArr: any[] = [];
+          try {
+            const existingRes = await query(
+              `SELECT setting_val FROM public.company_settings WHERE setting_key = $1 LIMIT 1`,
+              [targetSettingKey]
+            );
+            if (Array.isArray(existingRes.rows[0]?.setting_val)) {
+              existingArr = existingRes.rows[0].setting_val;
+            }
+          } catch {
+            // keep empty fallback
+          }
+          const byId = new Map<string, any>();
+          for (const item of existingArr) {
+            if (item && typeof item === 'object' && item.id) byId.set(String(item.id), item);
+          }
+          const mergedList = [...existingArr];
+          for (const inc of payload.setting_val) {
+            if (!inc || typeof inc !== 'object' || !inc.id) continue;
+            const id = String(inc.id);
+            const prev = byId.get(id);
+            if (!prev) {
+              mergedList.unshift(inc);
+              byId.set(id, inc);
+            } else if (targetSettingKey === 'shared_notifications_data' && Array.isArray(inc.readBy)) {
+              const idx = mergedList.findIndex((x) => String(x?.id) === id);
+              if (idx >= 0) {
+                const combinedReadBy = Array.from(new Set([...(Array.isArray(prev.readBy) ? prev.readBy : []), ...inc.readBy]));
+                mergedList[idx] = { ...prev, readBy: combinedReadBy };
+              }
+            }
+          }
+          payload.setting_val = mergedList.slice(0, 500);
+          if (!payload.updated_at) payload.updated_at = new Date().toISOString();
         }
 
         // Protect loan_records_data (Advance Salary) from stale snapshot overwrites or
@@ -1309,6 +1587,20 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
     }
 
     // Post-query sanitization and row-level ownership filtering
+    const teamIdentifiers =
+      !isPrivileged && rolePermissions?.dataAccess === 'team' &&
+      (table === 'company_settings' || table === 'leave_requests' || table === 'attendance_records')
+        ? await resolveManagerTeamIdentifiers(callerEmpCode, callerUuid)
+        : undefined;
+
+    const isRowVisibleToTeamOrSelf = (row: Record<string, any>): boolean => {
+      if (isRowOwnedByCaller(row, callerEmpCode, callerUuid)) return true;
+      if (!teamIdentifiers || teamIdentifiers.size === 0 || !row || typeof row !== 'object') return false;
+      const empId = String(row.employee_id || row.employeeId || '').trim().toLowerCase();
+      const empCode = String(row.employee_code || row.employee?.employee_id || row.employees?.employee_id || '').trim().toLowerCase();
+      return Boolean((empId && teamIdentifiers.has(empId)) || (empCode && teamIdentifiers.has(empCode)));
+    };
+
     if (table === 'employees') {
       if (Array.isArray(data)) {
         data = data.map((row) => {
@@ -1323,21 +1615,35 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
       if (Array.isArray(data)) {
         data = data
           .filter((row) => isHrAdmin || !isSecretCompanySettingKey(row?.setting_key))
-          .map((row) => sanitizeCompanySettingsRow(row, isPrivileged, isFinanceAdmin, callerEmpCode, callerUuid));
+          .map((row) => sanitizeCompanySettingsRow(row, isPrivileged, isFinanceAdmin, callerEmpCode, callerUuid, teamIdentifiers));
       } else if (data && typeof data === 'object') {
         data = !isHrAdmin && isSecretCompanySettingKey(data.setting_key)
           ? null
-          : sanitizeCompanySettingsRow(data, isPrivileged, isFinanceAdmin, callerEmpCode, callerUuid);
+          : sanitizeCompanySettingsRow(data, isPrivileged, isFinanceAdmin, callerEmpCode, callerUuid, teamIdentifiers);
+      }
+    } else if (!(isPrivileged || isFinanceAdmin) && (table === 'payroll_records' || table === 'salary_structures' || table === 'expenses')) {
+      if (Array.isArray(data)) {
+        data = data.filter((row) => isRowOwnedByCaller(row, callerEmpCode, callerUuid));
+      } else if (data && !isRowOwnedByCaller(data, callerEmpCode, callerUuid)) {
+        data = null;
+      }
+    } else if (!isHrAdmin && table === 'employee_documents') {
+      if (Array.isArray(data)) {
+        data = data.filter((row) => isRowOwnedByCaller(row, callerEmpCode, callerUuid));
+      } else if (data && !isRowOwnedByCaller(data, callerEmpCode, callerUuid)) {
+        data = null;
+      }
+    } else if (!isHrAdmin && table === 'candidates') {
+      data = Array.isArray(data) ? [] : null;
+    } else if (!isPrivileged && (table === 'leave_requests' || table === 'attendance_records')) {
+      if (Array.isArray(data)) {
+        data = data.filter((row) => isRowVisibleToTeamOrSelf(row));
+      } else if (data && !isRowVisibleToTeamOrSelf(data)) {
+        data = null;
       }
     } else if (
       !isPrivileged &&
-      (table === 'payroll_records' ||
-        table === 'salary_structures' ||
-        table === 'leave_requests' ||
-        table === 'attendance_records' ||
-        table === 'expenses' ||
-        table === 'employee_documents' ||
-        table === 'face_logs' ||
+      (table === 'face_logs' ||
         table === 'field_trip_sessions' ||
         table === 'field_location_points' ||
         table === 'field_tracking_alerts')

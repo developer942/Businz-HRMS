@@ -37,6 +37,7 @@ const workspaceFetch = async (path: string, init: RequestInit = {}): Promise<Res
       headers: { 'Content-Type': 'application/json' },
     });
   }
+
   try {
     const url = `${API_BASE_URL}/workspace${path}`;
     const res = await authService.authFetch(url, {
