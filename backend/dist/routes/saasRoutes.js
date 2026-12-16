@@ -30,6 +30,11 @@ saasRouter.post('/companies/:companyId/trial', requirePlatformSuperAdmin, (req, 
 saasRouter.post('/companies/:companyId/trial/extend', requirePlatformSuperAdmin, (req, res, next) => saasController.extendCompanyTrial(req, res, next));
 saasRouter.post('/companies/:companyId/suspend', requirePlatformSuperAdmin, (req, res, next) => saasController.suspendOrReactivateCompany(req, res, next));
 saasRouter.post('/companies/:companyId/reactivate', requirePlatformSuperAdmin, (req, res, next) => saasController.suspendOrReactivateCompany(req, res, next));
+saasRouter.post('/companies/:companyId/archive', requirePlatformSuperAdmin, (req, res, next) => saasController.archiveOrRestoreCompany(req, res, next));
+saasRouter.post('/companies/:companyId/restore', requirePlatformSuperAdmin, (req, res, next) => saasController.archiveOrRestoreCompany(req, res, next));
+saasRouter.get('/companies/:companyId/renew-preview', requirePlatformSuperAdmin, (req, res, next) => saasController.previewCompanyRenewal(req, res, next));
+saasRouter.post('/companies/:companyId/renew', requirePlatformSuperAdmin, (req, res, next) => saasController.renewCompanySubscription(req, res, next));
+saasRouter.post('/companies/:companyId/invites/resend', requirePlatformSuperAdmin, (req, res, next) => saasController.resendCompanyAdminInvite(req, res, next));
 saasRouter.get('/alert-rules', requirePlatformSuperAdmin, (req, res, next) => saasController.listAlertRules(req, res, next));
 saasRouter.put('/alert-rules', requirePlatformSuperAdmin, (req, res, next) => saasController.updateAlertRules(req, res, next));
 saasRouter.post('/lifecycle/run-sweep', requirePlatformSuperAdmin, (req, res, next) => saasController.runLifecycleSweep(req, res, next));

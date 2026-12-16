@@ -115,6 +115,43 @@ export class SubscriptionPlanService {
              ON CONFLICT (plan_id, module_key) DO UPDATE SET is_enabled = TRUE`, [planId, modKey]);
                 }
             }
+            // ONLY if Super Admin explicitly opted in: propagate updated prices, seat limits, and plan-default modules
+            // to existing non-grandfathered companies on this plan (preserving per-company OVERRIDE module rows).
+            if (input.applyToExistingCompanies === true && cleanCode !== 'GRANDFATHERED_VRM') {
+                if (hasLockedCols) {
+                    await client.query(`UPDATE public.company_subscriptions
+             SET locked_max_employees = $2,
+                 locked_monthly_price = $3,
+                 locked_annual_price = $4,
+                 grace_period_days = $5,
+                 updated_at = NOW()
+             WHERE plan_id = $1::uuid AND is_grandfathered = FALSE AND company_id <> 'company-a'`, [
+                        planId,
+                        input.maxEmployees ?? null,
+                        Number(input.monthlyPrice ?? 0),
+                        Number(input.annualPrice ?? 0),
+                        Number(input.defaultGraceDays ?? 7),
+                    ]);
+                }
+                if (Array.isArray(input.moduleKeys)) {
+                    const affectedComps = await client.query(`SELECT company_id FROM public.company_subscriptions
+             WHERE plan_id = $1::uuid AND is_grandfathered = FALSE AND company_id <> 'company-a'`, [planId]);
+                    for (const row of affectedComps.rows) {
+                        const cid = String(row.company_id);
+                        await client.query(`DELETE FROM public.company_module_entitlements WHERE company_id = $1 AND source = 'PLAN'`, [cid]);
+                        await client.query(`INSERT INTO public.company_module_entitlements (company_id, module_key, is_enabled, source, updated_by, reason)
+               SELECT $1, pmm.module_key, pmm.is_enabled, 'PLAN', $3, 'Applied updated plan template'
+               FROM public.plan_module_mappings pmm
+               WHERE pmm.plan_id = $2::uuid
+               ON CONFLICT (company_id, module_key) DO UPDATE SET
+                 is_enabled = CASE
+                   WHEN public.company_module_entitlements.source = 'OVERRIDE' THEN public.company_module_entitlements.is_enabled
+                   ELSE EXCLUDED.is_enabled
+                 END,
+                 updated_at = NOW()`, [cid, planId, actor.email]);
+                    }
+                }
+            }
             await client.query(`INSERT INTO public.super_admin_audit_logs (
            actor_user_id, actor_email, action, target_entity_type, target_entity_id,
            old_values, new_values, reason, ip_address

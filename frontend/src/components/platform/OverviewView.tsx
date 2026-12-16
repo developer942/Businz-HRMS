@@ -22,10 +22,13 @@ import {
   formatStatusLabel,
   getStatusBadgeStyle,
 } from './portalHelpers';
+import { PortalStateCard } from './PortalStateCard';
 
 interface OverviewViewProps {
   data: PlatformOverviewData | null;
   loading: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   onFilterCompanies: (status: string) => void;
   onOpenPaymentsTab: (tab: 'TO_VERIFY' | 'APPROVED' | 'REJECTED' | 'OVERDUE') => void;
   onOpenCompany: (companyId: string) => void;
@@ -38,6 +41,8 @@ interface OverviewViewProps {
 export const OverviewView: React.FC<OverviewViewProps> = ({
   data,
   loading,
+  error,
+  onRetry,
   onFilterCompanies,
   onOpenPaymentsTab,
   onOpenCompany,
@@ -47,10 +52,25 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onOpenActivityLog,
 }) => {
   if (loading && !data) {
+    return <PortalStateCard variant="loading" message="Loading platform overview…" />;
+  }
+  if (error && !data) {
     return (
-      <div style={{ padding: 48, textAlign: 'center', color: '#64748B', fontSize: 14 }}>
-        Loading platform overview…
-      </div>
+      <PortalStateCard
+        variant="error"
+        title="Unable to Load Overview"
+        message={error}
+        onRetry={onRetry}
+      />
+    );
+  }
+  if (!data) {
+    return (
+      <PortalStateCard
+        variant="empty"
+        title="No Overview Data Yet"
+        message="No company workspaces have been set up yet."
+      />
     );
   }
 

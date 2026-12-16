@@ -7,6 +7,7 @@ import {
   type SystemJobDescriptor,
 } from '../../services/saasService';
 import { formatDateTimeDDMMYYYY, formatStatusLabel, getStatusBadgeStyle } from './portalHelpers';
+import { PortalStateCard } from './PortalStateCard';
 
 interface SettingsViewProps {
   onNotify: (type: 'success' | 'error', text: string) => void;
@@ -22,6 +23,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
   const [security, setSecurity] = useState<SuperAdminSecuritySettings | null>(null);
   const [alertRules, setAlertRules] = useState<AlertRuleConfig[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   // 2FA setup & disable states
   const [setupData, setSetupData] = useState<{ secret: string; otpauthUri: string; account: string } | null>(null);
@@ -34,6 +36,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
 
   const loadAll = async () => {
     setLoading(true);
+    setError(null);
     try {
       const [j, s, a] = await Promise.all([
         saasService.listSystemJobs(),
@@ -45,7 +48,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
       setTimeoutInput(String(s?.sessionTimeoutMinutes || 30));
       setAlertRules(a || []);
     } catch (err: any) {
-      onNotify('error', err?.message || 'Could not load settings.');
+      const msg = err?.message || 'Cannot connect to the database. Please try again.';
+      setError(msg);
+      onNotify('error', msg);
     } finally {
       setLoading(false);
     }
@@ -180,6 +185,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
         })}
       </div>
 
+      {/* Loading / Error State */}
+      {loading && jobs.length === 0 && !security ? (
+        <PortalStateCard variant="loading" message="Loading platform settings…" />
+      ) : error && jobs.length === 0 && !security ? (
+        <PortalStateCard variant="error" title="Unable to Load Settings" message={error} onRetry={() => void loadAll()} />
+      ) : (
+        <>
       {/* SUB-TAB 1: SYSTEM JOBS */}
       {subTab === 'jobs' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -505,6 +517,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
             ))}
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

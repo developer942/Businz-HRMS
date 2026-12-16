@@ -195,16 +195,22 @@ async function issueAuthenticatedSessionResponse(params) {
             entitlementSnapshot = await tenantRepository.getCompanyEntitlementSnapshot(activeCompanyId);
             if (entitlementSnapshot) {
                 subscriptionAccess = tenantRepository.evaluateSubscriptionAccess(entitlementSnapshot);
-                if (subscriptionAccess.code === 'COMPANY_ARCHIVED' && !sessionUser.isPlatformSuperAdmin) {
+                if (!sessionUser.isPlatformSuperAdmin &&
+                    (subscriptionAccess.code === 'COMPANY_ARCHIVED' ||
+                        subscriptionAccess.code === 'COMPANY_SUSPENDED' ||
+                        subscriptionAccess.effectiveStatus === 'SUSPENDED')) {
+                    const isArchived = subscriptionAccess.code === 'COMPANY_ARCHIVED';
                     await auditRepository.recordLog('TENANT_ACCESS_BLOCKED', sessionUser.employeeId, sessionUser.email, {
                         companyId: activeCompanyId,
-                        reason: subscriptionAccess.code,
+                        reason: subscriptionAccess.code || subscriptionAccess.effectiveStatus,
                     });
                     res.status(403).json({
                         success: false,
                         error: {
-                            code: 'COMPANY_ARCHIVED',
-                            message: subscriptionAccess.message || 'This company workspace has been archived.',
+                            code: isArchived ? 'COMPANY_ARCHIVED' : 'COMPANY_SUSPENDED',
+                            message: isArchived
+                                ? subscriptionAccess.message || 'This company workspace has been archived.'
+                                : 'This company account is suspended. All company data is safely preserved. Please contact your BUSINZ administrator to complete payment and reactivate access.',
                             details: [],
                         },
                     });

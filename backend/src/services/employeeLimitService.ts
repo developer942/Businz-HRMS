@@ -11,6 +11,8 @@ export interface EmployeeUsageSummary {
   hasOverride: boolean;
   overrideExpiresAt: string | null;
   remainingSlots: number | null;
+  usagePercent: number | null;
+  isNearLimit: boolean;
   atOrAboveLimit: boolean;
 }
 
@@ -60,6 +62,8 @@ export class EmployeeLimitService {
         hasOverride: false,
         overrideExpiresAt: null,
         remainingSlots: null,
+        usagePercent: null,
+        isNearLimit: false,
         atOrAboveLimit: false,
       };
     }
@@ -83,6 +87,8 @@ export class EmployeeLimitService {
         hasOverride: false,
         overrideExpiresAt: null,
         remainingSlots: null,
+        usagePercent: null,
+        isNearLimit: false,
         atOrAboveLimit: false,
       };
     }
@@ -100,6 +106,7 @@ export class EmployeeLimitService {
         : (meta?.max_employees !== null && meta?.max_employees !== undefined ? Number(meta.max_employees) : null);
 
     const remainingSlots = effectiveMax === null ? null : Math.max(0, effectiveMax - activeCount);
+    const usagePercent = effectiveMax && effectiveMax > 0 ? Math.round((activeCount / effectiveMax) * 100) : null;
     return {
       companyId: cleanCompanyId,
       isGrandfathered: false,
@@ -109,6 +116,8 @@ export class EmployeeLimitService {
       hasOverride: overrideValid,
       overrideExpiresAt: meta?.override_expires_at ? new Date(meta.override_expires_at).toISOString() : null,
       remainingSlots,
+      usagePercent,
+      isNearLimit: usagePercent !== null && usagePercent >= 80 && activeCount < (effectiveMax || 0),
       atOrAboveLimit: effectiveMax !== null && activeCount >= effectiveMax,
     };
   }
@@ -139,7 +148,7 @@ export class EmployeeLimitService {
     if (summary.activeCount + Math.max(1, additionalSlots) > summary.maxEmployees) {
       throw Object.assign(
         new Error(
-          `Active employee limit reached for ${summary.planCode} plan (${summary.activeCount}/${summary.maxEmployees} active employees). Upgrade your plan or request a Super Admin limit override.`
+          `Employee limit reached. Please upgrade your plan. (${summary.activeCount}/${summary.maxEmployees} active employees)`
         ),
         {
           statusCode: 403,

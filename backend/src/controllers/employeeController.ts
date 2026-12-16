@@ -13,6 +13,8 @@ import { employeeProfileSyncService } from '../services/employeeProfileSyncServi
 import { updateAccountStatusSchema } from '../validators/authValidators.js';
 import { AccountStatus } from '../types/auth.js';
 import { env } from '../config/env.js';
+import { withTransaction } from '../config/database.js';
+import { employeeLimitService, isActiveEmployeeRecord } from '../services/employeeLimitService.js';
 
 const sendOfferLetterSchema = z.object({
   to: z.string().email(),
@@ -781,6 +783,17 @@ export const updateEmployeeLoginStatus = async (req: Request, res: Response, nex
       return;
     }
 
+    // If reactivating an ARCHIVED login whose employment status is active, enforce plan employee limit
+    if (
+      validated.status === 'ACTIVE' &&
+      !isActiveEmployeeRecord(emp.status, emp.accountStatus) &&
+      isActiveEmployeeRecord(emp.status, 'ACTIVE')
+    ) {
+      await withTransaction(async (client) => {
+        await employeeLimitService.assertCanAddActiveEmployees(client, companyId, 1);
+      });
+    }
+
     const performer = req.user?.email || 'HR Department';
     const result = await authRepository.updateAccountStatus(
       emp.employeeId,
@@ -962,6 +975,91 @@ export const sendEmployeeCredentials = async (
       sentAt: emailResult.sentAt,
       error: emailResult.error,
       message: 'Secure one-time account setup link dispatched to employee registered email.',
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
+ * Transactional bulk employee import with strict server-side plan limit enforcement.
+ * Validates the total active seat count needed BEFORE creating any employee record.
+ */
+export const bulkImportEmployees = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  const requestId = String(req.headers['x-request-id'] || crypto.randomUUID());
+  try {
+    const companyId = resolveScopedCompanyId(req);
+    const rows = Array.isArray(req.body?.employees) ? req.body.employees : null;
+    if (!rows || rows.length === 0) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'INVALID_BULK_IMPORT',
+          message: 'Please provide at least one employee record in the employees array.',
+          details: [],
+        },
+      });
+      return;
+    }
+
+    const parsedRows = rows.map((row: any) => createEmployeeSchema.parse(row));
+    const activeIncomingCount = parsedRows.filter((r: any) =>
+      isActiveEmployeeRecord(r.status || 'Active', r.accountStatus || 'ACTIVE')
+    ).length;
+
+    // Atomic pre-flight seat limit reservation check under advisory lock
+    if (activeIncomingCount > 0) {
+      await withTransaction(async (client) => {
+        await employeeLimitService.assertCanAddActiveEmployees(client, companyId, activeIncomingCount);
+      });
+    }
+
+    const performer = req.user?.email || 'HR Department';
+    const created: any[] = [];
+    for (const validated of parsedRows) {
+      const cleanEmail = validated.email.toLowerCase().trim();
+      if (cleanEmail === env.SYSTEM_SUPER_ADMIN_EMAIL.trim().toLowerCase()) {
+        throw Object.assign(
+          new Error('Cannot assign a Platform Super Admin email to a company employee account.'),
+          { statusCode: 400, code: 'PLATFORM_ADMIN_EMAIL_FORBIDDEN' }
+        );
+      }
+      const temporaryPassword = generateTemporaryPassword();
+      const emp = await employeeRepository.createEmployee(
+        {
+          ...validated,
+          employeeId: validated.employeeId?.trim() || undefined,
+          email: cleanEmail,
+          companyId,
+          role: 'Employee',
+          mustChangePassword: true,
+          accountStatus: 'ACTIVE',
+          status: (validated as any).status || 'Active',
+          password: temporaryPassword,
+        } as any,
+        {
+          actor: {
+            id: req.user?.id,
+            email: performer,
+            employeeId: req.user?.employeeId,
+          },
+          requestId,
+        }
+      );
+      created.push({ id: emp.id, employeeId: emp.employeeId, email: emp.email });
+    }
+
+    res.status(201).json({
+      success: true,
+      message: `Successfully imported ${created.length} employees.`,
+      data: {
+        importedCount: created.length,
+        employees: created,
+      },
     });
   } catch (err) {
     next(err);

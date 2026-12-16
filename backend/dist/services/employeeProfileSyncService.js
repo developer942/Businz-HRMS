@@ -3,6 +3,7 @@ import { withTransaction } from '../config/database.js';
 import { computeFullPayroll } from './calculationEngine.js';
 import { memoryCache } from './cacheService.js';
 import { authRepository } from '../repositories/authRepository.js';
+import { employeeLimitService, isActiveEmployeeRecord } from './employeeLimitService.js';
 import { normalizeStoredAttendanceMethod } from './attendanceMethodService.js';
 let schemaEnsured = false;
 export const resetProfileSyncSchemaCache = () => {
@@ -11,7 +12,9 @@ export const resetProfileSyncSchemaCache = () => {
 const ensureProfileSyncSchema = async (client, force = false) => {
     if (schemaEnsured && !force)
         return;
-    await client.query(`
+    await client.query('SAVEPOINT sp_profile_sync_schema');
+    try {
+        await client.query(`
     ALTER TABLE public.employees
       ADD COLUMN IF NOT EXISTS company_id TEXT NOT NULL DEFAULT 'company-a',
       ADD COLUMN IF NOT EXISTS work_shift TEXT,
@@ -168,6 +171,20 @@ const ensureProfileSyncSchema = async (client, force = false) => {
 
     NOTIFY pgrst, 'reload schema';
   `);
+        await client.query('RELEASE SAVEPOINT sp_profile_sync_schema');
+        schemaEnsured = true;
+    }
+    catch (err) {
+        await client.query('ROLLBACK TO SAVEPOINT sp_profile_sync_schema').catch(() => { });
+        await client.query('RELEASE SAVEPOINT sp_profile_sync_schema').catch(() => { });
+        const pgCode = String(err?.code || '');
+        const msg = String(err?.message || '');
+        if (pgCode === '42501' || /must be owner of|permission denied/i.test(msg)) {
+            schemaEnsured = true;
+            return;
+        }
+        throw err;
+    }
 };
 const normalizeDateText = (value) => {
     if (value === null || value === undefined || value === '')
@@ -1193,6 +1210,12 @@ export class EmployeeProfileSyncService {
                 const payrollEligibleVal = isDeactivatedStatus
                     ? false
                     : (input.payrollEligible !== undefined ? Boolean(input.payrollEligible) : Boolean(oldEmployee.payroll_eligible ?? true));
+                // Enforce active employee plan seat limit atomically if reactivating an inactive/archived employee
+                const wasActiveBefore = isActiveEmployeeRecord(oldEmployee.status, oldEmployee.account_status);
+                const willBeActiveAfter = isActiveEmployeeRecord(statusDbVal, accountStatusVal);
+                if (!wasActiveBefore && willBeActiveAfter) {
+                    await employeeLimitService.assertCanAddActiveEmployees(client, companyId, 1);
+                }
                 // Enforce case-insensitive email uniqueness inside the PostgreSQL transaction
                 // so duplicate email edits return a clear 409 DUPLICATE_EMAIL error instead of a raw 23505.
                 if (emailVal &&

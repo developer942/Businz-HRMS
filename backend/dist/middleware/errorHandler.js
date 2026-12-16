@@ -1,6 +1,59 @@
 import { ZodError } from 'zod';
 import { PayrollConfigurationError } from '../services/calculationEngine.js';
+const DB_UNAVAILABLE_CODES = new Set([
+    'ECONNREFUSED',
+    'ECONNRESET',
+    'ETIMEDOUT',
+    'ENOTFOUND',
+    'EPIPE',
+    'EHOSTUNREACH',
+    '57P01',
+    '57P02',
+    '57P03',
+    '08000',
+    '08001',
+    '08003',
+    '08004',
+    '08006',
+    '08P01',
+]);
+export function isDatabaseConnectionError(err) {
+    if (!err || typeof err !== 'object')
+        return false;
+    const anyErr = err;
+    if (typeof anyErr.code === 'string' && DB_UNAVAILABLE_CODES.has(anyErr.code.toUpperCase())) {
+        return true;
+    }
+    const msg = typeof anyErr.message === 'string' ? anyErr.message : '';
+    if (/ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|Connection terminated unexpectedly|Connection terminated due to connection timeout|timeout exceeded when trying to connect|timeout expired|the database system is shutting down|the database system is starting up|Cannot connect to the database/i.test(msg)) {
+        return true;
+    }
+    if (Array.isArray(anyErr.errors) && anyErr.errors.some((sub) => isDatabaseConnectionError(sub))) {
+        return true;
+    }
+    if (anyErr.cause && isDatabaseConnectionError(anyErr.cause)) {
+        return true;
+    }
+    return false;
+}
 export const errorHandler = (err, req, res, _next) => {
+    if (isDatabaseConnectionError(err)) {
+        const requestPath = typeof req?.originalUrl === 'string' ? req.originalUrl : '';
+        console.error('[DatabaseUnavailable]', {
+            path: requestPath,
+            code: err?.code,
+            message: err instanceof Error ? err.message : String(err),
+        });
+        res.status(503).json({
+            success: false,
+            error: {
+                code: 'DATABASE_UNAVAILABLE',
+                message: 'Cannot connect to the database. Please try again.',
+                details: [],
+            },
+        });
+        return;
+    }
     if (err instanceof PayrollConfigurationError) {
         res.status(422).json({
             success: false,

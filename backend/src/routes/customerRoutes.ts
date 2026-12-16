@@ -1,13 +1,16 @@
 import { Router } from 'express';
 import { customerController } from '../controllers/customerController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
+import { requireActiveSubscription, requireModuleEntitlement } from '../middleware/tenantContext.js';
 import { requirePermission } from '../middleware/rbacMiddleware.js';
 import { ocrRateLimiter } from '../middleware/rateLimiter.js';
 
 export const customerRouter = Router();
 
-// Protect all customer routes (including OCR scan) with authentication
+// Protect all customer routes (including OCR scan) with authentication, subscription & module entitlement
 customerRouter.use(authenticateToken);
+customerRouter.use(requireActiveSubscription());
+customerRouter.use(requireModuleEntitlement('customer_data'));
 
 // OCR Visiting Card Scan endpoint (authenticated, role-authorized, and rate-limited)
 customerRouter.post(

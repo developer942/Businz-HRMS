@@ -276,6 +276,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     },
 
     // System & Config
+    { id: 'my_plan', label: 'My Plan', icon: CreditCard, section: 'SYSTEM & CONFIG' },
     { id: 'settings', label: 'Settings', icon: SettingsIcon, section: 'SYSTEM & CONFIG' },
   ], [currentUser.role, isAccountsStaff, isHRorAdmin, isCEO]);
 
@@ -324,6 +325,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     return menuStructure.filter(item => {
       // Enforce SaaS company module entitlement (grandfathered VRM company-a is always exempt)
       if (!isModuleEntitledForUser(item.id, currentUser)) {
+        return false;
+      }
+
+      // Restrict "My Plan" strictly to Company CEO / Executive role
+      if (item.id === 'my_plan' && !isCEO) {
         return false;
       }
 

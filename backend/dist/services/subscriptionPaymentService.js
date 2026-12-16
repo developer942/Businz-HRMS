@@ -43,19 +43,20 @@ export class SubscriptionPaymentService {
             }
             const planId = String(planRes.rows[0].id);
             const hasProofCols = await hasDatabaseColumn('subscription_payments', 'proof_url').catch(() => false);
+            const effectivePaymentDate = input.paymentDate ? new Date(input.paymentDate).toISOString() : new Date().toISOString();
             const ins = await client.query(hasProofCols
                 ? `INSERT INTO public.subscription_payments (
                company_id, subscription_id, plan_id, plan_code, billing_period, duration_days,
-               amount, currency, payment_method, payment_reference, status, submitted_by, idempotency_key,
+               amount, currency, payment_method, payment_reference, payment_date, status, submitted_by, idempotency_key,
                proof_url, proof_filename, period_start, period_end
              )
-             VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, 'PAYMENT_PENDING', $11, $12, $13, $14, $15::timestamptz, $16::timestamptz)
+             VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $17::timestamptz, 'PAYMENT_PENDING', $11, $12, $13, $14, $15::timestamptz, $16::timestamptz)
              RETURNING *`
                 : `INSERT INTO public.subscription_payments (
                company_id, subscription_id, plan_id, plan_code, billing_period, duration_days,
-               amount, currency, payment_method, payment_reference, status, submitted_by, idempotency_key
+               amount, currency, payment_method, payment_reference, payment_date, status, submitted_by, idempotency_key
              )
-             VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, 'PAYMENT_PENDING', $11, $12)
+             VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $13::timestamptz, 'PAYMENT_PENDING', $11, $12)
              RETURNING *`, hasProofCols
                 ? [
                     cleanCompanyId,
@@ -74,6 +75,7 @@ export class SubscriptionPaymentService {
                     input.proofFilename || null,
                     input.periodStart || null,
                     input.periodEnd || null,
+                    effectivePaymentDate,
                 ]
                 : [
                     cleanCompanyId,
@@ -88,6 +90,7 @@ export class SubscriptionPaymentService {
                     cleanRef,
                     input.submittedBy,
                     idemKey,
+                    effectivePaymentDate,
                 ]);
             paymentRow = ins.rows[0];
             await client.query(`INSERT INTO public.subscription_history (
@@ -373,6 +376,230 @@ export class SubscriptionPaymentService {
             input.ipAddress || null,
         ]).catch(() => { });
         return submitted;
+    }
+    /**
+     * Computes exact renewal dates BEFORE Super Admin confirms renewal.
+     * Extends from current_period_end if the subscription has not expired yet,
+     * otherwise starts from current UTC time.
+     */
+    async previewRenewal(companyId, opts) {
+        const cleanCompanyId = String(companyId || '').trim();
+        const res = await query(`SELECT c.id, c.name, c.currency, c.is_grandfathered,
+              cs.status AS sub_status, cs.billing_cycle, cs.current_period_end, cs.trial_end_at,
+              cs.custom_price, cs.custom_duration_days,
+              sp.code AS plan_code, sp.name AS plan_name, sp.monthly_price, sp.annual_price
+       FROM public.companies c
+       JOIN public.company_subscriptions cs ON cs.company_id = c.id
+       LEFT JOIN public.subscription_plans sp ON sp.id = cs.plan_id
+       WHERE c.id = $1
+       LIMIT 1`, [cleanCompanyId]);
+        const row = res.rows[0];
+        if (!row) {
+            throw Object.assign(new Error(`Company "${cleanCompanyId}" not found.`), { statusCode: 404, code: 'COMPANY_NOT_FOUND' });
+        }
+        if (row.is_grandfathered || cleanCompanyId === 'company-a') {
+            throw Object.assign(new Error('VRM Structures (Legacy plan) does not expire and does not need renewal.'), {
+                statusCode: 403,
+                code: 'GRANDFATHERED_TENANT_PROTECTED',
+            });
+        }
+        let resolvedPlanCode = String(opts?.planCode || row.plan_code || 'STANDARD').trim().toUpperCase();
+        let resolvedPlanName = String(row.plan_name || resolvedPlanCode);
+        let monthlyPrice = Number(row.monthly_price || 0);
+        let annualPrice = Number(row.annual_price || 0);
+        if (opts?.planCode && resolvedPlanCode !== String(row.plan_code || '').toUpperCase()) {
+            const pRes = await query(`SELECT code, name, monthly_price, annual_price FROM public.subscription_plans WHERE code = $1 LIMIT 1`, [resolvedPlanCode]);
+            if (pRes.rows[0]) {
+                resolvedPlanCode = String(pRes.rows[0].code);
+                resolvedPlanName = String(pRes.rows[0].name);
+                monthlyPrice = Number(pRes.rows[0].monthly_price || 0);
+                annualPrice = Number(pRes.rows[0].annual_price || 0);
+            }
+        }
+        const billingPeriod = opts?.billingPeriod && ['MONTHLY', 'ANNUAL', 'CUSTOM'].includes(opts.billingPeriod)
+            ? opts.billingPeriod
+            : (['MONTHLY', 'ANNUAL', 'CUSTOM'].includes(String(row.billing_cycle || '').toUpperCase())
+                ? String(row.billing_cycle).toUpperCase()
+                : 'MONTHLY');
+        const durationDays = opts?.durationDays && Number(opts.durationDays) > 0
+            ? Math.floor(Number(opts.durationDays))
+            : billingPeriod === 'ANNUAL'
+                ? 365
+                : billingPeriod === 'CUSTOM' && Number(row.custom_duration_days) > 0
+                    ? Math.floor(Number(row.custom_duration_days))
+                    : 30;
+        const now = new Date();
+        const currentEndRaw = row.current_period_end || row.trial_end_at || null;
+        const currentEndMs = currentEndRaw ? new Date(currentEndRaw).getTime() : 0;
+        const isActiveUnexpired = currentEndMs > now.getTime() &&
+            !['SUSPENDED', 'TRIAL_EXPIRED', 'GRACE_PERIOD', 'CANCELLED'].includes(String(row.sub_status || '').toUpperCase());
+        const newPeriodStart = isActiveUnexpired ? new Date(currentEndMs) : now;
+        const newPeriodEnd = new Date(newPeriodStart.getTime() + durationDays * 24 * 60 * 60 * 1000);
+        const expectedAmount = row.custom_price !== null && row.custom_price !== undefined && resolvedPlanCode === 'CUSTOM'
+            ? Number(row.custom_price)
+            : billingPeriod === 'ANNUAL'
+                ? annualPrice
+                : monthlyPrice;
+        return {
+            companyId: cleanCompanyId,
+            companyName: String(row.name),
+            planCode: resolvedPlanCode,
+            planName: resolvedPlanName,
+            billingPeriod,
+            durationDays,
+            currentPeriodEnd: currentEndRaw ? new Date(currentEndRaw).toISOString() : null,
+            newPeriodStart: newPeriodStart.toISOString(),
+            newPeriodEnd: newPeriodEnd.toISOString(),
+            isExtendingFromCurrentEnd: isActiveUnexpired,
+            expectedAmount,
+            currency: String(row.currency || 'INR'),
+        };
+    }
+    /**
+     * Atomically renews a company's subscription with strict idempotency & duplicate-payment protection.
+     * Guarantees the exact same payment reference or idempotency key can NEVER extend a subscription twice.
+     */
+    async renewCompanySubscription(companyId, input) {
+        const cleanCompanyId = String(companyId || '').trim();
+        const cleanRef = String(input.paymentReference || '').trim();
+        const amount = Number(input.amount);
+        if (!cleanCompanyId || !cleanRef || !Number.isFinite(amount) || amount <= 0) {
+            throw Object.assign(new Error('Valid company, positive renewal amount, and unique payment reference are required.'), { statusCode: 400, code: 'INVALID_RENEWAL_INPUT' });
+        }
+        const preview = await this.previewRenewal(cleanCompanyId, {
+            billingPeriod: input.billingPeriod,
+            durationDays: input.durationDays,
+            planCode: input.planCode,
+        });
+        const idemKey = input.idempotencyKey?.trim() || `renew:${cleanCompanyId}:${cleanRef.toLowerCase()}`;
+        let paymentRow = null;
+        await withTransaction(async (client) => {
+            // Lock subscription row first to prevent concurrent double-extension races
+            const subRes = await client.query(`SELECT cs.*, c.is_grandfathered, c.name AS company_name
+         FROM public.company_subscriptions cs
+         JOIN public.companies c ON c.id = cs.company_id
+         WHERE cs.company_id = $1
+         FOR UPDATE OF cs`, [cleanCompanyId]);
+            const sub = subRes.rows[0];
+            if (!sub) {
+                throw Object.assign(new Error(`Subscription not found for company "${cleanCompanyId}".`), {
+                    statusCode: 404,
+                    code: 'SUBSCRIPTION_NOT_FOUND',
+                });
+            }
+            if (sub.is_grandfathered || cleanCompanyId === 'company-a') {
+                throw Object.assign(new Error('VRM Structures (Legacy plan) cannot be renewed via commercial billing.'), {
+                    statusCode: 403,
+                    code: 'GRANDFATHERED_TENANT_PROTECTED',
+                });
+            }
+            // Hard guard: same idempotency_key OR same payment_reference must NEVER extend twice!
+            const dupCheck = await client.query(`SELECT id, status, payment_reference
+         FROM public.subscription_payments
+         WHERE idempotency_key = $1
+            OR (company_id = $2 AND LOWER(TRIM(payment_reference)) = LOWER($3)
+                AND status IN ('PAYMENT_PENDING', 'PAYMENT_VERIFIED', 'RENEWAL_APPROVED'))
+         LIMIT 1`, [idemKey, cleanCompanyId, cleanRef]);
+            if (dupCheck.rows[0]) {
+                throw Object.assign(new Error(`Payment reference "${cleanRef}" was already used for renewal (${dupCheck.rows[0].status}). The same payment cannot extend a subscription twice.`), { statusCode: 409, code: 'DUPLICATE_PAYMENT_REFERENCE' });
+            }
+            const planRes = await client.query(`SELECT id, code FROM public.subscription_plans WHERE code = $1 LIMIT 1`, [preview.planCode]);
+            if (!planRes.rows[0]) {
+                throw Object.assign(new Error(`Plan "${preview.planCode}" not found.`), { statusCode: 404, code: 'PLAN_NOT_FOUND' });
+            }
+            const planId = String(planRes.rows[0].id);
+            // Recompute authoritative period inside transaction lock
+            const now = new Date();
+            const existingEndMs = sub.current_period_end ? new Date(sub.current_period_end).getTime() : 0;
+            const isExtending = existingEndMs > now.getTime() &&
+                !['SUSPENDED', 'TRIAL_EXPIRED', 'GRACE_PERIOD', 'CANCELLED'].includes(String(sub.status || '').toUpperCase());
+            const periodStart = isExtending ? new Date(existingEndMs) : now;
+            const periodEnd = new Date(periodStart.getTime() + preview.durationDays * 24 * 60 * 60 * 1000);
+            preview.newPeriodStart = periodStart.toISOString();
+            preview.newPeriodEnd = periodEnd.toISOString();
+            preview.isExtendingFromCurrentEnd = isExtending;
+            const payDateIso = input.paymentDate ? new Date(input.paymentDate).toISOString() : now.toISOString();
+            const ins = await client.query(`INSERT INTO public.subscription_payments (
+           company_id, subscription_id, plan_id, plan_code, billing_period, duration_days,
+           amount, currency, payment_method, payment_reference, payment_date, status,
+           submitted_by, verified_by, verified_at, idempotency_key,
+           proof_url, proof_filename, period_start, period_end
+         )
+         VALUES (
+           $1, $2::uuid, $3::uuid, $4, $5, $6,
+           $7, $8, $9, $10, $11::timestamptz, 'RENEWAL_APPROVED',
+           $12, $12, NOW(), $13,
+           $14, $15, $16::timestamptz, $17::timestamptz
+         )
+         RETURNING *`, [
+                cleanCompanyId,
+                String(sub.id),
+                planId,
+                preview.planCode,
+                preview.billingPeriod,
+                preview.durationDays,
+                amount,
+                String(input.currency || preview.currency || 'INR').trim().toUpperCase(),
+                String(input.paymentMethod || 'BANK_TRANSFER').trim().toUpperCase(),
+                cleanRef,
+                payDateIso,
+                input.actorEmail,
+                idemKey,
+                input.proofUrl || null,
+                input.proofFilename || null,
+                periodStart.toISOString(),
+                periodEnd.toISOString(),
+            ]);
+            paymentRow = ins.rows[0];
+            await client.query(`UPDATE public.company_subscriptions
+         SET plan_id = $2::uuid,
+             status = 'ACTIVE',
+             billing_cycle = $3,
+             current_period_start = $4::timestamptz,
+             current_period_end = $5::timestamptz,
+             grace_end_at = NULL,
+             last_reactivated_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $1::uuid`, [String(sub.id), planId, preview.billingPeriod, periodStart.toISOString(), periodEnd.toISOString()]);
+            await client.query(`UPDATE public.companies SET status = 'ACTIVE', archived_at = NULL, updated_at = NOW() WHERE id = $1`, [cleanCompanyId]);
+            await client.query(`INSERT INTO public.subscription_history (
+           company_id, subscription_id, event_type, previous_status, new_status,
+           new_plan_code, actor_user_id, actor_email, reason, metadata
+         )
+         VALUES ($1, $2::uuid, 'SUBSCRIPTION_RENEWED', $3, 'ACTIVE', $4, $5::uuid, $6, $7, $8::jsonb)`, [
+                cleanCompanyId,
+                String(sub.id),
+                String(sub.status),
+                preview.planCode,
+                input.actorUserId || null,
+                input.actorEmail,
+                input.reason || `Renewed ${preview.planCode} (${preview.billingPeriod}) via ref ${cleanRef}`,
+                JSON.stringify({
+                    paymentId: paymentRow.id,
+                    amount,
+                    paymentReference: cleanRef,
+                    periodStart: periodStart.toISOString(),
+                    periodEnd: periodEnd.toISOString(),
+                    isExtendingFromCurrentEnd: isExtending,
+                }),
+            ]);
+            await client.query(`INSERT INTO public.super_admin_audit_logs (
+           actor_user_id, actor_email, action, target_company_id, target_entity_type,
+           target_entity_id, old_values, new_values, reason, ip_address
+         )
+         VALUES ($1::uuid, $2, 'RENEW_SUBSCRIPTION', $3, 'company_subscriptions', $4, $5::jsonb, $6::jsonb, $7, $8)`, [
+                input.actorUserId || null,
+                input.actorEmail,
+                cleanCompanyId,
+                String(sub.id),
+                JSON.stringify({ status: sub.status, currentPeriodEnd: sub.current_period_end }),
+                JSON.stringify({ status: 'ACTIVE', planCode: preview.planCode, billingPeriod: preview.billingPeriod, amount, paymentReference: cleanRef, periodEnd: periodEnd.toISOString() }),
+                input.reason || `Renewed subscription via payment ${cleanRef}`,
+                input.ipAddress || null,
+            ]);
+        });
+        tenantRepository.invalidateEntitlementCache(cleanCompanyId);
+        return { payment: paymentRow, preview };
     }
 }
 export const subscriptionPaymentService = new SubscriptionPaymentService();

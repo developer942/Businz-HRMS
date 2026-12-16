@@ -9,6 +9,7 @@ import { downloadCSV, downloadExcel, downloadPDF } from '../../utils/exportUtils
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { ExportDropdown } from '../common/ExportDropdown';
 import { isCeoOrHrRole } from '../../utils/roleAccess';
+import { saasService } from '../../services/saasService';
 import {
   Users,
   UserCheck,
@@ -78,6 +79,42 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(10);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [seatUsage, setSeatUsage] = useState<{
+    activeCount: number;
+    maxEmployees: number | null;
+    usagePercent: number | null;
+    isNearLimit: boolean;
+    atOrAboveLimit: boolean;
+    isGrandfathered: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!currentUser?.email || currentUser.isGrandfathered || currentUser.companyId === 'company-a') {
+      setSeatUsage(null);
+      return;
+    }
+    void saasService
+      .getWorkspaceEntitlements()
+      .then((ent) => {
+        if (!active || !ent || ent.isGrandfathered) return;
+        const max = ent.employeeUsage?.maxEmployees ?? null;
+        const activeCnt = ent.employeeUsage?.activeCount ?? 0;
+        const pct = max && max > 0 ? Math.round((activeCnt / max) * 100) : null;
+        setSeatUsage({
+          activeCount: activeCnt,
+          maxEmployees: max,
+          usagePercent: pct,
+          isNearLimit: Boolean(max && activeCnt < max && activeCnt / max >= 0.8),
+          atOrAboveLimit: Boolean(max && activeCnt >= max),
+          isGrandfathered: Boolean(ent.isGrandfathered),
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.companyId, currentUser?.isGrandfathered, employees.length]);
 
   const activeFilterCount = (selectedDepartment !== 'All' ? 1 : 0) +
     (selectedDesignation !== 'All' ? 1 : 0) +
@@ -663,6 +700,65 @@ export const EmployeeList: React.FC<EmployeeListProps> = ({ openAddModal, onClos
           </div>
         </div>
       </div>
+
+      {/* SaaS Plan Active Employee Seat Limit Warning (80%) & Limit Reached (100%) Banners */}
+      {seatUsage && !seatUsage.isGrandfathered && seatUsage.atOrAboveLimit && (
+        <div
+          role="alert"
+          data-testid="employee-limit-reached-banner"
+          style={{
+            marginBottom: '14px',
+            padding: '12px 16px',
+            borderRadius: '12px',
+            backgroundColor: '#FEF2F2',
+            border: '1px solid #FECACA',
+            color: '#991B1B',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            flexWrap: 'wrap',
+            fontSize: '0.86rem',
+            fontWeight: 600,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <AlertCircle size={18} color="#DC2626" />
+            <span>
+              Employee limit reached. Please upgrade your plan. ({seatUsage.activeCount} / {seatUsage.maxEmployees} active employees)
+            </span>
+          </div>
+        </div>
+      )}
+
+      {seatUsage && !seatUsage.isGrandfathered && seatUsage.isNearLimit && !seatUsage.atOrAboveLimit && (
+        <div
+          role="status"
+          data-testid="employee-limit-warning-banner"
+          style={{
+            marginBottom: '14px',
+            padding: '12px 16px',
+            borderRadius: '12px',
+            backgroundColor: '#FEF3C7',
+            border: '1px solid #FDE68A',
+            color: '#92400E',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            flexWrap: 'wrap',
+            fontSize: '0.86rem',
+            fontWeight: 600,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <AlertCircle size={18} color="#D97706" />
+            <span>
+              You have used {seatUsage.activeCount} of {seatUsage.maxEmployees} active employee seats ({seatUsage.usagePercent}%). Consider upgrading your plan soon.
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Directory Load Error Banner (never wipes existing records silently) */}
       {employeesError && (

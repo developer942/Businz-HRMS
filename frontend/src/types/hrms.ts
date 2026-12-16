@@ -56,6 +56,7 @@ export type ModuleName =
   | 'organization'
   | 'assets'
   | 'settings'
+  | 'my_plan'
   | 'tracking'
   | 'profile'
   | 'customer_data'

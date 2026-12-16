@@ -43,23 +43,55 @@ export const formatRelativeTime = (iso?: string | null): string => {
   return formatDateDDMMYYYY(iso);
 };
 
+export const isLocalTestEnvironment = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    import.meta.env.VITE_LOCAL_TEST_BANNER === 'true' ||
+    host === 'localhost' ||
+    host === '127.0.0.1'
+  );
+};
+
+export const formatBillingCycleLabel = (
+  billingCycle?: string | null,
+  subscriptionStatus?: string | null,
+  isLegacy?: boolean
+): string => {
+  if (isLegacy) return 'Legacy';
+  const sub = String(subscriptionStatus || '').toUpperCase();
+  if (sub.startsWith('TRIAL_')) return 'Free Trial';
+  const c = String(billingCycle || '').toUpperCase();
+  if (c === 'ANNUAL' || c === 'YEARLY') return 'Yearly';
+  if (c === 'MONTHLY') return 'Monthly';
+  if (c === 'CUSTOM') return 'Custom';
+  return c || 'Monthly';
+};
+
 export const formatStatusLabel = (raw?: string | null): string => {
   const s = String(raw || '').trim().toUpperCase();
   const map: Record<string, string> = {
     ACTIVE: 'Active',
-    TRIAL_ACTIVE: 'On Trial',
-    TRIAL_EXPIRING: 'Trial Ending',
-    TRIAL_EXPIRED: 'Trial Expired',
-    TRIAL_PENDING: 'Trial Scheduled',
-    CONVERTED_TO_PAID: 'Active',
-    EXPIRING: 'Expiring Soon',
+    LEGACY: 'Legacy',
+    TRIAL: 'Trial',
+    TRIAL_ACTIVE: 'Trial',
+    TRIAL_EXPIRING: 'Trial',
+    TRIAL_EXPIRED: 'Overdue',
+    TRIAL_PENDING: 'Trial',
+    CONVERTED_TO_PAID: 'Paid',
+    PAID: 'Paid',
+    NOT_PAID: 'Not Paid',
+    DUE_SOON: 'Due Soon',
+    EXPIRING: 'Due Soon',
     GRACE_PERIOD: 'Grace Period',
     SUSPENDED: 'Suspended',
-    REACTIVATION_PENDING: 'Pending Renewal',
+    ARCHIVED: 'Archived',
+    REACTIVATION_PENDING: 'To Verify',
     CANCELLED: 'Cancelled',
+    TO_VERIFY: 'To Verify',
     PAYMENT_PENDING: 'To Verify',
-    PAYMENT_VERIFIED: 'Approved',
-    RENEWAL_APPROVED: 'Approved',
+    PAYMENT_VERIFIED: 'Paid',
+    RENEWAL_APPROVED: 'Paid',
     PAYMENT_REJECTED: 'Rejected',
     OVERDUE: 'Overdue',
     SUCCESS: 'Success',
@@ -72,17 +104,17 @@ export const formatStatusLabel = (raw?: string | null): string => {
 
 export const getStatusBadgeStyle = (raw?: string | null): React.CSSProperties => {
   const s = String(raw || '').trim().toUpperCase();
-  if (['ACTIVE', 'CONVERTED_TO_PAID', 'RENEWAL_APPROVED', 'PAYMENT_VERIFIED', 'SUCCESS'].includes(s)) {
+  if (['ACTIVE', 'PAID', 'CONVERTED_TO_PAID', 'RENEWAL_APPROVED', 'PAYMENT_VERIFIED', 'SUCCESS'].includes(s)) {
     return { background: '#DCFCE7', color: '#15803D', border: '1px solid #BBF7D0' };
   }
-  if (['TRIAL_ACTIVE', 'TRIAL_PENDING', 'RUNNING'].includes(s)) {
+  if (['LEGACY', 'TRIAL', 'TRIAL_ACTIVE', 'TRIAL_PENDING', 'RUNNING'].includes(s)) {
     return { background: '#ECFEFF', color: '#0E7490', border: '1px solid #A5F3FC' };
   }
-  if (['TRIAL_EXPIRING', 'EXPIRING', 'GRACE_PERIOD', 'PAYMENT_PENDING', 'REACTIVATION_PENDING'].includes(s)) {
+  if (['TRIAL_EXPIRING', 'DUE_SOON', 'EXPIRING', 'GRACE_PERIOD', 'TO_VERIFY', 'PAYMENT_PENDING', 'REACTIVATION_PENDING'].includes(s)) {
     return { background: '#FEF3C7', color: '#B45309', border: '1px solid #FDE68A' };
   }
-  if (['IDLE'].includes(s)) {
-    return { background: '#F1F5F9', color: '#475569', border: '1px solid #E2E8F0' };
+  if (['NOT_PAID', 'IDLE', 'ARCHIVED'].includes(s)) {
+    return { background: '#F1F5F9', color: '#475569', border: '1px solid #CBD5E1' };
   }
   return { background: '#FEE2E2', color: '#B91C1C', border: '1px solid #FECACA' };
 };
@@ -112,6 +144,10 @@ export const formatActionLabel = (action?: string | null): string => {
     UPDATE_COMPANY_DETAILS: 'Updated Company Details',
     SUSPEND_COMPANY: 'Suspended Company',
     REACTIVATE_COMPANY: 'Reactivated Company',
+    ARCHIVE_COMPANY: 'Archived Company',
+    RESTORE_COMPANY: 'Restored Company',
+    RENEW_SUBSCRIPTION: 'Renewed Subscription',
+    RESEND_COMPANY_ADMIN_INVITE: 'Resent CEO Invite',
     START_COMPANY_TRIAL: 'Started Free Trial',
     EXTEND_TRIAL: 'Extended Free Trial',
     CHANGE_COMPANY_PLAN: 'Changed Company Plan',

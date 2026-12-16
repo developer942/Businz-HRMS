@@ -2,19 +2,47 @@ import { authService } from './authService';
 
 const getApiBase = () => (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '');
 
+const DB_UNAVAILABLE_MESSAGE = 'Cannot connect to the database. Please try again.';
+
+export function sanitizeApiErrorMessage(rawMessage: unknown, status?: number, code?: string): string {
+  const msg = typeof rawMessage === 'string' ? rawMessage : '';
+  if (
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    code === 'DATABASE_UNAVAILABLE' ||
+    /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|Failed to fetch|NetworkError|socket hang up|Connection terminated|timeout exceeded when trying to connect|Cannot connect to the database/i.test(
+      msg
+    )
+  ) {
+    return DB_UNAVAILABLE_MESSAGE;
+  }
+  return msg || (status ? `Request failed (HTTP ${status})` : 'Something went wrong. Please try again.');
+}
+
 async function saasRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await authService.authFetch(`${getApiBase()}/saas${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init.headers || {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await authService.authFetch(`${getApiBase()}/saas${path}`, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init.headers || {}),
+      },
+    });
+  } catch (netErr: any) {
+    const err = new Error(sanitizeApiErrorMessage(netErr?.message, 503, 'DATABASE_UNAVAILABLE'));
+    (err as any).status = 503;
+    (err as any).code = 'DATABASE_UNAVAILABLE';
+    throw err;
+  }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(body?.error?.message || `SaaS API error (HTTP ${res.status})`);
+    const rawCode = body?.error?.code;
+    const friendly = sanitizeApiErrorMessage(body?.error?.message, res.status, rawCode);
+    const err = new Error(friendly);
     (err as any).status = res.status;
-    (err as any).code = body?.error?.code;
+    (err as any).code = friendly === DB_UNAVAILABLE_MESSAGE ? 'DATABASE_UNAVAILABLE' : rawCode;
     throw err;
   }
   return body.data as T;
@@ -27,6 +55,12 @@ export interface WorkspaceEntitlements {
   planCode: string;
   planName: string;
   subscriptionStatus: string;
+  paymentStatus?: string;
+  billingCycle?: string;
+  planAmount?: number;
+  currency?: string;
+  lastPaidDate?: string | null;
+  renewalDate?: string | null;
   accessAllowed: boolean;
   inGracePeriod: boolean;
   daysRemaining: number | null;
@@ -39,9 +73,13 @@ export interface WorkspaceEntitlements {
     activeCount: number;
     maxEmployees: number | null;
     remainingSlots: number | null;
+    usagePercent?: number | null;
+    isNearLimit?: boolean;
     atOrAboveLimit: boolean;
   };
   enabledModules: string[];
+  modules?: CompanyModuleState[];
+  payments?: any[];
 }
 
 export interface PlatformOverviewData {
@@ -86,15 +124,26 @@ export interface SaasCompanySummary {
   legalName: string;
   displayName: string;
   status: string;
+  archivedAt?: string | null;
+  isArchived?: boolean;
   isGrandfathered: boolean;
   isLegacyPlan?: boolean;
   timezone: string;
   currency: string;
+  gstin?: string | null;
+  address?: string | null;
+  contactPerson?: string | null;
+  contactEmail?: string | null;
+  contactPhone?: string | null;
   planCode: string;
   planName: string;
   planLabel?: string;
   subscriptionStatus: string;
   billingCycle: string;
+  amount?: number;
+  paymentStatus?: string;
+  lastPaidDate?: string | null;
+  pendingPaymentsCount?: number;
   activeEmployees: number;
   inactiveEmployees?: number;
   totalEmployees?: number;
@@ -106,11 +155,14 @@ export interface SaasCompanySummary {
   trialDays?: number;
   trialStartAt?: string | null;
   trialEndAt: string | null;
+  currentPeriodStart?: string | null;
   currentPeriodEnd: string | null;
   renewalDate?: string | null;
   daysRemaining?: number | null;
   gracePeriodDays: number;
+  ceoName?: string | null;
   ceoEmail?: string | null;
+  ceoPhone?: string | null;
   adminEmail?: string | null;
   adminName?: string | null;
   lastActiveAt?: string | null;
@@ -124,6 +176,11 @@ export interface RegisterCompanyPayload {
   name: string;
   legalName?: string;
   displayName?: string;
+  gstin?: string;
+  address?: string;
+  contactPerson?: string;
+  contactEmail?: string;
+  contactPhone?: string;
   timezone?: string;
   currency?: string;
   planCode: string;
@@ -137,7 +194,33 @@ export interface RegisterCompanyPayload {
   moduleKeys?: string[];
   adminName?: string;
   adminEmail?: string;
+  adminPhone?: string;
   sendInviteLink?: boolean;
+  idempotencyKey?: string;
+  payment?: {
+    status: 'PAID' | 'NOT_PAID';
+    amount?: number;
+    paymentDate?: string;
+    paymentMethod?: string;
+    paymentReference?: string;
+    proofFilename?: string;
+    proofUrl?: string;
+  };
+}
+
+export interface RenewalPreviewData {
+  companyId: string;
+  companyName: string;
+  planCode: string;
+  planName: string;
+  billingPeriod: 'MONTHLY' | 'ANNUAL' | 'CUSTOM';
+  durationDays: number;
+  currentPeriodEnd: string | null;
+  newPeriodStart: string;
+  newPeriodEnd: string;
+  isExtendingFromCurrentEnd: boolean;
+  expectedAmount: number;
+  currency: string;
 }
 
 export interface SaasPlanRecord {
@@ -279,6 +362,52 @@ export const saasService = {
       method: 'POST',
       body: JSON.stringify({ reason }),
     }),
+  archiveCompany: (companyId: string, reason: string) =>
+    saasRequest<any>(`/companies/${encodeURIComponent(companyId)}/archive`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  restoreCompany: (companyId: string, reason: string) =>
+    saasRequest<any>(`/companies/${encodeURIComponent(companyId)}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  previewRenewal: (
+    companyId: string,
+    params?: { billingPeriod?: 'MONTHLY' | 'ANNUAL' | 'CUSTOM'; durationDays?: number; planCode?: string }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.billingPeriod) qs.set('billingPeriod', params.billingPeriod);
+    if (params?.durationDays) qs.set('durationDays', String(params.durationDays));
+    if (params?.planCode) qs.set('planCode', params.planCode);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return saasRequest<RenewalPreviewData>(`/companies/${encodeURIComponent(companyId)}/renew-preview${suffix}`);
+  },
+  renewCompany: (
+    companyId: string,
+    payload: {
+      planCode?: string;
+      billingPeriod: 'MONTHLY' | 'ANNUAL' | 'CUSTOM';
+      durationDays?: number;
+      amount: number;
+      paymentDate?: string;
+      paymentMethod: string;
+      paymentReference: string;
+      proofFilename?: string;
+      proofUrl?: string;
+      idempotencyKey?: string;
+      reason?: string;
+    }
+  ) =>
+    saasRequest<{ payment: any; preview: RenewalPreviewData }>(
+      `/companies/${encodeURIComponent(companyId)}/renew`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  resendCompanyInvite: (companyId: string) =>
+    saasRequest<{ email: string; invitePath: string; expiresAt: string }>(
+      `/companies/${encodeURIComponent(companyId)}/invites/resend`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
 
   // Payments
   listPayments: (params?: { companyId?: string; tab?: 'TO_VERIFY' | 'APPROVED' | 'REJECTED' | 'OVERDUE' }) => {
@@ -293,6 +422,7 @@ export const saasService = {
     planCode: string;
     billingPeriod: 'MONTHLY' | 'ANNUAL' | 'CUSTOM';
     amount: number;
+    paymentDate?: string;
     paymentMethod: string;
     paymentReference: string;
     proofFilename?: string;

@@ -1601,12 +1601,16 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       setIsSubmitting(false);
       let readableError = 'Failed to register employee into the database.';
       const lowerErr = dbErrorMessage.toLowerCase();
-      if (lowerErr.includes('hr_employment_type') || lowerErr.includes('employment type') || lowerErr.includes('22p02') || lowerErr.includes('invalid input value for enum')) {
+      if (lowerErr.includes('employee limit reached')) {
+        readableError = 'Employee limit reached. Please upgrade your plan.';
+      } else if (lowerErr.includes('econnrefused') || lowerErr.includes('cannot connect to the database')) {
+        readableError = 'Cannot connect to the database. Please try again.';
+      } else if (lowerErr.includes('hr_employment_type') || lowerErr.includes('employment type') || lowerErr.includes('22p02') || lowerErr.includes('invalid input value for enum')) {
         readableError = `Employment Type Error: "${formData.employmentType}" could not be recognized. Please click Step 2 to choose a supported option (Permanent, Full-Time, Part-Time, Contract, or Intern).`;
       } else if (lowerErr.includes('unique constraint') || lowerErr.includes('duplicate') || lowerErr.includes('already exists') || lowerErr.includes('already assigned')) {
         readableError = `Employee with ID "${cleanEmpCode}" or Email "${primaryEmail}" is already registered. Please use unique values.`;
       } else if (dbErrorMessage) {
-        readableError = `Database error: ${dbErrorMessage}`;
+        readableError = dbErrorMessage;
       }
       setValidationError(readableError);
       return;

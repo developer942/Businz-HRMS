@@ -13,6 +13,13 @@ export interface DatabaseHealth {
 
 const safeMessage = (error: unknown): string => {
   const message = error instanceof Error ? error.message : 'Unknown database error';
+  const code = (error as any)?.code ? String((error as any).code).toUpperCase() : '';
+  if (
+    ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EHOSTUNREACH', '57P01', '57P02', '57P03'].includes(code) ||
+    /ECONNREFUSED|ECONNRESET|ETIMEDOUT|Connection terminated|timeout exceeded when trying to connect/i.test(message)
+  ) {
+    return 'Cannot connect to the database. Please try again.';
+  }
   return message.replace(/postgres(?:ql)?:\/\/[^\s]+/gi, '[redacted]');
 };
 

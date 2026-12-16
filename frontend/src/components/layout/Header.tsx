@@ -152,6 +152,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
       case 'reports': return 'Reports';
       case 'assets': return isEmployeeOrAccounts ? 'My Assets' : 'Asset Management';
       case 'settings': return 'Settings';
+      case 'my_plan': return 'My Plan';
       case 'profile': return 'My Profile';
       case 'tracking': return isEmployeeOrAccounts ? 'My Field Duty & Tracking' : 'Field Duty & GPS Tracking';
       case 'customer_data': return 'Contact Card Scanner';

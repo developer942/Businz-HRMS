@@ -34,6 +34,7 @@ const AdvanceSalaryManagement = lazyWithRetry(() => import('../payroll/AdvanceSa
 const Organization = lazyWithRetry(() => import('../organization/Organization'), 'Organization');
 const AssetManagement = lazyWithRetry(() => import('../assets/AssetManagement'), 'AssetManagement');
 const Settings = lazyWithRetry(() => import('../settings/Settings'), 'Settings');
+const MyPlanPage = lazyWithRetry(() => import('../billing/MyPlanPage'), 'MyPlanPage');
 const TrackingModule = lazyWithRetry(() => import('../tracking/TrackingModule'), 'TrackingModule');
 const CustomerModule = lazyWithRetry(() => import('../customer/CustomerModule'), 'CustomerModule');
 const WhatsAppCRMModule = lazyWithRetry(() => import('../whatsapp-crm/WhatsAppCRMModule'), 'WhatsAppCRMModule');
@@ -78,7 +79,7 @@ const MemoizedModuleViewport: React.FC<ModuleViewportProps> = React.memo(({
         );
     }
 
-    if (!hasPermission(activeModule, 'view')) {
+    if (activeModule !== 'my_plan' && !hasPermission(activeModule, 'view')) {
         return (
             <div className="card" style={{ textAlign: 'center', padding: '60px 20px' }}>
                 <h2 style={{ fontSize: '1.4rem', color: 'var(--accent-rose)', marginBottom: '12px' }}>Access Restricted</h2>
@@ -136,6 +137,8 @@ const MemoizedModuleViewport: React.FC<ModuleViewportProps> = React.memo(({
             return <AssetManagement />;
         case 'settings':
             return <Settings onLogout={onLogout} />;
+        case 'my_plan':
+            return <MyPlanPage />;
         case 'profile':
             return <UserProfile onLogout={onLogout} isEmbedded={false} />;
         case 'tracking':

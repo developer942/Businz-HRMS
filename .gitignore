@@ -63,3 +63,5 @@ frontend/audit_screenshots/
 audit_screenshots/
 releases/
 backend/tests/results-*.json
+.local-staging-runtime/
+.staging*.env

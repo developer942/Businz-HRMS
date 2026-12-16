@@ -36,10 +36,12 @@ export const databasePool = new Pool({
     connectionString: env.DATABASE_URL,
     ssl: env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : false,
     application_name: 'businz-hrms-backend',
-    max: 20,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 5_000,
+    max: Number(process.env.PG_POOL_MAX) || 20,
+    idleTimeoutMillis: Number(process.env.PG_IDLE_TIMEOUT_MS) || 60_000,
+    connectionTimeoutMillis: Number(process.env.PG_CONNECTION_TIMEOUT_MS) || 10_000,
     statement_timeout: 30_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
 });
 export const closeDatabase = async () => {
     await databasePool.end();
@@ -81,7 +83,7 @@ export const withTransaction = async (work) => {
         return result;
     }
     catch (error) {
-        await client.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => { });
         throw error;
     }
     finally {
@@ -102,7 +104,7 @@ export const withTenantTransaction = async (companyId, isPlatformSuperAdmin, wor
         return result;
     }
     catch (error) {
-        await client.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => { });
         throw error;
     }
     finally {

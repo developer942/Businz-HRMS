@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { RefreshCw, Search } from 'lucide-react';
 import { saasService } from '../../services/saasService';
 import { formatActionLabel, formatDateTimeDDMMYYYY, summarizeJsonDiff } from './portalHelpers';
+import { PortalStateCard } from './PortalStateCard';
 
 interface ActivityLogViewProps {
   companies: Array<{ id: string; name: string }>;
@@ -11,12 +12,14 @@ interface ActivityLogViewProps {
 export const ActivityLogView: React.FC<ActivityLogViewProps> = ({ companies, onNotify }) => {
   const [logs, setLogs] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [companyFilter, setCompanyFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
 
   const loadLogs = async () => {
     setLoading(true);
+    setError(null);
     try {
       const data = await saasService.listAuditLogs({
         companyId: companyFilter || undefined,
@@ -25,7 +28,9 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({ companies, onN
       });
       setLogs(data || []);
     } catch (err: any) {
-      onNotify('error', err?.message || 'Could not load activity log.');
+      const msg = err?.message || 'Cannot connect to the database. Please try again.';
+      setError(msg);
+      onNotify('error', msg);
     } finally {
       setLoading(false);
     }
@@ -128,32 +133,30 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({ companies, onN
         </button>
       </div>
 
-      {/* Table */}
-      <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, overflow: 'hidden', boxShadow: '0 1px 3px rgba(0,0,0,0.04)' }}>
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-            <thead>
-              <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E7ECF3', textAlign: 'left', color: '#64748B', fontSize: 12, textTransform: 'uppercase' }}>
-                <th style={{ padding: '12px 16px' }}>Time</th>
-                <th style={{ padding: '12px 14px' }}>Who</th>
-                <th style={{ padding: '12px 14px' }}>What</th>
-                <th style={{ padding: '12px 14px' }}>Old Value</th>
-                <th style={{ padding: '12px 14px' }}>New Value</th>
-                <th style={{ padding: '12px 14px' }}>IP</th>
-                <th style={{ padding: '12px 16px' }}>Reason</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading && filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={7} style={{ padding: 32, textAlign: 'center', color: '#64748B' }}>Loading activity log…</td>
+      {/* Table / Loading / Error / Empty */}
+      {loading && logs.length === 0 ? (
+        <PortalStateCard variant="loading" message="Loading activity log…" />
+      ) : error ? (
+        <PortalStateCard variant="error" title="Unable to Load Activity Log" message={error} onRetry={() => void loadLogs()} />
+      ) : filtered.length === 0 ? (
+        <PortalStateCard variant="empty" title="No Activity Entries" message="No activity entries match your filters." />
+      ) : (
+        <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, overflow: 'hidden', boxShadow: '0 1px 3px rgba(0,0,0,0.04)' }}>
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+              <thead>
+                <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E7ECF3', textAlign: 'left', color: '#64748B', fontSize: 12, textTransform: 'uppercase' }}>
+                  <th style={{ padding: '12px 16px' }}>Time</th>
+                  <th style={{ padding: '12px 14px' }}>Who</th>
+                  <th style={{ padding: '12px 14px' }}>What</th>
+                  <th style={{ padding: '12px 14px' }}>Old Value</th>
+                  <th style={{ padding: '12px 14px' }}>New Value</th>
+                  <th style={{ padding: '12px 14px' }}>IP</th>
+                  <th style={{ padding: '12px 16px' }}>Reason</th>
                 </tr>
-              ) : filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={7} style={{ padding: 36, textAlign: 'center', color: '#64748B' }}>No activity entries match your filters.</td>
-                </tr>
-              ) : (
-                filtered.map((log) => (
+              </thead>
+              <tbody>
+                {filtered.map((log) => (
                   <tr key={log.id} style={{ borderBottom: '1px solid #F1F5F9', verticalAlign: 'top' }}>
                     <td style={{ padding: '12px 16px', whiteSpace: 'nowrap', color: '#64748B' }}>
                       {formatDateTimeDDMMYYYY(log.created_at)}
@@ -182,12 +185,12 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({ companies, onN
                       {log.reason || '—'}
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
+import { query } from '../config/database.js';
 import { tenantRepository } from '../repositories/tenantRepository.js';
 import { subscriptionPlanService } from '../services/subscriptionPlanService.js';
 import { moduleEntitlementService } from '../services/moduleEntitlementService.js';
@@ -6,7 +7,7 @@ import { employeeLimitService } from '../services/employeeLimitService.js';
 import { subscriptionLifecycleService } from '../services/subscriptionLifecycleService.js';
 import { renewalAlertService } from '../services/renewalAlertService.js';
 import { subscriptionPaymentService } from '../services/subscriptionPaymentService.js';
-import { platformPortalService } from '../services/platformPortalService.js';
+import { computeCompanyPaymentStatus, platformPortalService } from '../services/platformPortalService.js';
 import { saasSystemJobsService, type SaasSystemJobKey } from '../services/saasSystemJobsService.js';
 import { superAdminSecurityService } from '../services/superAdminSecurityService.js';
 
@@ -24,10 +25,11 @@ export class SaasController {
   async getWorkspaceEntitlements(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const companyId = req.tenant?.companyId || req.user?.company_id || 'company-a';
-      const [snapshot, usage, modules] = await Promise.all([
+      const [snapshot, usage, modules, payments] = await Promise.all([
         tenantRepository.getCompanyEntitlementSnapshot(companyId),
         employeeLimitService.getUsageSummary(companyId),
         moduleEntitlementService.getCompanyEffectiveModules(companyId),
+        subscriptionPaymentService.listPayments(companyId).catch(() => []),
       ]);
 
       if (!snapshot) {
@@ -39,6 +41,41 @@ export class SaasController {
       }
 
       const access = tenantRepository.evaluateSubscriptionAccess(snapshot, { allowRenewalRoutes: false });
+      const [planRec, subMetaRes] = await Promise.all([
+        subscriptionPlanService.getPlanByCode(snapshot.planCode).catch(() => null),
+        query(
+          `SELECT cs.billing_period, cs.locked_monthly_price, cs.locked_annual_price, cs.custom_price, cs.metadata
+           FROM public.company_subscriptions cs
+           WHERE cs.company_id = $1
+           LIMIT 1`,
+          [companyId]
+        ).catch(() => ({ rows: [] as any[] })),
+      ]);
+      const subRow = subMetaRes.rows[0] || {};
+      const billingCycle = String(subRow.billing_period || (snapshot.isGrandfathered ? 'LEGACY' : 'MONTHLY')).toUpperCase();
+      const lockedMonthly = subRow.locked_monthly_price !== null && subRow.locked_monthly_price !== undefined ? Number(subRow.locked_monthly_price) : null;
+      const lockedAnnual = subRow.locked_annual_price !== null && subRow.locked_annual_price !== undefined ? Number(subRow.locked_annual_price) : null;
+      const customPrice = subRow.custom_price !== null && subRow.custom_price !== undefined ? Number(subRow.custom_price) : null;
+      const planAmount = snapshot.isGrandfathered
+        ? 0
+        : customPrice !== null && customPrice > 0
+          ? customPrice
+          : billingCycle === 'ANNUAL'
+            ? (lockedAnnual ?? (planRec ? planRec.annualPrice : 0))
+            : (lockedMonthly ?? (planRec ? planRec.monthlyPrice : 0));
+      const pendingPaymentsCount = (payments || []).filter((p: any) => p.status === 'PAYMENT_PENDING').length;
+      const approvedPayments = (payments || []).filter((p: any) => p.status === 'PAYMENT_VERIFIED' || p.status === 'RENEWAL_APPROVED');
+      const lastPaidDate = approvedPayments[0]?.payment_date || approvedPayments[0]?.verified_at || approvedPayments[0]?.created_at || null;
+      const initialPaymentStatus = subRow.metadata?.initialPaymentStatus || null;
+      const paymentStatus = computeCompanyPaymentStatus({
+        isGrandfathered: snapshot.isGrandfathered,
+        companyStatus: snapshot.companyStatus,
+        subscriptionStatus: access.effectiveStatus,
+        daysRemaining: access.daysRemaining ?? null,
+        pendingPaymentsCount,
+        approvedPaymentsCount: approvedPayments.length,
+        initialPaymentStatus,
+      });
       res.json({
         success: true,
         data: {
@@ -46,8 +83,14 @@ export class SaasController {
           companyName: snapshot.displayName || snapshot.companyName,
           isGrandfathered: snapshot.isGrandfathered,
           planCode: snapshot.planCode,
-          planName: snapshot.planName,
+          planName: snapshot.isGrandfathered ? 'Legacy plan' : snapshot.planName,
           subscriptionStatus: access.effectiveStatus,
+          paymentStatus,
+          billingCycle,
+          planAmount,
+          currency: snapshot.currency || 'INR',
+          lastPaidDate,
+          renewalDate: snapshot.currentPeriodEnd || snapshot.trialEndAt || null,
           accessAllowed: access.allowed,
           inGracePeriod: access.inGracePeriod,
           daysRemaining: access.daysRemaining ?? null,
@@ -59,6 +102,7 @@ export class SaasController {
           employeeUsage: usage,
           enabledModules: snapshot.enabledModules,
           modules,
+          payments,
         },
       });
     } catch (err) {
@@ -292,6 +336,98 @@ export class SaasController {
     }
   }
 
+  async archiveOrRestoreCompany(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const actor = actorFromReq(req);
+      const companyId = String(req.params.companyId);
+      const action = req.path.endsWith('/archive') ? 'ARCHIVE' : 'RESTORE';
+      const result = await subscriptionLifecycleService.archiveOrRestoreCompany(companyId, action, {
+        userId: actor.userId,
+        email: actor.email,
+        reason: String(req.body?.reason || `${action} via Super Admin`),
+        ipAddress: actor.ipAddress,
+      });
+      res.json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async previewCompanyRenewal(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = String(req.params.companyId);
+      const billingPeriod = typeof req.query.billingPeriod === 'string'
+        ? (req.query.billingPeriod.toUpperCase() as 'MONTHLY' | 'ANNUAL' | 'CUSTOM')
+        : undefined;
+      const durationDays = typeof req.query.durationDays === 'string' && Number(req.query.durationDays) > 0
+        ? Number(req.query.durationDays)
+        : undefined;
+      const planCode = typeof req.query.planCode === 'string' && req.query.planCode.trim()
+        ? req.query.planCode.trim().toUpperCase()
+        : undefined;
+      const preview = await subscriptionPaymentService.previewRenewal(companyId, {
+        billingPeriod,
+        durationDays,
+        planCode,
+      });
+      res.json({ success: true, data: preview });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async renewCompanySubscription(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const actor = actorFromReq(req);
+      const companyId = String(req.params.companyId);
+      const {
+        planCode,
+        billingPeriod,
+        durationDays,
+        amount,
+        currency,
+        paymentDate,
+        paymentMethod,
+        paymentReference,
+        proofUrl,
+        proofFilename,
+        idempotencyKey,
+        reason,
+      } = req.body || {};
+      const result = await subscriptionPaymentService.renewCompanySubscription(companyId, {
+        planCode,
+        billingPeriod: billingPeriod || 'MONTHLY',
+        durationDays: durationDays ? Number(durationDays) : undefined,
+        amount: Number(amount),
+        currency,
+        paymentDate: paymentDate || null,
+        paymentMethod: paymentMethod || 'BANK_TRANSFER',
+        paymentReference,
+        proofUrl: proofUrl || null,
+        proofFilename: proofFilename || null,
+        idempotencyKey,
+        reason,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        ipAddress: actor.ipAddress,
+      });
+      res.status(201).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async resendCompanyAdminInvite(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const actor = actorFromReq(req);
+      const companyId = String(req.params.companyId);
+      const invite = await platformPortalService.resendCompanyAdminInvite(companyId, actor);
+      res.status(201).json({ success: true, data: invite });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   async runLifecycleSweep(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const nowUtc = req.body?.nowUtc ? new Date(req.body.nowUtc) : new Date();
@@ -357,6 +493,7 @@ export class SaasController {
         billingPeriod,
         amount,
         currency,
+        paymentDate,
         paymentMethod,
         paymentReference,
         durationDays,
@@ -372,6 +509,7 @@ export class SaasController {
         billingPeriod: billingPeriod || 'MONTHLY',
         amount: Number(amount),
         currency,
+        paymentDate: paymentDate || null,
         paymentMethod: paymentMethod || 'BANK_TRANSFER',
         paymentReference,
         durationDays: durationDays ? Number(durationDays) : undefined,

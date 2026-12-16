@@ -377,6 +377,90 @@ export class SubscriptionLifecycleService {
         });
         tenantRepository.invalidateEntitlementCache(cleanCompanyId);
     }
+    /**
+     * Archives or restores a company without ever deleting any database records.
+     * Permanent deletion is strictly forbidden in BUSINZ HRMS.
+     * VRM Structures (company-a) cannot be archived.
+     */
+    async archiveOrRestoreCompany(companyId, action, actor) {
+        const cleanCompanyId = String(companyId || '').trim();
+        const cleanReason = String(actor.reason || '').trim();
+        if (cleanReason.length < 3) {
+            throw Object.assign(new Error('Please provide a reason (at least 3 characters) for the audit log.'), {
+                statusCode: 400,
+                code: 'REASON_REQUIRED',
+            });
+        }
+        let finalStatus = 'ACTIVE';
+        let finalArchivedAt = null;
+        await withTransaction(async (client) => {
+            const res = await client.query(`SELECT c.id, c.status AS company_status, c.is_grandfathered, c.archived_at,
+                cs.id AS subscription_id, cs.status AS sub_status
+         FROM public.companies c
+         LEFT JOIN public.company_subscriptions cs ON cs.company_id = c.id
+         WHERE c.id = $1 FOR UPDATE OF c`, [cleanCompanyId]);
+            const row = res.rows[0];
+            if (!row) {
+                throw Object.assign(new Error(`Company "${cleanCompanyId}" not found.`), {
+                    statusCode: 404,
+                    code: 'COMPANY_NOT_FOUND',
+                });
+            }
+            if (action === 'ARCHIVE' && (row.is_grandfathered || cleanCompanyId === 'company-a')) {
+                throw Object.assign(new Error('VRM Structures (Legacy plan) cannot be archived.'), {
+                    statusCode: 403,
+                    code: 'GRANDFATHERED_TENANT_PROTECTED',
+                });
+            }
+            if (action === 'ARCHIVE') {
+                finalStatus = 'ARCHIVED';
+                const upd = await client.query(`UPDATE public.companies
+           SET status = 'ARCHIVED', archived_at = NOW(), updated_at = NOW()
+           WHERE id = $1
+           RETURNING archived_at`, [cleanCompanyId]);
+                finalArchivedAt = upd.rows[0]?.archived_at ? new Date(upd.rows[0].archived_at).toISOString() : new Date().toISOString();
+            }
+            else {
+                const subStatus = String(row.sub_status || 'ACTIVE').toUpperCase();
+                finalStatus = ['TRIAL_ACTIVE', 'TRIAL_EXPIRING', 'TRIAL_PENDING', 'TRIAL_EXPIRED', 'GRACE_PERIOD', 'SUSPENDED'].includes(subStatus)
+                    ? subStatus
+                    : 'ACTIVE';
+                await client.query(`UPDATE public.companies
+           SET status = $2, archived_at = NULL, updated_at = NOW()
+           WHERE id = $1`, [cleanCompanyId, finalStatus]);
+                finalArchivedAt = null;
+            }
+            await client.query(`INSERT INTO public.subscription_history (
+           company_id, subscription_id, event_type, previous_status, new_status, actor_user_id, actor_email, reason
+         )
+         VALUES ($1, $2::uuid, $3, $4, $5, $6::uuid, $7, $8)`, [
+                cleanCompanyId,
+                row.subscription_id || null,
+                action === 'ARCHIVE' ? 'COMPANY_ARCHIVED' : 'COMPANY_RESTORED',
+                row.company_status || null,
+                finalStatus,
+                actor.userId || null,
+                actor.email,
+                cleanReason,
+            ]);
+            await client.query(`INSERT INTO public.super_admin_audit_logs (
+           actor_user_id, actor_email, action, target_company_id, target_entity_type,
+           target_entity_id, old_values, new_values, reason, ip_address
+         )
+         VALUES ($1::uuid, $2, $3, $4, 'companies', $4, $5::jsonb, $6::jsonb, $7, $8)`, [
+                actor.userId || null,
+                actor.email,
+                action === 'ARCHIVE' ? 'ARCHIVE_COMPANY' : 'RESTORE_COMPANY',
+                cleanCompanyId,
+                JSON.stringify({ status: row.company_status, archivedAt: row.archived_at }),
+                JSON.stringify({ status: finalStatus, archivedAt: finalArchivedAt }),
+                cleanReason,
+                actor.ipAddress || null,
+            ]);
+        });
+        tenantRepository.invalidateEntitlementCache(cleanCompanyId);
+        return { companyId: cleanCompanyId, status: finalStatus, archivedAt: finalArchivedAt };
+    }
 }
 export const subscriptionLifecycleService = new SubscriptionLifecycleService();
 //# sourceMappingURL=subscriptionLifecycleService.js.map

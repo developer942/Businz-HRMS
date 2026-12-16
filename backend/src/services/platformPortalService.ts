@@ -22,11 +22,26 @@ export interface PlatformDashboardMetrics {
   currency: string;
 }
 
+export interface RegisterCompanyPaymentInput {
+  status: 'PAID' | 'NOT_PAID';
+  amount?: number;
+  paymentDate?: string;
+  paymentMethod?: string;
+  paymentReference?: string;
+  proofFilename?: string;
+  proofUrl?: string;
+}
+
 export interface RegisterCompanyInput {
   companyCode: string;
   name: string;
   legalName?: string;
   displayName?: string;
+  gstin?: string;
+  address?: string;
+  contactPerson?: string;
+  contactEmail?: string;
+  contactPhone?: string;
   timezone?: string;
   currency?: string;
   planCode?: string;
@@ -41,8 +56,43 @@ export interface RegisterCompanyInput {
   moduleKeys?: string[];
   adminEmail?: string;
   adminName?: string;
+  adminPhone?: string;
   adminPassword?: string;
   sendInviteLink?: boolean;
+  allowExistingUserEmail?: boolean;
+  idempotencyKey?: string;
+  payment?: RegisterCompanyPaymentInput;
+}
+
+export function computeCompanyPaymentStatus(row: {
+  isGrandfathered: boolean;
+  companyStatus: string;
+  subscriptionStatus: string;
+  daysRemaining: number | null;
+  pendingPaymentsCount: number;
+  approvedPaymentsCount: number;
+  initialPaymentStatus?: string | null;
+}): 'LEGACY' | 'TRIAL' | 'PAID' | 'NOT_PAID' | 'TO_VERIFY' | 'DUE_SOON' | 'OVERDUE' | 'GRACE_PERIOD' | 'SUSPENDED' {
+  if (row.isGrandfathered) return 'LEGACY';
+  const compStat = String(row.companyStatus || '').toUpperCase();
+  const subStat = String(row.subscriptionStatus || '').toUpperCase();
+  if (compStat === 'SUSPENDED' || subStat === 'SUSPENDED') return 'SUSPENDED';
+  if (row.pendingPaymentsCount > 0 || subStat === 'PAYMENT_PENDING' || subStat === 'REACTIVATION_PENDING') {
+    return 'TO_VERIFY';
+  }
+  if (subStat === 'GRACE_PERIOD') return 'GRACE_PERIOD';
+  if (subStat === 'TRIAL_EXPIRED' || (row.daysRemaining !== null && row.daysRemaining < 0)) {
+    return 'OVERDUE';
+  }
+  if (['TRIAL_ACTIVE', 'TRIAL_PENDING', 'TRIAL_EXPIRING'].includes(subStat)) {
+    return 'TRIAL';
+  }
+  if (subStat === 'EXPIRING' || (row.daysRemaining !== null && row.daysRemaining <= 7 && row.daysRemaining >= 0)) {
+    return 'DUE_SOON';
+  }
+  if (row.approvedPaymentsCount > 0) return 'PAID';
+  if (String(row.initialPaymentStatus || '').toUpperCase() === 'NOT_PAID') return 'NOT_PAID';
+  return 'NOT_PAID';
 }
 
 export class PlatformPortalService {
@@ -359,6 +409,29 @@ export class PlatformPortalService {
          sp.code AS plan_code,
          sp.name AS plan_name,
          sp.max_employees AS plan_max_employees,
+         sp.monthly_price AS plan_monthly_price,
+         sp.annual_price AS plan_annual_price,
+         (
+           SELECT COUNT(*)::int FROM public.subscription_payments pay
+           WHERE pay.company_id = c.id AND pay.status = 'PAYMENT_PENDING'
+         ) AS pending_payments_count,
+         (
+           SELECT COUNT(*)::int FROM public.subscription_payments pay
+           WHERE pay.company_id = c.id AND pay.status IN ('PAYMENT_VERIFIED', 'RENEWAL_APPROVED')
+         ) AS approved_payments_count,
+         (
+           SELECT MAX(COALESCE(pay.payment_date, pay.verified_at, pay.created_at))
+           FROM public.subscription_payments pay
+           WHERE pay.company_id = c.id AND pay.status IN ('PAYMENT_VERIFIED', 'RENEWAL_APPROVED')
+         ) AS last_paid_date,
+         (
+           SELECT u.phone
+           FROM public.company_memberships cm
+           JOIN public.users u ON u.id = cm.user_id
+           WHERE cm.company_id = c.id AND cm.status = 'ACTIVE' AND LOWER(cm.role_key) = 'ceo'
+           ORDER BY cm.created_at ASC
+           LIMIT 1
+         ) AS ceo_phone,
          (
            SELECT COUNT(*)::int FROM public.employees e
            WHERE e.company_id = c.id AND ${ACTIVE_EMPLOYEE_SQL_FILTER}
@@ -433,6 +506,24 @@ export class PlatformPortalService {
       const isGrandfathered = Boolean(r.is_grandfathered);
       const planCode = String(r.plan_code || (isGrandfathered ? 'GRANDFATHERED_VRM' : 'BASIC'));
       const planName = isGrandfathered ? 'Legacy plan' : String(r.plan_name || 'Basic Plan');
+      const billingCycle = String(r.billing_cycle || 'MONTHLY').toUpperCase();
+      const metaObj = r.metadata && typeof r.metadata === 'object' ? r.metadata : {};
+      const effectiveAmount = isGrandfathered
+        ? 0
+        : r.custom_price !== null && r.custom_price !== undefined
+          ? Number(r.custom_price)
+          : billingCycle === 'ANNUAL'
+            ? Number(r.plan_annual_price || 0)
+            : Number(r.plan_monthly_price || 0);
+      const paymentStatus = computeCompanyPaymentStatus({
+        isGrandfathered,
+        companyStatus: String(r.status || 'ACTIVE'),
+        subscriptionStatus: subStatus,
+        daysRemaining,
+        pendingPaymentsCount: Number(r.pending_payments_count || 0),
+        approvedPaymentsCount: Number(r.approved_payments_count || 0),
+        initialPaymentStatus: metaObj.initialPaymentStatus || null,
+      });
       return {
         id: String(r.id),
         companyCode: String(r.company_code),
@@ -440,15 +531,26 @@ export class PlatformPortalService {
         legalName: String(r.legal_name || r.name),
         displayName: String(r.display_name || r.name),
         status: String(r.status),
+        archivedAt: r.archived_at ? new Date(r.archived_at).toISOString() : null,
+        isArchived: String(r.status || '').toUpperCase() === 'ARCHIVED' || Boolean(r.archived_at),
         isGrandfathered,
         isLegacyPlan: isGrandfathered,
         timezone: String(r.timezone || 'Asia/Kolkata'),
         currency: String(r.currency || 'INR'),
+        gstin: metaObj.gstin ? String(metaObj.gstin) : null,
+        address: metaObj.address ? String(metaObj.address) : null,
+        contactPerson: metaObj.contactPerson ? String(metaObj.contactPerson) : null,
+        contactEmail: r.billing_email ? String(r.billing_email) : (metaObj.contactEmail ? String(metaObj.contactEmail) : null),
+        contactPhone: r.billing_phone ? String(r.billing_phone) : (metaObj.contactPhone ? String(metaObj.contactPhone) : null),
         planCode,
         planName,
         planLabel: isGrandfathered ? 'Legacy plan' : planName,
         subscriptionStatus: subStatus,
-        billingCycle: String(r.billing_cycle || 'MONTHLY'),
+        billingCycle,
+        amount: effectiveAmount,
+        paymentStatus,
+        lastPaidDate: r.last_paid_date ? new Date(r.last_paid_date).toISOString() : null,
+        pendingPaymentsCount: Number(r.pending_payments_count || 0),
         activeEmployees: Number(r.active_employees_count || 0),
         inactiveEmployees: Number(r.inactive_employees_count || 0),
         totalEmployees: Number(r.total_employees_count || 0),
@@ -462,11 +564,14 @@ export class PlatformPortalService {
         trialDays: Number(r.trial_days ?? 0),
         trialStartAt: r.trial_start_at ? new Date(r.trial_start_at).toISOString() : null,
         trialEndAt: r.trial_end_at ? new Date(r.trial_end_at).toISOString() : null,
+        currentPeriodStart: r.current_period_start ? new Date(r.current_period_start).toISOString() : null,
         currentPeriodEnd: r.current_period_end ? new Date(r.current_period_end).toISOString() : null,
         renewalDate: isGrandfathered ? null : (expiryRaw ? new Date(expiryRaw).toISOString() : null),
         daysRemaining,
         gracePeriodDays: Number(r.grace_period_days ?? 7),
+        ceoName: r.ceo_name ? String(r.ceo_name) : null,
         ceoEmail: r.ceo_email ? String(r.ceo_email) : null,
+        ceoPhone: r.ceo_phone ? String(r.ceo_phone) : (metaObj.adminPhone ? String(metaObj.adminPhone) : null),
         adminEmail: r.ceo_email ? String(r.ceo_email) : null,
         adminName: r.ceo_name ? String(r.ceo_name) : null,
         lastActiveAt: r.last_active_at ? new Date(r.last_active_at).toISOString() : null,
@@ -521,7 +626,13 @@ export class PlatformPortalService {
         [cleanId]
       ).catch(() => ({ rows: [] as any[] })),
       query(
-        `SELECT custom_price, custom_duration_days, billing_cycle FROM public.company_subscriptions WHERE company_id = $1 LIMIT 1`,
+        `SELECT cs.custom_price, cs.custom_duration_days, cs.billing_cycle,
+                sp.monthly_price, sp.annual_price,
+                c.billing_email, c.billing_phone, c.metadata, c.archived_at
+         FROM public.companies c
+         LEFT JOIN public.company_subscriptions cs ON cs.company_id = c.id
+         LEFT JOIN public.subscription_plans sp ON sp.id = cs.plan_id
+         WHERE c.id = $1 LIMIT 1`,
         [cleanId]
       ).catch(() => ({ rows: [] as any[] })),
       query(
@@ -547,14 +658,60 @@ export class PlatformPortalService {
     const cRow = countsRes.rows[0] || {};
     const [deptCnt, attCnt, leaveCnt, payCnt, assetCnt] = entityCountsRes;
     const isLegacy = Boolean(snapshot.isGrandfathered);
+    const metaObj = subMeta.metadata && typeof subMeta.metadata === 'object' ? subMeta.metadata : {};
+    const billingCycle = subMeta.billing_cycle ? String(subMeta.billing_cycle).toUpperCase() : 'MONTHLY';
+    const effectiveAmount = isLegacy
+      ? 0
+      : subMeta.custom_price !== null && subMeta.custom_price !== undefined
+        ? Number(subMeta.custom_price)
+        : billingCycle === 'ANNUAL'
+          ? Number(subMeta.annual_price || 0)
+          : Number(subMeta.monthly_price || 0);
+    const paymentsList = paymentsRes.rows || [];
+    const pendingPaymentsCount = paymentsList.filter((p: any) => p.status === 'PAYMENT_PENDING').length;
+    const approvedPayments = paymentsList.filter((p: any) => p.status === 'PAYMENT_VERIFIED' || p.status === 'RENEWAL_APPROVED');
+    const lastPaidDate = approvedPayments[0]
+      ? new Date(approvedPayments[0].payment_date || approvedPayments[0].verified_at || approvedPayments[0].created_at).toISOString()
+      : null;
+    const expiryIso = snapshot.subscriptionStatus?.startsWith('TRIAL_')
+      ? (snapshot.trialEndAt || snapshot.currentPeriodEnd)
+      : snapshot.currentPeriodEnd;
+    const daysRemaining = isLegacy || !expiryIso
+      ? null
+      : Math.ceil((new Date(expiryIso).getTime() - Date.now()) / (24 * 60 * 60 * 1000));
+    const paymentStatus = computeCompanyPaymentStatus({
+      isGrandfathered: isLegacy,
+      companyStatus: snapshot.companyStatus,
+      subscriptionStatus: snapshot.subscriptionStatus,
+      daysRemaining,
+      pendingPaymentsCount,
+      approvedPaymentsCount: approvedPayments.length,
+      initialPaymentStatus: metaObj.initialPaymentStatus || null,
+    });
+    const ceoMember = (membersRes.rows || []).find((m: any) => String(m.role_key || '').toLowerCase() === 'ceo') || null;
     return {
       company: {
         ...snapshot,
         isLegacyPlan: isLegacy,
+        isArchived: snapshot.companyStatus === 'ARCHIVED' || Boolean(subMeta.archived_at),
+        archivedAt: subMeta.archived_at ? new Date(subMeta.archived_at).toISOString() : null,
         planLabel: isLegacy ? 'Legacy plan' : snapshot.planName,
         customPrice: subMeta.custom_price !== null && subMeta.custom_price !== undefined ? Number(subMeta.custom_price) : null,
         customDurationDays: subMeta.custom_duration_days !== null && subMeta.custom_duration_days !== undefined ? Number(subMeta.custom_duration_days) : null,
-        billingCycle: subMeta.billing_cycle ? String(subMeta.billing_cycle) : 'MONTHLY',
+        billingCycle,
+        amount: effectiveAmount,
+        paymentStatus,
+        lastPaidDate,
+        renewalDate: isLegacy ? null : (expiryIso || null),
+        daysRemaining,
+        gstin: metaObj.gstin ? String(metaObj.gstin) : null,
+        address: metaObj.address ? String(metaObj.address) : null,
+        contactPerson: metaObj.contactPerson ? String(metaObj.contactPerson) : null,
+        contactEmail: subMeta.billing_email ? String(subMeta.billing_email) : (metaObj.contactEmail ? String(metaObj.contactEmail) : null),
+        contactPhone: subMeta.billing_phone ? String(subMeta.billing_phone) : (metaObj.contactPhone ? String(metaObj.contactPhone) : null),
+        ceoName: ceoMember ? String(ceoMember.full_name || ceoMember.email) : null,
+        ceoEmail: ceoMember ? String(ceoMember.email) : null,
+        ceoPhone: metaObj.adminPhone ? String(metaObj.adminPhone) : null,
       },
       usage,
       employeeCounts: {
@@ -689,11 +846,33 @@ export class PlatformPortalService {
         : (billingCycle === 'ANNUAL' ? 365 : 30);
 
     const companyId = `comp-${cleanCode.toLowerCase().slice(0, 12)}-${crypto.randomBytes(3).toString('hex')}`;
+    const cleanIdemKey = input.idempotencyKey ? String(input.idempotencyKey).trim() : '';
+    const cleanGstin = input.gstin ? String(input.gstin).trim().toUpperCase() : null;
+    const cleanAddress = input.address ? String(input.address).trim() : null;
+    const cleanContactPerson = input.contactPerson ? String(input.contactPerson).trim() : null;
+    const cleanContactEmail = input.contactEmail ? String(input.contactEmail).trim().toLowerCase() : null;
+    const cleanContactPhone = input.contactPhone ? String(input.contactPhone).trim() : null;
+    const cleanAdminPhone = input.adminPhone ? String(input.adminPhone).trim() : null;
+    const initialPayment = input.payment || null;
+
     const hasLockedCols = await hasDatabaseColumn('company_subscriptions', 'locked_max_employees').catch(() => false);
     const hasInvitesTable = await hasDatabaseTable('company_admin_invites').catch(() => false);
     let generatedInvite: { email: string; invitePath: string; expiresAt: string } | null = null;
+    let existingIdempotentCompanyId: string | null = null;
 
     await withTransaction(async (client) => {
+      // Double-click / retry protection via idempotencyKey
+      if (cleanIdemKey) {
+        const existingIdem = await client.query(
+          `SELECT id FROM public.companies WHERE metadata->>'idempotencyKey' = $1 LIMIT 1`,
+          [cleanIdemKey]
+        );
+        if (existingIdem.rows[0]) {
+          existingIdempotentCompanyId = String(existingIdem.rows[0].id);
+          return;
+        }
+      }
+
       const dupCode = await client.query(`SELECT id FROM public.companies WHERE UPPER(company_code) = $1 LIMIT 1`, [cleanCode]);
       if (dupCode.rows[0]) {
         throw Object.assign(new Error(`Company code "${cleanCode}" already exists.`), { statusCode: 409, code: 'DUPLICATE_COMPANY_CODE' });
@@ -710,6 +889,12 @@ export class PlatformPortalService {
             { statusCode: 400, code: 'PLATFORM_ADMIN_EMAIL_FORBIDDEN' }
           );
         }
+        if (superCheck.rows[0] && !input.allowExistingUserEmail) {
+          throw Object.assign(
+            new Error(`Email "${rawAdminEmail}" is already registered to another user account. Please use a unique email for this company's CEO.`),
+            { statusCode: 409, code: 'DUPLICATE_CEO_EMAIL' }
+          );
+        }
       }
 
       const planRes = await client.query(
@@ -724,6 +909,8 @@ export class PlatformPortalService {
       const isPriceNotSet =
         !plan.is_custom &&
         plan.code !== 'GRANDFATHERED_VRM' &&
+        ((billingCycle === 'ANNUAL' && Number(plan.annual_price || 0) <= 0) ||
+          (billingCycle !== 'ANNUAL' && Number(plan.monthly_price || 0) <= 0)) &&
         Number(plan.monthly_price || 0) <= 0 &&
         Number(plan.annual_price || 0) <= 0;
 
@@ -736,6 +923,29 @@ export class PlatformPortalService {
         );
       }
 
+      if (!startWithTrial && !plan.is_custom && plan.code !== 'GRANDFATHERED_VRM') {
+        const selectedPrice = billingCycle === 'ANNUAL' ? Number(plan.annual_price || 0) : Number(plan.monthly_price || 0);
+        if (selectedPrice <= 0) {
+          throw Object.assign(
+            new Error(
+              `${plan.name} does not have a ${billingCycle === 'ANNUAL' ? 'yearly' : 'monthly'} price set yet. Set the price in Plans or start a free trial.`
+            ),
+            { statusCode: 400, code: 'PLAN_PRICE_NOT_SET' }
+          );
+        }
+      }
+
+      if (initialPayment && initialPayment.status === 'PAID') {
+        const pAmt = Number(initialPayment.amount || 0);
+        const pRef = String(initialPayment.paymentReference || '').trim();
+        if (!Number.isFinite(pAmt) || pAmt <= 0 || !pRef) {
+          throw Object.assign(
+            new Error('When marking payment as Paid, both a positive amount and payment reference number are required.'),
+            { statusCode: 400, code: 'INVALID_PAYMENT_SUBMISSION' }
+          );
+        }
+      }
+
       const planId = String(plan.id);
       const graceDays =
         input.gracePeriodDays !== undefined && Number.isFinite(Number(input.gracePeriodDays))
@@ -746,10 +956,23 @@ export class PlatformPortalService {
       const now = new Date();
       const periodDays = startWithTrial ? trialDays : requestedDurationDays;
       const endAt = new Date(now.getTime() + periodDays * 24 * 60 * 60 * 1000);
+      const companyMetadata = {
+        gstin: cleanGstin,
+        address: cleanAddress,
+        contactPerson: cleanContactPerson,
+        contactEmail: cleanContactEmail,
+        contactPhone: cleanContactPhone,
+        adminPhone: cleanAdminPhone,
+        idempotencyKey: cleanIdemKey || undefined,
+        initialPaymentStatus: startWithTrial ? 'TRIAL' : (initialPayment?.status || 'NOT_PAID'),
+      };
 
       await client.query(
-        `INSERT INTO public.companies (id, company_code, name, legal_name, display_name, status, is_grandfathered, timezone, currency)
-         VALUES ($1, $2, $3, $4, $5, $6, FALSE, $7, $8)`,
+        `INSERT INTO public.companies (
+           id, company_code, name, legal_name, display_name, status, is_grandfathered,
+           timezone, currency, billing_email, billing_phone, metadata
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, FALSE, $7, $8, $9, $10, $11::jsonb)`,
         [
           companyId,
           cleanCode,
@@ -759,6 +982,9 @@ export class PlatformPortalService {
           initialStatus,
           String(input.timezone || 'Asia/Kolkata').trim(),
           String(input.currency || 'INR').trim().toUpperCase(),
+          cleanContactEmail || rawAdminEmail || null,
+          cleanContactPhone || cleanAdminPhone || null,
+          JSON.stringify(companyMetadata),
         ]
       );
 
@@ -903,6 +1129,7 @@ export class PlatformPortalService {
           firstName,
           lastName,
           email: rawAdminEmail,
+          phone: cleanAdminPhone || '',
           department: 'Management',
           departmentId: mgmtDeptId,
           designation: 'CEO',
@@ -921,12 +1148,12 @@ export class PlatformPortalService {
 
         await client.query(
           `INSERT INTO public.employees (
-             id, company_id, employee_id, first_name, last_name, email, department_id,
+             id, company_id, employee_id, first_name, last_name, email, phone, department_id,
              designation, status, password, must_change_password, account_status,
              role_id, attendance_method, gps_allowed, payroll_eligible, profile_data
            )
-           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, 'CEO', 'Active', $8, $10, 'ACTIVE', '42a8b0c3-22e5-40a0-bf78-2dd14475c6d6'::uuid, 'Exempt', FALSE, TRUE, $9::jsonb)`,
-          [empUuid, companyId, empCode, firstName, lastName, rawAdminEmail, mgmtDeptId, pwHash, JSON.stringify(ceoProfileData), useInviteLink]
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, $11, $7::uuid, 'CEO', 'Active', $8, $10, 'ACTIVE', '42a8b0c3-22e5-40a0-bf78-2dd14475c6d6'::uuid, 'Exempt', FALSE, TRUE, $9::jsonb)`,
+          [empUuid, companyId, empCode, firstName, lastName, rawAdminEmail, mgmtDeptId, pwHash, JSON.stringify(ceoProfileData), useInviteLink, cleanAdminPhone]
         );
 
         const existingUser = await client.query(
@@ -937,10 +1164,10 @@ export class PlatformPortalService {
         let isDefaultMembership = true;
         if (!userId) {
           const uIns = await client.query(
-            `INSERT INTO public.users (email, full_name, password_hash, is_platform_super_admin, platform_role, account_status, must_change_password)
-             VALUES ($1, $2, $3, FALSE, NULL, 'ACTIVE', $4)
+            `INSERT INTO public.users (email, phone, full_name, password_hash, is_platform_super_admin, platform_role, account_status, must_change_password)
+             VALUES ($1, $5, $2, $3, FALSE, NULL, 'ACTIVE', $4)
              RETURNING id`,
-            [rawAdminEmail, fullName, pwHash, useInviteLink]
+            [rawAdminEmail, fullName, pwHash, useInviteLink, cleanAdminPhone]
           );
           userId = uIns.rows[0].id;
         } else {
@@ -985,6 +1212,47 @@ export class PlatformPortalService {
             expiresAt,
           };
         }
+      }
+
+      // Optional atomic initial payment record inside the SAME onboarding transaction
+      if (initialPayment && initialPayment.status === 'PAID') {
+        const payRef = String(initialPayment.paymentReference || '').trim();
+        const payAmt = Number(initialPayment.amount || 0);
+        const payDate = initialPayment.paymentDate ? new Date(initialPayment.paymentDate).toISOString() : now.toISOString();
+        const payIdemKey = `onboard:${companyId}:${payRef.toLowerCase()}`;
+        await client.query(
+          `INSERT INTO public.subscription_payments (
+             company_id, subscription_id, plan_id, plan_code, billing_period, duration_days,
+             amount, currency, payment_method, payment_reference, payment_date, status,
+             submitted_by, verified_by, verified_at, idempotency_key,
+             proof_url, proof_filename, period_start, period_end
+           )
+           VALUES (
+             $1, $2::uuid, $3::uuid, $4, $5, $6,
+             $7, $8, $9, $10, $11::timestamptz, 'RENEWAL_APPROVED',
+             $12, $12, NOW(), $13,
+             $14, $15, $16::timestamptz, $17::timestamptz
+           )`,
+          [
+            companyId,
+            String(subRes.rows[0].id),
+            planId,
+            planCode,
+            billingCycle,
+            periodDays,
+            payAmt,
+            String(input.currency || 'INR').trim().toUpperCase(),
+            String(initialPayment.paymentMethod || 'BANK_TRANSFER').trim().toUpperCase(),
+            payRef,
+            payDate,
+            actor.email,
+            payIdemKey,
+            initialPayment.proofUrl || null,
+            initialPayment.proofFilename || null,
+            now.toISOString(),
+            endAt.toISOString(),
+          ]
+        );
       }
 
       await client.query(
@@ -1040,14 +1308,105 @@ export class PlatformPortalService {
       );
     });
 
+    if (existingIdempotentCompanyId) {
+      return this.getCompanyDetail(existingIdempotentCompanyId);
+    }
+
     tenantRepository.invalidateEntitlementCache(companyId);
     const detail = await this.getCompanyDetail(companyId);
     return generatedInvite ? { ...detail, adminInvite: generatedInvite } : detail;
   }
 
+  /**
+   * Invalidates prior unused admin invites for a company and generates a fresh 48-hour
+   * single-use SHA-256 invite link for the company CEO.
+   */
+  async resendCompanyAdminInvite(
+    companyId: string,
+    actor: { userId?: string | null; email: string; ipAddress?: string | null }
+  ): Promise<{ email: string; invitePath: string; expiresAt: string }> {
+    const cleanId = String(companyId || '').trim();
+    if (!(await hasDatabaseTable('company_admin_invites'))) {
+      throw Object.assign(new Error('Company invite table is not available.'), { statusCode: 500, code: 'INVITES_UNAVAILABLE' });
+    }
+
+    let result: { email: string; invitePath: string; expiresAt: string } | null = null;
+    await withTransaction(async (client) => {
+      const ceoRes = await client.query(
+        `SELECT cm.user_id, u.email
+         FROM public.company_memberships cm
+         JOIN public.users u ON u.id = cm.user_id
+         WHERE cm.company_id = $1 AND cm.status = 'ACTIVE' AND LOWER(cm.role_key) = 'ceo'
+         ORDER BY cm.created_at ASC
+         LIMIT 1`,
+        [cleanId]
+      );
+      const ceo = ceoRes.rows[0];
+      if (!ceo) {
+        throw Object.assign(new Error('No active Company CEO user found for this company.'), {
+          statusCode: 404,
+          code: 'CEO_NOT_FOUND',
+        });
+      }
+
+      // Mark any prior unused invites for this company as expired so only the newest link is active
+      await client.query(
+        `UPDATE public.company_admin_invites
+         SET expires_at = NOW() - INTERVAL '1 second'
+         WHERE company_id = $1 AND used_at IS NULL`,
+        [cleanId]
+      );
+
+      const rawToken = crypto.randomBytes(32).toString('base64url');
+      const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+      const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+      await client.query(
+        `INSERT INTO public.company_admin_invites (company_id, user_id, email, token_hash, expires_at, created_by_email)
+         VALUES ($1, $2::uuid, $3, $4, $5::timestamptz, $6)`,
+        [cleanId, String(ceo.user_id), String(ceo.email), tokenHash, expiresAt, actor.email]
+      );
+
+      await client.query(
+        `INSERT INTO public.super_admin_audit_logs (
+           actor_user_id, actor_email, action, target_company_id, target_entity_type,
+           target_entity_id, new_values, reason, ip_address
+         )
+         VALUES ($1::uuid, $2, 'RESEND_COMPANY_ADMIN_INVITE', $3, 'company_admin_invites', $3, $4::jsonb, 'Reissued one-time CEO setup invite link', $5)`,
+        [
+          actor.userId || null,
+          actor.email,
+          cleanId,
+          JSON.stringify({ email: String(ceo.email), expiresAt }),
+          actor.ipAddress || null,
+        ]
+      );
+
+      result = {
+        email: String(ceo.email),
+        invitePath: `/accept-invite?token=${rawToken}`,
+        expiresAt,
+      };
+    });
+
+    if (!result) throw new Error('Failed to generate invite link.');
+    return result;
+  }
+
   async updateCompanyDetails(
     companyId: string,
-    updates: { name?: string; legalName?: string; displayName?: string; timezone?: string; currency?: string; reason?: string },
+    updates: {
+      name?: string;
+      legalName?: string;
+      displayName?: string;
+      timezone?: string;
+      currency?: string;
+      gstin?: string;
+      address?: string;
+      contactPerson?: string;
+      contactEmail?: string;
+      contactPhone?: string;
+      reason?: string;
+    },
     actor: { userId?: string | null; email: string; ipAddress?: string | null }
   ): Promise<any> {
     const cleanId = String(companyId || '').trim();
@@ -1057,6 +1416,13 @@ export class PlatformPortalService {
         throw Object.assign(new Error(`Company "${cleanId}" not found.`), { statusCode: 404, code: 'COMPANY_NOT_FOUND' });
       }
       const prev = existing.rows[0];
+      const prevMeta = prev.metadata && typeof prev.metadata === 'object' ? { ...prev.metadata } : {};
+      if (updates.gstin !== undefined) prevMeta.gstin = String(updates.gstin || '').trim().toUpperCase() || null;
+      if (updates.address !== undefined) prevMeta.address = String(updates.address || '').trim() || null;
+      if (updates.contactPerson !== undefined) prevMeta.contactPerson = String(updates.contactPerson || '').trim() || null;
+      if (updates.contactEmail !== undefined) prevMeta.contactEmail = String(updates.contactEmail || '').trim().toLowerCase() || null;
+      if (updates.contactPhone !== undefined) prevMeta.contactPhone = String(updates.contactPhone || '').trim() || null;
+
       await client.query(
         `UPDATE public.companies
          SET name = COALESCE($2, name),
@@ -1064,6 +1430,9 @@ export class PlatformPortalService {
              display_name = COALESCE($4, display_name),
              timezone = COALESCE($5, timezone),
              currency = COALESCE($6, currency),
+             billing_email = COALESCE($7, billing_email),
+             billing_phone = COALESCE($8, billing_phone),
+             metadata = $9::jsonb,
              updated_at = NOW()
          WHERE id = $1`,
         [
@@ -1073,6 +1442,9 @@ export class PlatformPortalService {
           updates.displayName ? String(updates.displayName).trim() : null,
           updates.timezone ? String(updates.timezone).trim() : null,
           updates.currency ? String(updates.currency).trim().toUpperCase() : null,
+          updates.contactEmail ? String(updates.contactEmail).trim().toLowerCase() : null,
+          updates.contactPhone ? String(updates.contactPhone).trim() : null,
+          JSON.stringify(prevMeta),
         ]
       );
 

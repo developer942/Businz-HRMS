@@ -6,7 +6,9 @@ import { env } from '../config/env.js';
  */
 export const authRateLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 20, // Max 20 requests per window
+    max: env.NODE_ENV !== 'production' && Number(process.env.AUTH_RATE_LIMIT_MAX) > 0
+        ? Number(process.env.AUTH_RATE_LIMIT_MAX)
+        : 20, // Strictly 20 requests/15m in production; configurable only in local dev/staging
     standardHeaders: true,
     legacyHeaders: false,
     message: {

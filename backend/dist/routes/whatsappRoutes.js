@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { customerController } from '../controllers/customerController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
+import { requireActiveSubscription, requireModuleEntitlement } from '../middleware/tenantContext.js';
 import { requirePermission } from '../middleware/rbacMiddleware.js';
 export const whatsappRouter = Router();
 // Meta Webhook Endpoints (Public - Meta Graph API calls these directly)
@@ -8,6 +9,8 @@ whatsappRouter.get('/webhook', customerController.verifyWebhook.bind(customerCon
 whatsappRouter.post('/webhook', customerController.handleWebhook.bind(customerController));
 // Authenticated WhatsApp Endpoints
 whatsappRouter.use(authenticateToken);
+whatsappRouter.use(requireActiveSubscription());
+whatsappRouter.use(requireModuleEntitlement('whatsapp_crm'));
 // WhatsApp Cloud API Configuration
 whatsappRouter.get('/config', requirePermission('settings', 'view'), customerController.getWhatsAppConfig.bind(customerController));
 whatsappRouter.post('/config', requirePermission('settings', 'edit'), customerController.saveWhatsAppConfig.bind(customerController));

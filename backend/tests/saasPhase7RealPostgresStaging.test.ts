@@ -380,35 +380,15 @@ describe.skipIf(!runStagingSuite)(
     }, 60_000);
 
     it('4. Verifies Platform Super Admin Portal, Company Onboarding, Dynamic Modules & Suspended Company Reactivation on real PG 16.15', async () => {
-      // Suspended Company C blocked on protected HRMS endpoints
+      // Suspended Company C login is strictly blocked (403 COMPANY_SUSPENDED) while preserving all data
       const gammaLogin = await fetch(`${baseUrl}/api/v1/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: gammaCeoEmail, password: testPass }),
       });
-      expect(gammaLogin.status).toBe(200);
-      const gammaToken = ((await gammaLogin.json()) as any).data.accessToken;
-
-      const blockedRes = await fetch(`${baseUrl}/api/v1/employees`, {
-        headers: { Authorization: `Bearer ${gammaToken}` },
-      });
-      expect([402, 403]).toContain(blockedRes.status);
-
-      // Company C submits manual UTR renewal payment (stays PAYMENT_PENDING & blocked)
-      const utrRef = `UTR-P7-STG-${Date.now()}`;
-      const paySubmit = await fetch(`${baseUrl}/api/v1/saas/billing/payments`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${gammaToken}` },
-        body: JSON.stringify({
-          planCode: 'BASIC',
-          billingCycle: 'MONTHLY',
-          amount: 4999,
-          paymentMethod: 'BANK_TRANSFER',
-          paymentReference: utrRef,
-        }),
-      });
-      expect(paySubmit.status).toBe(201);
-      const paymentId = ((await paySubmit.json()) as any).data.id;
+      expect(gammaLogin.status).toBe(403);
+      const gammaBlockedBody: any = await gammaLogin.json();
+      expect(gammaBlockedBody.error?.code).toBe('COMPANY_SUSPENDED');
 
       // Platform Super Admin logs in
       const platLogin = await fetch(`${baseUrl}/api/v1/auth/login`, {
@@ -419,6 +399,24 @@ describe.skipIf(!runStagingSuite)(
       expect(platLogin.status).toBe(200);
       const platToken = ((await platLogin.json()) as any).data.accessToken;
       const platHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${platToken}` };
+
+      // Record pending renewal payment for suspended Company C via Super Admin
+      const utrRef = `UTR-P7-STG-${Date.now()}`;
+      const paySubmit = await fetch(`${baseUrl}/api/v1/saas/payments/record`, {
+        method: 'POST',
+        headers: platHeaders,
+        body: JSON.stringify({
+          companyId: 'company-c',
+          planCode: 'BASIC',
+          billingPeriod: 'MONTHLY',
+          amount: 4999,
+          paymentMethod: 'BANK_TRANSFER',
+          paymentReference: utrRef,
+          verifyImmediately: false,
+        }),
+      });
+      expect(paySubmit.status).toBe(201);
+      const paymentId = ((await paySubmit.json()) as any).data.id;
 
       // Dashboard real aggregates
       const dashRes = await fetch(`${baseUrl}/api/v1/saas/dashboard`, { headers: platHeaders });
@@ -468,7 +466,15 @@ describe.skipIf(!runStagingSuite)(
       });
       expect(verifyPay.status).toBe(200);
 
-      // Company C immediately regains access to its preserved GAMMA-001 employee
+      // Company C can now log in again and immediately regains access to its preserved GAMMA-001 employee
+      const gammaLoginAfter = await fetch(`${baseUrl}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: gammaCeoEmail, password: testPass }),
+      });
+      expect(gammaLoginAfter.status).toBe(200);
+      const gammaToken = ((await gammaLoginAfter.json()) as any).data.accessToken;
+
       const unblockedRes = await fetch(`${baseUrl}/api/v1/employees`, {
         headers: { Authorization: `Bearer ${gammaToken}` },
       });

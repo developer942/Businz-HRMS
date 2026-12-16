@@ -205,7 +205,7 @@ export function isModuleEntitledForUser(
   user?: { companyId?: string; company_id?: string; isGrandfathered?: boolean; enabledModules?: string[] } | null
 ): boolean {
   if (!user) return true;
-  if (moduleId === 'profile') return true;
+  if (moduleId === 'profile' || moduleId === 'my_plan') return true;
   const activeCompanyId = user.companyId || user.company_id || 'company-a';
   if (user.isGrandfathered || activeCompanyId === 'company-a') return true;
   if (!Array.isArray(user.enabledModules) || user.enabledModules.length === 0) return true;

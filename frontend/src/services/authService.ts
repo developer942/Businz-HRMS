@@ -290,18 +290,31 @@ export const toAppUser = (user: AuthUser): User => {
 };
 
 const readError = async (response: Response, fallback: string): Promise<string> => {
+  const dbUnavailableMsg = 'Cannot connect to the database. Please try again.';
+  if (response.status === 502 || response.status === 503 || response.status === 504) {
+    const body503 = (await response.json().catch(() => ({}))) as ApiResponse<unknown> & { error?: { code?: string; message?: string } };
+    const msg503 = body503?.error?.message || '';
+    if (!msg503 || body503?.error?.code === 'DATABASE_UNAVAILABLE' || /ECONNREFUSED|ECONNRESET|ETIMEDOUT|Connection terminated/i.test(msg503)) {
+      return dbUnavailableMsg;
+    }
+    return msg503;
+  }
   const contentType = response.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
     if (response.status === 404) {
       return `Backend API endpoint not found (HTTP 404). Please ensure the Node.js backend is running on the server.`;
     }
     if (response.status >= 500) {
-      return `Backend server error (HTTP ${response.status}). Please check server logs.`;
+      return dbUnavailableMsg;
     }
     return `Server responded with HTTP ${response.status}. Please check backend connection.`;
   }
-  const body = (await response.json().catch(() => ({}))) as ApiResponse<unknown>;
-  return body.error?.message || fallback;
+  const body = (await response.json().catch(() => ({}))) as ApiResponse<unknown> & { error?: { code?: string; message?: string } };
+  const rawMsg = body.error?.message || fallback;
+  if (body.error?.code === 'DATABASE_UNAVAILABLE' || /ECONNREFUSED|ECONNRESET|ETIMEDOUT|Connection terminated/i.test(rawMsg)) {
+    return dbUnavailableMsg;
+  }
+  return rawMsg;
 };
 
 const safeFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {

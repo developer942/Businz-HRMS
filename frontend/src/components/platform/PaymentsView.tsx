@@ -8,6 +8,7 @@ import {
   formatStatusLabel,
   getStatusBadgeStyle,
 } from './portalHelpers';
+import { PortalStateCard } from './PortalStateCard';
 
 export type PaymentTabKey = 'TO_VERIFY' | 'APPROVED' | 'REJECTED' | 'OVERDUE';
 
@@ -33,6 +34,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     OVERDUE: 0,
   });
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [reviewModal, setReviewModal] = useState<{ payment: any; action: 'VERIFY' | 'REJECT' } | null>(null);
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -43,6 +45,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
 
   const loadTab = async (activeTab: PaymentTabKey) => {
     setLoading(true);
+    setError(null);
     try {
       const [toVerify, approved, rejected, overdue] = await Promise.all([
         saasService.listPayments({ tab: 'TO_VERIFY' }),
@@ -61,7 +64,9 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
       else if (activeTab === 'REJECTED') setRows(rejected);
       else setRows(overdue);
     } catch (err: any) {
-      onNotify('error', err?.message || 'Could not load payments.');
+      const msg = err?.message || 'Cannot connect to the database. Please try again.';
+      setError(msg);
+      onNotify('error', msg);
     } finally {
       setLoading(false);
     }
@@ -178,7 +183,18 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
         })}
       </div>
 
-      {/* Table */}
+      {/* Table / Loading / Error / Empty */}
+      {loading ? (
+        <PortalStateCard variant="loading" message="Loading payments…" />
+      ) : error ? (
+        <PortalStateCard variant="error" title="Unable to Load Payments" message={error} onRetry={() => void loadTab(tab)} />
+      ) : rows.length === 0 ? (
+        <PortalStateCard
+          variant="empty"
+          title={`No ${tabDefs.find((t) => t.key === tab)?.label || ''} Payments`}
+          message={`No records in "${tabDefs.find((t) => t.key === tab)?.label}".`}
+        />
+      ) : (
       <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, overflow: 'hidden', boxShadow: '0 1px 3px rgba(0,0,0,0.04)' }}>
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14 }}>
@@ -194,18 +210,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
               </tr>
             </thead>
             <tbody>
-              {loading ? (
-                <tr>
-                  <td colSpan={7} style={{ padding: 32, textAlign: 'center', color: '#64748B' }}>Loading payments…</td>
-                </tr>
-              ) : rows.length === 0 ? (
-                <tr>
-                  <td colSpan={7} style={{ padding: 36, textAlign: 'center', color: '#64748B' }}>
-                    No records in "{tabDefs.find((t) => t.key === tab)?.label}".
-                  </td>
-                </tr>
-              ) : (
-                rows.map((p) => (
+              {rows.map((p) => (
                   <tr key={p.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
                     <td style={{ padding: '13px 16px' }}>
                       <div style={{ fontWeight: 600, color: '#1E293B' }}>{p.company_name || p.company_id}</div>
@@ -288,12 +293,12 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                       )}
                     </td>
                   </tr>
-                ))
-              )}
+                ))}
             </tbody>
           </table>
         </div>
       </div>
+      )}
 
       {/* Approve / Reject Modal */}
       {reviewModal && (

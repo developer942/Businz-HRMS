@@ -93,8 +93,18 @@ const AuthenticatedApp: React.FC = () => {
         }
       } catch (err: any) {
         if (!active) return;
-        // Only display an expiry banner if the user actually had a prior session that expired/revoked
         const msg = err instanceof Error ? err.message : '';
+        const isTransientUnavailable =
+          err?.status === 502 ||
+          err?.status === 503 ||
+          err?.status === 504 ||
+          /cannot connect to the database|database_unavailable|temporarily unavailable|failed to fetch|network/i.test(msg);
+        // Never log out an authenticated user because of a transient database/network outage;
+        // let the active page show its Retry state and recover seamlessly once connectivity returns.
+        if (cachedUser && isTransientUnavailable) {
+          return;
+        }
+        // Only display an expiry banner if the user actually had a prior session that expired/revoked
         if (hasAnyLocalCredential && msg && !/no active session/i.test(msg)) {
           setSessionNotice(msg);
         }

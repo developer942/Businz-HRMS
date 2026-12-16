@@ -37,6 +37,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
   const [nav, setNav] = useState<NavKey>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [coreError, setCoreError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Core data
@@ -51,6 +52,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
   const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(null);
   const [companyDetail, setCompanyDetail] = useState<any | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
 
   // Quick Action Modals
   const [showAddWizard, setShowAddWizard] = useState(false);
@@ -65,6 +67,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
   const [payPlanCode, setPayPlanCode] = useState('STANDARD');
   const [payPeriod, setPayPeriod] = useState<'MONTHLY' | 'ANNUAL' | 'CUSTOM'>('MONTHLY');
   const [payAmount, setPayAmount] = useState('');
+  const [payDate, setPayDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [payMethod, setPayMethod] = useState('BANK_TRANSFER');
   const [payRef, setPayRef] = useState('');
   const [payProofName, setPayProofName] = useState('');
@@ -73,6 +76,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
 
   const [suspendTarget, setSuspendTarget] = useState<{ company: SaasCompanySummary; action: 'SUSPEND' | 'REACTIVATE' } | null>(null);
   const [suspendReason, setSuspendReason] = useState('');
+  const [archiveTarget, setArchiveTarget] = useState<{ company: SaasCompanySummary; action: 'ARCHIVE' | 'RESTORE' } | null>(null);
+  const [archiveReason, setArchiveReason] = useState('');
   const [modalBusy, setModalBusy] = useState(false);
 
   // Super Admin Inactivity Session Timeout (Phase 4)
@@ -88,6 +93,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
 
   const loadCoreData = useCallback(async () => {
     setLoading(true);
+    setCoreError(null);
     try {
       const [ov, comps, pl, mods, sec] = await Promise.all([
         saasService.getOverview(),
@@ -104,7 +110,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
         setTimeoutMinutes(sec.sessionTimeoutMinutes);
       }
     } catch (err: any) {
-      notify('error', err?.message || 'Failed to load Super Admin data.');
+      const msg = err?.message || 'Cannot connect to the database. Please try again.';
+      setCoreError(msg);
+      notify('error', msg);
     } finally {
       setLoading(false);
     }
@@ -113,11 +121,14 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
   const loadCompanyDetail = useCallback(
     async (companyId: string) => {
       setDetailLoading(true);
+      setDetailError(null);
       try {
         const d = await saasService.getCompanyDetail(companyId);
         setCompanyDetail(d);
       } catch (err: any) {
-        notify('error', err?.message || 'Failed to load company details.');
+        const msg = err?.message || 'Cannot connect to the database. Please try again.';
+        setDetailError(msg);
+        notify('error', msg);
       } finally {
         setDetailLoading(false);
       }
@@ -220,6 +231,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
         planCode: payPlanCode,
         billingPeriod: payPeriod,
         amount: Number(payAmount),
+        paymentDate: payDate,
         paymentMethod: payMethod,
         paymentReference: payRef.trim(),
         proofFilename: payProofName.trim() || undefined,
@@ -249,7 +261,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
     try {
       if (suspendTarget.action === 'SUSPEND') {
         await saasService.suspendCompany(suspendTarget.company.id, suspendReason.trim());
-        notify('success', `${suspendTarget.company.name} suspended. All data is preserved.`);
+        notify('success', `${suspendTarget.company.name} suspended. Login is blocked and all data is preserved.`);
       } else {
         await saasService.reactivateCompany(suspendTarget.company.id, suspendReason.trim());
         notify('success', `${suspendTarget.company.name} reactivated.`);
@@ -259,6 +271,31 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
       await loadCoreData();
     } catch (err: any) {
       notify('error', err?.message || 'Could not update company status.');
+    } finally {
+      setModalBusy(false);
+    }
+  };
+
+  const handleArchiveConfirm = async () => {
+    if (!archiveTarget) return;
+    if (archiveReason.trim().length < 3) {
+      notify('error', 'Please provide a reason (at least 3 characters).');
+      return;
+    }
+    setModalBusy(true);
+    try {
+      if (archiveTarget.action === 'ARCHIVE') {
+        await saasService.archiveCompany(archiveTarget.company.id, archiveReason.trim());
+        notify('success', `${archiveTarget.company.name} archived. All data is safely preserved and can be restored anytime.`);
+      } else {
+        await saasService.restoreCompany(archiveTarget.company.id, archiveReason.trim());
+        notify('success', `${archiveTarget.company.name} restored from archive.`);
+      }
+      setArchiveTarget(null);
+      setArchiveReason('');
+      await loadCoreData();
+    } catch (err: any) {
+      notify('error', err?.message || 'Could not update archive status.');
     } finally {
       setModalBusy(false);
     }
@@ -527,8 +564,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
           </button>
         </header>
 
-        {/* Notice Toast */}
-        {notice && (
+        {/* Notice Toast (avoid duplicating the active DB error banner/card) */}
+        {notice && !(coreError && notice.type === 'error' && notice.text === coreError) && (
           <div style={{ padding: '12px 24px 0' }}>
             <div
               style={{
@@ -552,6 +589,47 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
           </div>
         )}
 
+        {/* Connection / Database Error Banner with Retry only when cached data is on screen (unloaded views show PortalStateCard error directly) */}
+        {coreError && ((nav === 'overview' && Boolean(overview)) || (nav === 'companies' && companies.length > 0) || (nav === 'plans' && plans.length > 0)) && (
+          <div style={{ padding: '12px 24px 0' }}>
+            <div
+              role="alert"
+              style={{
+                padding: '12px 16px',
+                borderRadius: 12,
+                fontSize: 13,
+                fontWeight: 600,
+                display: 'flex',
+                flexWrap: 'wrap',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 10,
+                background: '#FEF2F2',
+                color: '#B91C1C',
+                border: '1px solid #FECACA',
+              }}
+            >
+              <span>{coreError}</span>
+              <button
+                type="button"
+                onClick={() => void loadCoreData()}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: 9,
+                  border: 'none',
+                  background: '#0E7490',
+                  color: '#FFFFFF',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                Retry
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Active Page Body */}
         <main style={{ padding: 24, maxWidth: 1360, width: '100%', margin: '0 auto', boxSizing: 'border-box' }}>
           {selectedCompanyId ? (
@@ -559,6 +637,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
               detail={companyDetail}
               plans={plans}
               loading={detailLoading}
+              error={detailError}
+              onRetry={() => void loadCompanyDetail(selectedCompanyId)}
               onBack={() => {
                 setSelectedCompanyId(null);
                 void loadCoreData();
@@ -573,6 +653,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
             <OverviewView
               data={overview}
               loading={loading}
+              error={coreError}
+              onRetry={() => void loadCoreData()}
               onFilterCompanies={(status) => {
                 setCompanyStatusPreset(status);
                 setNav('companies');
@@ -591,6 +673,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
             <CompaniesView
               companies={companies}
               loading={loading}
+              error={coreError}
+              onRetry={() => void loadCoreData()}
               initialStatusFilter={companyStatusPreset}
               onOpenCompany={openCompanyPage}
               onOpenAddCompany={() => setShowAddWizard(true)}
@@ -598,11 +682,18 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
                 setSuspendTarget({ company, action });
                 setSuspendReason('');
               }}
+              onRequestArchiveOrRestore={(company, action) => {
+                setArchiveTarget({ company, action });
+                setArchiveReason('');
+              }}
             />
           ) : nav === 'plans' ? (
             <PlansView
               plans={plans}
               moduleCatalog={moduleCatalog}
+              loading={loading}
+              error={coreError}
+              onRetry={() => void loadCoreData()}
               onUpdated={() => void loadCoreData()}
               onNotify={notify}
             />
@@ -627,10 +718,13 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
         </main>
       </div>
 
-      {/* Add Company 4-Step Wizard */}
+      {/* Add Company 6-Step Wizard */}
       {showAddWizard && (
         <AddCompanyWizard
           plans={plans}
+          plansLoading={loading}
+          plansError={coreError}
+          onRetryPlans={() => void loadCoreData()}
           moduleCatalog={moduleCatalog}
           onClose={() => setShowAddWizard(false)}
           onCreated={(newCompanyId) => {
@@ -726,17 +820,22 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
                   </select>
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
                 <div>
                   <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Amount (₹) *</label>
-                  <input type="number" min={1} value={payAmount} onChange={(e) => setPayAmount(e.target.value)} placeholder="e.g. 14999" style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1' }} />
+                  <input type="number" min={1} value={payAmount} onChange={(e) => setPayAmount(e.target.value)} placeholder="e.g. 14999" style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', boxSizing: 'border-box' }} />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Payment Date</label>
+                  <input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} style={{ width: '100%', padding: '9px 10px', borderRadius: 10, border: '1px solid #CBD5E1', boxSizing: 'border-box' }} />
                 </div>
                 <div>
                   <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Method</label>
-                  <select value={payMethod} onChange={(e) => setPayMethod(e.target.value)} style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF' }}>
+                  <select value={payMethod} onChange={(e) => setPayMethod(e.target.value)} style={{ width: '100%', padding: '9px 10px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF' }}>
                     <option value="BANK_TRANSFER">Bank Transfer / NEFT</option>
                     <option value="UPI">UPI</option>
                     <option value="CHEQUE">Cheque</option>
+                    <option value="CARD">Card</option>
                   </select>
                 </div>
               </div>
@@ -809,6 +908,51 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
                 }}
               >
                 {modalBusy ? 'Updating…' : suspendTarget.action === 'SUSPEND' ? 'Confirm Suspend' : 'Confirm Reactivate'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Archive / Restore Confirmation Modal (NO permanent delete!) */}
+      {archiveTarget && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(15,23,42,0.45)', display: 'grid', placeItems: 'center', padding: 16 }}>
+          <div style={{ width: '100%', maxWidth: 460, background: '#FFFFFF', borderRadius: 20, border: '1px solid #E7ECF3', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)' }}>
+            <div style={{ padding: '16px 22px', borderBottom: '1px solid #E7ECF3', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
+                {archiveTarget.action === 'ARCHIVE' ? `Archive ${archiveTarget.company.name}` : `Restore ${archiveTarget.company.name}`}
+              </h3>
+              <button type="button" onClick={() => setArchiveTarget(null)} style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer' }}>
+                <X size={18} />
+              </button>
+            </div>
+            <div style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <p style={{ margin: 0, fontSize: 13, color: '#475569' }}>
+                {archiveTarget.action === 'ARCHIVE'
+                  ? 'Archiving hides this company from active lists and blocks logins while keeping 100% of its employees, payroll, attendance, and documents safely preserved. You can restore it anytime.'
+                  : 'Restoring returns this company to active lists with all preserved records intact.'}
+              </p>
+              <div>
+                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Reason (required) *</label>
+                <textarea rows={3} value={archiveReason} onChange={(e) => setArchiveReason(e.target.value)} placeholder="Enter reason for Activity Log…" style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }} />
+              </div>
+            </div>
+            <div style={{ padding: '14px 22px', borderTop: '1px solid #E7ECF3', display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button type="button" onClick={() => setArchiveTarget(null)} style={{ padding: '8px 16px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+              <button
+                type="button"
+                disabled={modalBusy}
+                onClick={handleArchiveConfirm}
+                style={{
+                  padding: '8px 16px',
+                  borderRadius: 10,
+                  border: 'none',
+                  background: '#0E7490',
+                  color: '#FFFFFF',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                {modalBusy ? 'Updating…' : archiveTarget.action === 'ARCHIVE' ? 'Confirm Archive' : 'Confirm Restore'}
               </button>
             </div>
           </div>
