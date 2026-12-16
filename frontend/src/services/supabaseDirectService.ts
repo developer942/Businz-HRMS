@@ -1,22 +1,13 @@
-// Businz Enterprise HRMS - direct VPS database REST service
-// Keeps database connectivity available even if the main Node.js API is offline.
+// Businz Enterprise HRMS - authenticated database gateway REST client
+// Routes all table operations through Express POST /api/v1/data-gateway/proxy
+// with mandatory JWT authentication, single-flight refresh, and server-side RBAC.
 
+import { API_BASE_URL } from '../config/api';
+import { authService } from './authService';
 import { validateRequestReason } from '../utils/requestValidation';
 import { normalizeImageDataUri } from '../utils/imageUtils';
 
-const resolveDatabaseRestBaseUrl = (): string => {
-  const env = (import.meta as any).env || {};
-  const configured = env.VITE_DB_REST_URL || env.VITE_DATABASE_REST_URL || env.VITE_SUPABASE_URL;
-  if (typeof configured === 'string' && configured.trim()) {
-    return configured.trim().replace(/\/$/, '');
-  }
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    return window.location.origin;
-  }
-  return 'http://localhost:3001';
-};
-
-const DATABASE_REST_URL = resolveDatabaseRestBaseUrl();
+const DATABASE_REST_URL = '';
 const nativeFetch = globalThis.fetch.bind(globalThis);
 let restOfflineUntil = 0;
 
@@ -42,31 +33,135 @@ const setAttendancePhotoCache = (id: string, entry: AttendancePhotoRow) => {
   }
 };
 
+const extractHeader = (headers: HeadersInit | undefined, name: string): string | undefined => {
+  if (!headers) return undefined;
+  const target = name.toLowerCase();
+  if (headers instanceof Headers) {
+    return headers.get(name) || undefined;
+  }
+  if (Array.isArray(headers)) {
+    const match = headers.find(([k]) => k.toLowerCase() === target);
+    return match ? match[1] : undefined;
+  }
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target && typeof v === 'string') return v;
+  }
+  return undefined;
+};
+
 const fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
   if (Date.now() < restOfflineUntil) {
     return new Response('[]', { status: 503, headers: { 'Content-Type': 'application/json' } });
   }
+
+  const rawUrl = typeof input === 'string'
+    ? input
+    : input instanceof URL
+      ? input.toString()
+      : input.url;
+
+  const restMarker = '/rest/v1/';
+  const restIdx = rawUrl.indexOf(restMarker);
+
+  // Route every /rest/v1/* call through the authenticated Express Data Gateway
+  if (restIdx !== -1) {
+    const gatewayPath = '/' + rawUrl.slice(restIdx + restMarker.length);
+    const method = (init?.method || 'GET').toUpperCase();
+    const prefer = extractHeader(init?.headers, 'Prefer');
+
+    if (!authService.getToken() && !authService.getRefreshToken()) {
+      return new Response(
+        JSON.stringify({ error: 'Authentication required' }),
+        { status: 401, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    let parsedBody: unknown = undefined;
+    if (init?.body !== undefined && init?.body !== null && method !== 'GET' && method !== 'HEAD') {
+      if (typeof init.body === 'string') {
+        try {
+          parsedBody = JSON.parse(init.body);
+        } catch {
+          parsedBody = init.body;
+        }
+      } else {
+        parsedBody = init.body;
+      }
+    }
+
+    try {
+      const gatewayPayload: Record<string, unknown> = {
+        path: gatewayPath,
+        method,
+      };
+      if (prefer) gatewayPayload.prefer = prefer;
+      if (parsedBody !== undefined) gatewayPayload.body = parsedBody;
+
+      const res = await authService.authFetch(`${API_BASE_URL}/data-gateway/proxy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(gatewayPayload),
+      });
+
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('text/html') || res.status === 502 || res.status === 503 || res.status === 504) {
+        restOfflineUntil = Date.now() + 15000;
+        return new Response('[]', { status: 503, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      if (res.status === 401 || res.status === 403) {
+        const errText = await res.text().catch(() => '{"error":"Access denied"}');
+        return new Response(errText, {
+          status: res.status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (!res.ok) {
+        const rawErr = await res.text().catch(() => '');
+        let errMessage = rawErr;
+        try {
+          const parsedErr = JSON.parse(rawErr);
+          if (parsedErr?.error?.message) errMessage = String(parsedErr.error.message);
+        } catch {
+          // keep raw error text
+        }
+        return new Response(errMessage, {
+          status: res.status,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }
+
+      const envelope = await res.json().catch(() => null);
+      const unwrapped =
+        envelope && typeof envelope === 'object' && 'data' in envelope
+          ? (envelope as { data: unknown }).data
+          : envelope;
+      return new Response(JSON.stringify(unwrapped ?? null), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    } catch {
+      restOfflineUntil = Date.now() + 15000;
+      return new Response('[]', { status: 503, headers: { 'Content-Type': 'application/json' } });
+    }
+  }
+
   try {
     const res = await nativeFetch(input, init);
     const ct = res.headers.get('content-type') || '';
     if (ct.includes('text/html')) {
-      restOfflineUntil = Date.now() + 60000;
+      restOfflineUntil = Date.now() + 30000;
       return new Response('[]', { status: 503, headers: { 'Content-Type': 'application/json' } });
     }
     return res;
   } catch {
-    restOfflineUntil = Date.now() + 30000;
+    restOfflineUntil = Date.now() + 15000;
     return new Response('[]', { status: 503, headers: { 'Content-Type': 'application/json' } });
   }
 };
-const DATABASE_REST_KEY = (import.meta as any).env?.VITE_DB_REST_KEY
-  || (import.meta as any).env?.VITE_DATABASE_REST_KEY
-  || (import.meta as any).env?.VITE_SUPABASE_ANON_KEY
-  || 'vps-local-rest-key';
 
 const getHeaders = () => ({
-  'apikey': DATABASE_REST_KEY,
-  'Authorization': `Bearer ${DATABASE_REST_KEY}`,
   'Content-Type': 'application/json',
 });
 
