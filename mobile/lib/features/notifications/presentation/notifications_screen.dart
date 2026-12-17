@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../../../app/providers.dart';
+import '../../../core/models/permission_matrix.dart';
 import '../../auth/application/auth_controller.dart';
 import '../../shared/presentation/async_content.dart';
 
@@ -89,7 +90,24 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
     if (target == 'accounts_payment' && user != null && !user.isAccounts) {
       target = 'field_allowance';
     }
-    if (target != null) context.push('/module/$target');
+    if (target != null && user != null) {
+      if (!user.hasModule(target)) {
+        await ref
+            .read(authControllerProvider.notifier)
+            .refreshEntitlements(force: true);
+        if (mounted) {
+          context.go('/');
+        }
+        return;
+      }
+      final matrix = ref.read(permissionProvider).value ??
+          PermissionMatrix.fallback(user.role);
+      if (!matrix.canAccessModule(target, user)) {
+        _message('You do not have access to this module.');
+        return;
+      }
+      context.push('/module/$target');
+    }
   }
 
   void _message(String value) => ScaffoldMessenger.of(context)
@@ -107,25 +125,58 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
           }
           final payload = snapshot.data ?? const {};
           final raw = payload['data'];
+          final user = ref.watch(authControllerProvider).value;
+          final matrix = ref.watch(permissionProvider).value ??
+              (user != null ? PermissionMatrix.fallback(user.role) : null);
           final items = raw is List
               ? raw
                   .whereType<Map>()
                   .map((item) => Map<String, dynamic>.from(item))
+                  .where((item) {
+                    if (user == null) return true;
+                    final target = _targetFor(item);
+                    if (target == null) return true;
+                    if (!user.hasModule(target)) return false;
+                    if (matrix != null &&
+                        !matrix.canAccessModuleByRole(target, user)) {
+                      // Keep accounts payout notices whose raw link points to a claim/advance
+                      if (user.isAccounts && user.hasModule('accounts_payment')) {
+                        return true;
+                      }
+                      return false;
+                    }
+                    return true;
+                  })
                   .toList(growable: false)
               : const <Map<String, dynamic>>[];
-          final meta = payload['meta'] is Map
-              ? Map<String, dynamic>.from(payload['meta'] as Map)
-              : const <String, dynamic>{};
-          final unread = int.tryParse('${meta['unread'] ?? 0}') ?? 0;
+          final unread = items.where((item) => item['read'] != true).length;
           if (items.isEmpty) {
-            return const EmptyState(
-              icon: Icons.notifications_none_rounded,
-              title: 'No notifications',
-              message: 'Your authorized HRMS updates will appear here.',
+            return RefreshIndicator(
+              onRefresh: () async {
+                await ref
+                    .read(authControllerProvider.notifier)
+                    .refreshEntitlements(force: true);
+                _reload();
+                await _future;
+              },
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                children: const [
+                  SizedBox(height: 120),
+                  EmptyState(
+                    icon: Icons.notifications_none_rounded,
+                    title: 'No notifications',
+                    message: 'Your authorized HRMS updates will appear here.',
+                  ),
+                ],
+              ),
             );
           }
           return RefreshIndicator(
             onRefresh: () async {
+              await ref
+                  .read(authControllerProvider.notifier)
+                  .refreshEntitlements(force: true);
               _reload();
               await _future;
             },
@@ -250,35 +301,45 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
   static String? _targetFor(Map<String, dynamic> item) {
     final link = _text(item, ['link'], '').toLowerCase();
     final category = _text(item, ['category'], '').toLowerCase();
-    if (link.contains('task') || category.contains('task')) return 'tasks';
-    if (link.contains('leave') || category.contains('leave')) return 'leave';
-    if (link.contains('petty') || category.contains('petty')) {
-      return 'petty_cash';
+    final moduleField = _text(item, ['module'], '').toLowerCase();
+    final combined = '$moduleField $category $link';
+    if (combined.contains('whatsapp')) return 'whatsapp_crm';
+    if (combined.contains('customer') || combined.contains('scanner')) {
+      return 'contact_scanner';
     }
-    if (link.contains('advance') ||
-        link.contains('loan') ||
-        category.contains('advance')) {
+    if (combined.contains('chatbot') || combined.contains('ai_chat')) {
+      return 'ai_chatbot';
+    }
+    if (combined.contains('task')) return 'tasks';
+    if (combined.contains('leave')) return 'leave';
+    if (combined.contains('petty')) return 'petty_cash';
+    if (combined.contains('advance') || combined.contains('loan')) {
       return 'advance_salary';
     }
-    if (link.contains('payment') || link.contains('disburse')) {
+    if (combined.contains('payment') || combined.contains('disburse')) {
       return 'accounts_payment';
     }
-    if (link.contains('expense') ||
-        category.contains('expense') ||
-        link.contains('field') ||
-        category.contains('field') ||
-        category.contains('claim')) {
+    if (combined.contains('expense') ||
+        combined.contains('field_allowance') ||
+        combined.contains('finance_claim') ||
+        combined.contains('claim')) {
       return 'field_allowance';
     }
-    if (link.contains('track') || category.contains('track')) return 'tracking';
-    if (link.contains('attendance') || category.contains('attendance')) {
-      return 'attendance_log';
+    if (combined.contains('track') || combined.contains('gps')) {
+      return 'tracking';
     }
-    if (link.contains('shift') || category.contains('shift')) return 'shifts';
-    if (link.contains('payroll') || category.contains('payroll')) {
+    if (combined.contains('overtime')) return 'overtime';
+    if (combined.contains('face_attendance')) return 'face_attendance';
+    if (combined.contains('attendance')) return 'attendance_log';
+    if (combined.contains('shift')) return 'shifts';
+    if (combined.contains('payroll') || combined.contains('payslip')) {
       return 'payroll';
     }
-    if (link.contains('asset') || category.contains('asset')) return 'assets';
+    if (combined.contains('asset')) return 'assets';
+    if (combined.contains('recruit') || combined.contains('referral')) {
+      return 'recruitment';
+    }
+    if (combined.contains('performance')) return 'performance';
     return null;
   }
 

@@ -19,18 +19,47 @@ class AuthRepository {
       // performed by ApiClient is NEVER overwritten with the stale pre-call token.
       final freshAccess = await _store.readAccessToken() ?? token;
       final refresh = await _store.readRefreshToken();
-      await _store.save(
-          accessToken: freshAccess,
-          refreshToken: refresh,
-          user: user.toJson());
+      await _persistUserAndEntitlements(
+        accessToken: freshAccess,
+        refreshToken: refresh,
+        user: user,
+      );
       return user;
     } on ApiException catch (error) {
-      if (error.isUnauthorized || error.code == 'ACCOUNT_DEACTIVATED') {
+      if (_isPermanentSessionTermination(error)) {
         await _store.clear();
         return null;
       }
-      final cached = await _store.readUser();
-      return cached == null ? null : AppUser.fromJson(cached);
+      return readCachedSessionUser();
+    }
+  }
+
+  static bool _isPermanentSessionTermination(ApiException error) {
+    if (error.isTransientFailure || error.isModuleNotEnabled) return false;
+    return error.isUnauthorized ||
+        error.code == 'ACCOUNT_DEACTIVATED' ||
+        error.code == 'COMPANY_SUSPENDED' ||
+        error.code == 'COMPANY_ARCHIVED';
+  }
+
+  Future<void> _persistUserAndEntitlements({
+    required String accessToken,
+    String? refreshToken,
+    required AppUser user,
+  }) async {
+    await _store.save(
+      accessToken: accessToken,
+      refreshToken: refreshToken,
+      user: user.toJson(),
+    );
+    final cid = (user.companyId ?? '').trim();
+    if (cid.isNotEmpty && (user.entitlementsLoaded || user.effectiveGrandfathered)) {
+      await _store.saveCompanyEntitlements(
+        companyId: cid,
+        enabledModules: user.enabledModules,
+        isGrandfathered: user.effectiveGrandfathered,
+        subscriptionStatus: user.subscriptionStatus,
+      );
     }
   }
 
@@ -82,10 +111,10 @@ class AuthRepository {
     }
     final user =
         AppUser.fromJson(Map<String, dynamic>.from(data['user'] as Map));
-    await _store.save(
+    await _persistUserAndEntitlements(
       accessToken: access,
       refreshToken: data['refreshToken']?.toString(),
-      user: user.toJson(),
+      user: user,
     );
     return user;
   }
@@ -186,6 +215,8 @@ extension AuthRepositorySaaSExtension on AuthRepository {
     if (cleanId.isEmpty) {
       throw const ApiException('Target company ID is required.');
     }
+    // Clear previous company's cached module entitlements before switching companies.
+    await _store.clearCompanyEntitlements();
     final response = await _api.post('/auth/switch-company', body: {
       'companyId': cleanId,
     });
@@ -194,6 +225,7 @@ extension AuthRepositorySaaSExtension on AuthRepository {
 
   Future<AppUser> selectCompany(
       String companySelectionToken, String companyId) async {
+    await _store.clearCompanyEntitlements();
     final response = await _api.publicPost('/auth/select-company', {
       'companySelectionToken': companySelectionToken.trim(),
       'companyId': companyId.trim(),
@@ -205,12 +237,41 @@ extension AuthRepositorySaaSExtension on AuthRepository {
     final response = await _api.get('/saas/workspace/entitlements');
     final data = response['data'];
     if (data is Map) {
-      return Map<String, dynamic>.from(data);
+      final map = Map<String, dynamic>.from(data);
+      final cid = (map['companyId'] ?? map['company_id'] ?? '').toString().trim();
+      final rawMods = map['enabledModules'];
+      if (cid.isNotEmpty && rawMods is List) {
+        final mods = rawMods
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false);
+        await _store.saveCompanyEntitlements(
+          companyId: cid,
+          enabledModules: mods,
+          isGrandfathered: map['isGrandfathered'] == true,
+          subscriptionStatus: map['subscriptionStatus']?.toString(),
+        );
+      }
+      return map;
     }
     return const <String, dynamic>{};
   }
 
+  Future<void> persistRefreshedUser(AppUser user) async {
+    final access = await _store.readAccessToken();
+    final refresh = await _store.readRefreshToken();
+    if (access != null && access.isNotEmpty) {
+      await _persistUserAndEntitlements(
+        accessToken: access,
+        refreshToken: refresh,
+        user: user,
+      );
+    }
+  }
+
   /// Instant local cache read for zero-latency app startup (no network wait).
+  /// Hydrates strictly from the active company's persisted entitlement snapshot
+  /// when offline — NEVER shows all modules by mistake.
   Future<AppUser?> readCachedSessionUser() async {
     final results = await Future.wait<dynamic>([
       _store.readAccessToken(),
@@ -220,15 +281,29 @@ extension AuthRepositorySaaSExtension on AuthRepository {
     final cachedMap = results[1] as Map<String, dynamic>?;
     if (token == null || token.isEmpty || cachedMap == null) return null;
     try {
-      return AppUser.fromJson(cachedMap);
+      var user = AppUser.fromJson(cachedMap);
+      final cid = (user.companyId ?? '').trim();
+      if (cid.isNotEmpty) {
+        final cachedEnt = await _store.readCompanyEntitlements(cid);
+        if (cachedEnt != null) {
+          user = user.copyWith(
+            enabledModules: cachedEnt.enabledModules,
+            isGrandfathered: cachedEnt.isGrandfathered,
+            subscriptionStatus:
+                cachedEnt.subscriptionStatus ?? user.subscriptionStatus,
+            entitlementsLoaded: true,
+          );
+        }
+      }
+      return user;
     } catch (_) {
       return null;
     }
   }
 
   /// Silent background `/auth/me` verification after instant cached boot.
-  /// Returns `sessionRevoked: true` only when the server explicitly revokes
-  /// or deactivates the account.
+  /// Returns `sessionRevoked: true` ONLY when the server explicitly revokes
+  /// or deactivates the account — NEVER on transient network/5xx errors.
   Future<({AppUser? user, bool sessionRevoked})> verifySessionSilently() async {
     final token = await _store.readAccessToken();
     if (token == null || token.isEmpty) {
@@ -239,14 +314,14 @@ extension AuthRepositorySaaSExtension on AuthRepository {
       final user = AuthRepository._extractUser(response);
       final freshAccess = await _store.readAccessToken() ?? token;
       final refresh = await _store.readRefreshToken();
-      await _store.save(
+      await _persistUserAndEntitlements(
         accessToken: freshAccess,
         refreshToken: refresh,
-        user: user.toJson(),
+        user: user,
       );
       return (user: user, sessionRevoked: false);
     } on ApiException catch (error) {
-      if (error.isUnauthorized || error.code == 'ACCOUNT_DEACTIVATED') {
+      if (AuthRepository._isPermanentSessionTermination(error)) {
         await _store.clear();
         return (user: null, sessionRevoked: true);
       }

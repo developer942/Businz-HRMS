@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
 import { ModuleName } from '../../types/hrms';
 import { isCeoOrHrUser } from '../../services/authService';
-import { isAccountsRole, isCeoRole, isHrRole } from '../../utils/roleAccess';
+import { isAccountsRole, isCeoRole, isHrRole, isModuleEntitledForUser } from '../../utils/roleAccess';
 import {
   Home,
   ScanFace,
@@ -236,13 +236,13 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = () => {
     ];
   };
 
-  // Show only navigation items permitted for the authenticated role
+  // Show only navigation items enabled for the company plan AND permitted for the authenticated role
   const navItems = getNavItems().filter((item) => {
     if (item.key === 'chatbot') {
-      return isCeoOrHrUser(currentUser);
+      return isCeoOrHrUser(currentUser) && isModuleEntitledForUser('ai_chatbot', currentUser);
     }
     if (item.targetModule) {
-      return hasPermission(item.targetModule, 'view');
+      return isModuleEntitledForUser(item.targetModule, currentUser) && hasPermission(item.targetModule, 'view');
     }
     return true;
   });

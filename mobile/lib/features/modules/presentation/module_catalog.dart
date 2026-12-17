@@ -354,11 +354,9 @@ ModuleDefinition definitionFor(String key, {AppUser? user}) {
 }
 
 List<ModuleDefinition> modulesForUser(AppUser user, PermissionMatrix matrix) {
-  return moduleCatalog.where((item) {
-    if (item.section == ModuleSection.ceoSettings) return user.isCeo;
-    if (item.key == 'approvals') return user.isManagement;
-    return matrix.canAccessModule(item.key, user);
-  }).toList(growable: false);
+  return moduleCatalog
+      .where((item) => matrix.canAccessModule(item.key, user))
+      .toList(growable: false);
 }
 
 String _title(String value) => value

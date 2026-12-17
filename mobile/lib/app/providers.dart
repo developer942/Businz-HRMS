@@ -39,7 +39,9 @@ final homeRefreshTickProvider = StateProvider<int>((ref) => 0);
 final activePettyCashCustodianProvider =
     FutureProvider<Map<String, dynamic>>((ref) async {
   final user = ref.watch(authControllerProvider).value;
-  if (user == null) return const <String, dynamic>{};
+  if (user == null || !user.hasModule('petty_cash')) {
+    return const <String, dynamic>{};
+  }
   try {
     return await ref.read(hrmsRepositoryProvider).activePettyCashCustodian();
   } catch (_) {
@@ -49,7 +51,7 @@ final activePettyCashCustodianProvider =
 
 final unreadNotificationCountProvider = FutureProvider<int>((ref) async {
   final user = ref.watch(authControllerProvider).value;
-  if (user == null) return 0;
+  if (user == null || !user.hasModule('notifications')) return 0;
   try {
     final payload = await ref.read(hrmsRepositoryProvider).notificationFeed(
           limit: 1,
@@ -70,8 +72,8 @@ final permissionProvider = FutureProvider<PermissionMatrix>((ref) async {
 
   final repo = ref.read(hrmsRepositoryProvider);
 
-  // Run custodian lookup (non-CEO only) and RBAC fetch in parallel instead of sequentially.
-  final custodianFuture = user.isCeo
+  // Run custodian lookup (non-CEO only & only when petty_cash is enabled) and RBAC fetch in parallel.
+  final custodianFuture = (user.isCeo || !user.hasModule('petty_cash'))
       ? Future<bool>.value(false)
       : repo.activePettyCashCustodian().then((account) {
           final custodianId = account['custodian_id'] ?? account['custodianId'];

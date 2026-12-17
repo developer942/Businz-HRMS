@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/models/app_user.dart';
+import '../../../core/models/permission_matrix.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../../core/widgets/businz_design_system.dart';
 import '../../attendance/presentation/face_capture_screen.dart';
@@ -20,7 +21,14 @@ import '../../tasks/presentation/tasks_screen.dart';
 import '../../tracking/application/duty_tracking_controller.dart';
 
 class HomeShell extends ConsumerStatefulWidget {
-  const HomeShell({super.key});
+  const HomeShell({
+    super.key,
+    this.entitlementRefreshInterval = const Duration(minutes: 2),
+  });
+
+  /// Foreground interval for polling `/saas/workspace/entitlements` so Super Admin
+  /// plan/module changes take effect immediately while the app stays open.
+  final Duration entitlementRefreshInterval;
 
   @override
   ConsumerState<HomeShell> createState() => _HomeShellState();
@@ -29,28 +37,53 @@ class HomeShell extends ConsumerStatefulWidget {
 class _HomeShellState extends ConsumerState<HomeShell>
     with WidgetsBindingObserver {
   int _index = 0;
+  String _activeTabKey = 'home';
   final Set<int> _visitedTabs = {0};
   bool _checkedActiveTracking = false;
+  Timer? _entitlementRefreshTimer;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // Defer background field-duty session check briefly so Home paints first with zero contention.
+    // Defer background field-duty session & entitlement refresh briefly so Home paints first.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(Future<void>.delayed(
         const Duration(milliseconds: 250),
-        () {
+        () async {
+          if (!mounted) return;
+          await ref
+              .read(authControllerProvider.notifier)
+              .refreshEntitlements(force: false);
           if (mounted) {
-            _resumeActiveTrackingFieldIfNeeded();
+            await _resumeActiveTrackingFieldIfNeeded();
           }
         },
       ));
     });
+    _startEntitlementRefreshTimer();
+  }
+
+  void _startEntitlementRefreshTimer() {
+    _entitlementRefreshTimer?.cancel();
+    if (widget.entitlementRefreshInterval <= Duration.zero) return;
+    _entitlementRefreshTimer = Timer.periodic(
+      widget.entitlementRefreshInterval,
+      (_) {
+        if (!mounted) return;
+        unawaited(
+          ref
+              .read(authControllerProvider.notifier)
+              .refreshEntitlements(force: true),
+        );
+      },
+    );
   }
 
   @override
   void dispose() {
+    _entitlementRefreshTimer?.cancel();
+    _entitlementRefreshTimer = null;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -58,21 +91,40 @@ class _HomeShellState extends ConsumerState<HomeShell>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _resumeActiveTrackingFieldIfNeeded(force: true);
+      _startEntitlementRefreshTimer();
+      unawaited(_handleAppResumed());
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      _entitlementRefreshTimer?.cancel();
+      _entitlementRefreshTimer = null;
     }
+  }
+
+  Future<void> _handleAppResumed() async {
+    if (!mounted) return;
+    await ref
+        .read(authControllerProvider.notifier)
+        .refreshEntitlements(force: true);
+    if (!mounted) return;
+    await _resumeActiveTrackingFieldIfNeeded(force: true);
   }
 
   Future<void> _resumeActiveTrackingFieldIfNeeded({bool force = false}) async {
     if ((!force && _checkedActiveTracking) || !mounted) return;
     _checkedActiveTracking = true;
     final user = ref.read(authControllerProvider).value;
-    if (user == null || !user.canPunchAttendance) return;
+    if (user == null) return;
+    final trackingCtrl = ref.read(dutyTrackingControllerProvider.notifier);
+    if (!user.hasModule('tracking')) {
+      await trackingCtrl.stopForModuleDisabled();
+      return;
+    }
+    if (!user.canPunchAttendance) return;
     final empId = user.employeeId.trim().isNotEmpty
         ? user.employeeId.trim()
         : user.id.trim();
     if (empId.isEmpty) return;
-
-    final trackingCtrl = ref.read(dutyTrackingControllerProvider.notifier);
     // 1. Immediately restore locally persisted session so screen lock / offline
     //    app reopens keep the exact same session ID without waiting on network.
     await trackingCtrl.restorePersistedSession(empId);
@@ -197,6 +249,16 @@ class _HomeShellState extends ConsumerState<HomeShell>
   }
 
   Future<void> _openFaceAttendance(BuildContext context) async {
+    final user = ref.read(authControllerProvider).value;
+    if (user == null || !user.hasModule('face_attendance')) {
+      if (mounted) {
+        setState(() {
+          _activeTabKey = 'home';
+          _index = 0;
+        });
+      }
+      return;
+    }
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => const FaceCaptureScreen(autoPunch: true),
@@ -208,6 +270,16 @@ class _HomeShellState extends ConsumerState<HomeShell>
   }
 
   Future<void> _pushModule(BuildContext context, String moduleKey) async {
+    final user = ref.read(authControllerProvider).value;
+    if (user != null && !user.hasModule(moduleKey)) {
+      if (mounted) {
+        setState(() {
+          _activeTabKey = 'home';
+          _index = 0;
+        });
+      }
+      return;
+    }
     if (moduleKey == 'attendance' || moduleKey == 'face_attendance') {
       await _openFaceAttendance(context);
       return;
@@ -227,9 +299,21 @@ class _HomeShellState extends ConsumerState<HomeShell>
       );
     }
 
+    final matrix = ref.watch(permissionProvider).value ??
+        PermissionMatrix.fallback(user.role);
     final unread = ref.watch(unreadNotificationCountProvider).value ?? 0;
-    final tabs = _tabsForUser(user);
-    if (_index >= tabs.length) _index = 0;
+    final tabs = _tabsForUser(user, matrix);
+    // Track active tab by key so if Super Admin turns off the tab the user is
+    // currently viewing, the app immediately returns to Home instead of shifting
+    // onto an unrelated neighbor tab.
+    final resolvedIndex = tabs.indexWhere((t) => t.key == _activeTabKey);
+    if (resolvedIndex < 0) {
+      _activeTabKey = 'home';
+      _index = 0;
+    } else {
+      _index = resolvedIndex;
+    }
+    _visitedTabs.removeWhere((i) => i >= tabs.length);
 
     void selectTabIndex(int nextIndex) {
       if (nextIndex < 0 || nextIndex >= tabs.length) return;
@@ -237,9 +321,10 @@ class _HomeShellState extends ConsumerState<HomeShell>
         _openFaceAttendance(context);
         return;
       }
-      if (nextIndex == _index) return;
+      if (nextIndex == _index && tabs[nextIndex].key == _activeTabKey) return;
       setState(() {
         _index = nextIndex;
+        _activeTabKey = tabs[nextIndex].key;
         _visitedTabs.add(nextIndex);
       });
       if (nextIndex == 0) {
@@ -248,6 +333,10 @@ class _HomeShellState extends ConsumerState<HomeShell>
     }
 
     void navigateByKey(String tabKey) {
+      if (!user.hasModule(tabKey)) {
+        selectTabIndex(0);
+        return;
+      }
       if ((tabKey == 'attendance' || tabKey == 'face_attendance') &&
           user.canPunchAttendance) {
         _openFaceAttendance(context);
@@ -316,18 +405,19 @@ class _HomeShellState extends ConsumerState<HomeShell>
             ),
             title: Text(activeTab.pageTitle),
             actions: [
-              IconButton(
-                tooltip: 'Notifications',
-                onPressed: () async {
-                  await _pushModule(context, 'notifications');
-                  ref.invalidate(unreadNotificationCountProvider);
-                },
-                icon: Badge(
-                  isLabelVisible: unread > 0,
-                  label: Text(unread > 99 ? '99+' : '$unread'),
-                  child: const Icon(Icons.notifications_none_rounded),
+              if (user.hasModule('notifications'))
+                IconButton(
+                  tooltip: 'Notifications',
+                  onPressed: () async {
+                    await _pushModule(context, 'notifications');
+                    ref.invalidate(unreadNotificationCountProvider);
+                  },
+                  icon: Badge(
+                    isLabelVisible: unread > 0,
+                    label: Text(unread > 99 ? '99+' : '$unread'),
+                    child: const Icon(Icons.notifications_none_rounded),
+                  ),
                 ),
-              ),
               Padding(
                 padding: const EdgeInsets.only(right: 16, left: 2),
                 child: InkWell(
@@ -426,10 +516,10 @@ class _HomeShellState extends ConsumerState<HomeShell>
     );
   }
 
-  /// Strict approved role-based bottom navigation specification (NO floating center button):
-  /// - Employee / HR / Accounts: Home | Tasks | Attendance | Leave | More
-  /// - CEO: Home | Tasks | Chat Bot | Reports | More (STRICTLY NO Attendance tab or Punch In/Out)
-  List<BusinzNavItem> _tabsForUser(AppUser user) {
+  /// Role-based AND company-entitlement-gated bottom navigation:
+  /// Each module tab is shown ONLY when BOTH enabled for the company AND allowed for the role.
+  /// Home and More remain present so users can always reach allowed modules, refresh, or sign out.
+  List<BusinzNavItem> _tabsForUser(AppUser user, PermissionMatrix matrix) {
     if (user.isCeo) {
       return [
         const BusinzNavItem(
@@ -439,14 +529,15 @@ class _HomeShellState extends ConsumerState<HomeShell>
           icon: Icons.home_outlined,
           selectedIcon: Icons.home_rounded,
         ),
-        const BusinzNavItem(
-          key: 'tasks',
-          label: 'Tasks',
-          pageTitle: 'Task Management',
-          icon: Icons.task_alt_outlined,
-          selectedIcon: Icons.task_alt_rounded,
-        ),
-        if (user.hasModule('ai_chatbot'))
+        if (matrix.canAccessModule('tasks', user))
+          const BusinzNavItem(
+            key: 'tasks',
+            label: 'Tasks',
+            pageTitle: 'Task Management',
+            icon: Icons.task_alt_outlined,
+            selectedIcon: Icons.task_alt_rounded,
+          ),
+        if (matrix.canAccessModule('ai_chatbot', user))
           const BusinzNavItem(
             key: 'chatbot',
             label: 'Chat Bot',
@@ -454,13 +545,14 @@ class _HomeShellState extends ConsumerState<HomeShell>
             icon: Icons.smart_toy_outlined,
             selectedIcon: Icons.smart_toy_rounded,
           ),
-        const BusinzNavItem(
-          key: 'reports',
-          label: 'Reports',
-          pageTitle: 'Report',
-          icon: Icons.bar_chart_outlined,
-          selectedIcon: Icons.bar_chart_rounded,
-        ),
+        if (matrix.canAccessModule('reports', user))
+          const BusinzNavItem(
+            key: 'reports',
+            label: 'Reports',
+            pageTitle: 'Report',
+            icon: Icons.bar_chart_outlined,
+            selectedIcon: Icons.bar_chart_rounded,
+          ),
         const BusinzNavItem(
           key: 'more',
           label: 'More',
@@ -487,27 +579,31 @@ class _HomeShellState extends ConsumerState<HomeShell>
         icon: Icons.home_outlined,
         selectedIcon: Icons.home_rounded,
       ),
-      BusinzNavItem(
-        key: 'tasks',
-        label: 'Tasks',
-        pageTitle: tasksTitle,
-        icon: Icons.check_box_outlined,
-        selectedIcon: Icons.check_box_rounded,
-      ),
-      const BusinzNavItem(
-        key: 'attendance',
-        label: 'Attendance',
-        pageTitle: 'Attendance',
-        icon: Icons.access_time_rounded,
-        selectedIcon: Icons.access_time_filled_rounded,
-      ),
-      BusinzNavItem(
-        key: 'leave',
-        label: 'Leave',
-        pageTitle: leaveTitle,
-        icon: Icons.beach_access_outlined,
-        selectedIcon: Icons.beach_access_rounded,
-      ),
+      if (matrix.canAccessModule('tasks', user))
+        BusinzNavItem(
+          key: 'tasks',
+          label: 'Tasks',
+          pageTitle: tasksTitle,
+          icon: Icons.check_box_outlined,
+          selectedIcon: Icons.check_box_rounded,
+        ),
+      if (user.canPunchAttendance &&
+          matrix.canAccessModule('face_attendance', user))
+        const BusinzNavItem(
+          key: 'attendance',
+          label: 'Attendance',
+          pageTitle: 'Attendance',
+          icon: Icons.access_time_rounded,
+          selectedIcon: Icons.access_time_filled_rounded,
+        ),
+      if (matrix.canAccessModule('leave', user))
+        BusinzNavItem(
+          key: 'leave',
+          label: 'Leave',
+          pageTitle: leaveTitle,
+          icon: Icons.beach_access_outlined,
+          selectedIcon: Icons.beach_access_rounded,
+        ),
       BusinzNavItem(
         key: 'more',
         label: 'More',

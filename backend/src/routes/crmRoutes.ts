@@ -8,6 +8,7 @@ import { Router } from 'express';
 import { crmController } from '../controllers/crmController.js';
 import { crmWebhookController } from '../controllers/crmWebhookController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
+import { requireActiveSubscription, requireModuleEntitlement } from '../middleware/tenantContext.js';
 import { requirePermission, requireRoles } from '../middleware/rbacMiddleware.js';
 
 export const crmRouter = Router();
@@ -21,9 +22,11 @@ crmRouter.post('/webhook', (req, res) => crmWebhookController.handleWebhookPaylo
 crmRouter.get('/public-media/:id', (req, res) => crmController.getPublicMediaAsset(req, res));
 
 // ============================================================
-// Authenticated CRM API Endpoints (Requires valid JWT & RBAC)
+// Authenticated CRM API Endpoints (Requires valid JWT, active subscription, whatsapp_crm entitlement & RBAC)
 // ============================================================
 crmRouter.use(authenticateToken);
+crmRouter.use(requireActiveSubscription());
+crmRouter.use(requireModuleEntitlement('whatsapp_crm'));
 
 // 1. Health & Analytics
 crmRouter.get('/health', requirePermission('whatsapp_crm', 'view'), (req, res) => crmController.getHealth(req, res));

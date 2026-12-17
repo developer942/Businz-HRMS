@@ -12,6 +12,8 @@ class SecureSessionStore {
   static const _accessKey = 'businz_access_token';
   static const _refreshKey = 'businz_refresh_token';
   static const _userKey = 'businz_session_user';
+  static const _entitlementsPrefix = 'businz_company_entitlements_';
+  static const _entitlementsIndexKey = 'businz_entitlements_company_index';
   static const MethodChannel _defaultFallbackChannel =
       MethodChannel('com.businz.hrms/session_storage');
 
@@ -65,30 +67,20 @@ class SecureSessionStore {
 
   Future<void> _writeKey(String key, String value) async {
     _memoryMirror[_cacheKey(key)] = value;
-    var wroteToSecureStorage = false;
     try {
       await _storage.write(key: key, value: value);
-      wroteToSecureStorage = true;
     } on MissingPluginException {
-      wroteToSecureStorage = false;
+      // Fall through to native app-private mirror.
     } on PlatformException {
-      wroteToSecureStorage = false;
+      // Fall through to native app-private mirror.
     } catch (_) {
-      wroteToSecureStorage = false;
+      // Fall through to native app-private mirror.
     }
 
-    if (wroteToSecureStorage) {
-      // Remove any stale fallback copy so secure storage remains the sole source.
-      try {
-        await _fallbackChannel.invokeMethod<void>(
-          'delete',
-          <String, dynamic>{'key': key},
-        );
-      } catch (_) {}
-      return;
-    }
-
-    // Primary secure storage failed on this device: persist to app-private native storage.
+    // Also mirror into app-private storage (MODE_PRIVATE, allowBackup=false) so
+    // Android Keystore / EncryptedSharedPreferences resets (`resetOnError: true`)
+    // after OS security updates never silently wipe active refresh tokens and cause
+    // unexpected weekly logouts. Both stores are wiped atomically on `_deleteKey`/`clear`.
     try {
       await _fallbackChannel.invokeMethod<void>(
         'write',
@@ -145,11 +137,123 @@ class SecureSessionStore {
     ]);
   }
 
+  static String entitlementsCacheKey(String companyId) =>
+      '$_entitlementsPrefix${companyId.trim()}';
+
   Future<void> clear() async {
+    await clearCompanyEntitlements();
     await Future.wait([
       _deleteKey(_accessKey),
       _deleteKey(_refreshKey),
       _deleteKey(_userKey),
+    ]);
+  }
+}
+
+/// Extension on [SecureSessionStore] so per-company offline entitlement caching
+/// works uniformly across both production [SecureSessionStore] and lightweight
+/// in-memory test fakes implementing `readProtectedValue`/`writeProtectedValue`.
+extension SecureSessionStoreEntitlementsExtension on SecureSessionStore {
+  Future<void> saveCompanyEntitlements({
+    required String companyId,
+    required List<String> enabledModules,
+    required bool isGrandfathered,
+    String? subscriptionStatus,
+  }) async {
+    final cleanId = companyId.trim();
+    if (cleanId.isEmpty) return;
+    final payload = <String, dynamic>{
+      'companyId': cleanId,
+      'enabledModules': enabledModules,
+      'isGrandfathered': isGrandfathered,
+      if (subscriptionStatus != null && subscriptionStatus.trim().isNotEmpty)
+        'subscriptionStatus': subscriptionStatus.trim(),
+      'savedAt': DateTime.now().toUtc().toIso8601String(),
+    };
+    await writeProtectedValue(
+      SecureSessionStore.entitlementsCacheKey(cleanId),
+      jsonEncode(payload),
+    );
+    final indexRaw =
+        await readProtectedValue(SecureSessionStore._entitlementsIndexKey);
+    final ids = <String>{cleanId};
+    if (indexRaw != null && indexRaw.isNotEmpty) {
+      try {
+        final parsed = jsonDecode(indexRaw);
+        if (parsed is List) {
+          for (final item in parsed) {
+            final cid = item.toString().trim();
+            if (cid.isNotEmpty) ids.add(cid);
+          }
+        }
+      } catch (_) {}
+    }
+    await writeProtectedValue(
+      SecureSessionStore._entitlementsIndexKey,
+      jsonEncode(ids.toList(growable: false)),
+    );
+  }
+
+  Future<
+      ({
+        List<String> enabledModules,
+        bool isGrandfathered,
+        String? subscriptionStatus,
+      })?> readCompanyEntitlements(String companyId) async {
+    final cleanId = companyId.trim();
+    if (cleanId.isEmpty) return null;
+    final raw =
+        await readProtectedValue(SecureSessionStore.entitlementsCacheKey(cleanId));
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final savedCid = (decoded['companyId'] ?? '').toString().trim();
+      if (savedCid.isNotEmpty && savedCid != cleanId) return null;
+      final rawMods = decoded['enabledModules'];
+      final mods = rawMods is List
+          ? rawMods
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList(growable: false)
+          : const <String>[];
+      final grandfathered = decoded['isGrandfathered'] == true;
+      final status = decoded['subscriptionStatus']?.toString().trim();
+      return (
+        enabledModules: mods,
+        isGrandfathered: grandfathered,
+        subscriptionStatus: (status == null || status.isEmpty) ? null : status,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> clearCompanyEntitlements([String? companyId]) async {
+    if (companyId != null && companyId.trim().isNotEmpty) {
+      await deleteProtectedValue(
+        SecureSessionStore.entitlementsCacheKey(companyId),
+      );
+      return;
+    }
+    final indexRaw =
+        await readProtectedValue(SecureSessionStore._entitlementsIndexKey);
+    final ids = <String>{};
+    if (indexRaw != null && indexRaw.isNotEmpty) {
+      try {
+        final parsed = jsonDecode(indexRaw);
+        if (parsed is List) {
+          for (final item in parsed) {
+            final cid = item.toString().trim();
+            if (cid.isNotEmpty) ids.add(cid);
+          }
+        }
+      } catch (_) {}
+    }
+    await Future.wait([
+      for (final cid in ids)
+        deleteProtectedValue(SecureSessionStore.entitlementsCacheKey(cid)),
+      deleteProtectedValue(SecureSessionStore._entitlementsIndexKey),
     ]);
   }
 }

@@ -1,5 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { workspaceRepository, WorkspaceCaller, isSecretSettingKey } from '../repositories/workspaceRepository.js';
+import { getRequiredModulesForSettingKey } from './dataGatewayController.js';
+import { evaluateModuleEntitlementForRequest } from '../middleware/tenantContext.js';
 
 const PRIVILEGED_ROLES = new Set([
   'Super Admin',
@@ -146,6 +148,19 @@ export class WorkspaceController {
     try {
       const caller = getCaller(req);
       const settings = await workspaceRepository.getAllCompanySettings(caller.companyId, caller.isPrivileged);
+      const decision = await evaluateModuleEntitlementForRequest(req, []);
+      if (!decision.isGrandfathered && settings && typeof settings === 'object') {
+        const enabledSet = new Set(decision.enabledModules);
+        const filtered: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(settings)) {
+          const reqMods = getRequiredModulesForSettingKey(k);
+          if (reqMods.length === 0 || reqMods.some((m) => enabledSet.has(m))) {
+            filtered[k] = v;
+          }
+        }
+        res.json({ success: true, data: filtered });
+        return;
+      }
       res.json({ success: true, data: settings });
     } catch (err) {
       next(err);
@@ -156,7 +171,16 @@ export class WorkspaceController {
     try {
       const caller = getCaller(req);
       const keys = Array.isArray(req.body?.keys) ? req.body.keys : [];
-      const data = await workspaceRepository.getCompanySettingsByKeys(caller.companyId, keys, caller.isPrivileged);
+      const decision = await evaluateModuleEntitlementForRequest(req, []);
+      let allowedKeys = keys;
+      if (!decision.isGrandfathered) {
+        const enabledSet = new Set(decision.enabledModules);
+        allowedKeys = keys.filter((k: any) => {
+          const reqMods = getRequiredModulesForSettingKey(String(k || ''));
+          return reqMods.length === 0 || reqMods.some((m) => enabledSet.has(m));
+        });
+      }
+      const data = await workspaceRepository.getCompanySettingsByKeys(caller.companyId, allowedKeys, caller.isPrivileged);
       res.json({ success: true, data });
     } catch (err) {
       next(err);
@@ -170,6 +194,17 @@ export class WorkspaceController {
       if (isSecretSettingKey(key)) {
         rejectForbidden(res, 'Credential settings cannot be read through workspace settings API.');
         return;
+      }
+      const reqMods = getRequiredModulesForSettingKey(key);
+      if (reqMods.length > 0) {
+        const decision = await evaluateModuleEntitlementForRequest(req, reqMods);
+        if (!decision.allowed) {
+          res.status(decision.statusCode).json({
+            success: false,
+            error: { code: decision.code, message: decision.message, details: decision.requiredKeys },
+          });
+          return;
+        }
       }
       const val = await workspaceRepository.getCompanySetting(caller.companyId, key);
       res.json({ success: true, data: val });
@@ -185,6 +220,17 @@ export class WorkspaceController {
       if (isSecretSettingKey(key)) {
         rejectForbidden(res, 'Credential settings must be saved through their dedicated authenticated endpoints.');
         return;
+      }
+      const reqMods = getRequiredModulesForSettingKey(key);
+      if (reqMods.length > 0) {
+        const decision = await evaluateModuleEntitlementForRequest(req, reqMods);
+        if (!decision.allowed) {
+          res.status(decision.statusCode).json({
+            success: false,
+            error: { code: decision.code, message: decision.message, details: decision.requiredKeys },
+          });
+          return;
+        }
       }
       const restrictedNonAdminKeys = new Set([
         'company_info',

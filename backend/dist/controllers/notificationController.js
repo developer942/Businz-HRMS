@@ -1,4 +1,56 @@
 import { notificationRepository } from '../repositories/notificationRepository.js';
+import { evaluateModuleEntitlementForRequest } from '../middleware/tenantContext.js';
+function resolveNotificationServerModules(item) {
+    const mod = String(item?.module || '').trim().toLowerCase();
+    const cat = String(item?.category || '').trim().toLowerCase();
+    const link = String(item?.link || '').trim().toLowerCase();
+    const combined = `${mod} ${cat} ${link}`;
+    if (combined.includes('whatsapp'))
+        return ['whatsapp_crm'];
+    if (combined.includes('customer') || combined.includes('scanner') || combined.includes('contact_card'))
+        return ['customer_data'];
+    if (combined.includes('task'))
+        return ['tasks'];
+    if (combined.includes('leave'))
+        return ['leave'];
+    if (combined.includes('petty'))
+        return ['petty_cash'];
+    if (combined.includes('advance') || combined.includes('loan'))
+        return ['advance_salary'];
+    if (combined.includes('disburse') || combined.includes('accounts_payment'))
+        return ['accounts_payment'];
+    if (combined.includes('expense') || combined.includes('field_allowance') || combined.includes('finance_claim') || combined.includes('claim'))
+        return ['finance_claims'];
+    if (combined.includes('track') || combined.includes('gps') || combined.includes('field_duty'))
+        return ['tracking'];
+    if (combined.includes('overtime') || /\bot\b/.test(combined))
+        return ['overtime'];
+    if (combined.includes('shift'))
+        return ['shift'];
+    if (combined.includes('payroll') || combined.includes('payslip'))
+        return ['payroll'];
+    if (combined.includes('asset'))
+        return ['assets'];
+    if (combined.includes('recruit') || combined.includes('referral') || combined.includes('candidate'))
+        return ['recruitment'];
+    if (combined.includes('performance') || combined.includes('appraisal'))
+        return ['performance'];
+    if (combined.includes('chatbot') || combined.includes('ai_chat'))
+        return ['ai_chatbot'];
+    if (combined.includes('face_attendance'))
+        return ['face_attendance'];
+    if (combined.includes('attendance'))
+        return ['attendance_log', 'attendance', 'face_attendance'];
+    return [];
+}
+function isNotificationAllowedByModules(item, isGrandfathered, enabledSet) {
+    if (isGrandfathered)
+        return true;
+    const reqMods = resolveNotificationServerModules(item);
+    if (reqMods.length === 0)
+        return true;
+    return reqMods.some((m) => enabledSet.has(m));
+}
 export const listNotifications = async (req, res, next) => {
     try {
         const user = req.user;
@@ -21,10 +73,23 @@ export const listNotifications = async (req, res, next) => {
             limit,
             offset,
         });
+        const decision = await evaluateModuleEntitlementForRequest(req, []);
+        const enabledSet = new Set(decision.enabledModules);
+        const filteredData = decision.isGrandfathered
+            ? result.data
+            : result.data.filter((item) => isNotificationAllowedByModules(item, false, enabledSet));
+        const meta = decision.isGrandfathered
+            ? result.meta
+            : {
+                ...result.meta,
+                total: filteredData.length,
+                unread: filteredData.filter((n) => !n.isRead).length,
+                actionRequired: filteredData.filter((n) => n.actionRequired && !n.actionHandled).length,
+            };
         res.json({
             success: true,
-            data: result.data,
-            meta: result.meta,
+            data: filteredData,
+            meta,
         });
     }
     catch (error) {
@@ -151,15 +216,32 @@ export const markActionHandled = async (req, res, next) => {
 };
 export const getUnreadCount = async (req, res, next) => {
     try {
+        const decision = await evaluateModuleEntitlementForRequest(req, []);
+        if (decision.isGrandfathered) {
+            const result = await notificationRepository.getNotificationsForUser(req.user, {
+                filter: 'unread',
+                limit: 1,
+            });
+            res.json({
+                success: true,
+                data: {
+                    unread: result.meta.unread,
+                    actionRequired: result.meta.actionRequired,
+                },
+            });
+            return;
+        }
         const result = await notificationRepository.getNotificationsForUser(req.user, {
             filter: 'unread',
-            limit: 1,
+            limit: 100,
         });
+        const enabledSet = new Set(decision.enabledModules);
+        const visible = result.data.filter((item) => isNotificationAllowedByModules(item, false, enabledSet));
         res.json({
             success: true,
             data: {
-                unread: result.meta.unread,
-                actionRequired: result.meta.actionRequired,
+                unread: visible.length,
+                actionRequired: visible.filter((n) => n.actionRequired && !n.actionHandled).length,
             },
         });
     }

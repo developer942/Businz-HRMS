@@ -50,13 +50,32 @@ class PermissionMatrix {
       hasSpecial('create_tasks') ||
       hasSpecial('assign_tasks');
 
-  /// Evaluates strict role + server RBAC visibility aligned with Web Sidebar.tsx.
+  /// Evaluates BOTH company module entitlement (from server) AND role-based RBAC.
+  /// A module is shown/accessible ONLY when BOTH are true:
+  ///   1. Enabled for the user's company (`user.hasModule(moduleKey)`), AND
+  ///   2. Permitted for the user's role (`canAccessModuleByRole(moduleKey, user)`).
   bool canAccessModule(String moduleKey, AppUser user) {
-    if (moduleKey == 'notifications' || moduleKey == 'profile') return true;
+    if (!user.hasModule(moduleKey)) return false;
+    return canAccessModuleByRole(moduleKey, user);
+  }
+
+  /// Evaluates strict role + server RBAC visibility aligned with Web Sidebar.tsx
+  /// (independent of company subscription plan).
+  bool canAccessModuleByRole(String moduleKey, AppUser user) {
+    if (moduleKey == 'profile' || moduleKey == 'my_plan') return true;
+    if (moduleKey == 'notifications') return true;
 
     // Integrations is web-only (explicitly disabled on mobile CEO views)
     if (moduleKey == 'ceo_integrations' || moduleKey == 'integrations') {
       return false;
+    }
+
+    if (moduleKey == 'approvals') {
+      return user.isManagement;
+    }
+
+    if (moduleKey == 'ai_chatbot' || moduleKey == 'chatbot') {
+      return user.isCeo;
     }
 
     // CEO-only Enterprise Settings & Policies modules

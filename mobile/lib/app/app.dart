@@ -68,8 +68,24 @@ class _ProtectedModule extends ConsumerWidget {
     final effectiveMatrix =
         permission.value ?? PermissionMatrix.fallback(user.role);
     final definition = definitionFor(moduleKey, user: user);
-    final allowed = effectiveMatrix.canAccessModule(moduleKey, user);
-    if (!allowed) {
+    final isPlanEnabled = user.hasModule(moduleKey);
+    final isRoleAllowed =
+        effectiveMatrix.canAccessModuleByRole(moduleKey, user);
+    // Never show a lock screen in normal use when a module is turned off for the
+    // company plan: immediately return the user smoothly to Home.
+    if (!isPlanEnabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted) return;
+        final router = GoRouter.maybeOf(context);
+        if (router != null) {
+          router.go('/');
+        } else {
+          Navigator.of(context).popUntil((route) => route.isFirst);
+        }
+      });
+      return const Scaffold(body: SizedBox.shrink());
+    }
+    if (!isRoleAllowed) {
       return Scaffold(
         appBar: AppBar(title: Text(definition.title)),
         body: Center(
@@ -93,6 +109,19 @@ class _ProtectedModule extends ConsumerWidget {
                   'Your ${user.displayRoleLabel} role does not have permission to open ${definition.title}.',
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 18),
+                FilledButton.tonalIcon(
+                  onPressed: () {
+                    final router = GoRouter.maybeOf(context);
+                    if (router != null) {
+                      router.go('/');
+                    } else {
+                      Navigator.of(context).popUntil((route) => route.isFirst);
+                    }
+                  },
+                  icon: const Icon(Icons.home_outlined, size: 18),
+                  label: const Text('Go to Home'),
                 ),
               ],
             ),

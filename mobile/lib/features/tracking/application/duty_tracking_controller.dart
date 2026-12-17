@@ -9,6 +9,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../app/providers.dart';
+import '../../../core/network/api_exception.dart';
 import '../../../core/storage/secure_session_store.dart';
 import '../../../core/utils/attendance_day_engine.dart';
 import '../../shared/data/hrms_repository.dart';
@@ -1782,6 +1783,10 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
         await _persistSessionState();
         await flushOfflineQueue(employeeId: empId);
       } catch (err) {
+        if (err is ApiException && err.isModuleNotEnabled) {
+          await stopForModuleDisabled();
+          return;
+        }
         if (AttendanceDayEngine.isSessionExpiredTrackingError(err)) {
           await stopForSessionExpired();
           return;
@@ -2210,6 +2215,10 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
       await _persistSessionState();
       _syncOfflineRetryTimer();
     } catch (err) {
+      if (err is ApiException && err.isModuleNotEnabled) {
+        await _stopForModuleDisabledInternal();
+        return;
+      }
       if (AttendanceDayEngine.isSessionExpiredTrackingError(err)) {
         final companyId = await _resolveActiveCompanyId();
         await _store.deleteProtectedValue(_queueKey(empId, companyId));
@@ -2224,6 +2233,36 @@ class DutyTrackingController extends StateNotifier<DutyTrackingState> {
     } finally {
       _flushingQueue = false;
     }
+  }
+
+  /// Stops background GPS location collection & Android foreground service
+  /// immediately when Super Admin turns off the `tracking` module for the company.
+  /// Preserves all previously recorded server tracking data cleanly.
+  Future<void> stopForModuleDisabled() {
+    return _enqueueLifecycle(_stopForModuleDisabledInternal);
+  }
+
+  Future<void> _stopForModuleDisabledInternal() async {
+    final empId = state.employeeId;
+    await _cancelAllActiveResources();
+    if (empId != null && empId.isNotEmpty) {
+      await _clearPersistedSession(empId);
+    }
+    if (!mounted) return;
+    if (!state.isActivelyCollecting &&
+        !state.hasSession &&
+        state.statusMessage == 'Tracking stopped — module is not in your plan') {
+      return;
+    }
+    state = const DutyTrackingState(
+      isActivelyCollecting: false,
+      isAcquiringFix: false,
+      isInterrupted: false,
+      isOffline: false,
+      recoveryAction: TrackingRecoveryAction.none,
+      statusMessage: 'Tracking stopped — module is not in your plan',
+      queuedOfflineCount: 0,
+    );
   }
 
   /// Stops active GPS collection immediately when the backend expires the attendance session

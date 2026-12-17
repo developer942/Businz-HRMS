@@ -406,7 +406,8 @@ final quickActionsProvider =
     authControllerProvider.select((asyncUser) {
       final user = asyncUser.value;
       if (user == null) return '';
-      return 'businz_home_quick_actions_v1_${user.id}_${user.roleFamily.name}';
+      final cid = (user.companyId ?? 'default').trim();
+      return 'businz_home_quick_actions_v2_${cid}_${user.id}_${user.roleFamily.name}';
     }),
   );
   final store = ref.watch(secureStoreProvider);

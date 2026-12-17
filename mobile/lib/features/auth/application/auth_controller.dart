@@ -9,6 +9,9 @@ import '../../tracking/application/duty_tracking_controller.dart';
 import '../data/auth_repository.dart';
 
 class AuthController extends AsyncNotifier<AppUser?> {
+  DateTime? _lastEntitlementRefreshAt;
+  Future<void>? _entitlementRefreshInFlight;
+
   @override
   Future<AppUser?> build() async {
     final repo = ref.read(authRepositoryProvider);
@@ -17,11 +20,27 @@ class AuthController extends AsyncNotifier<AppUser?> {
     if (repo.runtimeType == AuthRepository) {
       final cached = await repo.readCachedSessionUser();
       if (cached != null) {
+        unawaited(_enforceTrackingEntitlement(cached));
         unawaited(_revalidateSessionInBackground(repo, cached));
         return cached;
       }
     }
-    return repo.restore();
+    final restored = await repo.restore();
+    if (restored != null) {
+      unawaited(_enforceTrackingEntitlement(restored));
+    }
+    return restored;
+  }
+
+  Future<void> _enforceTrackingEntitlement(AppUser user) async {
+    if (user.hasModule('tracking')) return;
+    try {
+      await ref
+          .read(dutyTrackingControllerProvider.notifier)
+          .stopForModuleDisabled();
+    } catch (_) {
+      // Never block auth updates if tracking controller is uninitialized.
+    }
   }
 
   Future<void> _revalidateSessionInBackground(
@@ -30,13 +49,23 @@ class AuthController extends AsyncNotifier<AppUser?> {
   ) async {
     final result = await repo.verifySessionSilently();
     if (result.sessionRevoked) {
+      try {
+        await ref
+            .read(dutyTrackingControllerProvider.notifier)
+            .stopForPunchOut(flushPending: false);
+      } catch (_) {}
       DashboardScreen.clearAllCachedSnapshots(ref.read(secureStoreProvider));
       ref.read(hrmsRepositoryProvider).invalidateCache();
       state = const AsyncData(null);
       return;
     }
     final fresh = result.user;
-    if (fresh == null) return;
+    if (fresh == null) {
+      // Still try live entitlements endpoint when available.
+      unawaited(refreshEntitlements(force: false));
+      return;
+    }
+    await _enforceTrackingEntitlement(fresh);
     // Only emit a state update if authoritative identity/entitlements changed,
     // avoiding an unnecessary full HomeShell rebuild on every boot.
     final changed = fresh.id != cached.id ||
@@ -46,6 +75,7 @@ class AuthController extends AsyncNotifier<AppUser?> {
         fresh.mustChangePassword != cached.mustChangePassword ||
         fresh.subscriptionStatus != cached.subscriptionStatus ||
         fresh.isGrandfathered != cached.isGrandfathered ||
+        fresh.entitlementsLoaded != cached.entitlementsLoaded ||
         fresh.enabledModules.join(',') != cached.enabledModules.join(',');
     if (changed) {
       state = AsyncData(fresh);
@@ -57,7 +87,12 @@ class AuthController extends AsyncNotifier<AppUser?> {
     state = await AsyncValue.guard(
       () => ref.read(authRepositoryProvider).login(identifier, password),
     );
-    return state.hasValue && state.value != null;
+    final signedIn = state.value;
+    if (signedIn != null) {
+      await _enforceTrackingEntitlement(signedIn);
+      unawaited(refreshEntitlements(force: true));
+    }
+    return state.hasValue && signedIn != null;
   }
 
   Future<bool> verifyEmailOtp(String email, String otp) async {
@@ -65,7 +100,12 @@ class AuthController extends AsyncNotifier<AppUser?> {
     state = await AsyncValue.guard(
       () => ref.read(authRepositoryProvider).verifyEmailOtp(email, otp),
     );
-    return state.hasValue && state.value != null;
+    final signedIn = state.value;
+    if (signedIn != null) {
+      await _enforceTrackingEntitlement(signedIn);
+      unawaited(refreshEntitlements(force: true));
+    }
+    return state.hasValue && signedIn != null;
   }
 
   Future<void> logout() async {
@@ -79,6 +119,7 @@ class AuthController extends AsyncNotifier<AppUser?> {
     DashboardScreen.clearAllCachedSnapshots(ref.read(secureStoreProvider));
     ref.read(hrmsRepositoryProvider).invalidateCache();
     await ref.read(authRepositoryProvider).logout();
+    _lastEntitlementRefreshAt = null;
     state = const AsyncData(null);
   }
 
@@ -102,33 +143,91 @@ class AuthController extends AsyncNotifier<AppUser?> {
     } catch (_) {}
     DashboardScreen.clearAllCachedSnapshots(ref.read(secureStoreProvider));
     ref.read(hrmsRepositoryProvider).invalidateCache();
+    _lastEntitlementRefreshAt = null;
     state = const AsyncLoading();
     state = await AsyncValue.guard(
       () => ref.read(authRepositoryProvider).switchCompany(companyId),
     );
-    return state.hasValue && state.value != null;
+    final switched = state.value;
+    if (switched != null) {
+      await _enforceTrackingEntitlement(switched);
+      unawaited(refreshEntitlements(force: true));
+    }
+    return state.hasValue && switched != null;
   }
 
-  Future<void> refreshEntitlements() async {
+  /// Fetches the authoritative company module list from `/saas/workspace/entitlements`
+  /// (same source as the website), persists it to the company-scoped offline cache,
+  /// updates the live UI without logout, and stops background GPS tracking if
+  /// `tracking` was disabled.
+  Future<void> refreshEntitlements({bool force = false}) {
+    final inFlight = _entitlementRefreshInFlight;
+    if (inFlight != null) return inFlight;
+    if (!force &&
+        _lastEntitlementRefreshAt != null &&
+        DateTime.now().difference(_lastEntitlementRefreshAt!) <
+            const Duration(seconds: 3)) {
+      return Future<void>.value();
+    }
+    final op = _refreshEntitlementsInternal();
+    _entitlementRefreshInFlight = op;
+    return op.whenComplete(() => _entitlementRefreshInFlight = null);
+  }
+
+  Future<void> _refreshEntitlementsInternal() async {
     final current = state.value;
     if (current == null) return;
+    final repo = ref.read(authRepositoryProvider);
+    // Avoid throwing UnimplementedError on minimal unit-test stub repos.
+    if (repo.runtimeType != AuthRepository) {
+      try {
+        await repo.fetchWorkspaceEntitlements();
+      } catch (_) {
+        return;
+      }
+    }
     try {
-      final ent =
-          await ref.read(authRepositoryProvider).fetchWorkspaceEntitlements();
+      final ent = await repo.fetchWorkspaceEntitlements();
+      if (ent.isEmpty) return;
+      final latestCurrent = state.value;
+      if (latestCurrent == null ||
+          latestCurrent.companyId != current.companyId ||
+          latestCurrent.id != current.id) {
+        return;
+      }
       final status = ent['subscriptionStatus']?.toString();
       final isGrandfathered = ent['isGrandfathered'] is bool
           ? ent['isGrandfathered'] as bool
-          : current.isGrandfathered;
-      final mods = ent['enabledModules'] is List
-          ? (ent['enabledModules'] as List).map((e) => e.toString()).toList()
-          : current.enabledModules;
-      state = AsyncData(current.copyWith(
+          : latestCurrent.isGrandfathered;
+      final hasModsField = ent['enabledModules'] is List;
+      final mods = hasModsField
+          ? (ent['enabledModules'] as List)
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList(growable: false)
+          : latestCurrent.enabledModules;
+
+      final updated = latestCurrent.copyWith(
         isGrandfathered: isGrandfathered,
-        subscriptionStatus: status ?? current.subscriptionStatus,
+        subscriptionStatus: status ?? latestCurrent.subscriptionStatus,
         enabledModules: mods,
-      ));
+        entitlementsLoaded: hasModsField || latestCurrent.entitlementsLoaded,
+      );
+      _lastEntitlementRefreshAt = DateTime.now();
+
+      await repo.persistRefreshedUser(updated);
+      await _enforceTrackingEntitlement(updated);
+
+      final changed = updated.isGrandfathered != latestCurrent.isGrandfathered ||
+          updated.subscriptionStatus != latestCurrent.subscriptionStatus ||
+          updated.entitlementsLoaded != latestCurrent.entitlementsLoaded ||
+          updated.enabledModules.join(',') !=
+              latestCurrent.enabledModules.join(',');
+      if (changed) {
+        state = AsyncData(updated);
+      }
     } catch (_) {
-      // Non-fatal in offline mode
+      // Non-fatal in offline mode: keep the company's last saved entitlement list.
     }
   }
 }

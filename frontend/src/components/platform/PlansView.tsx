@@ -1,6 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Check, Edit3, Info, Layers, Lock, Shield, X } from 'lucide-react';
-import { saasService, type SaasPlanRecord } from '../../services/saasService';
+import { AlertTriangle, ArrowLeft, Check, Edit3, Info, Layers, Lock, Shield, X } from 'lucide-react';
+import {
+  saasService,
+  type PlanUpdateImpactPreview,
+  type SaasPlanRecord,
+} from '../../services/saasService';
 import { PORTAL_UI, formatCurrencyINR, isLocalTestEnvironment } from './portalHelpers';
 import { PortalStateCard } from './PortalStateCard';
 
@@ -25,6 +29,9 @@ export const PlansView: React.FC<PlansViewProps> = ({
 }) => {
   const [editing, setEditing] = useState<SaasPlanRecord | null>(null);
   const [saving, setSaving] = useState(false);
+  const [loadingImpact, setLoadingImpact] = useState(false);
+  const [impactPreview, setImpactPreview] = useState<PlanUpdateImpactPreview | null>(null);
+  const [showApplyConfirm, setShowApplyConfirm] = useState(false);
 
   const [name, setName] = useState('');
   const [monthlyPrice, setMonthlyPrice] = useState('0');
@@ -34,7 +41,6 @@ export const PlansView: React.FC<PlansViewProps> = ({
   const [graceDays, setGraceDays] = useState('7');
   const [isActive, setIsActive] = useState(true);
   const [selectedModules, setSelectedModules] = useState<string[]>([]);
-  const [applyToExistingCompanies, setApplyToExistingCompanies] = useState(false);
   const [reason, setReason] = useState('');
 
   const localTest = isLocalTestEnvironment();
@@ -55,6 +61,8 @@ export const PlansView: React.FC<PlansViewProps> = ({
 
   const openEditor = (p: SaasPlanRecord) => {
     setEditing(p);
+    setImpactPreview(null);
+    setShowApplyConfirm(false);
     setName(p.name);
     setMonthlyPrice(String(p.monthlyPrice ?? 0));
     setAnnualPrice(String(p.annualPrice ?? 0));
@@ -63,7 +71,6 @@ export const PlansView: React.FC<PlansViewProps> = ({
     setGraceDays(String(p.defaultGraceDays ?? 7));
     setIsActive(p.isActive);
     setSelectedModules(Array.from(new Set([...(p.modules || []), ...coreKeys])));
-    setApplyToExistingCompanies(false);
     setReason('');
   };
 
@@ -90,11 +97,30 @@ export const PlansView: React.FC<PlansViewProps> = ({
     }
   };
 
-  const handleSave = async () => {
+  const finalModuleKeys = useMemo(
+    () => Array.from(new Set([...selectedModules, ...coreKeys])),
+    [selectedModules, coreKeys]
+  );
+
+  const handleRequestSave = async () => {
+    if (!editing) return;
+    setLoadingImpact(true);
+    try {
+      const preview = await saasService.previewPlanImpact(editing.code, finalModuleKeys);
+      setImpactPreview(preview);
+      setShowApplyConfirm(true);
+    } catch (err: any) {
+      onNotify('error', err?.message || 'Could not load existing companies for this plan.');
+    } finally {
+      setLoadingImpact(false);
+    }
+  };
+
+  const handleConfirmSave = async (applyToExisting: boolean) => {
     if (!editing) return;
     setSaving(true);
     try {
-      await saasService.upsertPlan({
+      const saved = await saasService.upsertPlan({
         code: editing.code,
         name: name.trim() || editing.name,
         monthlyPrice: Number(monthlyPrice || 0),
@@ -104,16 +130,20 @@ export const PlansView: React.FC<PlansViewProps> = ({
         defaultGraceDays: Number(graceDays || 7),
         isCustom: editing.isCustom,
         isActive,
-        moduleKeys: Array.from(new Set([...selectedModules, ...coreKeys])),
-        applyToExistingCompanies,
+        moduleKeys: finalModuleKeys,
+        applyToExistingCompanies: applyToExisting,
         reason: reason.trim() || `Updated ${editing.name} configuration`,
       });
+      const updatedCount = saved?.propagationSummary?.updatedCompaniesCount ?? impactPreview?.affectedCompaniesCount ?? 0;
+      const keptCount = saved?.propagationSummary?.keptOverridesCount ?? impactPreview?.keptOverrides.length ?? 0;
+      setShowApplyConfirm(false);
+      setImpactPreview(null);
       setEditing(null);
       onNotify(
         'success',
-        applyToExistingCompanies
-          ? `${name || editing.name} saved and applied to existing companies on this plan.`
-          : `${name || editing.name} saved. Existing companies keep their locked limits and pricing.`
+        applyToExisting
+          ? `${name || editing.name} saved and applied to ${updatedCount} existing ${updatedCount === 1 ? 'company' : 'companies'}${keptCount > 0 ? ` (${keptCount} company-specific ${keptCount === 1 ? 'override' : 'overrides'} kept)` : ''}. VRM Structures unchanged.`
+          : `${name || editing.name} saved for new companies only. Existing companies keep their current modules, limits, and pricing.`
       );
       onUpdated();
     } catch (err: any) {
@@ -537,64 +567,282 @@ export const PlansView: React.FC<PlansViewProps> = ({
                 </div>
               </div>
 
-              {/* Explicit opt-in for applying changes to existing companies (OFF by default) */}
-              {editing.assignedCompaniesCount > 0 && (
-                <label
-                  style={{
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: 10,
-                    padding: '12px 14px',
-                    borderRadius: 12,
-                    background: applyToExistingCompanies ? '#FEF3C7' : '#F8FAFC',
-                    border: applyToExistingCompanies ? '1px solid #FDE68A' : '1px solid #E2E8F0',
-                    cursor: 'pointer',
-                    fontSize: 13,
-                    color: '#334155',
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={applyToExistingCompanies}
-                    onChange={(e) => setApplyToExistingCompanies(e.target.checked)}
-                    style={{ accentColor: '#0E7490', marginTop: 2 }}
-                  />
-                  <div>
-                    <strong style={{ color: '#1E293B' }}>
-                      Also apply these changes to the {editing.assignedCompaniesCount} existing {editing.assignedCompaniesCount === 1 ? 'company' : 'companies'} on this plan
-                    </strong>
-                    <div style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
-                      Leave unchecked (recommended) so existing companies keep their current prices, limits, and modules untouched.
-                    </div>
+              {/* Clear explanation before clicking Save */}
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: 12,
+                  background: '#F8FAFC',
+                  border: '1px solid #E2E8F0',
+                  fontSize: 13,
+                  color: '#334155',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 10,
+                }}
+              >
+                <Shield size={16} color="#0E7490" style={{ flexShrink: 0, marginTop: 2 }} />
+                <div>
+                  <strong style={{ color: '#0F172A' }}>
+                    {editing.assignedCompaniesCount} existing {editing.assignedCompaniesCount === 1 ? 'company' : 'companies'} on {editing.name}
+                  </strong>
+                  <div style={{ fontSize: 12, color: '#64748B', marginTop: 3, lineHeight: 1.45 }}>
+                    When you click Save Plan, you will be asked whether to apply these changes to all companies on this plan or to new companies only. Any module changed separately for one company and VRM Structures are always kept safe.
                   </div>
-                </label>
-              )}
+                </div>
+              </div>
 
               <div>
                 <label style={PORTAL_UI.label}>Reason for Change (recorded in Activity Log)</label>
                 <input
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
-                  placeholder="e.g. Configured local test pricing for Basic plan"
+                  placeholder="e.g. Updated plan module availability"
                   style={PORTAL_UI.input}
                 />
               </div>
             </div>
 
             <div style={PORTAL_UI.modalFooter}>
-              <button type="button" className="sa-btn-secondary" onClick={() => setEditing(null)} style={PORTAL_UI.btnSecondary}>
+              <button
+                type="button"
+                className="sa-btn-secondary"
+                onClick={() => {
+                  setShowApplyConfirm(false);
+                  setImpactPreview(null);
+                  setEditing(null);
+                }}
+                style={PORTAL_UI.btnSecondary}
+              >
                 Cancel
               </button>
               <button
                 type="button"
                 data-testid="save-plan-btn"
                 className="sa-btn-primary"
-                disabled={saving}
-                onClick={handleSave}
+                disabled={saving || loadingImpact}
+                onClick={handleRequestSave}
                 style={PORTAL_UI.btnPrimary}
               >
-                <Check size={15} /> {saving ? 'Saving…' : 'Save Plan'}
+                <Check size={15} /> {loadingImpact ? 'Checking companies…' : 'Save Plan'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Save Confirmation Dialog: "Apply to existing companies also?" */}
+      {editing && showApplyConfirm && impactPreview && (
+        <div
+          data-testid="plan-apply-confirm-dialog"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.56)',
+            zIndex: 1300,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+        >
+          <div
+            style={{
+              background: '#FFFFFF',
+              borderRadius: 20,
+              width: '100%',
+              maxWidth: 560,
+              maxHeight: '88vh',
+              overflowY: 'auto',
+              boxShadow: '0 24px 48px rgba(15, 23, 42, 0.24)',
+              border: '1px solid #E2E8F0',
+              display: 'flex',
+              flexDirection: 'column',
+            }}
+          >
+            <div style={{ padding: '20px 24px 16px', borderBottom: '1px solid #E7ECF3', display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: '#0F172A' }}>
+                  Apply to existing companies also?
+                </h3>
+                <p style={{ margin: '6px 0 0', fontSize: 13, color: '#475569', lineHeight: 1.45 }}>
+                  <strong data-testid="impact-companies-count" style={{ color: '#0E7490' }}>
+                    {impactPreview.affectedCompaniesCount}{' '}
+                    {impactPreview.affectedCompaniesCount === 1 ? 'company' : 'companies'}
+                  </strong>{' '}
+                  on <strong>{impactPreview.planName}</strong> will change if you choose Yes. VRM Structures will never change, and no existing data will be deleted.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Back to Edit Plan"
+                onClick={() => setShowApplyConfirm(false)}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748B', padding: 4 }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div style={{ padding: '18px 24px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {(impactPreview.modulesTurningOff.length > 0 || impactPreview.modulesTurningOn.length > 0) && (
+                <div style={{ padding: '12px 14px', borderRadius: 12, background: '#F8FAFC', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#0F172A', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                    Module Changes in {impactPreview.planName}
+                  </div>
+                  {impactPreview.modulesTurningOff.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 12, fontWeight: 700, color: '#B91C1C' }}>Turning OFF:</span>
+                      {impactPreview.modulesTurningOff.map((m) => (
+                        <span
+                          key={m.moduleKey}
+                          style={{ fontSize: 12, fontWeight: 600, padding: '2px 9px', borderRadius: 9999, background: '#FEE2E2', color: '#991B1B' }}
+                        >
+                          {m.displayName}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {impactPreview.modulesTurningOn.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 12, fontWeight: 700, color: '#15803D' }}>Turning ON:</span>
+                      {impactPreview.modulesTurningOn.map((m) => (
+                        <span
+                          key={m.moduleKey}
+                          style={{ fontSize: 12, fontWeight: 600, padding: '2px 9px', borderRadius: 9999, background: '#DCFCE7', color: '#166534' }}
+                        >
+                          {m.displayName}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {impactPreview.affectedCompanies.length > 0 && (
+                <div style={{ padding: '12px 14px', borderRadius: 12, background: '#ECFEFF', border: '1px solid #A5F3FC' }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#0E7490', marginBottom: 6 }}>
+                    Companies on {impactPreview.planName} ({impactPreview.affectedCompaniesCount})
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {impactPreview.affectedCompanies.map((c) => (
+                      <span
+                        key={c.companyId}
+                        style={{ fontSize: 12, fontWeight: 600, padding: '3px 9px', borderRadius: 8, background: '#FFFFFF', border: '1px solid #CFFAFE', color: '#1E293B' }}
+                      >
+                        {c.companyName} ({c.companyCode})
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Company-specific overrides that will be KEPT untouched */}
+              <div
+                data-testid="kept-overrides-box"
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: 12,
+                  background: impactPreview.keptOverrides.length > 0 ? '#FFFBEB' : '#F8FAFC',
+                  border: impactPreview.keptOverrides.length > 0 ? '1px solid #FCD34D' : '1px solid #E2E8F0',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: impactPreview.keptOverrides.length > 0 ? '#92400E' : '#334155', marginBottom: 6 }}>
+                  <Shield size={14} color={impactPreview.keptOverrides.length > 0 ? '#B45309' : '#0E7490'} />
+                  <span>
+                    Company-specific module changes kept ({impactPreview.keptOverrides.length})
+                  </span>
+                </div>
+                {impactPreview.keptOverrides.length === 0 ? (
+                  <div style={{ fontSize: 12, color: '#64748B' }}>
+                    No modules were changed separately for individual companies on this plan.
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ fontSize: 12, color: '#92400E', marginBottom: 8 }}>
+                      These modules were changed separately for one company and will NOT be overwritten:
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 150, overflowY: 'auto' }}>
+                      {impactPreview.keptOverrides.map((ov) => (
+                        <div
+                          key={`${ov.companyId}:${ov.moduleKey}`}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 10,
+                            padding: '6px 10px',
+                            borderRadius: 8,
+                            background: '#FFFFFF',
+                            border: '1px solid #FDE68A',
+                            fontSize: 12,
+                          }}
+                        >
+                          <div style={{ color: '#1E293B', fontWeight: 600 }}>
+                            {ov.companyName} <span style={{ color: '#64748B', fontWeight: 500 }}>— {ov.displayName}</span>
+                          </div>
+                          <span
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 700,
+                              padding: '2px 8px',
+                              borderRadius: 9999,
+                              background: ov.isEnabled ? '#DCFCE7' : '#FEE2E2',
+                              color: ov.isEnabled ? '#166534' : '#991B1B',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            Kept {ov.isEnabled ? 'ON' : 'OFF'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div style={{ padding: '16px 24px', borderTop: '1px solid #E7ECF3', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setShowApplyConfirm(false)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#64748B',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '6px 4px',
+                }}
+              >
+                <ArrowLeft size={14} /> Back
+              </button>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                <button
+                  type="button"
+                  data-testid="confirm-new-companies-only-btn"
+                  className="sa-btn-secondary"
+                  disabled={saving}
+                  onClick={() => handleConfirmSave(false)}
+                  style={PORTAL_UI.btnSecondary}
+                >
+                  {saving ? 'Saving…' : 'No, new companies only'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-apply-all-companies-btn"
+                  className="sa-btn-primary"
+                  disabled={saving}
+                  onClick={() => handleConfirmSave(true)}
+                  style={PORTAL_UI.btnPrimary}
+                >
+                  <Check size={15} /> {saving ? 'Applying…' : 'Yes, all companies on this plan'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

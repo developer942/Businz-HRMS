@@ -44,14 +44,26 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
     }
 
     final results = await Future.wait<dynamic>([
-      repo.leaves().catchError((_) => <Map<String, dynamic>>[]),
-      repo.fieldAllowanceRequests().catchError((_) => <Map<String, dynamic>>[]),
-      repo.shiftRequests().catchError((_) => <Map<String, dynamic>>[]),
-      if (user.isCeo)
+      if (user.hasModule('leave'))
+        repo.leaves().catchError((_) => <Map<String, dynamic>>[])
+      else
+        Future.value(<Map<String, dynamic>>[]),
+      if (user.hasModule('finance_claims'))
+        repo.fieldAllowanceRequests().catchError((_) => <Map<String, dynamic>>[])
+      else
+        Future.value(<Map<String, dynamic>>[]),
+      if (user.hasModule('shift'))
+        repo.shiftRequests().catchError((_) => <Map<String, dynamic>>[])
+      else
+        Future.value(<Map<String, dynamic>>[]),
+      if (user.isCeo && user.hasModule('petty_cash'))
         repo.pettyCashRequests().catchError((_) => <Map<String, dynamic>>[])
       else
         Future.value(<Map<String, dynamic>>[]),
-      repo.loanRecords().catchError((_) => <Map<String, dynamic>>[]),
+      if (user.hasModule('advance_salary'))
+        repo.loanRecords().catchError((_) => <Map<String, dynamic>>[])
+      else
+        Future.value(<Map<String, dynamic>>[]),
       repo.employees().catchError((_) => <Map<String, dynamic>>[]),
     ]);
 
@@ -218,8 +230,24 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
         final totalPending = data.totalCount;
         final financeCount = data.pettyCash.length + data.advances.length;
 
+        final hasLeaves = user.hasModule('leave');
+        final hasClaims = user.hasModule('finance_claims');
+        final hasShifts = user.hasModule('shift');
+        final hasFinance =
+            (user.isCeo && user.hasModule('petty_cash')) ||
+                user.hasModule('advance_salary');
+        final subtitleParts = <String>[
+          if (hasLeaves) '${data.leaves.length} Leaves',
+          if (hasClaims) '${data.claims.length} Claims',
+          if (hasShifts) '${data.shifts.length} Shifts',
+          if (hasFinance) '$financeCount Finance',
+        ];
+
         return RefreshIndicator(
           onRefresh: () async {
+            await ref
+                .read(authControllerProvider.notifier)
+                .refreshEntitlements(force: true);
             _reload();
             await _future;
           },
@@ -273,7 +301,9 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '${data.leaves.length} Leaves · ${data.claims.length} Claims · ${data.shifts.length} Shifts · $financeCount Finance',
+                            subtitleParts.isEmpty
+                                ? 'No approval modules enabled'
+                                : subtitleParts.join(' · '),
                             style: TextStyle(
                               color: Colors.white.withValues(alpha: 0.9),
                               fontSize: 12.5,
@@ -294,18 +324,26 @@ class _ApprovalsScreenState extends ConsumerState<ApprovalsScreen> {
                 child: Row(
                   children: [
                     _filterChip(_ApprovalFilter.all, 'All ($totalPending)'),
-                    const SizedBox(width: 8),
-                    _filterChip(_ApprovalFilter.leaves,
-                        'Leaves (${data.leaves.length})'),
-                    const SizedBox(width: 8),
-                    _filterChip(_ApprovalFilter.claims,
-                        'Claims (${data.claims.length})'),
-                    const SizedBox(width: 8),
-                    _filterChip(_ApprovalFilter.shifts,
-                        'Shifts (${data.shifts.length})'),
-                    const SizedBox(width: 8),
-                    _filterChip(
-                        _ApprovalFilter.finance, 'Finance ($financeCount)'),
+                    if (hasLeaves) ...[
+                      const SizedBox(width: 8),
+                      _filterChip(_ApprovalFilter.leaves,
+                          'Leaves (${data.leaves.length})'),
+                    ],
+                    if (hasClaims) ...[
+                      const SizedBox(width: 8),
+                      _filterChip(_ApprovalFilter.claims,
+                          'Claims (${data.claims.length})'),
+                    ],
+                    if (hasShifts) ...[
+                      const SizedBox(width: 8),
+                      _filterChip(_ApprovalFilter.shifts,
+                          'Shifts (${data.shifts.length})'),
+                    ],
+                    if (hasFinance) ...[
+                      const SizedBox(width: 8),
+                      _filterChip(
+                          _ApprovalFilter.finance, 'Finance ($financeCount)'),
+                    ],
                   ],
                 ),
               ),

@@ -3,9 +3,13 @@ import { hasDatabaseColumn, query } from '../config/database.js';
 import { env } from '../config/env.js';
 
 export const REFRESH_COOKIE_NAME = 'businz_hrms_rt';
-const SLIDING_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days sliding window
-const ABSOLUTE_MAX_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days hard ceiling
-const ROTATION_GRACE_MS = 20 * 1000; // 20s grace window for concurrent multi-tab / multi-request refresh
+// Extended mobile/web session longevity to eliminate unexpected weekly logouts:
+// - 30-day sliding inactivity window (extended on every refresh)
+// - 90-day hard ceiling before requiring fresh sign-in
+// - 120-second rotation grace window so weak cellular drops or concurrent retries never falsely revoke sessions
+export const SLIDING_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const ABSOLUTE_MAX_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+export const ROTATION_GRACE_MS = 120 * 1000;
 
 export interface RefreshSessionRecord {
   id: string;

@@ -8,6 +8,12 @@ import '../config/app_config.dart';
 import '../storage/secure_session_store.dart';
 import 'api_exception.dart';
 
+enum _RefreshOutcome {
+  refreshed,
+  revoked,
+  transientFailure,
+}
+
 class ApiClient {
   ApiClient({
     required SecureSessionStore sessionStore,
@@ -20,7 +26,7 @@ class ApiClient {
   final SecureSessionStore _sessionStore;
   final http.Client _http;
   final String baseUrl;
-  Future<bool>? _refreshInFlight;
+  Future<_RefreshOutcome>? _refreshInFlight;
 
   Future<String?> readAccessToken() => _sessionStore.readAccessToken();
 
@@ -47,6 +53,34 @@ class ApiClient {
   Future<Map<String, dynamic>> delete(String path, {Object? body}) =>
       _request('DELETE', path, body: body);
 
+  /// Safely decodes a JWT payload and checks whether `exp` is already expired
+  /// or within [leeway] of expiring, so we proactively rotate before a burst of
+  /// parallel requests hits 401 after overnight/weekend idle periods.
+  static bool _isJwtNearExpiry(
+    String token, {
+    Duration leeway = const Duration(minutes: 5),
+  }) {
+    final parts = token.split('.');
+    if (parts.length != 3) return false;
+    try {
+      var payload = parts[1].replaceAll('-', '+').replaceAll('_', '/');
+      while (payload.length % 4 != 0) {
+        payload += '=';
+      }
+      final decoded = jsonDecode(utf8.decode(base64Decode(payload)));
+      if (decoded is! Map) return false;
+      final exp = decoded['exp'];
+      if (exp is! num) return false;
+      final expiresAt = DateTime.fromMillisecondsSinceEpoch(
+        exp.toInt() * 1000,
+        isUtc: true,
+      );
+      return DateTime.now().toUtc().add(leeway).isAfter(expiresAt);
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<Map<String, dynamic>> _request(
     String method,
     String path, {
@@ -66,7 +100,25 @@ class ApiClient {
       );
     }
 
-    final token = authenticated ? await _sessionStore.readAccessToken() : null;
+    var token = authenticated ? await _sessionStore.readAccessToken() : null;
+    if (authenticated &&
+        retryAfterRefresh &&
+        token != null &&
+        token.isNotEmpty &&
+        _isJwtNearExpiry(token)) {
+      final proactive = await _singleFlightRefresh();
+      if (proactive == _RefreshOutcome.refreshed) {
+        token = await _sessionStore.readAccessToken();
+      } else if (proactive == _RefreshOutcome.transientFailure) {
+        // Offline or temporary server restart: keep session intact without logging out.
+        throw const ApiException(
+          'Unable to reach the HRMS server. Check your connection and try again.',
+          statusCode: 503,
+          code: 'REFRESH_TRANSIENT_FAILURE',
+        );
+      }
+    }
+
     final headers = <String, String>{
       'Accept': 'application/json',
       if (body != null) 'Content-Type': 'application/json',
@@ -82,7 +134,8 @@ class ApiClient {
       final response = await http.Response.fromStream(streamed);
 
       if (response.statusCode == 401 && retryAfterRefresh && authenticated) {
-        if (await _singleFlightRefresh()) {
+        final outcome = await _singleFlightRefresh();
+        if (outcome == _RefreshOutcome.refreshed) {
           return await _request(
             method,
             path,
@@ -90,6 +143,15 @@ class ApiClient {
             query: query,
             retryAfterRefresh: false,
             timeout: timeout,
+          );
+        }
+        if (outcome == _RefreshOutcome.transientFailure) {
+          // NEVER bubble up the expired-access-token 401 when refresh failed due
+          // to a temporary network/5xx error; doing so would wipe the refresh token.
+          throw const ApiException(
+            'Unable to verify your session right now. Please try again.',
+            statusCode: 503,
+            code: 'REFRESH_TRANSIENT_FAILURE',
           );
         }
       }
@@ -146,7 +208,7 @@ class ApiClient {
         retryAfterRefresh: false,
       );
 
-  Future<bool> _singleFlightRefresh() {
+  Future<_RefreshOutcome> _singleFlightRefresh() {
     final current = _refreshInFlight;
     if (current != null) return current;
     final operation = _refresh();
@@ -154,9 +216,11 @@ class ApiClient {
     return operation.whenComplete(() => _refreshInFlight = null);
   }
 
-  Future<bool> _refresh() async {
+  Future<_RefreshOutcome> _refresh() async {
     final refreshToken = await _sessionStore.readRefreshToken();
-    if (refreshToken == null || refreshToken.isEmpty) return false;
+    if (refreshToken == null || refreshToken.isEmpty) {
+      return _RefreshOutcome.revoked;
+    }
     try {
       final response = await _request(
         'POST',
@@ -167,16 +231,56 @@ class ApiClient {
       );
       final data = _dataMap(response);
       final access = data['accessToken']?.toString();
-      final user = await _sessionStore.readUser();
-      if (access == null || access.isEmpty || user == null) return false;
+      final existingUser = await _sessionStore.readUser();
+      final freshUserRaw = data['user'];
+      final mergedUser = freshUserRaw is Map
+          ? <String, dynamic>{
+              ...?existingUser,
+              ...Map<String, dynamic>.from(freshUserRaw),
+            }
+          : existingUser;
+      if (access == null || access.isEmpty || mergedUser == null) {
+        return _RefreshOutcome.transientFailure;
+      }
+      final nextRefresh = data['refreshToken']?.toString();
       await _sessionStore.save(
         accessToken: access,
-        refreshToken: data['refreshToken']?.toString() ?? refreshToken,
-        user: user,
+        refreshToken:
+            (nextRefresh != null && nextRefresh.isNotEmpty)
+                ? nextRefresh
+                : refreshToken,
+        user: mergedUser,
       );
-      return true;
+      final companyId =
+          (mergedUser['companyId'] ?? mergedUser['company_id'] ?? '')
+              .toString()
+              .trim();
+      final rawMods = mergedUser['enabledModules'];
+      if (companyId.isNotEmpty && rawMods is List) {
+        await _sessionStore.saveCompanyEntitlements(
+          companyId: companyId,
+          enabledModules: rawMods
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList(growable: false),
+          isGrandfathered: mergedUser['isGrandfathered'] == true,
+          subscriptionStatus: mergedUser['subscriptionStatus']?.toString(),
+        );
+      }
+      return _RefreshOutcome.refreshed;
+    } on ApiException catch (error) {
+      if (error.isUnauthorized ||
+          error.code == 'ACCOUNT_DEACTIVATED' ||
+          error.code == 'COMPANY_SUSPENDED' ||
+          error.code == 'COMPANY_ARCHIVED' ||
+          error.code == 'REFRESH_TOKEN_EXPIRED' ||
+          error.code == 'REFRESH_TOKEN_INVALID' ||
+          error.code == 'HRMS_TOKEN_REVOKED') {
+        return _RefreshOutcome.revoked;
+      }
+      return _RefreshOutcome.transientFailure;
     } catch (_) {
-      return false;
+      return _RefreshOutcome.transientFailure;
     }
   }
 

@@ -208,7 +208,7 @@ export function isModuleEntitledForUser(
   if (moduleId === 'profile' || moduleId === 'my_plan') return true;
   const activeCompanyId = user.companyId || user.company_id || 'company-a';
   if (user.isGrandfathered || activeCompanyId === 'company-a') return true;
-  if (!Array.isArray(user.enabledModules) || user.enabledModules.length === 0) return true;
+  if (!Array.isArray(user.enabledModules)) return false;
   const backendKey = FRONTEND_TO_SAAS_MODULE_KEY[moduleId] || moduleId;
   return user.enabledModules.includes(backendKey);
 }

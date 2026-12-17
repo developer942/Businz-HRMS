@@ -177,6 +177,14 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ onLogout }) => {
         }
     }, [activeModule, pendingModule]);
 
+    // If Super Admin turns off the currently open module while the user is signed in,
+    // immediately return them to Dashboard (Home) without logging out or showing a lock screen.
+    useEffect(() => {
+        if (activeModule !== 'dashboard' && !isModuleEntitledForUser(activeModule, currentUser)) {
+            setActiveModule('dashboard');
+        }
+    }, [activeModule, currentUser?.companyId, currentUser?.isGrandfathered, currentUser?.enabledModules, setActiveModule]);
+
     // AI Assistant restricted strictly to HR / CEO roles AND enabled ai_chatbot module entitlement
     const isHrOrCeo = isCeoOrHrUser(currentUser);
     const showChatBot = isHrOrCeo && isModuleEntitledForUser('ai_chatbot', currentUser);

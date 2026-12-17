@@ -223,6 +223,34 @@ export interface RenewalPreviewData {
   currency: string;
 }
 
+export interface PlanUpdateImpactOverride {
+  companyId: string;
+  companyCode: string;
+  companyName: string;
+  moduleKey: string;
+  displayName: string;
+  isEnabled: boolean;
+  reason: string | null;
+}
+
+export interface PlanUpdateImpactPreview {
+  planId: string;
+  planCode: string;
+  planName: string;
+  affectedCompaniesCount: number;
+  affectedCompanies: Array<{
+    companyId: string;
+    companyCode: string;
+    companyName: string;
+    status: string;
+    overridesCount: number;
+  }>;
+  keptOverrides: PlanUpdateImpactOverride[];
+  modulesTurningOn: Array<{ moduleKey: string; displayName: string }>;
+  modulesTurningOff: Array<{ moduleKey: string; displayName: string }>;
+  vrmProtected: boolean;
+}
+
 export interface SaasPlanRecord {
   id: string;
   code: string;
@@ -240,6 +268,11 @@ export interface SaasPlanRecord {
   isSystem: boolean;
   isActive: boolean;
   modules: string[];
+  propagationSummary?: {
+    appliedToExistingCompanies: boolean;
+    updatedCompaniesCount: number;
+    keptOverridesCount: number;
+  };
 }
 
 export interface CompanyModuleState {
@@ -313,6 +346,11 @@ export const saasService = {
 
   // Plans
   listPlans: (includeInactive = true) => saasRequest<SaasPlanRecord[]>(`/plans?includeInactive=${includeInactive}`),
+  previewPlanImpact: (planCode: string, moduleKeys: string[]) =>
+    saasRequest<PlanUpdateImpactPreview>(`/plans/${encodeURIComponent(planCode)}/impact-preview`, {
+      method: 'POST',
+      body: JSON.stringify({ moduleKeys }),
+    }),
   upsertPlan: (payload: any) => saasRequest<SaasPlanRecord>('/plans', { method: 'PUT', body: JSON.stringify(payload) }),
   changeCompanyPlan: (companyId: string, payload: any) =>
     saasRequest<any>(`/companies/${encodeURIComponent(companyId)}/plan`, { method: 'POST', body: JSON.stringify(payload) }),

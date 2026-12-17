@@ -6,6 +6,136 @@ import { resolveOvernightAttendanceSession } from '../services/shiftAttendanceEn
 import { rbacRepository } from '../repositories/rbacRepository.js';
 import { memoryCache } from '../services/cacheService.js';
 import { advanceSalaryRepository } from '../repositories/advanceSalaryRepository.js';
+import {
+  evaluateModuleEntitlementForRequest,
+  MODULE_NOT_ENABLED_MESSAGE,
+} from '../middleware/tenantContext.js';
+
+/**
+ * Canonical module entitlement mapping for every table exposed through the
+ * Data Gateway. Core tables (`employees`, `departments`, `designations`,
+ * `roles`, `announcements`, `notification_recipients`, `employee_documents`)
+ * map to core catalog modules; every optional module table fails closed with
+ * HTTP 403 `MODULE_NOT_ENABLED` ("This module is not in your plan") when turned
+ * off for the company.
+ */
+export const GATEWAY_TABLE_MODULES: Record<string, string[]> = {
+  employees: ['employees'],
+  departments: ['employees'],
+  designations: ['employees'],
+  employee_documents: ['employees'],
+  roles: ['settings'],
+  announcements: ['notifications'],
+  notification_recipients: ['notifications'],
+  company_settings: ['settings'],
+  leave_requests: ['leave'],
+  face_logs: ['face_attendance'],
+  attendance_records: ['attendance_log', 'attendance', 'face_attendance'],
+  shifts: ['shift'],
+  shift_assignments: ['shift'],
+  shift_requests: ['shift'],
+  expenses: ['finance_claims'],
+  payroll_records: ['payroll'],
+  salary_structures: ['payroll'],
+  payroll_runs: ['payroll'],
+  payroll_settings: ['payroll'],
+  enterprise_tasks: ['tasks'],
+  tasks: ['tasks'],
+  task_assignees: ['tasks'],
+  task_updates: ['tasks'],
+  customers: ['customer_data'],
+  customer_visits: ['customer_data'],
+  assets: ['assets'],
+  company_assets: ['assets'],
+  candidates: ['recruitment'],
+  job_openings: ['recruitment'],
+  performance_scores: ['performance'],
+  field_duty_assignments: ['tracking'],
+  field_trip_sessions: ['tracking'],
+  field_location_points: ['tracking'],
+  field_tracking_alerts: ['tracking'],
+};
+
+/**
+ * Module ownership map for module-specific blobs stored in `company_settings`.
+ * Core settings (`company_info`, `rbac_roles_data`, `employee_profiles_data`,
+ * `attendance_settings`, `holidays_data`, etc.) are not restricted here.
+ */
+export const COMPANY_SETTING_KEY_MODULES: Record<string, string[]> = {
+  loan_records_data: ['advance_salary'],
+  advance_salary_data: ['advance_salary'],
+  advance_salary_records: ['advance_salary'],
+  overtime_records_data: ['overtime'],
+  overtime_policy_data: ['overtime'],
+  overtime_policy: ['overtime'],
+  department_ot_policies: ['overtime'],
+  employee_ot_policies: ['overtime'],
+  payroll_records_data: ['payroll'],
+  payroll_settings_data: ['payroll'],
+  payroll_settings_config: ['payroll'],
+  payroll_config: ['payroll'],
+  salary_components_data: ['payroll'],
+  leave_requests_data: ['leave'],
+  leave_policies_data: ['leave'],
+  leave_settings_data: ['leave'],
+  leave_balances_data: ['leave'],
+  shift_requests_vps_data: ['shift'],
+  shift_requests_data: ['shift'],
+  shifts_data: ['shift'],
+  expenses_data: ['finance_claims'],
+  field_allowance_data: ['finance_claims'],
+  finance_claims_data: ['finance_claims'],
+  petty_cash_data: ['petty_cash'],
+  face_logs_data: ['face_attendance'],
+  field_assignments_data: ['tracking'],
+  trip_sessions_data: ['tracking'],
+  tracking_alerts_data: ['tracking'],
+  tracking_settings_data: ['tracking'],
+  performance_data: ['performance'],
+  performance_history_data: ['performance'],
+  recruitment_data: ['recruitment'],
+  candidates_data: ['recruitment'],
+  jobs_data: ['recruitment'],
+  assets_data: ['assets'],
+  whatsapp_config: ['whatsapp_crm'],
+  whatsapp_crm_data: ['whatsapp_crm'],
+  ai_config: ['ai_chatbot'],
+  gemini_config: ['ai_chatbot'],
+};
+
+export function getRequiredModulesForSettingKey(settingKey?: string | null): string[] {
+  const clean = String(settingKey || '').trim().toLowerCase();
+  if (!clean) return [];
+  return COMPANY_SETTING_KEY_MODULES[clean] || [];
+}
+
+function extractRequestedSettingKeys(rawQueryString: string, payload: any): string[] {
+  const keys = new Set<string>();
+  if (payload && typeof payload === 'object') {
+    if (Array.isArray(payload)) {
+      for (const item of payload) {
+        if (item && typeof item === 'object' && typeof item.setting_key === 'string' && item.setting_key.trim()) {
+          keys.add(item.setting_key.trim().toLowerCase());
+        }
+      }
+    } else if (typeof payload.setting_key === 'string' && payload.setting_key.trim()) {
+      keys.add(payload.setting_key.trim().toLowerCase());
+    }
+  }
+  const params = new URLSearchParams(rawQueryString);
+  for (const val of params.getAll('setting_key')) {
+    const clean = val.trim();
+    if (clean.startsWith('eq.')) {
+      keys.add(clean.slice(3).trim().toLowerCase());
+    } else if (clean.startsWith('in.(') && clean.endsWith(')')) {
+      for (const part of clean.slice(4, -1).split(',')) {
+        const k = part.replace(/^["']|["']$/g, '').trim().toLowerCase();
+        if (k) keys.add(k);
+      }
+    }
+  }
+  return Array.from(keys);
+}
 
 const ALLOWED_TABLES = new Set([
   'employees',
@@ -820,6 +950,62 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
       return;
     }
 
+    // Dynamic company module entitlement enforcement on EVERY Data Gateway table & setting_key
+    const tableRequiredModules = GATEWAY_TABLE_MODULES[table] || [];
+    const tableModuleDecision = await evaluateModuleEntitlementForRequest(req, tableRequiredModules);
+    if (!tableModuleDecision.allowed) {
+      res.status(tableModuleDecision.statusCode).json({
+        success: false,
+        error: {
+          code: tableModuleDecision.code,
+          message: tableModuleDecision.message,
+          details: tableModuleDecision.requiredKeys,
+        },
+      });
+      return;
+    }
+
+    const enabledModuleSet = new Set(tableModuleDecision.enabledModules || []);
+    const isGrandfatheredCompany = tableModuleDecision.isGrandfathered;
+    if (table === 'company_settings' && !isGrandfatheredCompany) {
+      const requestedKeys = extractRequestedSettingKeys(rawQueryString, payload);
+      if (method !== 'GET' || requestedKeys.length === 1) {
+        for (const reqKey of requestedKeys) {
+          const reqMods = getRequiredModulesForSettingKey(reqKey);
+          if (reqMods.length > 0 && !reqMods.some((m) => enabledModuleSet.has(m))) {
+            res.status(403).json({
+              success: false,
+              error: {
+                code: 'MODULE_NOT_ENABLED',
+                message: MODULE_NOT_ENABLED_MESSAGE,
+                details: reqMods,
+              },
+            });
+            return;
+          }
+        }
+      } else if (requestedKeys.length > 1) {
+        // Multi-key GET (e.g. setting_key=in.(a,b)): block ONLY if ALL requested keys are disabled module keys;
+        // otherwise allow and filter out disabled keys from the response array below.
+        const allRequestedAreDisabledModules = requestedKeys.every((reqKey) => {
+          const reqMods = getRequiredModulesForSettingKey(reqKey);
+          return reqMods.length > 0 && !reqMods.some((m) => enabledModuleSet.has(m));
+        });
+        if (allRequestedAreDisabledModules) {
+          const firstMods = getRequiredModulesForSettingKey(requestedKeys[0]);
+          res.status(403).json({
+            success: false,
+            error: {
+              code: 'MODULE_NOT_ENABLED',
+              message: MODULE_NOT_ENABLED_MESSAGE,
+              details: firstMods,
+            },
+          });
+          return;
+        }
+      }
+    }
+
     const userRole = req.user.role;
     const {
       callerCompanyId,
@@ -1612,12 +1798,18 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
         data = sanitizeEmployeeRowForDirectory(data, isPrivileged || isSelf);
       }
     } else if (table === 'company_settings') {
+      const isSettingAllowedForTenant = (settingKey?: string): boolean => {
+        if (isGrandfatheredCompany) return true;
+        const reqMods = getRequiredModulesForSettingKey(settingKey);
+        if (reqMods.length === 0) return true;
+        return reqMods.some((m) => enabledModuleSet.has(m));
+      };
       if (Array.isArray(data)) {
         data = data
-          .filter((row) => isHrAdmin || !isSecretCompanySettingKey(row?.setting_key))
+          .filter((row) => (isHrAdmin || !isSecretCompanySettingKey(row?.setting_key)) && isSettingAllowedForTenant(row?.setting_key))
           .map((row) => sanitizeCompanySettingsRow(row, isPrivileged, isFinanceAdmin, callerEmpCode, callerUuid, teamIdentifiers));
       } else if (data && typeof data === 'object') {
-        data = !isHrAdmin && isSecretCompanySettingKey(data.setting_key)
+        data = (!isHrAdmin && isSecretCompanySettingKey(data.setting_key)) || !isSettingAllowedForTenant(data.setting_key)
           ? null
           : sanitizeCompanySettingsRow(data, isPrivileged, isFinanceAdmin, callerEmpCode, callerUuid, teamIdentifiers);
       }

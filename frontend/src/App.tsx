@@ -160,22 +160,50 @@ const AuthenticatedApp: React.FC = () => {
       setWorkspaceEntitlements(null);
       return;
     }
-    void saasService.getWorkspaceEntitlements()
-      .then((ent) => {
-        if (!mounted) return;
-        setWorkspaceEntitlements(ent);
-        if (ent && Array.isArray(ent.enabledModules)) {
-          updateCurrentUser({
-            enabledModules: ent.enabledModules,
-            isGrandfathered: ent.isGrandfathered,
-          });
-        }
-      })
-      .catch(() => {
-        // Ignore if running in pre-migration environment
-      });
+
+    let inFlight = false;
+    const refreshWorkspaceEntitlements = () => {
+      if (!mounted || inFlight) return;
+      inFlight = true;
+      void saasService.getWorkspaceEntitlements()
+        .then((ent) => {
+          if (!mounted) return;
+          setWorkspaceEntitlements(ent);
+          if (ent && Array.isArray(ent.enabledModules)) {
+            updateCurrentUser({
+              enabledModules: ent.enabledModules,
+              isGrandfathered: ent.isGrandfathered,
+            });
+          }
+        })
+        .catch(() => {
+          // Ignore transient network errors; keep current entitlements without logging out
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+
+    refreshWorkspaceEntitlements();
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        refreshWorkspaceEntitlements();
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    const pollIntervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshWorkspaceEntitlements();
+      }
+    }, 120_000);
+
     return () => {
       mounted = false;
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.clearInterval(pollIntervalId);
     };
   }, [authState, currentUser?.companyId, currentUser?.isPlatformSuperAdmin]);
 

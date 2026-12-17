@@ -225,56 +225,74 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     AppUser user, {
     bool forceRefresh = false,
   }) async {
-    final summaryFuture = user.isManagement
+    final hasAnyAttendance = user.hasModule('attendance_log') ||
+        user.hasModule('attendance') ||
+        user.hasModule('face_attendance');
+    final hasFaceAttendance = user.hasModule('face_attendance');
+    final hasLeave = user.hasModule('leave');
+    final hasTasks = user.hasModule('tasks');
+    final hasClaims = user.hasModule('finance_claims');
+    final hasPettyCash = user.hasModule('petty_cash');
+    final hasAdvances = user.hasModule('advance_salary');
+    final hasPayroll = user.hasModule('payroll');
+    final hasShift = user.hasModule('shift');
+
+    final summaryFuture = (user.isManagement && hasAnyAttendance)
         ? (repo.attendanceSummary() as Future<Map<String, dynamic>>)
             .catchError((_) => <String, dynamic>{})
         : Future.value(<String, dynamic>{});
 
-    final leavesFuture = (repo.leaves(
-            employeeId: user.isManagement ? null : user.employeeId)
-        as Future<List<Map<String, dynamic>>>)
-        .catchError((_) => <Map<String, dynamic>>[]);
+    final leavesFuture = hasLeave
+        ? (repo.leaves(employeeId: user.isManagement ? null : user.employeeId)
+            as Future<List<Map<String, dynamic>>>)
+            .catchError((_) => <Map<String, dynamic>>[])
+        : Future.value(<Map<String, dynamic>>[]);
 
-    final tasksFuture = (repo.tasks() as Future<List<Map<String, dynamic>>>)
-        .catchError((_) => <Map<String, dynamic>>[]);
+    final tasksFuture = hasTasks
+        ? (repo.tasks() as Future<List<Map<String, dynamic>>>)
+            .catchError((_) => <Map<String, dynamic>>[])
+        : Future.value(<Map<String, dynamic>>[]);
 
-    final shiftStatusFuture = user.canPunchAttendance
+    final shiftStatusFuture = (user.canPunchAttendance && hasFaceAttendance)
         ? (repo.shiftStatus(user.employeeId) as Future<Map<String, dynamic>>)
             .catchError((_) => <String, dynamic>{})
         : Future.value(<String, dynamic>{});
 
-    final leaveBalFuture = !user.isCeo
+    final leaveBalFuture = (!user.isCeo && hasLeave)
         ? (repo.leaveBalances(user.employeeId) as Future<Map<String, dynamic>>)
             .catchError((_) => <String, dynamic>{})
         : Future.value(<String, dynamic>{});
 
-    final claimsFuture = (user.isCeo || user.isHr || user.isAccounts)
-        ? (repo.fieldAllowanceRequests() as Future<List<Map<String, dynamic>>>)
-            .catchError((_) => <Map<String, dynamic>>[])
-        : Future.value(<Map<String, dynamic>>[]);
+    final claimsFuture =
+        ((user.isCeo || user.isHr || user.isAccounts) && hasClaims)
+            ? (repo.fieldAllowanceRequests()
+                as Future<List<Map<String, dynamic>>>)
+                .catchError((_) => <Map<String, dynamic>>[])
+            : Future.value(<Map<String, dynamic>>[]);
 
-    final pettyCashFuture = (user.isCeo || user.isAccounts)
+    final pettyCashFuture = ((user.isCeo || user.isAccounts) && hasPettyCash)
         ? (repo.pettyCashRequests() as Future<List<Map<String, dynamic>>>)
             .catchError((_) => <Map<String, dynamic>>[])
         : Future.value(<Map<String, dynamic>>[]);
 
-    final loansFuture = (user.isCeo || user.isHr || user.isAccounts)
-        ? (repo.loanRecords() as Future<List<Map<String, dynamic>>>)
-            .catchError((_) => <Map<String, dynamic>>[])
-        : Future.value(<Map<String, dynamic>>[]);
+    final loansFuture =
+        ((user.isCeo || user.isHr || user.isAccounts) && hasAdvances)
+            ? (repo.loanRecords() as Future<List<Map<String, dynamic>>>)
+                .catchError((_) => <Map<String, dynamic>>[])
+            : Future.value(<Map<String, dynamic>>[]);
 
     // CEO Home never renders payroll rows — skip heavy payroll fetch on CEO Home.
-    final payrollFuture = user.isAccounts
+    final payrollFuture = (user.isAccounts && hasPayroll)
         ? (repo.payrollRecords() as Future<List<Map<String, dynamic>>>)
             .catchError((_) => <Map<String, dynamic>>[])
         : Future.value(<Map<String, dynamic>>[]);
 
-    final shiftRequestsFuture = user.isManagement
+    final shiftRequestsFuture = (user.isManagement && hasShift)
         ? (repo.shiftRequests() as Future<List<Map<String, dynamic>>>)
             .catchError((_) => <Map<String, dynamic>>[])
         : Future.value(<Map<String, dynamic>>[]);
 
-    final myAttendanceFuture = !user.isCeo
+    final myAttendanceFuture = (!user.isCeo && hasAnyAttendance)
         ? (repo.attendance(employeeId: user.employeeId)
             as Future<List<Map<String, dynamic>>>)
             .catchError((_) => <Map<String, dynamic>>[])
@@ -348,8 +366,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     try {
       final tasks = <Future<void>>[];
 
-      // 1. Single range query for the 7-day attendance trend (CEO / HR only).
-      if (user.isManagement) {
+      // 1. Single range query for the 7-day attendance trend (CEO / HR only when attendance enabled).
+      final hasAnyAttendance = user.hasModule('attendance_log') ||
+          user.hasModule('attendance') ||
+          user.hasModule('face_attendance');
+      if (user.isManagement && hasAnyAttendance) {
         tasks.add(() async {
           try {
             final now = DateTime.now();
@@ -432,8 +453,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         }());
       }
 
-      // 2. Employee / Manager / Accounts Overtime hydration (HR & CEO never render personal OT on Home).
-      final needsEmployeeOt = !user.isCeo && !user.isHr;
+      // 2. Employee / Manager / Accounts Overtime hydration (only when overtime is enabled).
+      final needsEmployeeOt =
+          !user.isCeo && !user.isHr && user.hasModule('overtime');
       if (needsEmployeeOt) {
         // Kick off policy context in parallel, but never block basic OT rows on it.
         final otPolicyContextFuture = () async {
@@ -526,6 +548,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
     if (force) {
       try {
+        await ref
+            .read(authControllerProvider.notifier)
+            .refreshEntitlements(force: true);
+      } catch (_) {}
+      try {
         ref.read(hrmsRepositoryProvider).invalidateCache();
       } catch (_) {}
     }
@@ -571,27 +598,35 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       for (var i = 0; i < activeKeys.length; i++)
         quickActionTileFor(activeKeys[i], user, index: i),
     ];
+    final availableForPicker = availableQuickActionModules(user, matrix);
+    if (tiles.isEmpty && availableForPicker.isEmpty) {
+      return const SizedBox.shrink();
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         AppSectionHeader(
           title: title,
-          actionLabel: '+ Add',
-          onAction: () => _openQuickActionsPicker(
-            context,
-            user,
-            matrix,
-            activeKeys,
+          actionLabel: availableForPicker.isNotEmpty ? '+ Add' : null,
+          onAction: availableForPicker.isNotEmpty
+              ? () => _openQuickActionsPicker(
+                    context,
+                    user,
+                    matrix,
+                    activeKeys,
+                  )
+              : null,
+        ),
+        if (tiles.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          _NeoQuickActionsGrid(
+            user: user,
+            matrix: matrix,
+            onNavigateTab: widget.onNavigateTab,
+            items: tiles,
           ),
-        ),
-        const SizedBox(height: 10),
-        _NeoQuickActionsGrid(
-          user: user,
-          matrix: matrix,
-          onNavigateTab: widget.onNavigateTab,
-          items: tiles,
-        ),
+        ],
       ],
     );
   }
@@ -656,6 +691,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     ref.listen<int>(homeRefreshTickProvider, (_, __) {
       if (mounted) _reload(force: false);
     });
+    ref.listen<String?>(
+      authControllerProvider.select((a) {
+        final u = a.value;
+        if (u == null) return null;
+        return '${u.companyId}|${u.isGrandfathered}|${u.enabledModules.join(',')}';
+      }),
+      (prev, next) {
+        if (mounted && prev != null && next != null && prev != next) {
+          unawaited(_fetchAndCache(forceRefresh: true).catchError((_) => _emptyDashboardData()));
+        }
+      },
+    );
 
     Widget buildBody() {
       final cached = _cachedData;
@@ -732,6 +779,54 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             ? 'In ${parsedShift.checkInDisplay} · Tap to Punch Out'
             : 'Not Punched In · Tap to Punch In';
 
+    final hasFaceAttendance = user.hasModule('face_attendance');
+    final hasAttendanceLog = user.hasModule('attendance_log');
+    final hasOvertime = user.hasModule('overtime');
+    final hasLeave = user.hasModule('leave');
+    final hasTasks = user.hasModule('tasks');
+    final kpiCards = <Widget>[
+      if (hasAttendanceLog)
+        BusinzKpiCard(
+          label: 'Present Days',
+          value: '${data.myPresentDays}',
+          unitOrSecondary: '/ ${data.elapsedWorkingDays}',
+          icon: Icons.calendar_today_outlined,
+          pastelColor: AppTokens.pastelMint,
+          accentColor: AppTokens.brandPrimary,
+          onTap: () => _pushModule(context, 'attendance_log'),
+        ),
+      if (hasOvertime)
+        BusinzKpiCard(
+          label: 'Overtime Hrs',
+          value: OvertimeCalculator.formatKpiHours(data.myOvertimeHours),
+          unitOrSecondary: 'h',
+          icon: Icons.access_time_rounded,
+          pastelColor: AppTokens.pastelBlue,
+          accentColor: AppTokens.brandPrimary,
+          onTap: () => _pushModule(context, 'overtime'),
+        ),
+      if (hasLeave)
+        BusinzKpiCard(
+          label: 'Leave Balance',
+          value: leaveBalStr,
+          unitOrSecondary: 'Days',
+          icon: Icons.beach_access_outlined,
+          pastelColor: AppTokens.pastelAmber,
+          accentColor: AppTokens.brandPrimary,
+          onTap: () => widget.onNavigateTab('leave'),
+        ),
+      if (hasTasks)
+        BusinzKpiCard(
+          label: 'My Tasks',
+          value: '${myOpenTasks.length}',
+          unitOrSecondary: 'Pending',
+          icon: Icons.check_box_outlined,
+          pastelColor: AppTokens.pastelLavender,
+          accentColor: AppTokens.brandPrimary,
+          onTap: () => widget.onNavigateTab('tasks'),
+        ),
+    ];
+
     return ListView(
       scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       physics: const AlwaysScrollableScrollPhysics(),
@@ -748,66 +843,33 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           avatarUrl: user.avatarUrl,
           unreadCount: unread,
           onAvatarTap: () => _pushModule(context, 'profile'),
-          onNotificationsTap: () => _pushModule(context, 'notifications'),
+          onNotificationsTap: user.hasModule('notifications')
+              ? () => _pushModule(context, 'notifications')
+              : null,
         ),
-        const SizedBox(height: 16),
-
-        // Soft-Glass "Today's Shift" Hero Card (NO On Duty chip)
-        BusinzGradientAttendanceCard(
-          title: "Today's Shift",
-          subtitle: shiftSubtitle,
-          secondaryText: shiftSecondary,
-          isOnDuty: parsedShift.canCheckOut || parsedShift.isCheckedIn,
-          isCompleted: parsedShift.isCompleted,
-          onTap: () => widget.onNavigateTab('face_attendance'),
-        ),
-        const SizedBox(height: 14),
-
-        // Compact 2x2 Apple Soft-Glass Summary Cards (Minimal Unified Family)
-        BusinzBentoGrid(
-          minTileHeight: 82,
-          children: [
-            BusinzKpiCard(
-              label: 'Present Days',
-              value: '${data.myPresentDays}',
-              unitOrSecondary: '/ ${data.elapsedWorkingDays}',
-              icon: Icons.calendar_today_outlined,
-              pastelColor: AppTokens.pastelMint,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'attendance_log'),
-            ),
-            BusinzKpiCard(
-              label: 'Overtime Hrs',
-              value: OvertimeCalculator.formatKpiHours(data.myOvertimeHours),
-              unitOrSecondary: 'h',
-              icon: Icons.access_time_rounded,
-              pastelColor: AppTokens.pastelBlue,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'overtime'),
-            ),
-            BusinzKpiCard(
-              label: 'Leave Balance',
-              value: leaveBalStr,
-              unitOrSecondary: 'Days',
-              icon: Icons.beach_access_outlined,
-              pastelColor: AppTokens.pastelAmber,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => widget.onNavigateTab('leave'),
-            ),
-            BusinzKpiCard(
-              label: 'My Tasks',
-              value: '${myOpenTasks.length}',
-              unitOrSecondary: 'Pending',
-              icon: Icons.check_box_outlined,
-              pastelColor: AppTokens.pastelLavender,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => widget.onNavigateTab('tasks'),
-            ),
-          ],
-        ),
+        if (hasFaceAttendance) ...[
+          const SizedBox(height: 16),
+          // Soft-Glass "Today's Shift" Hero Card (NO On Duty chip)
+          BusinzGradientAttendanceCard(
+            title: "Today's Shift",
+            subtitle: shiftSubtitle,
+            secondaryText: shiftSecondary,
+            isOnDuty: parsedShift.canCheckOut || parsedShift.isCheckedIn,
+            isCompleted: parsedShift.isCompleted,
+            onTap: () => widget.onNavigateTab('face_attendance'),
+          ),
+        ],
+        if (kpiCards.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          // Compact Apple Soft-Glass Summary Cards (only enabled modules)
+          BusinzBentoGrid(
+            minTileHeight: 82,
+            children: kpiCards,
+          ),
+        ],
         const SizedBox(height: 18),
 
-        // Compact Frosted-White Quick Actions Grid (Customizable per role)
+        // Compact Frosted-White Quick Actions Grid (Customizable per role & company plan)
         _buildQuickActionsSection(
           context,
           user,
@@ -815,7 +877,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           title: 'Quick Actions',
         ),
 
-        if (myOpenTasks.isNotEmpty) ...[
+        if (hasTasks && myOpenTasks.isNotEmpty) ...[
           const SizedBox(height: 18),
           AppSectionHeader(
             title: "Today's Tasks",
@@ -873,6 +935,68 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
     final parsedShift = _ParsedShiftHero.fromShiftStatus(data.shiftStatus);
 
+    final hasAttendance = user.hasModule('attendance_log') ||
+        user.hasModule('attendance') ||
+        user.hasModule('face_attendance');
+    final hasAttendanceLog = user.hasModule('attendance_log');
+    final hasFaceAttendance = user.hasModule('face_attendance');
+    final hasApprovals = user.hasModule('approvals');
+    final hasTasks = user.hasModule('tasks');
+
+    final hrKpis = <Widget>[
+      if (hasAttendance)
+        BusinzKpiCard(
+          label: 'Present Today',
+          value: '$present',
+          unitOrSecondary: '/ $totalStaff',
+          subtitle: user.hasModule('tracking') ? '$onDuty on field duty' : null,
+          icon: Icons.how_to_reg_outlined,
+          pastelColor: AppTokens.pastelMint,
+          accentColor: AppTokens.brandPrimary,
+          onTap: hasAttendanceLog
+              ? () => _pushModule(context, 'attendance_log')
+              : null,
+        ),
+      if (hasAttendance)
+        BusinzKpiCard(
+          label: 'Absent & Late',
+          value: '${absent + late}',
+          subtitle: '$absent absent · $late late',
+          icon: Icons.schedule_outlined,
+          pastelColor: AppTokens.pastelAmber,
+          accentColor: AppTokens.brandPrimary,
+          onTap: hasAttendanceLog
+              ? () => _pushModule(context, 'attendance_log')
+              : null,
+        ),
+      if (hasApprovals)
+        BusinzKpiCard(
+          label: 'Pending Approvals',
+          value: '$totalApprovals',
+          subtitle: [
+            if (user.hasModule('leave')) '$pendingLeaves leave',
+            if (user.hasModule('shift')) '$pendingShifts shift',
+            if (user.hasModule('finance_claims')) '$pendingClaims claims',
+          ].join(' · '),
+          icon: Icons.fact_check_outlined,
+          pastelColor: AppTokens.pastelBlue,
+          accentColor: AppTokens.brandPrimary,
+          onTap: () => _pushModule(context, 'approvals'),
+        ),
+      if (hasTasks)
+        BusinzKpiCard(
+          label: 'Open Tasks',
+          value: '${data.openTasksCount}',
+          subtitle: data.overdueTasksCount > 0
+              ? '${data.overdueTasksCount} overdue'
+              : 'On schedule',
+          icon: Icons.check_box_outlined,
+          pastelColor: AppTokens.pastelLavender,
+          accentColor: AppTokens.brandPrimary,
+          onTap: () => widget.onNavigateTab('tasks'),
+        ),
+    ];
+
     return ListView(
       scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       physics: const AlwaysScrollableScrollPhysics(),
@@ -889,102 +1013,72 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           avatarUrl: user.avatarUrl,
           unreadCount: unread,
           onAvatarTap: () => _pushModule(context, 'profile'),
-          onNotificationsTap: () => _pushModule(context, 'notifications'),
+          onNotificationsTap: user.hasModule('notifications')
+              ? () => _pushModule(context, 'notifications')
+              : null,
         ),
-        const SizedBox(height: 14),
+        if (hrKpis.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          // HR Operations Soft-Glass KPI Grid (only enabled modules)
+          BusinzBentoGrid(
+            minTileHeight: 92,
+            children: hrKpis,
+          ),
+        ],
 
-        // 2x2 HR Operations Soft-Glass KPI Grid
-        BusinzBentoGrid(
-          minTileHeight: 92,
-          children: [
-            BusinzKpiCard(
-              label: 'Present Today',
-              value: '$present',
-              unitOrSecondary: '/ $totalStaff',
-              subtitle: '$onDuty on field duty',
-              icon: Icons.how_to_reg_outlined,
-              pastelColor: AppTokens.pastelMint,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'attendance_log'),
-            ),
-            BusinzKpiCard(
-              label: 'Absent & Late',
-              value: '${absent + late}',
-              subtitle: '$absent absent · $late late',
-              icon: Icons.schedule_outlined,
-              pastelColor: AppTokens.pastelAmber,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'attendance_log'),
-            ),
-            BusinzKpiCard(
-              label: 'Pending Approvals',
-              value: '$totalApprovals',
-              subtitle: '$pendingLeaves leave · $pendingShifts shift',
-              icon: Icons.fact_check_outlined,
-              pastelColor: AppTokens.pastelBlue,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'approvals'),
-            ),
-            BusinzKpiCard(
-              label: 'Open Tasks',
-              value: '${data.openTasksCount}',
-              subtitle: data.overdueTasksCount > 0
-                  ? '${data.overdueTasksCount} overdue'
-                  : 'On schedule',
-              icon: Icons.check_box_outlined,
-              pastelColor: AppTokens.pastelLavender,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => widget.onNavigateTab('tasks'),
-            ),
-          ],
-        ),
-
-        if (totalApprovals > 0) ...[
+        if (hasApprovals && totalApprovals > 0) ...[
           const SizedBox(height: 14),
           _NeoActionBanner(
             title: '$totalApprovals HR approvals waiting',
-            subtitle:
-                '$pendingLeaves leaves · $pendingClaims claims · $pendingShifts shift requests',
+            subtitle: [
+              if (user.hasModule('leave')) '$pendingLeaves leaves',
+              if (user.hasModule('finance_claims')) '$pendingClaims claims',
+              if (user.hasModule('shift')) '$pendingShifts shift requests',
+            ].join(' · '),
             buttonLabel: 'Review',
             onPressed: () => _pushModule(context, 'approvals'),
           ),
         ],
 
-        const SizedBox(height: 14),
-        // Personal shift status (Attendance tab / card opens Face Camera)
-        BusinzGradientAttendanceCard(
-          title: "Today's Shift",
-          subtitle: parsedShift.shiftWindow.isNotEmpty
-              ? parsedShift.shiftWindow
-              : parsedShift.shiftName,
-          statusLabel: '',
-          secondaryText: parsedShift.isCompleted
-              ? 'In ${parsedShift.checkInDisplay} · Out ${parsedShift.checkOutDisplay} · Shift Completed'
-              : (parsedShift.canCheckOut || parsedShift.isCheckedIn)
-                  ? 'In ${parsedShift.checkInDisplay} · Tap to Punch Out'
-                  : 'Not Punched In · Tap to Punch In',
-          isOnDuty: parsedShift.canCheckOut || parsedShift.isCheckedIn,
-          isCompleted: parsedShift.isCompleted,
-          onTap: () => widget.onNavigateTab('face_attendance'),
-        ),
+        if (hasFaceAttendance) ...[
+          const SizedBox(height: 14),
+          // Personal shift status (Attendance tab / card opens Face Camera)
+          BusinzGradientAttendanceCard(
+            title: "Today's Shift",
+            subtitle: parsedShift.shiftWindow.isNotEmpty
+                ? parsedShift.shiftWindow
+                : parsedShift.shiftName,
+            statusLabel: '',
+            secondaryText: parsedShift.isCompleted
+                ? 'In ${parsedShift.checkInDisplay} · Out ${parsedShift.checkOutDisplay} · Shift Completed'
+                : (parsedShift.canCheckOut || parsedShift.isCheckedIn)
+                    ? 'In ${parsedShift.checkInDisplay} · Tap to Punch Out'
+                    : 'Not Punched In · Tap to Punch In',
+            isOnDuty: parsedShift.canCheckOut || parsedShift.isCheckedIn,
+            isCompleted: parsedShift.isCompleted,
+            onTap: () => widget.onNavigateTab('face_attendance'),
+          ),
+        ],
 
-        const SizedBox(height: 16),
-        RepaintBoundary(
-          child: _AttendanceDonutCard(
-            present: present,
-            absent: absent,
-            late: late,
-            onDuty: onDuty,
-            total: totalStaff,
+        if (hasAttendance) ...[
+          const SizedBox(height: 16),
+          RepaintBoundary(
+            child: _AttendanceDonutCard(
+              present: present,
+              absent: absent,
+              late: late,
+              onDuty: onDuty,
+              total: totalStaff,
+            ),
           ),
-        ),
-        const SizedBox(height: 12),
-        RepaintBoundary(
-          child: _AttendanceTrendCard(
-            rows: data.trend,
-            totalEmployees: totalStaff,
+          const SizedBox(height: 12),
+          RepaintBoundary(
+            child: _AttendanceTrendCard(
+              rows: data.trend,
+              totalEmployees: totalStaff,
+            ),
           ),
-        ),
+        ],
         const SizedBox(height: 20),
 
         _buildQuickActionsSection(
@@ -1023,6 +1117,55 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             ? 'In ${parsedShift.checkInDisplay} · Tap to Punch Out'
             : 'Not Punched In · Tap to Punch In';
 
+    final hasFaceAttendance = user.hasModule('face_attendance');
+    final hasAttendanceLog = user.hasModule('attendance_log');
+    final hasOvertime = user.hasModule('overtime');
+    final hasLeave = user.hasModule('leave');
+    final hasDistribution = user.hasModule('accounts_payment');
+
+    final accountsKpis = <Widget>[
+      if (hasAttendanceLog)
+        BusinzKpiCard(
+          label: 'Attendance',
+          value: '${data.myPresentDays}',
+          unitOrSecondary: '/ ${data.elapsedWorkingDays}',
+          icon: Icons.calendar_today_outlined,
+          pastelColor: AppTokens.pastelMint,
+          accentColor: AppTokens.brandPrimary,
+          onTap: () => _pushModule(context, 'attendance_log'),
+        ),
+      if (hasOvertime)
+        BusinzKpiCard(
+          label: 'Overtime Hrs',
+          value: OvertimeCalculator.formatKpiHours(data.myOvertimeHours),
+          unitOrSecondary: 'h',
+          icon: Icons.access_time_rounded,
+          pastelColor: AppTokens.pastelBlue,
+          accentColor: AppTokens.brandPrimary,
+          onTap: () => _pushModule(context, 'overtime'),
+        ),
+      if (hasLeave)
+        BusinzKpiCard(
+          label: 'Leave Balance',
+          value: leaveBalStr,
+          unitOrSecondary: 'Days',
+          icon: Icons.beach_access_outlined,
+          pastelColor: AppTokens.pastelAmber,
+          accentColor: AppTokens.brandPrimary,
+          onTap: () => widget.onNavigateTab('leave'),
+        ),
+      if (hasDistribution)
+        BusinzKpiCard(
+          label: 'Pending Distribution',
+          value: '$pendingPayouts',
+          unitOrSecondary: 'Pending',
+          icon: Icons.pending_actions_outlined,
+          pastelColor: AppTokens.pastelLavender,
+          accentColor: AppTokens.brandPrimary,
+          onTap: () => _pushModule(context, 'accounts_payment'),
+        ),
+    ];
+
     return ListView(
       scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       physics: const AlwaysScrollableScrollPhysics(),
@@ -1039,66 +1182,32 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           avatarUrl: user.avatarUrl,
           unreadCount: unread,
           onAvatarTap: () => _pushModule(context, 'profile'),
-          onNotificationsTap: () => _pushModule(context, 'notifications'),
+          onNotificationsTap: user.hasModule('notifications')
+              ? () => _pushModule(context, 'notifications')
+              : null,
         ),
-        const SizedBox(height: 16),
+        if (hasFaceAttendance) ...[
+          const SizedBox(height: 16),
+          // Soft-Glass "Today's Shift" Hero Card (Accounts staff are also employees)
+          BusinzGradientAttendanceCard(
+            title: "Today's Shift",
+            subtitle: shiftSubtitle,
+            secondaryText: shiftSecondary,
+            isOnDuty: parsedShift.canCheckOut || parsedShift.isCheckedIn,
+            isCompleted: parsedShift.isCompleted,
+            onTap: () => widget.onNavigateTab('face_attendance'),
+          ),
+        ],
+        if (accountsKpis.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          // Approved KPI Cards for Accounts Home (filtered by enabled modules):
+          BusinzBentoGrid(
+            minTileHeight: 86,
+            children: accountsKpis,
+          ),
+        ],
 
-        // Soft-Glass "Today's Shift" Hero Card (Accounts staff are also employees)
-        BusinzGradientAttendanceCard(
-          title: "Today's Shift",
-          subtitle: shiftSubtitle,
-          secondaryText: shiftSecondary,
-          isOnDuty: parsedShift.canCheckOut || parsedShift.isCheckedIn,
-          isCompleted: parsedShift.isCompleted,
-          onTap: () => widget.onNavigateTab('face_attendance'),
-        ),
-        const SizedBox(height: 14),
-
-        // Approved 4 KPI Cards for Accounts Home:
-        // 1. Attendance, 2. Overtime (OT), 3. Leave Balance, 4. Pending Distribution
-        BusinzBentoGrid(
-          minTileHeight: 86,
-          children: [
-            BusinzKpiCard(
-              label: 'Attendance',
-              value: '${data.myPresentDays}',
-              unitOrSecondary: '/ ${data.elapsedWorkingDays}',
-              icon: Icons.calendar_today_outlined,
-              pastelColor: AppTokens.pastelMint,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'attendance_log'),
-            ),
-            BusinzKpiCard(
-              label: 'Overtime Hrs',
-              value: OvertimeCalculator.formatKpiHours(data.myOvertimeHours),
-              unitOrSecondary: 'h',
-              icon: Icons.access_time_rounded,
-              pastelColor: AppTokens.pastelBlue,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'overtime'),
-            ),
-            BusinzKpiCard(
-              label: 'Leave Balance',
-              value: leaveBalStr,
-              unitOrSecondary: 'Days',
-              icon: Icons.beach_access_outlined,
-              pastelColor: AppTokens.pastelAmber,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => widget.onNavigateTab('leave'),
-            ),
-            BusinzKpiCard(
-              label: 'Pending Distribution',
-              value: '$pendingPayouts',
-              unitOrSecondary: 'Pending',
-              icon: Icons.pending_actions_outlined,
-              pastelColor: AppTokens.pastelLavender,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'accounts_payment'),
-            ),
-          ],
-        ),
-
-        if (pendingPayouts > 0) ...[
+        if (hasDistribution && pendingPayouts > 0) ...[
           const SizedBox(height: 14),
           _NeoActionBanner(
             title: '$pendingPayouts approved disbursements waiting',
@@ -1150,6 +1259,65 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final openTasks = data.openTasksCount;
     final overdueTasks = data.overdueTasksCount;
 
+    final hasAttendance = user.hasModule('attendance_log') ||
+        user.hasModule('attendance') ||
+        user.hasModule('face_attendance');
+    final hasAttendanceLog = user.hasModule('attendance_log');
+    final hasApprovals = user.hasModule('approvals');
+    final hasTasks = user.hasModule('tasks');
+    final hasClaims = user.hasModule('finance_claims');
+
+    final ceoKpis = <Widget>[
+      if (hasAttendance)
+        BusinzKpiCard(
+          label: 'Workforce Present',
+          value: '$present',
+          unitOrSecondary: '/ $totalStaff',
+          subtitle: '$late late · $absent absent',
+          icon: Icons.how_to_reg_outlined,
+          pastelColor: AppTokens.pastelMint,
+          accentColor: AppTokens.brandPrimary,
+          onTap: hasAttendanceLog
+              ? () => _pushModule(context, 'attendance_log')
+              : null,
+        ),
+      if (hasApprovals)
+        BusinzKpiCard(
+          label: 'Pending Approvals',
+          value: '$totalApprovals',
+          subtitle: [
+            if (user.hasModule('leave')) '$pendingLeaves leave',
+            if (hasClaims) '$pendingClaims claim',
+            if (user.hasModule('shift')) '$pendingShifts shift',
+          ].join(' · '),
+          icon: Icons.fact_check_outlined,
+          pastelColor: AppTokens.pastelAmber,
+          accentColor: AppTokens.brandPrimary,
+          onTap: () => _pushModule(context, 'approvals'),
+        ),
+      if (hasTasks)
+        BusinzKpiCard(
+          label: 'Open Tasks',
+          value: '$openTasks',
+          subtitle: overdueTasks > 0 ? '$overdueTasks overdue' : 'On track',
+          icon: Icons.check_box_outlined,
+          pastelColor: AppTokens.pastelBlue,
+          accentColor: AppTokens.brandPrimary,
+          onTap: () => widget.onNavigateTab('tasks'),
+        ),
+      if (hasClaims)
+        BusinzKpiCard(
+          label: 'Finance & Claims',
+          value: '${data.claims.length}',
+          subtitle:
+              pendingClaims > 0 ? '$pendingClaims pending' : 'All reviewed',
+          icon: Icons.receipt_long_outlined,
+          pastelColor: AppTokens.pastelLavender,
+          accentColor: AppTokens.brandPrimary,
+          onTap: () => _pushModule(context, 'field_allowance'),
+        ),
+    ];
+
     return ListView(
       scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       physics: const AlwaysScrollableScrollPhysics(),
@@ -1166,72 +1334,38 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           avatarUrl: user.avatarUrl,
           unreadCount: unread,
           onAvatarTap: () => _pushModule(context, 'profile'),
-          onNotificationsTap: () => _pushModule(context, 'notifications'),
+          onNotificationsTap: user.hasModule('notifications')
+              ? () => _pushModule(context, 'notifications')
+              : null,
         ),
-        const SizedBox(height: 14),
-
-        // Executive 2x2 Soft-Glass KPI Grid
-        BusinzBentoGrid(
-          minTileHeight: 92,
-          children: [
-            BusinzKpiCard(
-              label: 'Workforce Present',
-              value: '$present',
-              unitOrSecondary: '/ $totalStaff',
-              subtitle: '$late late · $absent absent',
-              icon: Icons.how_to_reg_outlined,
-              pastelColor: AppTokens.pastelMint,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'attendance_log'),
-            ),
-            BusinzKpiCard(
-              label: 'Pending Approvals',
-              value: '$totalApprovals',
-              subtitle: '$pendingLeaves leave · $pendingClaims claim',
-              icon: Icons.fact_check_outlined,
-              pastelColor: AppTokens.pastelAmber,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'approvals'),
-            ),
-            BusinzKpiCard(
-              label: 'Open Tasks',
-              value: '$openTasks',
-              subtitle: overdueTasks > 0 ? '$overdueTasks overdue' : 'On track',
-              icon: Icons.check_box_outlined,
-              pastelColor: AppTokens.pastelBlue,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => widget.onNavigateTab('tasks'),
-            ),
-            BusinzKpiCard(
-              label: 'Finance & Claims',
-              value: '${data.claims.length}',
-              subtitle:
-                  pendingClaims > 0 ? '$pendingClaims pending' : 'All reviewed',
-              icon: Icons.receipt_long_outlined,
-              pastelColor: AppTokens.pastelLavender,
-              accentColor: AppTokens.brandPrimary,
-              onTap: () => _pushModule(context, 'field_allowance'),
-            ),
-          ],
-        ),
-
-        const SizedBox(height: 16),
-        RepaintBoundary(
-          child: _AttendanceDonutCard(
-            present: present,
-            absent: absent,
-            late: late,
-            onDuty: onDuty,
-            total: totalStaff,
+        if (ceoKpis.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          // Executive Soft-Glass KPI Grid (only enabled modules)
+          BusinzBentoGrid(
+            minTileHeight: 92,
+            children: ceoKpis,
           ),
-        ),
-        const SizedBox(height: 12),
-        RepaintBoundary(
-          child: _AttendanceTrendCard(
-            rows: data.trend,
-            totalEmployees: totalStaff,
+        ],
+
+        if (hasAttendance) ...[
+          const SizedBox(height: 16),
+          RepaintBoundary(
+            child: _AttendanceDonutCard(
+              present: present,
+              absent: absent,
+              late: late,
+              onDuty: onDuty,
+              total: totalStaff,
+            ),
           ),
-        ),
+          const SizedBox(height: 12),
+          RepaintBoundary(
+            child: _AttendanceTrendCard(
+              rows: data.trend,
+              totalEmployees: totalStaff,
+            ),
+          ),
+        ],
         const SizedBox(height: 20),
 
         _buildQuickActionsSection(

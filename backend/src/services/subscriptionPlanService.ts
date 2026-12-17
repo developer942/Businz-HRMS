@@ -2,6 +2,34 @@ import { hasDatabaseColumn, query, withTransaction } from '../config/database.js
 import { tenantRepository } from '../repositories/tenantRepository.js';
 import { calculateBillingPeriodEnd } from '../utils/billingDates.js';
 
+export interface PlanUpdateImpactOverride {
+  companyId: string;
+  companyCode: string;
+  companyName: string;
+  moduleKey: string;
+  displayName: string;
+  isEnabled: boolean;
+  reason: string | null;
+}
+
+export interface PlanUpdateImpactPreview {
+  planId: string;
+  planCode: string;
+  planName: string;
+  affectedCompaniesCount: number;
+  affectedCompanies: Array<{
+    companyId: string;
+    companyCode: string;
+    companyName: string;
+    status: string;
+    overridesCount: number;
+  }>;
+  keptOverrides: PlanUpdateImpactOverride[];
+  modulesTurningOn: Array<{ moduleKey: string; displayName: string }>;
+  modulesTurningOff: Array<{ moduleKey: string; displayName: string }>;
+  vrmProtected: boolean;
+}
+
 export interface PlanRecord {
   id: string;
   code: string;
@@ -20,6 +48,11 @@ export interface PlanRecord {
   isActive: boolean;
   sortOrder: number;
   modules: string[];
+  propagationSummary?: {
+    appliedToExistingCompanies: boolean;
+    updatedCompaniesCount: number;
+    keptOverridesCount: number;
+  };
 }
 
 export interface UpsertPlanInput {
@@ -59,7 +92,13 @@ export class SubscriptionPlanService {
               (
                 SELECT COUNT(*)::int
                 FROM public.company_subscriptions cs
+                JOIN public.companies c ON c.id = cs.company_id
                 WHERE cs.plan_id = sp.id
+                  AND c.status <> 'ARCHIVED'
+                  AND (
+                    sp.code = 'GRANDFATHERED_VRM'
+                    OR (c.is_grandfathered = FALSE AND c.id <> 'company-a')
+                  )
               ) AS assigned_companies_count,
               COALESCE(
                 ARRAY(
@@ -111,6 +150,153 @@ export class SubscriptionPlanService {
     return all.find((p) => p.code.toUpperCase() === clean) || null;
   }
 
+  /**
+   * Previews the exact impact of saving changes to a subscription plan BEFORE Super Admin
+   * chooses "Yes, all companies on this plan" vs "No, new companies only".
+   * Reports the exact count of non-VRM companies on the plan, the modules turning ON/OFF,
+   * and every per-company custom module override (source = 'OVERRIDE') that will be kept untouched.
+   */
+  async getPlanUpdateImpactPreview(
+    code: string,
+    proposedModuleKeys?: string[]
+  ): Promise<PlanUpdateImpactPreview> {
+    const cleanCode = String(code || '').trim().toUpperCase();
+    if (!cleanCode) {
+      throw Object.assign(new Error('Plan code is required.'), { statusCode: 400, code: 'INVALID_PLAN_CODE' });
+    }
+    const plan = await this.getPlanByCode(cleanCode);
+    if (!plan) {
+      throw Object.assign(new Error(`Plan "${cleanCode}" not found.`), { statusCode: 404, code: 'PLAN_NOT_FOUND' });
+    }
+
+    const catalogRes = await query<{ module_key: string; display_name: string; is_core: boolean }>(
+      `SELECT module_key, display_name, is_core
+       FROM public.modules_catalog
+       WHERE is_active = TRUE
+       ORDER BY sort_order ASC, module_key ASC`
+    );
+    const catalogMap = new Map<string, { displayName: string; isCore: boolean }>();
+    const coreSet = new Set<string>();
+    for (const r of catalogRes.rows) {
+      const k = String(r.module_key);
+      catalogMap.set(k, { displayName: String(r.display_name || k), isCore: Boolean(r.is_core) });
+      if (r.is_core) coreSet.add(k);
+    }
+
+    const currentSet = new Set<string>([...plan.modules, ...coreSet]);
+    const nextSet = Array.isArray(proposedModuleKeys)
+      ? new Set<string>([
+          ...proposedModuleKeys.map((k) => String(k || '').trim()).filter((k) => catalogMap.has(k)),
+          ...coreSet,
+        ])
+      : new Set<string>(currentSet);
+
+    const modulesTurningOn: Array<{ moduleKey: string; displayName: string }> = [];
+    const modulesTurningOff: Array<{ moduleKey: string; displayName: string }> = [];
+    for (const [key, meta] of catalogMap.entries()) {
+      if (meta.isCore) continue;
+      const wasOn = currentSet.has(key);
+      const isNowOn = nextSet.has(key);
+      if (!wasOn && isNowOn) {
+        modulesTurningOn.push({ moduleKey: key, displayName: meta.displayName });
+      } else if (wasOn && !isNowOn) {
+        modulesTurningOff.push({ moduleKey: key, displayName: meta.displayName });
+      }
+    }
+
+    if (cleanCode === 'GRANDFATHERED_VRM') {
+      return {
+        planId: plan.id,
+        planCode: plan.code,
+        planName: plan.name,
+        affectedCompaniesCount: 0,
+        affectedCompanies: [],
+        keptOverrides: [],
+        modulesTurningOn,
+        modulesTurningOff,
+        vrmProtected: true,
+      };
+    }
+
+    const compsRes = await query<{
+      company_id: string;
+      company_code: string;
+      company_name: string;
+      status: string;
+    }>(
+      `SELECT c.id AS company_id, c.company_code, c.name AS company_name, c.status
+       FROM public.company_subscriptions cs
+       JOIN public.companies c ON c.id = cs.company_id
+       WHERE cs.plan_id = $1::uuid
+         AND c.status <> 'ARCHIVED'
+         AND c.is_grandfathered = FALSE
+         AND cs.is_grandfathered = FALSE
+         AND c.id <> 'company-a'
+       ORDER BY c.name ASC`,
+      [plan.id]
+    );
+
+    const companyIds = compsRes.rows.map((r) => String(r.company_id));
+    const overridesRes = companyIds.length > 0
+      ? await query<{
+          company_id: string;
+          company_code: string;
+          company_name: string;
+          module_key: string;
+          display_name: string;
+          is_enabled: boolean;
+          reason: string | null;
+        }>(
+          `SELECT cme.company_id, c.company_code, c.name AS company_name,
+                  cme.module_key, mc.display_name, cme.is_enabled, cme.reason
+           FROM public.company_module_entitlements cme
+           JOIN public.companies c ON c.id = cme.company_id
+           JOIN public.modules_catalog mc ON mc.module_key = cme.module_key AND mc.is_active = TRUE
+           WHERE cme.company_id = ANY($1::text[])
+             AND cme.source = 'OVERRIDE'
+             AND mc.is_core = FALSE
+           ORDER BY c.name ASC, mc.sort_order ASC, mc.module_key ASC`,
+          [companyIds]
+        )
+      : { rows: [] as any[] };
+
+    const overridesByCompany = new Map<string, number>();
+    const keptOverrides: PlanUpdateImpactOverride[] = overridesRes.rows.map((r) => {
+      const cid = String(r.company_id);
+      overridesByCompany.set(cid, (overridesByCompany.get(cid) || 0) + 1);
+      return {
+        companyId: cid,
+        companyCode: String(r.company_code || cid),
+        companyName: String(r.company_name || cid),
+        moduleKey: String(r.module_key),
+        displayName: String(r.display_name || r.module_key),
+        isEnabled: Boolean(r.is_enabled),
+        reason: r.reason ? String(r.reason) : null,
+      };
+    });
+
+    return {
+      planId: plan.id,
+      planCode: plan.code,
+      planName: plan.name,
+      affectedCompaniesCount: compsRes.rows.length,
+      affectedCompanies: compsRes.rows.map((r) => {
+        const cid = String(r.company_id);
+        return {
+          companyId: cid,
+          companyCode: String(r.company_code || cid),
+          companyName: String(r.company_name || cid),
+          status: String(r.status || 'ACTIVE'),
+          overridesCount: overridesByCompany.get(cid) || 0,
+        };
+      }),
+      keptOverrides,
+      modulesTurningOn,
+      modulesTurningOff,
+      vrmProtected: true,
+    };
+  }
+
   async upsertPlan(
     input: UpsertPlanInput,
     actor: { userId?: string | null; email: string; reason?: string; ipAddress?: string | null }
@@ -121,6 +307,8 @@ export class SubscriptionPlanService {
     }
 
     const hasLockedCols = await hasDatabaseColumn('company_subscriptions', 'locked_max_employees').catch(() => false);
+    let updatedCompaniesCount = 0;
+    let keptOverridesCount = 0;
 
     await withTransaction(async (client) => {
       // Preserve existing customer snapshots BEFORE modifying the plan template so editing a plan
@@ -178,14 +366,23 @@ export class SubscriptionPlanService {
       const planId = String(planRes.rows[0].id);
 
       if (Array.isArray(input.moduleKeys)) {
-        const cleanModules = Array.from(new Set(input.moduleKeys.map((m) => String(m).trim()).filter(Boolean)));
+        const coreRes = await client.query<{ module_key: string }>(
+          `SELECT module_key FROM public.modules_catalog WHERE is_active = TRUE AND is_core = TRUE`
+        );
+        const coreModuleKeys = coreRes.rows.map((r) => String(r.module_key));
+        const cleanModules = Array.from(
+          new Set([
+            ...input.moduleKeys.map((m) => String(m).trim()).filter(Boolean),
+            ...coreModuleKeys,
+          ])
+        );
         await client.query(`DELETE FROM public.plan_module_mappings WHERE plan_id = $1::uuid`, [planId]);
         for (const modKey of cleanModules) {
           await client.query(
             `INSERT INTO public.plan_module_mappings (plan_id, module_key, is_enabled)
              SELECT $1::uuid, mc.module_key, TRUE
              FROM public.modules_catalog mc
-             WHERE mc.module_key = $2
+             WHERE mc.module_key = $2 AND mc.is_active = TRUE
              ON CONFLICT (plan_id, module_key) DO UPDATE SET is_enabled = TRUE`,
             [planId, modKey]
           );
@@ -193,9 +390,24 @@ export class SubscriptionPlanService {
       }
 
       // ONLY if Super Admin explicitly opted in: propagate updated prices, seat limits, and plan-default modules
-      // to existing non-grandfathered companies on this plan (preserving per-company OVERRIDE module rows).
+      // to existing non-grandfathered, non-archived companies on this plan (strictly preserving per-company OVERRIDE
+      // module rows and NEVER touching VRM Structures company-a).
       if (input.applyToExistingCompanies === true && cleanCode !== 'GRANDFATHERED_VRM') {
-        if (hasLockedCols) {
+        const affectedComps = await client.query<{ company_id: string }>(
+          `SELECT cs.company_id
+           FROM public.company_subscriptions cs
+           JOIN public.companies c ON c.id = cs.company_id
+           WHERE cs.plan_id = $1::uuid
+             AND cs.is_grandfathered = FALSE
+             AND c.is_grandfathered = FALSE
+             AND c.id <> 'company-a'
+             AND c.status <> 'ARCHIVED'`,
+          [planId]
+        );
+        const affectedIds = affectedComps.rows.map((r) => String(r.company_id));
+        updatedCompaniesCount = affectedIds.length;
+
+        if (hasLockedCols && affectedIds.length > 0) {
           await client.query(
             `UPDATE public.company_subscriptions
              SET locked_max_employees = $2,
@@ -203,24 +415,33 @@ export class SubscriptionPlanService {
                  locked_annual_price = $4,
                  grace_period_days = $5,
                  updated_at = NOW()
-             WHERE plan_id = $1::uuid AND is_grandfathered = FALSE AND company_id <> 'company-a'`,
+             WHERE plan_id = $1::uuid
+               AND company_id = ANY($6::text[])
+               AND is_grandfathered = FALSE
+               AND company_id <> 'company-a'`,
             [
               planId,
               input.maxEmployees ?? null,
               Number(input.monthlyPrice ?? 0),
               Number(input.annualPrice ?? 0),
               Number(input.defaultGraceDays ?? 7),
+              affectedIds,
             ]
           );
         }
-        if (Array.isArray(input.moduleKeys)) {
-          const affectedComps = await client.query<{ company_id: string }>(
-            `SELECT company_id FROM public.company_subscriptions
-             WHERE plan_id = $1::uuid AND is_grandfathered = FALSE AND company_id <> 'company-a'`,
-            [planId]
+        if (Array.isArray(input.moduleKeys) && affectedIds.length > 0) {
+          const overrideCountRes = await client.query<{ cnt: number }>(
+            `SELECT COUNT(*)::int AS cnt
+             FROM public.company_module_entitlements cme
+             JOIN public.modules_catalog mc ON mc.module_key = cme.module_key AND mc.is_active = TRUE
+             WHERE cme.company_id = ANY($1::text[])
+               AND cme.source = 'OVERRIDE'
+               AND mc.is_core = FALSE`,
+            [affectedIds]
           );
-          for (const row of affectedComps.rows) {
-            const cid = String(row.company_id);
+          keptOverridesCount = Number(overrideCountRes.rows[0]?.cnt || 0);
+
+          for (const cid of affectedIds) {
             await client.query(
               `DELETE FROM public.company_module_entitlements WHERE company_id = $1 AND source = 'PLAN'`,
               [cid]
@@ -229,7 +450,8 @@ export class SubscriptionPlanService {
               `INSERT INTO public.company_module_entitlements (company_id, module_key, is_enabled, source, updated_by, reason)
                SELECT $1, pmm.module_key, pmm.is_enabled, 'PLAN', $3, 'Applied updated plan template'
                FROM public.plan_module_mappings pmm
-               WHERE pmm.plan_id = $2::uuid
+               JOIN public.modules_catalog mc ON mc.module_key = pmm.module_key AND mc.is_active = TRUE
+               WHERE pmm.plan_id = $2::uuid AND pmm.is_enabled = TRUE
                ON CONFLICT (company_id, module_key) DO UPDATE SET
                  is_enabled = CASE
                    WHEN public.company_module_entitlements.source = 'OVERRIDE' THEN public.company_module_entitlements.is_enabled
@@ -273,7 +495,14 @@ export class SubscriptionPlanService {
     tenantRepository.invalidateEntitlementCache();
     const updated = await this.getPlanByCode(cleanCode);
     if (!updated) throw new Error('Failed to load updated subscription plan.');
-    return updated;
+    return {
+      ...updated,
+      propagationSummary: {
+        appliedToExistingCompanies: input.applyToExistingCompanies === true && cleanCode !== 'GRANDFATHERED_VRM',
+        updatedCompaniesCount,
+        keptOverridesCount,
+      },
+    };
   }
 
   /**

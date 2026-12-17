@@ -171,6 +171,17 @@ export class SaasController {
             next(err);
         }
     }
+    async previewPlanImpact(req, res, next) {
+        try {
+            const planCode = String(req.params.planCode || req.body?.code || '').trim();
+            const moduleKeys = Array.isArray(req.body?.moduleKeys) ? req.body.moduleKeys : undefined;
+            const preview = await subscriptionPlanService.getPlanUpdateImpactPreview(planCode, moduleKeys);
+            res.json({ success: true, data: preview });
+        }
+        catch (err) {
+            next(err);
+        }
+    }
     async upsertPlan(req, res, next) {
         try {
             const actor = actorFromReq(req);

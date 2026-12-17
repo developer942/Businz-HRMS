@@ -1088,21 +1088,55 @@ export class PlatformPortalService {
           addWithDeps(key);
         }
 
-        const entReason = planCode === 'CUSTOM'
-          ? 'Custom Enterprise Plan module configuration'
-          : 'Custom company onboarding module selection';
+        // Compare requested modules against the selected plan's template so modules matching the plan
+        // are stored with source='PLAN' (inheriting future plan updates when Super Admin chooses "Yes"),
+        // while ONLY modules explicitly customized differently for this company are stored with source='OVERRIDE'.
+        const planDefaultsRes = await client.query<{ module_key: string }>(
+          `SELECT pmm.module_key
+           FROM public.plan_module_mappings pmm
+           JOIN public.modules_catalog mc ON mc.module_key = pmm.module_key AND mc.is_active = TRUE
+           WHERE pmm.plan_id = $1::uuid AND pmm.is_enabled = TRUE`,
+          [planId]
+        );
+        const planDefaultSet = new Set<string>(planDefaultsRes.rows.map((r) => String(r.module_key)));
+        for (const [key, meta] of catalogMap.entries()) {
+          if (meta.isCore) planDefaultSet.add(key);
+        }
+
+        const overrideReason = planCode === 'CUSTOM'
+          ? 'Custom company module selection'
+          : 'Custom company onboarding override';
+
         for (const key of catalogMap.keys()) {
-          await client.query(
-            `INSERT INTO public.company_module_entitlements (company_id, module_key, is_enabled, source, updated_by, reason)
-             VALUES ($1, $2, $3, 'OVERRIDE', $4, $5)
-             ON CONFLICT (company_id, module_key) DO UPDATE SET
-               is_enabled = EXCLUDED.is_enabled,
-               source = 'OVERRIDE',
-               updated_by = EXCLUDED.updated_by,
-               reason = EXCLUDED.reason,
-               updated_at = NOW()`,
-            [companyId, key, enabledSet.has(key), actor.email, entReason]
-          );
+          const isEnabled = enabledSet.has(key);
+          const matchesPlanDefault = isEnabled === planDefaultSet.has(key);
+          if (matchesPlanDefault) {
+            if (isEnabled) {
+              await client.query(
+                `INSERT INTO public.company_module_entitlements (company_id, module_key, is_enabled, source, updated_by, reason)
+                 VALUES ($1, $2, TRUE, 'PLAN', $3, 'Initial company onboarding')
+                 ON CONFLICT (company_id, module_key) DO UPDATE SET
+                   is_enabled = TRUE,
+                   source = 'PLAN',
+                   updated_by = EXCLUDED.updated_by,
+                   reason = EXCLUDED.reason,
+                   updated_at = NOW()`,
+                [companyId, key, actor.email]
+              );
+            }
+          } else {
+            await client.query(
+              `INSERT INTO public.company_module_entitlements (company_id, module_key, is_enabled, source, updated_by, reason)
+               VALUES ($1, $2, $3, 'OVERRIDE', $4, $5)
+               ON CONFLICT (company_id, module_key) DO UPDATE SET
+                 is_enabled = EXCLUDED.is_enabled,
+                 source = 'OVERRIDE',
+                 updated_by = EXCLUDED.updated_by,
+                 reason = EXCLUDED.reason,
+                 updated_at = NOW()`,
+              [companyId, key, isEnabled, actor.email, overrideReason]
+            );
+          }
         }
       } else {
         await client.query(

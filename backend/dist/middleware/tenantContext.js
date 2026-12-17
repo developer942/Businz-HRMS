@@ -203,56 +203,117 @@ export const requireActiveSubscription = (options) => {
         }
     };
 };
+export const MODULE_NOT_ENABLED_MESSAGE = 'This module is not in your plan';
+/**
+ * Evaluates whether the authenticated tenant workspace has at least one of the
+ * required canonical module keys enabled. Grandfathered VRM (`company-a`) and
+ * Platform Super Admin always retain access. Non-grandfathered companies fail closed.
+ */
+export async function evaluateModuleEntitlementForRequest(req, moduleKey) {
+    const requiredKeys = (Array.isArray(moduleKey) ? moduleKey : [moduleKey])
+        .map((k) => String(k || '').trim())
+        .filter(Boolean);
+    if (!req.user) {
+        return {
+            allowed: false,
+            statusCode: 401,
+            code: 'HRMS_UNAUTHENTICATED',
+            message: 'Authentication required.',
+            requiredKeys,
+            enabledModules: [],
+            isGrandfathered: false,
+        };
+    }
+    if (req.user.isPlatformSuperAdmin || req.tenant?.isPlatformSuperAdmin) {
+        return {
+            allowed: true,
+            statusCode: 200,
+            code: 'OK',
+            message: 'OK',
+            requiredKeys,
+            enabledModules: [],
+            isGrandfathered: true,
+        };
+    }
+    const companyId = req.tenant?.companyId || req.user.company_id || req.user.companyId || 'company-a';
+    try {
+        const snapshot = await tenantRepository.getCompanyEntitlementSnapshot(companyId);
+        if (!snapshot) {
+            if (companyId === 'company-a' || process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
+                return {
+                    allowed: true,
+                    statusCode: 200,
+                    code: 'OK',
+                    message: 'OK',
+                    requiredKeys,
+                    enabledModules: [],
+                    isGrandfathered: companyId === 'company-a',
+                };
+            }
+            return {
+                allowed: false,
+                statusCode: 403,
+                code: 'MODULE_NOT_ENABLED',
+                message: MODULE_NOT_ENABLED_MESSAGE,
+                requiredKeys,
+                enabledModules: [],
+                isGrandfathered: false,
+            };
+        }
+        if (snapshot.isGrandfathered || companyId === 'company-a') {
+            return {
+                allowed: true,
+                statusCode: 200,
+                code: 'OK',
+                message: 'OK',
+                requiredKeys,
+                enabledModules: snapshot.enabledModules || [],
+                isGrandfathered: true,
+            };
+        }
+        const enabledList = snapshot.enabledModules || [];
+        const enabledSet = new Set(enabledList);
+        const isAllowed = requiredKeys.length === 0 || requiredKeys.some((key) => enabledSet.has(key));
+        return {
+            allowed: isAllowed,
+            statusCode: isAllowed ? 200 : 403,
+            code: isAllowed ? 'OK' : 'MODULE_NOT_ENABLED',
+            message: isAllowed ? 'OK' : MODULE_NOT_ENABLED_MESSAGE,
+            requiredKeys,
+            enabledModules: enabledList,
+            isGrandfathered: false,
+        };
+    }
+    catch (error) {
+        if (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
+            return {
+                allowed: true,
+                statusCode: 200,
+                code: 'OK',
+                message: 'OK',
+                requiredKeys,
+                enabledModules: [],
+                isGrandfathered: companyId === 'company-a',
+            };
+        }
+        throw error;
+    }
+}
 /**
  * Enforces company-specific dynamic module entitlements across backend APIs.
  * VRM grandfathered tenant retains all existing enabled modules.
  */
 export const requireModuleEntitlement = (moduleKey) => {
-    const requiredKeys = Array.isArray(moduleKey) ? moduleKey : [moduleKey];
     return async (req, res, next) => {
-        if (!req.user) {
-            res.status(401).json({
-                success: false,
-                error: {
-                    code: 'HRMS_UNAUTHENTICATED',
-                    message: 'Authentication required.',
-                    details: [],
-                },
-            });
-            return;
-        }
-        const companyId = req.tenant?.companyId || req.user.company_id || req.user.companyId || 'company-a';
         try {
-            const snapshot = await tenantRepository.getCompanyEntitlementSnapshot(companyId);
-            if (!snapshot) {
-                if (companyId === 'company-a' || process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
-                    next();
-                    return;
-                }
-                res.status(403).json({
+            const decision = await evaluateModuleEntitlementForRequest(req, moduleKey);
+            if (!decision.allowed) {
+                res.status(decision.statusCode).json({
                     success: false,
                     error: {
-                        code: 'MODULE_NOT_ENABLED',
-                        message: 'Company workspace entitlements are not configured.',
-                        details: requiredKeys,
-                    },
-                });
-                return;
-            }
-            if (snapshot.isGrandfathered) {
-                next();
-                return;
-            }
-            // If entitlements catalog isn't populated for a company yet, fail closed unless a listed key is enabled
-            const enabledSet = new Set(snapshot.enabledModules || []);
-            const isAllowed = requiredKeys.some((key) => enabledSet.has(key));
-            if (!isAllowed) {
-                res.status(403).json({
-                    success: false,
-                    error: {
-                        code: 'MODULE_NOT_ENABLED',
-                        message: `This module (${requiredKeys.join(' / ')}) is not enabled for your company's current plan or configuration.`,
-                        details: requiredKeys,
+                        code: decision.code,
+                        message: decision.message,
+                        details: decision.requiredKeys,
                     },
                 });
                 return;
@@ -260,10 +321,6 @@ export const requireModuleEntitlement = (moduleKey) => {
             next();
         }
         catch (error) {
-            if (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
-                next();
-                return;
-            }
             next(error);
         }
     };

@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_exception.dart';
 import '../../../core/theme/app_tokens.dart';
+import '../../auth/application/auth_controller.dart';
 
 class AppErrorView extends StatelessWidget {
   const AppErrorView({super.key, required this.error, required this.onRetry});
@@ -11,25 +15,49 @@ class AppErrorView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final apiError = error is ApiException ? error as ApiException : null;
-    final title = switch (apiError?.statusCode) {
-      401 => 'Session expired',
-      403 => 'Access not permitted',
-      404 => 'Information not found',
-      _ when (apiError?.statusCode ?? 0) >= 500 => 'Unable to reach service',
-      null when apiError?.isNetworkFailure == true => 'No network connection',
-      _ => 'Couldn’t load this section',
-    };
-    final icon = switch (apiError?.statusCode) {
-      401 => Icons.lock_clock_outlined,
-      403 => Icons.shield_outlined,
-      404 => Icons.search_off_rounded,
-      _ => Icons.cloud_off_rounded,
-    };
+    final isModuleDisabled = apiError?.isModuleNotEnabled == true;
+    if (isModuleDisabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted) return;
+        try {
+          final container = ProviderScope.containerOf(context, listen: false);
+          unawaited(
+            container
+                .read(authControllerProvider.notifier)
+                .refreshEntitlements(force: true),
+          );
+        } catch (_) {
+          // Rendered outside ProviderScope (e.g. isolated error widget tests)
+        }
+      });
+    }
+    final title = isModuleDisabled
+        ? 'Module not available'
+        : switch (apiError?.statusCode) {
+            401 => 'Session expired',
+            403 => 'Access not permitted',
+            404 => 'Information not found',
+            _ when (apiError?.statusCode ?? 0) >= 500 =>
+              'Unable to reach service',
+            null when apiError?.isNetworkFailure == true =>
+              'No network connection',
+            _ => 'Couldn’t load this section',
+          };
+    final icon = isModuleDisabled
+        ? Icons.lock_outline_rounded
+        : switch (apiError?.statusCode) {
+            401 => Icons.lock_clock_outlined,
+            403 => Icons.shield_outlined,
+            404 => Icons.search_off_rounded,
+            _ => Icons.cloud_off_rounded,
+          };
     final scheme = Theme.of(context).colorScheme;
-    final details = error
-        .toString()
-        .replaceFirst('ApiException: ', '')
-        .replaceFirst('Exception: ', '');
+    final details = isModuleDisabled
+        ? 'This module is not in your plan'
+        : error
+            .toString()
+            .replaceFirst('ApiException: ', '')
+            .replaceFirst('Exception: ', '');
 
     return Center(
       child: Padding(

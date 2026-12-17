@@ -545,6 +545,15 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
   @override
   Widget build(BuildContext context) {
     final authUser = ref.watch(authControllerProvider).value;
+    // If Super Admin turns off Live Face Attendance while this screen is open,
+    // smoothly return the employee to Home without showing a lock screen.
+    if (authUser != null && !authUser.hasModule('face_attendance')) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      });
+      return const Scaffold(body: SizedBox.shrink());
+    }
     final methodLabel = (_shiftStatus?['attendanceMethod'] ??
             authUser?.normalizedAttendanceMethod ??
             'Face Attendance')

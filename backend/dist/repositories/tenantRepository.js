@@ -206,10 +206,19 @@ export class TenantRepository {
         if (!(await hasDatabaseTable('company_module_entitlements'))) {
             return [];
         }
-        const res = await runWithTenantContext(cleanId, false, () => query(`SELECT module_key
-         FROM public.company_module_entitlements
-         WHERE company_id = $1 AND is_enabled = TRUE
-         ORDER BY module_key ASC`, [cleanId]));
+        const hasCatalog = await hasDatabaseTable('modules_catalog').catch(() => false);
+        const res = await runWithTenantContext(cleanId, false, () => hasCatalog
+            ? query(`SELECT cme.module_key
+             FROM public.company_module_entitlements cme
+             LEFT JOIN public.modules_catalog mc ON mc.module_key = cme.module_key
+             WHERE cme.company_id = $1
+               AND cme.is_enabled = TRUE
+               AND COALESCE(mc.is_active, TRUE) = TRUE
+             ORDER BY cme.module_key ASC`, [cleanId])
+            : query(`SELECT module_key
+             FROM public.company_module_entitlements
+             WHERE company_id = $1 AND is_enabled = TRUE
+             ORDER BY module_key ASC`, [cleanId]));
         return res.rows.map((r) => String(r.module_key));
     }
     async getCompanyEntitlementSnapshot(companyId) {

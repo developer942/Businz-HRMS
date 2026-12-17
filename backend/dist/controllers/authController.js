@@ -101,6 +101,11 @@ function buildSessionUserPayload(user, snapshot, subscriptionAccess, memberships
         attendanceMethod: user.attendanceMethod || 'Face Attendance',
         canonicalAttendanceMethod: user.canonicalAttendanceMethod || 'FACE_ATTENDANCE',
         enabledModules: snapshot?.enabledModules || user.enabledModules || [],
+        entitlementsLoaded: Boolean(snapshot || Array.isArray(user.enabledModules)),
+        subscriptionStatus: subscriptionAccess?.effectiveStatus ||
+            snapshot?.subscriptionStatus ||
+            user.subscriptionStatus ||
+            'ACTIVE',
         subscription: snapshot
             ? {
                 status: subscriptionAccess?.effectiveStatus || snapshot.subscriptionStatus,
@@ -798,7 +803,7 @@ export const refreshSession = async (req, res, next) => {
         try {
             const targetCompanyId = rotated.session.activeCompanyId || undefined;
             const lookupId = rotated.session.platformUserId || rotated.session.employeeCode;
-            user = await authRepository.findByIdentifier(lookupId, targetCompanyId);
+            user = await runWithTenantContext(targetCompanyId && targetCompanyId !== 'platform' ? targetCompanyId : 'company-a', targetCompanyId === 'platform' || !targetCompanyId, () => authRepository.findByIdentifier(lookupId, targetCompanyId));
         }
         catch (dbErr) {
             console.error('[authController.refreshSession] Transient user lookup error:', dbErr instanceof Error ? dbErr.message : dbErr);

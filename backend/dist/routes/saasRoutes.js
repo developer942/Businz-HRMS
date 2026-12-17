@@ -18,6 +18,7 @@ saasRouter.post('/companies', requirePlatformSuperAdmin, (req, res, next) => saa
 saasRouter.get('/companies/:companyId', requirePlatformSuperAdmin, (req, res, next) => saasController.getCompanyDetail(req, res, next));
 saasRouter.put('/companies/:companyId', requirePlatformSuperAdmin, (req, res, next) => saasController.updateCompanyDetails(req, res, next));
 saasRouter.get('/plans', requirePlatformSuperAdmin, (req, res, next) => saasController.listPlans(req, res, next));
+saasRouter.post('/plans/:planCode/impact-preview', requirePlatformSuperAdmin, (req, res, next) => saasController.previewPlanImpact(req, res, next));
 saasRouter.post('/plans', requirePlatformSuperAdmin, (req, res, next) => saasController.upsertPlan(req, res, next));
 saasRouter.put('/plans', requirePlatformSuperAdmin, (req, res, next) => saasController.upsertPlan(req, res, next));
 saasRouter.get('/modules', requirePlatformSuperAdmin, (req, res, next) => saasController.getModuleCatalog(req, res, next));
