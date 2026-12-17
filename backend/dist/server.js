@@ -1,6 +1,7 @@
 import { app } from './app.js';
 import { env } from './config/env.js';
 import { expireOverdueAttendanceSessions } from './services/attendanceSessionExpiryService.js';
+import { purgePreviousMonthAttendancePhotos } from './services/attendancePhotoRetentionService.js';
 import { migrateUnknownContactsToOptedIn } from './services/consentDefaultMigrationService.js';
 import { ensureGpsAlertSchemaAndConsolidate } from './services/gpsAlertEngine.js';
 import { saasSystemJobsService } from './services/saasSystemJobsService.js';
@@ -46,6 +47,23 @@ const saasAlertsTimer = setInterval(() => {
     saasSystemJobsService.runJob('renewal_alerts_sweep', 'SCHEDULER').catch(() => { });
 }, SAAS_ALERTS_INTERVAL_MS);
 saasAlertsTimer.unref?.();
+// Automated Monthly Face Attendance Photo Retention Cleanup:
+// Clears ONLY previous-month face attendance photo blobs (< 1st of current IST month)
+// while strictly preserving all attendance rows, punch times, hours, OT, status, GPS,
+// employee profile photos, enrolled face templates, receipts, and documents.
+const PHOTO_RETENTION_INTERVAL_MS = 6 * 60 * 60 * 1000; // every 6 hours
+const photoRetentionStartupTimer = setTimeout(() => {
+    purgePreviousMonthAttendancePhotos({ triggeredBy: 'STARTUP' }).catch((err) => {
+        console.warn('[AttendancePhotoRetention] Startup sweep notice:', err?.message || err);
+    });
+}, 25_000);
+photoRetentionStartupTimer.unref?.();
+const photoRetentionTimer = setInterval(() => {
+    purgePreviousMonthAttendancePhotos({ triggeredBy: 'SCHEDULER' }).catch((err) => {
+        console.warn('[AttendancePhotoRetention] Scheduled sweep notice:', err?.message || err);
+    });
+}, PHOTO_RETENTION_INTERVAL_MS);
+photoRetentionTimer.unref?.();
 // Graceful shutdown handling
 const shutdown = () => {
     console.log('Shutting down server gracefully...');
@@ -53,6 +71,8 @@ const shutdown = () => {
     clearTimeout(saasStartupTimer);
     clearInterval(saasLifecycleTimer);
     clearInterval(saasAlertsTimer);
+    clearTimeout(photoRetentionStartupTimer);
+    clearInterval(photoRetentionTimer);
     server.close(() => {
         console.log('HTTP server closed.');
         process.exit(0);

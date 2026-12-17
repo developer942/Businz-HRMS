@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import { query, withTransaction } from '../config/database.js';
 import { employeeLimitService, isActiveEmployeeRecord } from '../services/employeeLimitService.js';
+import { compressFaceAttendancePhoto } from '../services/attendancePhotoService.js';
 
 const IS_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -1064,6 +1065,12 @@ export class WorkspaceRepository {
 
     const shiftId = record.shift_id && IS_UUID_RE.test(String(record.shift_id)) ? String(record.shift_id) : null;
     const status = normalizeAttendanceStatus(record.status);
+    const compressedInPhoto = record.check_in_photo
+      ? (await compressFaceAttendancePhoto(record.check_in_photo)) ?? null
+      : null;
+    const compressedOutPhoto = record.check_out_photo
+      ? (await compressFaceAttendancePhoto(record.check_out_photo)) ?? null
+      : null;
     const res = await query<any>(
       `INSERT INTO public.attendance_records (
          company_id, employee_id, date, check_in, check_out, working_hours,
@@ -1088,8 +1095,8 @@ export class WorkspaceRepository {
         record.location_address || 'Plant HQ',
         shiftId,
         record.shift_date || record.date,
-        record.check_in_photo || null,
-        record.check_out_photo || null,
+        compressedInPhoto,
+        compressedOutPhoto,
       ]
     );
     return { success: true, data: res.rows[0] };
@@ -1105,7 +1112,11 @@ export class WorkspaceRepository {
     const vals: any[] = [id, companyId];
     for (const [k, v] of Object.entries(updates || {})) {
       if (!allowed.has(k) || v === undefined) continue;
-      vals.push(k === 'status' ? normalizeAttendanceStatus(String(v)) : v);
+      if ((k === 'check_in_photo' || k === 'check_out_photo') && typeof v === 'string' && v.trim()) {
+        vals.push((await compressFaceAttendancePhoto(v)) ?? null);
+      } else {
+        vals.push(k === 'status' ? normalizeAttendanceStatus(String(v)) : v);
+      }
       sets.push(`${k} = $${vals.length}`);
     }
     const res = await query(
@@ -1143,6 +1154,9 @@ export class WorkspaceRepository {
     const target = caller.isPrivileged ? log.employee_id : (caller.employeeId || caller.id);
     const emp = await this.resolveEmployeeUuid(companyId, String(target || ''));
     if (!emp) return false;
+    const compressedPhoto = log.photo_url
+      ? (await compressFaceAttendancePhoto(log.photo_url)) ?? null
+      : null;
     await query(
       `INSERT INTO public.face_logs (company_id, employee_id, timestamp, type, status, photo_url, confidence_score)
        VALUES ($1, $2::uuid, $3, $4, $5, $6, $7)`,
@@ -1152,7 +1166,7 @@ export class WorkspaceRepository {
         log.timestamp || new Date().toISOString(),
         log.type || 'Check In',
         log.status || 'Verified',
-        log.photo_url || null,
+        compressedPhoto,
         log.confidence_score ?? 98.5,
       ]
     );

@@ -1,8 +1,8 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
@@ -13,6 +13,32 @@ import '../../../core/theme/app_tokens.dart';
 import '../../auth/application/auth_controller.dart';
 import '../../tracking/application/duty_tracking_controller.dart';
 import '../application/attendance_permissions.dart';
+
+const _faceImageChannel = MethodChannel('com.businz.hrms/document_picker');
+
+/// Compresses captured face attendance bytes natively on Android into a crisp
+/// lightweight KB-sized JPEG (<= 55 KB, max 420px) before upload.
+/// Falls back cleanly to raw bytes on non-Android/test environments.
+Future<Uint8List> compressFacePhotoBytes(Uint8List rawBytes) async {
+  if (rawBytes.length <= 40 * 1024) return rawBytes;
+  try {
+    final compressed = await _faceImageChannel.invokeMethod<Uint8List>(
+      'compressImage',
+      <String, dynamic>{
+        'bytes': rawBytes,
+        'maxDimension': 420,
+        'quality': 62,
+        'targetMaxBytes': 55 * 1024,
+      },
+    );
+    if (compressed != null && compressed.isNotEmpty) {
+      return compressed;
+    }
+  } catch (_) {
+    // Fallback to raw bytes; backend sharp compressor still enforces KB storage.
+  }
+  return rawBytes;
+}
 
 /// Encodes captured camera image bytes into a browser- & API-compatible
 /// `data:image/<mime>;base64,...` data URI so face attendance photos render
@@ -323,7 +349,8 @@ class _FaceCaptureScreenState extends ConsumerState<FaceCaptureScreen>
 
       if (mounted) setState(() => _statusStep = 'Capturing photo…');
       final file = await controller.takePicture();
-      final bytes = await file.readAsBytes();
+      final rawBytes = await file.readAsBytes();
+      final bytes = await compressFacePhotoBytes(rawBytes);
       final photoBase64 = formatFacePhotoDataUri(bytes);
 
       if (!widget.autoPunch) {

@@ -1,5 +1,6 @@
 import { query } from '../config/database.js';
 import { executeTenantScopedDataGatewayQuery } from '../services/dataGatewaySqlExecutor.js';
+import { compressAttendancePhotosInPayload } from '../services/attendancePhotoService.js';
 import { authRepository, scrubProfilePasswordFields } from '../repositories/authRepository.js';
 import { resolveOvernightAttendanceSession } from '../services/shiftAttendanceEngine.js';
 import { rbacRepository } from '../repositories/rbacRepository.js';
@@ -1555,6 +1556,12 @@ export const proxyDataGatewayRequest = async (req, res, next) => {
                     mergedLoanRecordsForRelationalSync = payload.setting_val;
                 }
             }
+        }
+        // Compress any face attendance photos to compact KB JPEGs before database storage
+        if ((table === 'attendance_records' || table === 'face_logs') &&
+            (method === 'POST' || method === 'PATCH' || method === 'PUT') &&
+            payload) {
+            payload = await compressAttendancePhotosInPayload(table, payload);
         }
         // Execute validated request directly against PostgreSQL inside a tenant-scoped
         // transaction (`SET LOCAL app.current_company_id = callerCompanyId`) so PostgreSQL

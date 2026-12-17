@@ -7,6 +7,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -19,6 +23,8 @@ import com.it_nomads.fluttersecurestorage.FlutterSecureStoragePlugin
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 
@@ -256,9 +262,96 @@ class MainActivity : FlutterActivity() {
                         result.error("OPEN_ERROR", e.localizedMessage ?: "Failed to open file.", null)
                     }
                 }
+                "compressImage" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    val maxDim = (call.argument<Int>("maxDimension") ?: 420).coerceIn(160, 800)
+                    val initialQuality = (call.argument<Int>("quality") ?: 62).coerceIn(30, 85)
+                    val targetMaxBytes = (call.argument<Int>("targetMaxBytes") ?: 55 * 1024).coerceAtLeast(15 * 1024)
+                    if (bytes == null || bytes.isEmpty()) {
+                        result.success(bytes)
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        try {
+                            val compressed = compressJpegBytes(bytes, maxDim, initialQuality, targetMaxBytes)
+                            runOnUiThread { result.success(compressed) }
+                        } catch (_: Exception) {
+                            runOnUiThread { result.success(bytes) }
+                        }
+                    }.start()
+                }
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun compressJpegBytes(
+        input: ByteArray,
+        maxDimension: Int,
+        initialQuality: Int,
+        targetMaxBytes: Int
+    ): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(input, 0, input.size, bounds)
+        var sampleSize = 1
+        val longestRaw = maxOf(bounds.outWidth, bounds.outHeight)
+        while (longestRaw / (sampleSize * 2) >= maxDimension) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        var bitmap = BitmapFactory.decodeByteArray(input, 0, input.size, decodeOpts) ?: return input
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                val exif = ExifInterface(ByteArrayInputStream(input))
+                val orientation = exif.getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+                val rotationDegrees = when (orientation) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+                if (rotationDegrees != 0f) {
+                    val m = Matrix().apply { postRotate(rotationDegrees) }
+                    val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true)
+                    if (rotated !== bitmap) {
+                        bitmap.recycle()
+                        bitmap = rotated
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Keep decoded orientation if EXIF metadata is absent
+        }
+
+        val w = bitmap.width
+        val h = bitmap.height
+        val longest = maxOf(w, h)
+        if (longest > maxDimension) {
+            val scale = maxDimension.toFloat() / longest.toFloat()
+            val nw = (w * scale).toInt().coerceAtLeast(1)
+            val nh = (h * scale).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(bitmap, nw, nh, true)
+            if (scaled !== bitmap) {
+                bitmap.recycle()
+                bitmap = scaled
+            }
+        }
+
+        var quality = initialQuality
+        var outBytes = input
+        while (quality >= 38) {
+            val baos = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            outBytes = baos.toByteArray()
+            if (outBytes.size <= targetMaxBytes) break
+            quality -= 10
+        }
+        bitmap.recycle()
+        return if (outBytes.size < input.size || input.size > targetMaxBytes) outBytes else input
     }
 
     override fun onRequestPermissionsResult(

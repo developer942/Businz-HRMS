@@ -1496,7 +1496,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
 
     const rawWidth = videoRef.current.videoWidth;
     const rawHeight = videoRef.current.videoHeight;
-    const maxDim = 480;
+    const maxDim = 400;
     const scale = Math.min(1, maxDim / Math.max(rawWidth, rawHeight, 1));
     const width = Math.max(1, Math.round(rawWidth * scale));
     const height = Math.max(1, Math.round(rawHeight * scale));
@@ -1520,7 +1520,11 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     ctx.fillStyle = `rgb(${seed}, ${(seed * 3) & 0xff}, ${(seed * 7) & 0xff})`;
     ctx.fillRect(0, 0, 1, 1);
 
-    return canvas.toDataURL('image/jpeg', 0.78);
+    let encoded = canvas.toDataURL('image/jpeg', 0.6);
+    if (encoded.length > 74_000) {
+      encoded = canvas.toDataURL('image/jpeg', 0.46);
+    }
+    return encoded;
   };
 
   // Track last attempted punch type for concise Retry button

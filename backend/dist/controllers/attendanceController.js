@@ -1,4 +1,5 @@
 import { attendanceRepository, AttendancePunchError, normalizeAttendancePhotoDataUri } from '../repositories/attendanceRepository.js';
+import { compressFaceAttendancePhoto } from '../services/attendancePhotoService.js';
 import { auditRepository } from '../repositories/auditRepository.js';
 import { punchSchema, verifyFaceSchema, gpsDiagnosticSchema, attendanceCorrectionSchema } from '../validators/attendanceValidators.js';
 import { settingsRepository } from '../repositories/settingsRepository.js';
@@ -312,6 +313,9 @@ export const recordPunch = async (req, res, next) => {
                 return;
             }
         }
+        const compressedFacePhoto = facePhoto
+            ? await compressFaceAttendancePhoto(facePhoto)
+            : undefined;
         const punch = await attendanceRepository.recordPunch({
             ...validated,
             // Never allow a client-supplied clock or attendance method to override server authority.
@@ -324,7 +328,7 @@ export const recordPunch = async (req, res, next) => {
                     ? 'Biometric'
                     : 'Face Scan',
             inGeofence: isInsideGeofence,
-            photoBase64: facePhoto,
+            photoBase64: compressedFacePhoto ?? facePhoto,
             locationTimestamp: freshnessTimestamp,
             bypassShiftWindow: methodPolicy.bypassShiftWindow || isTemporaryFieldDuty,
             notes: validated.notes ||
