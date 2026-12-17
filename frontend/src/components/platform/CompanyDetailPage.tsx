@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -7,6 +7,8 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  ChevronDown,
+  Clock,
   Copy,
   CreditCard,
   FileText,
@@ -18,6 +20,7 @@ import {
   PlayCircle,
   RefreshCw,
   Shield,
+  Sliders,
   Users,
   X,
   XCircle,
@@ -29,6 +32,7 @@ import {
   type SaasPlanRecord,
 } from '../../services/saasService';
 import {
+  PORTAL_UI,
   formatActionLabel,
   formatBillingCycleLabel,
   formatCurrencyINR,
@@ -81,6 +85,8 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
 }) => {
   const [tab, setTab] = useState<DetailTab>('overview');
   const [busy, setBusy] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [modal, setModal] = useState<ConfirmActionModal>(null);
   const [modalReason, setModalReason] = useState('');
   const [extraTrialDays, setExtraTrialDays] = useState('7');
@@ -116,6 +122,24 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
   const [editContactEmail, setEditContactEmail] = useState(company?.contactEmail || '');
   const [editContactPhone, setEditContactPhone] = useState(company?.contactPhone || '');
   const [editTz, setEditTz] = useState(company?.timezone || 'Asia/Kolkata');
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handleOutside = (ev: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(ev.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const handleKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setMoreMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [moreMenuOpen]);
 
   React.useEffect(() => {
     if (company) {
@@ -193,6 +217,9 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
   const isLegacy = Boolean(company.isGrandfathered || company.isLegacyPlan);
   const isArchived = Boolean(company.isArchived || String(company.companyStatus || '').toUpperCase() === 'ARCHIVED');
   const isSuspended = company.companyStatus === 'SUSPENDED' || company.subscriptionStatus === 'SUSPENDED';
+  const isTrialCompany = ['TRIAL_PENDING', 'TRIAL_ACTIVE', 'TRIAL_EXPIRING', 'TRIAL_EXPIRED'].includes(
+    String(company.subscriptionStatus || '').toUpperCase()
+  );
   const empCounts = detail.employeeCounts || { active: detail.usage?.activeCount ?? 0, inactive: 0, total: detail.usage?.activeCount ?? 0 };
   const loginCounts = detail.loginUserCounts || { active: (detail.members || []).filter((m: any) => m.status === 'ACTIVE').length, inactive: 0, total: (detail.members || []).length };
   const entityCounts = detail.entityCounts || { departments: 0, attendance: 0, leave: 0, payroll: 0, assets: 0 };
@@ -386,8 +413,8 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
   ];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      {/* Breadcrumb & Header */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: PORTAL_UI.gap }}>
+      {/* Breadcrumb & Single-Row Header (Renew as primary button, others in More menu) */}
       <div>
         <button
           type="button"
@@ -409,103 +436,243 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
           <ArrowLeft size={15} /> Back to Companies
         </button>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-          <div>
+        <div className="sa-page-header">
+          <div className="sa-page-header-left">
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <h2 style={{ margin: 0, fontSize: 24, fontWeight: 700, color: '#1E293B' }}>{company.companyName}</h2>
-              <span style={{ ...getStatusBadgeStyle(isArchived ? 'ARCHIVED' : (company.subscriptionStatus || company.companyStatus)), padding: '4px 10px', borderRadius: 9999, fontSize: 12, fontWeight: 600 }}>
+              <h2 style={PORTAL_UI.pageTitle}>{company.companyName}</h2>
+              <span style={{ ...getStatusBadgeStyle(isArchived ? 'ARCHIVED' : (company.subscriptionStatus || company.companyStatus)), padding: '3px 10px', borderRadius: 9999, fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' }}>
                 {formatStatusLabel(isArchived ? 'ARCHIVED' : (company.subscriptionStatus || company.companyStatus))}
               </span>
-              <span style={{ padding: '4px 10px', borderRadius: 9999, fontSize: 12, fontWeight: 600, background: isLegacy ? '#ECFEFF' : '#F1F5F9', color: isLegacy ? '#0E7490' : '#334155' }}>
+              <span style={{ padding: '3px 10px', borderRadius: 9999, fontSize: 12, fontWeight: 600, background: isLegacy ? '#ECFEFF' : '#F1F5F9', color: isLegacy ? '#0E7490' : '#334155', whiteSpace: 'nowrap' }}>
                 {formatPlanName(company.planCode, company.planName, isLegacy)}
               </span>
             </div>
-            <div style={{ fontSize: 13, color: '#64748B', marginTop: 4 }}>
-              Code: <strong>{company.companyCode}</strong> · CEO: <strong>{company.ceoEmail || 'Not set'}</strong> · Timezone: {company.timezone}
-            </div>
+            <p style={{ ...PORTAL_UI.pageSubtitle, fontSize: 13 }}>
+              Code: <strong style={{ color: '#334155' }}>{company.companyCode}</strong> · CEO:{' '}
+              <strong style={{ color: '#334155' }}>{company.ceoEmail || 'Not set'}</strong> · {company.timezone}
+            </p>
           </div>
 
           {!isLegacy && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {!isArchived && (
+            <div className="sa-page-actions">
+              {isArchived ? (
+                <button
+                  type="button"
+                  className="sa-btn-primary"
+                  onClick={() => {
+                    setModalReason('');
+                    setModal({ type: 'RESTORE' });
+                  }}
+                  style={PORTAL_UI.btnPrimary}
+                >
+                  <ArchiveRestore size={15} /> Restore Company
+                </button>
+              ) : (
                 <>
                   <button
                     type="button"
+                    data-testid="sa-detail-renew-btn"
+                    className="sa-btn-primary"
                     onClick={openRenewDialog}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '8px 14px', borderRadius: 11, border: 'none', background: '#0E7490', color: '#FFFFFF', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}
+                    style={PORTAL_UI.btnPrimary}
                   >
-                    <Calendar size={14} /> Renew
+                    <Calendar size={15} /> Renew
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTargetPlanCode(company.planCode || 'STANDARD');
-                      setModalReason('');
-                      setModal({ type: 'CHANGE_PLAN' });
-                    }}
-                    style={{ padding: '8px 14px', borderRadius: 11, border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#1E293B', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}
-                  >
-                    Change Plan
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExtraTrialDays('7');
-                      setModalReason('');
-                      setModal({ type: 'EXTEND_TRIAL' });
-                    }}
-                    style={{ padding: '8px 14px', borderRadius: 11, border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#1E293B', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}
-                  >
-                    Extend Trial
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModalReason('');
-                      setModal({ type: isSuspended ? 'REACTIVATE' : 'SUSPEND' });
-                    }}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      padding: '8px 14px',
-                      borderRadius: 11,
-                      border: isSuspended ? '1px solid #BBF7D0' : '1px solid #FECACA',
-                      background: isSuspended ? '#DCFCE7' : '#FEF2F2',
-                      color: isSuspended ? '#15803D' : '#B91C1C',
-                      fontSize: 13,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {isSuspended ? <PlayCircle size={15} /> : <PauseCircle size={15} />}
-                    {isSuspended ? 'Reactivate' : 'Suspend'}
-                  </button>
+
+                  <div ref={moreMenuRef} style={{ position: 'relative' }}>
+                    <button
+                      type="button"
+                      data-testid="sa-detail-more-btn"
+                      aria-haspopup="menu"
+                      aria-expanded={moreMenuOpen}
+                      className="sa-btn-secondary"
+                      onClick={() => setMoreMenuOpen((open) => !open)}
+                      style={{
+                        ...PORTAL_UI.btnSecondary,
+                        border: moreMenuOpen ? '1px solid #0E7490' : '1px solid #E2E8F0',
+                      }}
+                    >
+                      <span>More</span>
+                      <ChevronDown
+                        size={15}
+                        color="#64748B"
+                        style={{
+                          transform: moreMenuOpen ? 'rotate(180deg)' : 'none',
+                          transition: 'transform 0.15s ease',
+                        }}
+                      />
+                    </button>
+
+                    {moreMenuOpen && (
+                      <div
+                        data-testid="sa-detail-more-menu"
+                        role="menu"
+                        style={{
+                          position: 'absolute',
+                          top: 'calc(100% + 8px)',
+                          right: 0,
+                          width: 210,
+                          background: '#FFFFFF',
+                          border: '1px solid #E7ECF3',
+                          borderRadius: 12,
+                          padding: 6,
+                          boxShadow: '0 16px 24px -4px rgba(15, 23, 42, 0.14), 0 6px 10px -4px rgba(15, 23, 42, 0.06)',
+                          zIndex: 60,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 2,
+                        }}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="sa-menu-item"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            setTargetPlanCode(company.planCode || 'STANDARD');
+                            setModalReason('');
+                            setModal({ type: 'CHANGE_PLAN' });
+                          }}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 9,
+                            width: '100%',
+                            padding: '9px 10px',
+                            borderRadius: 8,
+                            border: 'none',
+                            background: 'transparent',
+                            color: '#1E293B',
+                            fontSize: 13,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                          }}
+                        >
+                          <Sliders size={14} color="#0E7490" /> Change Plan
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="sa-menu-item"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            onOpenRecordPayment(companyId);
+                          }}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 9,
+                            width: '100%',
+                            padding: '9px 10px',
+                            borderRadius: 8,
+                            border: 'none',
+                            background: 'transparent',
+                            color: '#1E293B',
+                            fontSize: 13,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                          }}
+                        >
+                          <CreditCard size={14} color="#0E7490" /> Record Payment
+                        </button>
+
+                        {isTrialCompany && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="sa-menu-item"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              setExtraTrialDays('7');
+                              setModalReason('');
+                              setModal({ type: 'EXTEND_TRIAL' });
+                            }}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 9,
+                              width: '100%',
+                              padding: '9px 10px',
+                              borderRadius: 8,
+                              border: 'none',
+                              background: 'transparent',
+                              color: '#1E293B',
+                              fontSize: 13,
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                              textAlign: 'left',
+                            }}
+                          >
+                            <Clock size={14} color="#0E7490" /> Extend Trial
+                          </button>
+                        )}
+
+                        <div style={{ height: 1, background: '#F1F5F9', margin: '4px 6px' }} />
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={isSuspended ? 'sa-menu-item' : 'sa-menu-item-danger'}
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            setModalReason('');
+                            setModal({ type: isSuspended ? 'REACTIVATE' : 'SUSPEND' });
+                          }}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 9,
+                            width: '100%',
+                            padding: '9px 10px',
+                            borderRadius: 8,
+                            border: 'none',
+                            background: 'transparent',
+                            color: isSuspended ? '#15803D' : '#B91C1C',
+                            fontSize: 13,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                          }}
+                        >
+                          {isSuspended ? <PlayCircle size={14} /> : <PauseCircle size={14} />}
+                          {isSuspended ? 'Reactivate' : 'Suspend'}
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="sa-menu-item"
+                          onClick={() => {
+                            setMoreMenuOpen(false);
+                            setModalReason('');
+                            setModal({ type: 'ARCHIVE' });
+                          }}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 9,
+                            width: '100%',
+                            padding: '9px 10px',
+                            borderRadius: 8,
+                            border: 'none',
+                            background: 'transparent',
+                            color: '#475569',
+                            fontSize: 13,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                          }}
+                        >
+                          <Archive size={14} /> Archive Company
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setModalReason('');
-                  setModal({ type: isArchived ? 'RESTORE' : 'ARCHIVE' });
-                }}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '8px 14px',
-                  borderRadius: 11,
-                  border: '1px solid #CBD5E1',
-                  background: isArchived ? '#ECFEFF' : '#F8FAFC',
-                  color: isArchived ? '#0E7490' : '#475569',
-                  fontSize: 13,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                {isArchived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
-                {isArchived ? 'Restore Company' : 'Archive Company'}
-              </button>
             </div>
           )}
         </div>
@@ -524,7 +691,8 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 6,
-                padding: '9px 14px',
+                height: 40,
+                padding: '0 14px',
                 border: 'none',
                 borderBottom: active ? '2px solid #0E7490' : '2px solid transparent',
                 background: 'none',
@@ -532,6 +700,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                 fontSize: 14,
                 fontWeight: active ? 700 : 500,
                 cursor: 'pointer',
+                whiteSpace: 'nowrap',
               }}
             >
               {t.icon}
@@ -543,12 +712,12 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
 
       {/* TAB 1: OVERVIEW */}
       {tab === 'overview' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
-            <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, padding: 18 }}>
-              <div style={{ fontSize: 12, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Employees</div>
-              <div style={{ fontSize: 28, fontWeight: 700, color: '#1E293B', marginTop: 8 }}>
-                {empCounts.active} <span style={{ fontSize: 14, fontWeight: 500, color: '#64748B' }}>active</span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: PORTAL_UI.gap }}>
+          <div className="sa-three-col">
+            <div style={{ ...PORTAL_UI.card, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Employees</div>
+              <div style={{ fontSize: 26, fontWeight: 700, color: '#1E293B', marginTop: 8, fontVariantNumeric: 'tabular-nums' }}>
+                {empCounts.active} <span style={{ fontSize: 13.5, fontWeight: 500, color: '#64748B' }}>active</span>
               </div>
               <div style={{ fontSize: 12, color: '#64748B', marginTop: 6 }}>
                 Inactive: {empCounts.inactive} · Total records: {empCounts.total}
@@ -558,22 +727,32 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
               </div>
             </div>
 
-            <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, padding: 18 }}>
-              <div style={{ fontSize: 12, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Login Users</div>
-              <div style={{ fontSize: 28, fontWeight: 700, color: '#1E293B', marginTop: 8 }}>
-                {loginCounts.active} <span style={{ fontSize: 14, fontWeight: 500, color: '#64748B' }}>active logins</span>
+            <div style={{ ...PORTAL_UI.card, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Login Users</div>
+              <div style={{ fontSize: 26, fontWeight: 700, color: '#1E293B', marginTop: 8, fontVariantNumeric: 'tabular-nums' }}>
+                {loginCounts.active} <span style={{ fontSize: 13.5, fontWeight: 500, color: '#64748B' }}>active logins</span>
               </div>
               <div style={{ fontSize: 12, color: '#64748B', marginTop: 6 }}>
                 Inactive: {loginCounts.inactive} · Total: {loginCounts.total}
               </div>
-              <div style={{ fontSize: 12, color: '#475569', marginTop: 4 }}>
+              <div
+                title={company.ceoEmail || 'Not set'}
+                style={{
+                  fontSize: 12,
+                  color: '#475569',
+                  marginTop: 4,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
                 CEO: {company.ceoEmail || 'Not set'}
               </div>
             </div>
 
-            <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, padding: 18 }}>
-              <div style={{ fontSize: 12, fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>Workspace Records</div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 10, fontSize: 13 }}>
+            <div style={{ ...PORTAL_UI.card, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Workspace Records</div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 10, fontSize: 13, color: '#334155' }}>
                 <div>Departments: <strong>{entityCounts.departments}</strong></div>
                 <div>Assets: <strong>{entityCounts.assets}</strong></div>
                 <div>Attendance: <strong>{entityCounts.attendance}</strong></div>
@@ -585,13 +764,13 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
 
           {/* CEO Invite Link Reissue Box */}
           {!isLegacy && (
-            <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, padding: 18, display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Link2 size={17} color="#0E7490" />
-                  <div>
+            <div style={{ ...PORTAL_UI.card, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                  <Link2 size={17} color="#0E7490" style={{ flexShrink: 0 }} />
+                  <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 14, fontWeight: 700, color: '#1E293B' }}>Company CEO Setup Invite Link</div>
-                    <div style={{ fontSize: 12, color: '#64748B' }}>
+                    <div style={{ fontSize: 12.5, color: '#64748B', marginTop: 2 }}>
                       Reissue a fresh 48-hour single-use password setup link for {company.ceoEmail || 'the Company CEO'}.
                     </div>
                   </div>
@@ -600,24 +779,30 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={handleResendInvite}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '8px 14px', borderRadius: 10, border: '1px solid #0E7490', background: '#ECFEFF', color: '#0E7490', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}
+                  style={{
+                    ...PORTAL_UI.btnSecondary,
+                    border: '1px solid #0E7490',
+                    background: '#ECFEFF',
+                    color: '#0E7490',
+                  }}
                 >
-                  <RefreshCw size={13} /> Resend CEO Invite
+                  <RefreshCw size={14} /> Resend CEO Invite
                 </button>
               </div>
               {freshInviteUrl && (
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <input readOnly value={freshInviteUrl} style={{ flex: 1, padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 12, background: '#F8FAFC' }} />
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input readOnly value={freshInviteUrl} style={{ ...PORTAL_UI.input, flex: '1 1 260px', fontSize: 12.5, background: '#F8FAFC' }} />
                   <button
                     type="button"
+                    className="sa-btn-primary"
                     onClick={() => {
                       navigator.clipboard?.writeText(freshInviteUrl);
                       setInviteCopied(true);
                       setTimeout(() => setInviteCopied(false), 2000);
                     }}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '9px 14px', borderRadius: 10, border: 'none', background: '#0E7490', color: '#FFFFFF', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
+                    style={PORTAL_UI.btnPrimary}
                   >
-                    <Copy size={13} /> {inviteCopied ? 'Copied' : 'Copy Link'}
+                    <Copy size={14} /> {inviteCopied ? 'Copied' : 'Copy Link'}
                   </button>
                 </div>
               )}
@@ -625,56 +810,57 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
           )}
 
           {/* Privacy Guarantee */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 16px', borderRadius: 12, background: '#F8FAFC', border: '1px solid #E2E8F0', fontSize: 13, color: '#475569' }}>
-            <Shield size={16} color="#0E7490" />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '12px 18px', borderRadius: 12, background: '#FFFFFF', border: '1px solid #E7ECF3', fontSize: 13, color: '#475569' }}>
+            <Shield size={16} color="#0E7490" style={{ flexShrink: 0 }} />
             <span>
-              <strong>Privacy Protection:</strong> Employee salary, bank details, uploaded documents, and GPS locations are strictly hidden from the Super Admin Portal.
+              <strong style={{ color: '#1E293B' }}>Privacy Protection:</strong> Employee salary, bank details, uploaded documents, and GPS locations are strictly hidden from the Super Admin Portal.
             </span>
           </div>
 
-          {/* Company Profile Edit */}
-          <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, padding: 20 }}>
-            <h3 style={{ margin: '0 0 14px', fontSize: 16, fontWeight: 700, color: '#1E293B' }}>Company Information</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
+          {/* Company Profile Edit — Equal 2-Column Aligned Form Grid */}
+          <div style={PORTAL_UI.card}>
+            <h3 style={{ ...PORTAL_UI.sectionTitle, marginBottom: 16 }}>Company Information</h3>
+            <div className="sa-form-grid-2">
               <div>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Company Name</label>
-                <input value={editName} onChange={(e) => setEditName(e.target.value)} style={{ width: '100%', padding: '8px 11px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
+                <label style={PORTAL_UI.label}>Company Name</label>
+                <input value={editName} onChange={(e) => setEditName(e.target.value)} style={PORTAL_UI.input} />
               </div>
               <div>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Legal Name</label>
-                <input value={editLegal} onChange={(e) => setEditLegal(e.target.value)} style={{ width: '100%', padding: '8px 11px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
+                <label style={PORTAL_UI.label}>Legal Name</label>
+                <input value={editLegal} onChange={(e) => setEditLegal(e.target.value)} style={PORTAL_UI.input} />
               </div>
               <div>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>GSTIN</label>
-                <input value={editGstin} onChange={(e) => setEditGstin(e.target.value)} placeholder="Optional" style={{ width: '100%', padding: '8px 11px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
+                <label style={PORTAL_UI.label}>GSTIN</label>
+                <input value={editGstin} onChange={(e) => setEditGstin(e.target.value)} placeholder="Optional" style={PORTAL_UI.input} />
               </div>
               <div>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Contact Person</label>
-                <input value={editContactPerson} onChange={(e) => setEditContactPerson(e.target.value)} style={{ width: '100%', padding: '8px 11px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
+                <label style={PORTAL_UI.label}>Contact Person</label>
+                <input value={editContactPerson} onChange={(e) => setEditContactPerson(e.target.value)} style={PORTAL_UI.input} />
               </div>
               <div>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Contact Email</label>
-                <input value={editContactEmail} onChange={(e) => setEditContactEmail(e.target.value)} style={{ width: '100%', padding: '8px 11px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
+                <label style={PORTAL_UI.label}>Contact Email</label>
+                <input value={editContactEmail} onChange={(e) => setEditContactEmail(e.target.value)} style={PORTAL_UI.input} />
               </div>
               <div>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Contact Phone</label>
-                <input value={editContactPhone} onChange={(e) => setEditContactPhone(e.target.value)} style={{ width: '100%', padding: '8px 11px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
-              </div>
-              <div style={{ gridColumn: 'span 2' }}>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Address</label>
-                <input value={editAddress} onChange={(e) => setEditAddress(e.target.value)} style={{ width: '100%', padding: '8px 11px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
+                <label style={PORTAL_UI.label}>Contact Phone</label>
+                <input value={editContactPhone} onChange={(e) => setEditContactPhone(e.target.value)} style={PORTAL_UI.input} />
               </div>
               <div>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Time Zone</label>
-                <input value={editTz} onChange={(e) => setEditTz(e.target.value)} style={{ width: '100%', padding: '8px 11px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
+                <label style={PORTAL_UI.label}>Address</label>
+                <input value={editAddress} onChange={(e) => setEditAddress(e.target.value)} style={PORTAL_UI.input} />
+              </div>
+              <div>
+                <label style={PORTAL_UI.label}>Time Zone</label>
+                <input value={editTz} onChange={(e) => setEditTz(e.target.value)} style={PORTAL_UI.input} />
               </div>
             </div>
-            <div style={{ marginTop: 14 }}>
+            <div style={{ marginTop: 18 }}>
               <button
                 type="button"
+                className="sa-btn-primary"
                 disabled={busy}
                 onClick={handleSaveMetadata}
-                style={{ padding: '9px 16px', borderRadius: 12, border: 'none', background: '#0E7490', color: '#FFFFFF', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}
+                style={PORTAL_UI.btnPrimary}
               >
                 {busy ? 'Saving…' : 'Save Details'}
               </button>
@@ -685,28 +871,28 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
 
       {/* TAB 2: USERS */}
       {tab === 'users' && (
-        <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, overflow: 'hidden' }}>
-          <div style={{ padding: '14px 18px', borderBottom: '1px solid #E7ECF3', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+        <div style={PORTAL_UI.tableCard}>
+          <div style={{ padding: '16px 20px', borderBottom: '1px solid #E7ECF3', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
             <div>
-              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#1E293B' }}>Login Users</h3>
-              <p style={{ margin: '2px 0 0', fontSize: 12, color: '#64748B' }}>
+              <h3 style={PORTAL_UI.sectionTitle}>Login Users</h3>
+              <p style={{ margin: '2px 0 0', fontSize: 12.5, color: '#64748B' }}>
                 Showing login identities only (no salary, bank details, documents, or GPS location).
               </p>
             </div>
-            <span style={{ fontSize: 12, fontWeight: 600, color: '#0E7490' }}>
+            <span style={{ fontSize: 12.5, fontWeight: 600, color: '#0E7490' }}>
               {loginCounts.active} active / {loginCounts.total} total
             </span>
           </div>
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
               <thead>
-                <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E7ECF3', textAlign: 'left', color: '#64748B', fontSize: 12 }}>
-                  <th style={{ padding: '11px 16px' }}>Name</th>
-                  <th style={{ padding: '11px 14px' }}>Email</th>
-                  <th style={{ padding: '11px 14px' }}>Employee Code</th>
-                  <th style={{ padding: '11px 14px' }}>Role</th>
-                  <th style={{ padding: '11px 14px' }}>Status</th>
-                  <th style={{ padding: '11px 16px' }}>Last Login</th>
+                <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E7ECF3' }}>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 16px' }}>Name</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 14px' }}>Email</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 14px' }}>Employee Code</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 14px' }}>Role</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 14px' }}>Status</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 16px' }}>Last Login</th>
                 </tr>
               </thead>
               <tbody>
@@ -716,17 +902,21 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                   </tr>
                 ) : (
                   (detail.members || []).map((m: any) => (
-                    <tr key={m.membershipId} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                      <td style={{ padding: '11px 16px', fontWeight: 600, color: '#1E293B' }}>{m.fullName}</td>
-                      <td style={{ padding: '11px 14px', color: '#475569' }}>{m.email}</td>
-                      <td style={{ padding: '11px 14px', color: '#475569' }}>{m.employeeCode || '—'}</td>
-                      <td style={{ padding: '11px 14px' }}>{m.roleLabel}</td>
-                      <td style={{ padding: '11px 14px' }}>
-                        <span style={{ ...getStatusBadgeStyle(m.status), padding: '2px 9px', borderRadius: 9999, fontSize: 11, fontWeight: 600 }}>
+                    <tr key={m.membershipId} style={{ height: 54, borderBottom: '1px solid #F1F5F9' }}>
+                      <td style={{ padding: '12px 16px', fontWeight: 600, color: '#1E293B', whiteSpace: 'nowrap' }}>{m.fullName}</td>
+                      <td style={{ padding: '12px 14px', color: '#475569', maxWidth: 240 }}>
+                        <div title={m.email} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {m.email}
+                        </div>
+                      </td>
+                      <td style={{ padding: '12px 14px', color: '#475569', whiteSpace: 'nowrap' }}>{m.employeeCode || '—'}</td>
+                      <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>{m.roleLabel}</td>
+                      <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
+                        <span style={{ ...getStatusBadgeStyle(m.status), padding: '3px 9px', borderRadius: 9999, fontSize: 11.5, fontWeight: 600, display: 'inline-block' }}>
                           {formatStatusLabel(m.status)}
                         </span>
                       </td>
-                      <td style={{ padding: '11px 16px', color: '#64748B' }}>{formatRelativeTime(m.lastLoginAt)}</td>
+                      <td style={{ padding: '12px 16px', color: '#64748B', whiteSpace: 'nowrap' }}>{formatRelativeTime(m.lastLoginAt)}</td>
                     </tr>
                   ))
                 )}
@@ -738,14 +928,15 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
 
       {/* TAB 3: MODULES */}
       {tab === 'modules' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-            <div style={{ fontSize: 13, color: '#64748B' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: PORTAL_UI.gap }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <div style={{ fontSize: 13.5, color: '#64748B' }}>
               Turn modules on or off without deleting any company data. Locked modules show why they cannot be changed.
             </div>
             {!isLegacy && (
               <button
                 type="button"
+                className="sa-btn-secondary"
                 disabled={busy}
                 onClick={async () => {
                   setBusy(true);
@@ -759,7 +950,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                     setBusy(false);
                   }
                 }}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '8px 14px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#1E293B', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}
+                style={PORTAL_UI.btnSecondary}
               >
                 <RefreshCw size={14} /> Restore Plan Defaults
               </button>
@@ -767,8 +958,8 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
           </div>
 
           {groupedModules.map(([category, items]) => (
-            <div key={category} style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, padding: 18 }}>
-              <h4 style={{ margin: '0 0 12px', fontSize: 14, fontWeight: 700, color: '#0E7490', textTransform: 'uppercase', letterSpacing: 0.4 }}>
+            <div key={category} style={PORTAL_UI.card}>
+              <h4 style={{ margin: '0 0 14px', fontSize: 12.5, fontWeight: 700, color: '#0E7490', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                 {category}
               </h4>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(270px, 1fr))', gap: 10 }}>
@@ -839,12 +1030,12 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
 
       {/* TAB 4: PLAN AND PAYMENTS (Unified Step 5 & Step 6 View) */}
       {tab === 'plan_payments' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: PORTAL_UI.gap }}>
           {/* Subscription & Billing Summary Card */}
-          <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, padding: 20 }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 16 }}>
+          <div style={PORTAL_UI.card}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 16 }}>
               <div>
-                <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: '#1E293B' }}>
+                <h3 style={PORTAL_UI.sectionTitle}>
                   {formatPlanName(company.planCode, company.planName, isLegacy)}
                 </h3>
                 <p style={{ margin: '4px 0 0', fontSize: 13, color: '#64748B' }}>
@@ -854,74 +1045,77 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                 </p>
               </div>
               {!isLegacy && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
                   <button
                     type="button"
+                    className="sa-btn-secondary"
                     onClick={() => onOpenRecordPayment(companyId)}
-                    style={{ padding: '8px 13px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#1E293B', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}
+                    style={PORTAL_UI.btnSecondary}
                   >
                     + Record Payment
                   </button>
                   <button
                     type="button"
-                    onClick={openRenewDialog}
-                    style={{ padding: '8px 14px', borderRadius: 10, border: 'none', background: '#0E7490', color: '#FFFFFF', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}
-                  >
-                    Renew Subscription
-                  </button>
-                  <button
-                    type="button"
+                    className="sa-btn-secondary"
                     onClick={() => {
                       setOverrideLimit(detail.usage?.maxEmployees ? String(detail.usage.maxEmployees) : '');
                       setModalReason('');
                       setModal({ type: 'LIMIT_OVERRIDE' });
                     }}
-                    style={{ padding: '8px 13px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#1E293B', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}
+                    style={PORTAL_UI.btnSecondary}
                   >
                     Edit Seat Limit
+                  </button>
+                  <button
+                    type="button"
+                    className="sa-btn-primary"
+                    onClick={openRenewDialog}
+                    style={PORTAL_UI.btnPrimary}
+                  >
+                    Renew Subscription
                   </button>
                 </div>
               )}
             </div>
 
-            {/* Key Billing Grid: Plan, Monthly/Yearly, Amount, Paid Date, Period, Next Renewal Date, Status */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
-              <div style={{ padding: 12, borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9' }}>
-                <div style={{ fontSize: 11, color: '#64748B', fontWeight: 600 }}>BILLING CYCLE</div>
+            {/* Key Billing Grid: Balanced 3x2 Equal Columns */}
+            <div className="sa-three-col">
+              <div style={{ padding: 14, borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9' }}>
+                <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Billing Cycle</div>
                 <div style={{ fontSize: 14, fontWeight: 700, color: '#1E293B', marginTop: 4 }}>
                   {formatBillingCycleLabel(company.billingCycle, company.subscriptionStatus, isLegacy)}
                 </div>
               </div>
-              <div style={{ padding: 12, borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9' }}>
-                <div style={{ fontSize: 11, color: '#64748B', fontWeight: 600 }}>AMOUNT</div>
-                <div style={{ fontSize: 14, fontWeight: 700, color: '#1E293B', marginTop: 4 }}>
+              <div style={{ padding: 14, borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9' }}>
+                <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Amount</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: '#1E293B', marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
                   {isLegacy ? 'Legacy (Exempt)' : formatCurrencyINR(company.amount || 0, company.currency)}
                 </div>
               </div>
-              <div style={{ padding: 12, borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9' }}>
-                <div style={{ fontSize: 11, color: '#64748B', fontWeight: 600 }}>LAST PAID DATE</div>
-                <div style={{ fontSize: 14, fontWeight: 700, color: '#1E293B', marginTop: 4 }}>
+              <div style={{ padding: 14, borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9' }}>
+                <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Last Paid Date</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: '#1E293B', marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
                   {formatDateDDMMYYYY(company.lastPaidDate)}
                 </div>
               </div>
-              <div style={{ padding: 12, borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9' }}>
-                <div style={{ fontSize: 11, color: '#64748B', fontWeight: 600 }}>CURRENT PERIOD</div>
-                <div style={{ fontSize: 13, fontWeight: 600, color: '#1E293B', marginTop: 4 }}>
+              <div style={{ padding: 14, borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9' }}>
+                <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Current Period</div>
+                <div style={{ fontSize: 13.5, fontWeight: 600, color: '#1E293B', marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
                   {isLegacy
                     ? 'Unlimited'
                     : `${formatDateDDMMYYYY(company.currentPeriodStart || company.trialStartAt)} → ${formatDateDDMMYYYY(company.renewalDate)}`}
                 </div>
               </div>
-              <div style={{ padding: 12, borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9' }}>
-                <div style={{ fontSize: 11, color: '#64748B', fontWeight: 600 }}>NEXT RENEWAL DATE</div>
-                <div style={{ fontSize: 14, fontWeight: 700, color: '#0E7490', marginTop: 4 }}>
+              <div style={{ padding: 14, borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9' }}>
+                <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Next Renewal Date</div>
+                <div style={{ fontSize: 14, fontWeight: 700, color: '#0E7490', marginTop: 4, fontVariantNumeric: 'tabular-nums' }}>
                   {isLegacy ? 'No expiry' : formatDateDDMMYYYY(company.renewalDate)}
                 </div>
               </div>
-              <div style={{ padding: 12, borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9' }}>
-                <div style={{ fontSize: 11, color: '#64748B', fontWeight: 600 }}>PAYMENT STATUS</div>
+              <div style={{ padding: 14, borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9' }}>
+                <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>Payment Status</div>
                 <div style={{ marginTop: 4 }}>
-                  <span style={{ ...getStatusBadgeStyle(company.paymentStatus || (isLegacy ? 'LEGACY' : 'NOT_PAID')), padding: '3px 9px', borderRadius: 9999, fontSize: 11, fontWeight: 600 }}>
+                  <span style={{ ...getStatusBadgeStyle(company.paymentStatus || (isLegacy ? 'LEGACY' : 'NOT_PAID')), padding: '3px 9px', borderRadius: 9999, fontSize: 11.5, fontWeight: 600, display: 'inline-block' }}>
                     {formatStatusLabel(company.paymentStatus || (isLegacy ? 'LEGACY' : 'NOT_PAID'))}
                   </span>
                 </div>
@@ -930,22 +1124,22 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
           </div>
 
           {/* Company Payments Table with Inline Verify / Reject */}
-          <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, overflow: 'hidden' }}>
-            <div style={{ padding: '14px 18px', borderBottom: '1px solid #E7ECF3', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#1E293B' }}>Payment History</h3>
-              <span style={{ fontSize: 12, color: '#64748B' }}>{(detail.payments || []).length} records</span>
+          <div style={PORTAL_UI.tableCard}>
+            <div style={{ padding: '16px 20px', borderBottom: '1px solid #E7ECF3', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={PORTAL_UI.sectionTitle}>Payment History</h3>
+              <span style={{ fontSize: 12.5, color: '#64748B' }}>{(detail.payments || []).length} records</span>
             </div>
             <div style={{ overflowX: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                 <thead>
-                  <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E7ECF3', textAlign: 'left', color: '#64748B', fontSize: 12 }}>
-                    <th style={{ padding: '11px 16px' }}>Reference</th>
-                    <th style={{ padding: '11px 14px' }}>Plan & Period</th>
-                    <th style={{ padding: '11px 14px' }}>Amount</th>
-                    <th style={{ padding: '11px 14px' }}>Paid Date</th>
-                    <th style={{ padding: '11px 14px' }}>Proof</th>
-                    <th style={{ padding: '11px 14px' }}>Status</th>
-                    <th style={{ padding: '11px 16px', textAlign: 'right' }}>Actions</th>
+                  <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E7ECF3' }}>
+                    <th style={{ ...PORTAL_UI.th, padding: '12px 16px' }}>Reference</th>
+                    <th style={{ ...PORTAL_UI.th, padding: '12px 14px' }}>Plan & Period</th>
+                    <th style={{ ...PORTAL_UI.thRight, padding: '12px 14px' }}>Amount</th>
+                    <th style={{ ...PORTAL_UI.th, padding: '12px 14px' }}>Paid Date</th>
+                    <th style={{ ...PORTAL_UI.th, padding: '12px 14px' }}>Proof</th>
+                    <th style={{ ...PORTAL_UI.th, padding: '12px 14px' }}>Status</th>
+                    <th style={{ ...PORTAL_UI.thRight, padding: '12px 16px' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -955,24 +1149,26 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                     </tr>
                   ) : (
                     (detail.payments || []).map((p: any) => (
-                      <tr key={p.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                        <td style={{ padding: '11px 16px' }}>
+                      <tr key={p.id} style={{ height: 58, borderBottom: '1px solid #F1F5F9' }}>
+                        <td style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>
                           <div style={{ fontWeight: 600, color: '#1E293B' }}>{p.payment_reference}</div>
-                          <div style={{ fontSize: 11, color: '#64748B' }}>{p.payment_method || 'Bank Transfer'}</div>
+                          <div style={{ fontSize: 11.5, color: '#64748B' }}>{p.payment_method || 'Bank Transfer'}</div>
                         </td>
-                        <td style={{ padding: '11px 14px' }}>
+                        <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
                           <div>{p.plan_code} · {p.billing_period}</div>
                           {p.period_start && p.period_end && (
-                            <div style={{ fontSize: 11, color: '#64748B' }}>
+                            <div style={{ fontSize: 11.5, color: '#64748B' }}>
                               {formatDateDDMMYYYY(p.period_start)} → {formatDateDDMMYYYY(p.period_end)}
                             </div>
                           )}
                         </td>
-                        <td style={{ padding: '11px 14px', fontWeight: 700 }}>{formatCurrencyINR(p.amount, p.currency)}</td>
-                        <td style={{ padding: '11px 14px', color: '#475569', whiteSpace: 'nowrap' }}>
+                        <td style={{ padding: '12px 14px', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                          {formatCurrencyINR(p.amount, p.currency)}
+                        </td>
+                        <td style={{ padding: '12px 14px', color: '#475569', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
                           {formatDateDDMMYYYY(p.payment_date || p.created_at)}
                         </td>
-                        <td style={{ padding: '11px 14px' }}>
+                        <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
                           {p.proof_url ? (
                             <a href={p.proof_url} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#0E7490', fontWeight: 600 }}>
                               <FileText size={13} /> {p.proof_filename || 'View'}
@@ -983,15 +1179,15 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                             <span style={{ color: '#94A3B8' }}>—</span>
                           )}
                         </td>
-                        <td style={{ padding: '11px 14px', whiteSpace: 'nowrap' }}>
-                          <span style={{ ...getStatusBadgeStyle(p.status), padding: '3px 9px', borderRadius: 9999, fontSize: 11, fontWeight: 600 }}>
+                        <td style={{ padding: '12px 14px', whiteSpace: 'nowrap' }}>
+                          <span style={{ ...getStatusBadgeStyle(p.status), padding: '3px 9px', borderRadius: 9999, fontSize: 11.5, fontWeight: 600, display: 'inline-block' }}>
                             {formatStatusLabel(p.status)}
                           </span>
                           {p.rejection_reason && (
-                            <div style={{ fontSize: 11, color: '#B91C1C', marginTop: 3 }}>{p.rejection_reason}</div>
+                            <div style={{ fontSize: 11.5, color: '#B91C1C', marginTop: 3 }}>{p.rejection_reason}</div>
                           )}
                         </td>
-                        <td style={{ padding: '11px 16px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <td style={{ padding: '12px 16px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                           {p.status === 'PAYMENT_PENDING' ? (
                             <div style={{ display: 'inline-flex', gap: 6 }}>
                               <button
@@ -1000,7 +1196,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                                   setModalReason('');
                                   setModal({ type: 'VERIFY_PAYMENT', payment: p, action: 'VERIFY' });
                                 }}
-                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '5px 10px', borderRadius: 8, border: 'none', background: '#15803D', color: '#FFFFFF', fontSize: 11, fontWeight: 600, cursor: 'pointer' }}
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: 32, padding: '0 10px', borderRadius: 8, border: 'none', background: '#15803D', color: '#FFFFFF', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
                               >
                                 <CheckCircle2 size={12} /> Verify
                               </button>
@@ -1010,13 +1206,13 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                                   setModalReason('');
                                   setModal({ type: 'VERIFY_PAYMENT', payment: p, action: 'REJECT' });
                                 }}
-                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '5px 10px', borderRadius: 8, border: '1px solid #FECACA', background: '#FEF2F2', color: '#B91C1C', fontSize: 11, fontWeight: 600, cursor: 'pointer' }}
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, height: 32, padding: '0 10px', borderRadius: 8, border: '1px solid #FECACA', background: '#FEF2F2', color: '#B91C1C', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
                               >
                                 <XCircle size={12} /> Reject
                               </button>
                             </div>
                           ) : (
-                            <span style={{ fontSize: 11, color: '#64748B' }}>
+                            <span style={{ fontSize: 12, color: '#64748B' }}>
                               {p.verified_by ? `By ${p.verified_by}` : '—'}
                             </span>
                           )}
@@ -1030,20 +1226,20 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
           </div>
 
           {/* Subscription History */}
-          <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, padding: 20 }}>
-            <h3 style={{ margin: '0 0 12px', fontSize: 15, fontWeight: 700, color: '#1E293B' }}>Plan & Renewal History</h3>
+          <div style={PORTAL_UI.card}>
+            <h3 style={{ ...PORTAL_UI.sectionTitle, marginBottom: 12 }}>Plan & Renewal History</h3>
             {(detail.history || []).length === 0 ? (
               <div style={{ color: '#64748B', fontSize: 13 }}>No subscription history yet.</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {(detail.history || []).map((h: any) => (
-                  <div key={h.id} style={{ padding: '10px 12px', borderRadius: 10, background: '#FAFBFD', border: '1px solid #F1F5F9', fontSize: 13 }}>
+                  <div key={h.id} style={{ padding: '12px 14px', borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9', fontSize: 13 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                       <strong style={{ color: '#1E293B' }}>{formatActionLabel(h.event_type)}</strong>
-                      <span style={{ fontSize: 12, color: '#64748B' }}>{formatDateTimeDDMMYYYY(h.created_at)}</span>
+                      <span style={{ fontSize: 12, color: '#64748B', whiteSpace: 'nowrap' }}>{formatDateTimeDDMMYYYY(h.created_at)}</span>
                     </div>
                     <div style={{ color: '#475569', marginTop: 3 }}>{h.reason || '—'}</div>
-                    <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>By {h.actor_email || 'System'}</div>
+                    <div style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>By {h.actor_email || 'System'}</div>
                   </div>
                 ))}
               </div>
@@ -1054,17 +1250,17 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
 
       {/* TAB 5: ACTIVITY */}
       {tab === 'activity' && (
-        <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, overflow: 'hidden' }}>
+        <div style={PORTAL_UI.tableCard}>
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
               <thead>
-                <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E7ECF3', textAlign: 'left', color: '#64748B', fontSize: 12 }}>
-                  <th style={{ padding: '11px 16px' }}>Time</th>
-                  <th style={{ padding: '11px 14px' }}>Who</th>
-                  <th style={{ padding: '11px 14px' }}>Action</th>
-                  <th style={{ padding: '11px 14px' }}>Change</th>
-                  <th style={{ padding: '11px 14px' }}>IP</th>
-                  <th style={{ padding: '11px 16px' }}>Reason</th>
+                <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E7ECF3' }}>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 16px' }}>Time</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 14px' }}>Who</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 14px' }}>Action</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 14px' }}>Change</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 14px' }}>IP</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 16px' }}>Reason</th>
                 </tr>
               </thead>
               <tbody>
@@ -1074,16 +1270,16 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                   </tr>
                 ) : (
                   (detail.auditLogs || []).map((log: any) => (
-                    <tr key={log.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                      <td style={{ padding: '11px 16px', whiteSpace: 'nowrap', color: '#64748B' }}>{formatDateTimeDDMMYYYY(log.created_at)}</td>
-                      <td style={{ padding: '11px 14px', fontWeight: 500, color: '#1E293B' }}>{log.actor_email}</td>
-                      <td style={{ padding: '11px 14px', fontWeight: 600, color: '#0E7490' }}>{formatActionLabel(log.action)}</td>
-                      <td style={{ padding: '11px 14px', color: '#475569', maxWidth: 260 }}>
+                    <tr key={log.id} style={{ borderBottom: '1px solid #F1F5F9', verticalAlign: 'top' }}>
+                      <td style={{ padding: '12px 16px', whiteSpace: 'nowrap', color: '#64748B', fontVariantNumeric: 'tabular-nums' }}>{formatDateTimeDDMMYYYY(log.created_at)}</td>
+                      <td style={{ padding: '12px 14px', fontWeight: 600, color: '#1E293B', whiteSpace: 'nowrap' }}>{log.actor_email}</td>
+                      <td style={{ padding: '12px 14px', fontWeight: 600, color: '#0E7490', whiteSpace: 'nowrap' }}>{formatActionLabel(log.action)}</td>
+                      <td style={{ padding: '12px 14px', color: '#475569', maxWidth: 260 }}>
                         {log.old_values ? `${summarizeJsonDiff(log.old_values)} → ` : ''}
                         {summarizeJsonDiff(log.new_values)}
                       </td>
-                      <td style={{ padding: '11px 14px', color: '#64748B' }}>{log.ip_address || '—'}</td>
-                      <td style={{ padding: '11px 16px', color: '#475569' }}>{log.reason || '—'}</td>
+                      <td style={{ padding: '12px 14px', color: '#64748B', whiteSpace: 'nowrap', fontFamily: 'monospace', fontSize: 12 }}>{log.ip_address || '—'}</td>
+                      <td style={{ padding: '12px 16px', color: '#475569' }}>{log.reason || '—'}</td>
                     </tr>
                   ))
                 )}
@@ -1095,41 +1291,41 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
 
       {/* RENEW SUBSCRIPTION MODAL (Shows exact new renewal date BEFORE confirming!) */}
       {showRenewModal && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(15,23,42,0.45)', display: 'grid', placeItems: 'center', padding: 16 }}>
-          <div style={{ width: '100%', maxWidth: 520, maxHeight: '90vh', overflowY: 'auto', background: '#FFFFFF', borderRadius: 20, border: '1px solid #E7ECF3', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)' }}>
-            <div style={{ padding: '16px 22px', borderBottom: '1px solid #E7ECF3', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div style={PORTAL_UI.modalOverlay}>
+          <div style={{ width: '100%', maxWidth: 540, maxHeight: '90vh', overflow: 'hidden', display: 'flex', flexDirection: 'column', background: '#FFFFFF', borderRadius: 20, border: '1px solid #E7ECF3', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)' }}>
+            <div style={PORTAL_UI.modalHeader}>
               <div>
-                <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: '#1E293B' }}>Renew {company.companyName}</h3>
-                <p style={{ margin: '2px 0 0', fontSize: 12, color: '#64748B' }}>
+                <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: '#1E293B' }}>Renew {company.companyName}</h3>
+                <p style={{ margin: '2px 0 0', fontSize: 12.5, color: '#64748B' }}>
                   Review the calculated new renewal date before confirming. Same payment reference cannot extend twice.
                 </p>
               </div>
-              <button type="button" onClick={() => setShowRenewModal(false)} style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer' }}>
+              <button type="button" onClick={() => setShowRenewModal(false)} style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer', padding: 4 }} aria-label="Close">
                 <X size={18} />
               </button>
             </div>
 
-            <div style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ ...PORTAL_UI.modalBody, overflowY: 'auto' }}>
               {/* Live Renewal Date Preview Box */}
               <div style={{ padding: 14, borderRadius: 12, background: '#ECFEFF', border: '1px solid #A5F3FC' }}>
                 {renewPreviewLoading ? (
                   <div style={{ fontSize: 13, color: '#0E7490' }}>Calculating renewal dates…</div>
                 ) : renewPreview ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                       <span style={{ color: '#475569' }}>Current End Date</span>
                       <strong style={{ color: '#1E293B' }}>{formatDateDDMMYYYY(renewPreview.currentPeriodEnd)}</strong>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                       <span style={{ color: '#475569' }}>New Period Starts</span>
                       <strong style={{ color: '#1E293B' }}>
                         {formatDateDDMMYYYY(renewPreview.newPeriodStart)}
                         {renewPreview.isExtendingFromCurrentEnd ? ' (extends from current end)' : ' (starts today)'}
                       </strong>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: 4, borderTop: '1px solid #A5F3FC' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, paddingTop: 6, borderTop: '1px solid #A5F3FC' }}>
                       <span style={{ color: '#0E7490', fontWeight: 700 }}>New Renewal Date</span>
-                      <strong data-testid="renew-preview-end-date" style={{ color: '#0E7490', fontSize: 15 }}>
+                      <strong data-testid="renew-preview-end-date" style={{ color: '#0E7490', fontSize: 14.5 }}>
                         {formatDateDDMMYYYY(renewPreview.newPeriodEnd)} (+{renewPreview.durationDays} days)
                       </strong>
                     </div>
@@ -1137,16 +1333,16 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                 ) : null}
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="sa-form-grid-2">
                 <div>
-                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Plan</label>
+                  <label style={PORTAL_UI.label}>Plan</label>
                   <select
                     value={renewPlanCode}
                     onChange={(e) => {
                       setRenewPlanCode(e.target.value);
                       void loadRenewPreview(companyId, renewCycle, e.target.value, renewCustomDays);
                     }}
-                    style={{ width: '100%', padding: '9px 10px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', fontSize: 13 }}
+                    style={PORTAL_UI.select}
                   >
                     {plans.filter((p) => p.code !== 'GRANDFATHERED_VRM' && p.isActive).map((p) => (
                       <option key={p.code} value={p.code}>{p.name}</option>
@@ -1154,7 +1350,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Billing Period</label>
+                  <label style={PORTAL_UI.label}>Billing Period</label>
                   <select
                     value={renewCycle}
                     onChange={(e) => {
@@ -1162,10 +1358,10 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                       setRenewCycle(nextCycle);
                       void loadRenewPreview(companyId, nextCycle, renewPlanCode, renewCustomDays);
                     }}
-                    style={{ width: '100%', padding: '9px 10px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', fontSize: 13 }}
+                    style={PORTAL_UI.select}
                   >
-                    <option value="MONTHLY">Monthly (30 days)</option>
-                    <option value="ANNUAL">Yearly (365 days)</option>
+                    <option value="MONTHLY">Monthly (calendar month)</option>
+                    <option value="ANNUAL">Yearly (calendar year)</option>
                     <option value="CUSTOM">Custom days</option>
                   </select>
                 </div>
@@ -1173,7 +1369,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
 
               {renewCycle === 'CUSTOM' && (
                 <div>
-                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Custom Duration (days)</label>
+                  <label style={PORTAL_UI.label}>Custom Duration (days)</label>
                   <input
                     type="number"
                     min={1}
@@ -1183,26 +1379,26 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                       setRenewCustomDays(e.target.value);
                       void loadRenewPreview(companyId, 'CUSTOM', renewPlanCode, e.target.value);
                     }}
-                    style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }}
+                    style={PORTAL_UI.input}
                   />
                 </div>
               )}
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="sa-form-grid-2">
                 <div>
-                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Amount (₹) *</label>
-                  <input type="number" min={1} value={renewAmount} onChange={(e) => setRenewAmount(e.target.value)} style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
+                  <label style={PORTAL_UI.label}>Amount (₹) *</label>
+                  <input type="number" min={1} value={renewAmount} onChange={(e) => setRenewAmount(e.target.value)} style={PORTAL_UI.input} />
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Payment Date *</label>
-                  <input type="date" value={renewDate} onChange={(e) => setRenewDate(e.target.value)} style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
+                  <label style={PORTAL_UI.label}>Payment Date *</label>
+                  <input type="date" value={renewDate} onChange={(e) => setRenewDate(e.target.value)} style={PORTAL_UI.input} />
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="sa-form-grid-2">
                 <div>
-                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Payment Method</label>
-                  <select value={renewMethod} onChange={(e) => setRenewMethod(e.target.value)} style={{ width: '100%', padding: '9px 10px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', fontSize: 13 }}>
+                  <label style={PORTAL_UI.label}>Payment Method</label>
+                  <select value={renewMethod} onChange={(e) => setRenewMethod(e.target.value)} style={PORTAL_UI.select}>
                     <option value="BANK_TRANSFER">Bank Transfer / NEFT</option>
                     <option value="UPI">UPI</option>
                     <option value="CHEQUE">Cheque</option>
@@ -1210,26 +1406,35 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Payment Reference / UTR *</label>
-                  <input value={renewRef} onChange={(e) => setRenewRef(e.target.value)} placeholder="e.g. UTR-RENEW-001" style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
+                  <label style={PORTAL_UI.label}>Payment Reference / UTR *</label>
+                  <input value={renewRef} onChange={(e) => setRenewRef(e.target.value)} placeholder="e.g. UTR-RENEW-001" style={PORTAL_UI.input} />
                 </div>
               </div>
 
-              <input value={renewProofName} onChange={(e) => setRenewProofName(e.target.value)} placeholder="Proof filename (optional)" style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
-              <input value={renewReason} onChange={(e) => setRenewReason(e.target.value)} placeholder="Renewal note (optional)" style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13, boxSizing: 'border-box' }} />
+              <div className="sa-form-grid-2">
+                <div>
+                  <label style={PORTAL_UI.label}>Proof Filename (optional)</label>
+                  <input value={renewProofName} onChange={(e) => setRenewProofName(e.target.value)} placeholder="e.g. receipt.pdf" style={PORTAL_UI.input} />
+                </div>
+                <div>
+                  <label style={PORTAL_UI.label}>Renewal Note (optional)</label>
+                  <input value={renewReason} onChange={(e) => setRenewReason(e.target.value)} placeholder="Optional note" style={PORTAL_UI.input} />
+                </div>
+              </div>
             </div>
 
-            <div style={{ padding: '14px 22px', borderTop: '1px solid #E7ECF3', display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button type="button" onClick={() => setShowRenewModal(false)} style={{ padding: '8px 16px', borderRadius: 11, border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#334155', fontWeight: 600, cursor: 'pointer' }}>
+            <div style={PORTAL_UI.modalFooter}>
+              <button type="button" className="sa-btn-secondary" onClick={() => setShowRenewModal(false)} style={PORTAL_UI.btnSecondary}>
                 Cancel
               </button>
               <button
                 type="button"
+                className="sa-btn-primary"
                 disabled={busy || renewPreviewLoading}
                 onClick={handleRenewSubmit}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '8px 18px', borderRadius: 11, border: 'none', background: '#0E7490', color: '#FFFFFF', fontWeight: 600, cursor: 'pointer' }}
+                style={PORTAL_UI.btnPrimary}
               >
-                <Check size={14} /> {busy ? 'Renewing…' : 'Confirm Renewal'}
+                <Check size={15} /> {busy ? 'Renewing…' : 'Confirm Renewal'}
               </button>
             </div>
           </div>
@@ -1238,10 +1443,10 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
 
       {/* Confirmation + Reason Modal for Suspend / Reactivate / Archive / Restore / Extend Trial / Change Plan / Limit / Verify Payment */}
       {modal && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(15,23,42,0.45)', display: 'grid', placeItems: 'center', padding: 16 }}>
-          <div style={{ width: '100%', maxWidth: 480, background: '#FFFFFF', borderRadius: 20, border: '1px solid #E7ECF3', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)' }}>
-            <div style={{ padding: '16px 22px', borderBottom: '1px solid #E7ECF3', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: '#1E293B' }}>
+        <div style={PORTAL_UI.modalOverlay}>
+          <div style={{ width: '100%', maxWidth: 480, background: '#FFFFFF', borderRadius: 20, border: '1px solid #E7ECF3', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)', overflow: 'hidden' }}>
+            <div style={PORTAL_UI.modalHeader}>
+              <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: '#1E293B' }}>
                 {modal.type === 'SUSPEND' && `Suspend ${company.companyName}`}
                 {modal.type === 'REACTIVATE' && `Reactivate ${company.companyName}`}
                 {modal.type === 'ARCHIVE' && `Archive ${company.companyName}`}
@@ -1251,11 +1456,11 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                 {modal.type === 'LIMIT_OVERRIDE' && `Update Employee Limit`}
                 {modal.type === 'VERIFY_PAYMENT' && (modal.action === 'VERIFY' ? 'Verify & Approve Payment' : 'Reject Payment')}
               </h3>
-              <button type="button" onClick={() => setModal(null)} style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer' }}>
+              <button type="button" onClick={() => setModal(null)} style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer', padding: 4 }} aria-label="Close">
                 <X size={18} />
               </button>
             </div>
-            <div style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={PORTAL_UI.modalBody}>
               {modal.type === 'SUSPEND' && (
                 <div style={{ padding: 12, borderRadius: 10, background: '#FEF2F2', color: '#B91C1C', fontSize: 13 }}>
                   Suspending blocks logins for <strong>{company.companyName}</strong> only. No employee, attendance, or payroll data will be deleted.
@@ -1268,23 +1473,23 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
               )}
               {modal.type === 'EXTEND_TRIAL' && (
                 <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Extra Trial Days</label>
-                  <input type="number" min={1} max={180} value={extraTrialDays} onChange={(e) => setExtraTrialDays(e.target.value)} style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }} />
+                  <label style={PORTAL_UI.label}>Extra Trial Days</label>
+                  <input type="number" min={1} max={180} value={extraTrialDays} onChange={(e) => setExtraTrialDays(e.target.value)} style={PORTAL_UI.input} />
                 </div>
               )}
               {modal.type === 'CHANGE_PLAN' && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <div className="sa-form-grid-2">
                   <div>
-                    <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 4 }}>New Plan</label>
-                    <select value={targetPlanCode} onChange={(e) => setTargetPlanCode(e.target.value)} style={{ width: '100%', padding: '9px 10px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', fontSize: 14 }}>
+                    <label style={PORTAL_UI.label}>New Plan</label>
+                    <select value={targetPlanCode} onChange={(e) => setTargetPlanCode(e.target.value)} style={PORTAL_UI.select}>
                       {plans.filter((p) => p.code !== 'GRANDFATHERED_VRM' && p.isActive).map((p) => (
                         <option key={p.code} value={p.code}>{p.name}</option>
                       ))}
                     </select>
                   </div>
                   <div>
-                    <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Billing Period</label>
-                    <select value={targetBillingCycle} onChange={(e) => setTargetBillingCycle(e.target.value as any)} style={{ width: '100%', padding: '9px 10px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', fontSize: 14 }}>
+                    <label style={PORTAL_UI.label}>Billing Period</label>
+                    <select value={targetBillingCycle} onChange={(e) => setTargetBillingCycle(e.target.value as any)} style={PORTAL_UI.select}>
                       <option value="MONTHLY">Monthly</option>
                       <option value="ANNUAL">Yearly</option>
                       <option value="CUSTOM">Custom</option>
@@ -1294,8 +1499,8 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
               )}
               {modal.type === 'LIMIT_OVERRIDE' && (
                 <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 4 }}>Max Active Employees (blank to use plan default)</label>
-                  <input type="number" min={1} value={overrideLimit} onChange={(e) => setOverrideLimit(e.target.value)} style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }} />
+                  <label style={PORTAL_UI.label}>Max Active Employees (blank to use plan default)</label>
+                  <input type="number" min={1} value={overrideLimit} onChange={(e) => setOverrideLimit(e.target.value)} style={PORTAL_UI.input} />
                 </div>
               )}
               {modal.type === 'VERIFY_PAYMENT' && (
@@ -1305,7 +1510,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
               )}
 
               <div>
-                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 4 }}>
+                <label style={PORTAL_UI.label}>
                   {modal.type === 'VERIFY_PAYMENT' && modal.action === 'VERIFY' ? 'Note (optional)' : 'Reason (required for Activity Log) *'}
                 </label>
                 <textarea
@@ -1313,12 +1518,12 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                   value={modalReason}
                   onChange={(e) => setModalReason(e.target.value)}
                   placeholder="Explain why this change is being made…"
-                  style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, resize: 'vertical', boxSizing: 'border-box' }}
+                  style={PORTAL_UI.textarea}
                 />
               </div>
             </div>
-            <div style={{ padding: '14px 22px', borderTop: '1px solid #E7ECF3', display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button type="button" onClick={() => setModal(null)} style={{ padding: '8px 16px', borderRadius: 11, border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#334155', fontWeight: 600, cursor: 'pointer' }}>
+            <div style={PORTAL_UI.modalFooter}>
+              <button type="button" className="sa-btn-secondary" onClick={() => setModal(null)} style={PORTAL_UI.btnSecondary}>
                 Cancel
               </button>
               <button
@@ -1326,22 +1531,14 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                 disabled={busy}
                 onClick={handleConfirmAction}
                 style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '8px 18px',
-                  borderRadius: 11,
-                  border: 'none',
+                  ...PORTAL_UI.btnPrimary,
                   background:
                     modal.type === 'SUSPEND' || (modal.type === 'VERIFY_PAYMENT' && modal.action === 'REJECT')
                       ? '#DC2626'
                       : '#0E7490',
-                  color: '#FFFFFF',
-                  fontWeight: 600,
-                  cursor: 'pointer',
                 }}
               >
-                <Check size={14} /> {busy ? 'Applying…' : 'Confirm'}
+                <Check size={15} /> {busy ? 'Applying…' : 'Confirm'}
               </button>
             </div>
           </div>

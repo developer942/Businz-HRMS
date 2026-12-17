@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Building2,
+  ChevronDown,
   CreditCard,
   Layers,
   LayoutDashboard,
   LogOut,
   Menu,
   Settings,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import {
@@ -24,7 +26,8 @@ import { CompanyDetailPage } from './CompanyDetailPage';
 import { PlansView } from './PlansView';
 import { PaymentsView, type PaymentTabKey } from './PaymentsView';
 import { ActivityLogView } from './ActivityLogView';
-import { SettingsView } from './SettingsView';
+import { SettingsView, type SettingsTab } from './SettingsView';
+import { PORTAL_UI } from './portalHelpers';
 
 interface SuperAdminPortalProps {
   onLogout: () => void;
@@ -47,6 +50,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
   const [moduleCatalog, setModuleCatalog] = useState<any[]>([]);
   const [companyStatusPreset, setCompanyStatusPreset] = useState<string>('ALL');
   const [paymentsTabPreset, setPaymentsTabPreset] = useState<PaymentTabKey>('TO_VERIFY');
+  const [settingsTabPreset, setSettingsTabPreset] = useState<SettingsTab>('jobs');
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Separate full page: Company Details
   const [selectedCompanyId, setSelectedCompanyId] = useState<string | null>(null);
@@ -139,6 +145,25 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
   useEffect(() => {
     void loadCoreData();
   }, [loadCoreData]);
+
+  // Close top-right profile menu on outside click or Escape
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const handleClickOutside = (ev: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(ev.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setProfileMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [profileMenuOpen]);
 
   // Enforce Super Admin idle session timeout automatically
   useEffect(() => {
@@ -316,9 +341,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
   ];
 
   const nonLegacyCompanies = companies.filter((c) => !c.isGrandfathered);
+  const adminEmail = cachedUser?.email || 'platform.admin@businz.local';
+  const adminInitials = adminEmail.slice(0, 2).toUpperCase();
 
   return (
     <div
+      className="businz-sa-root"
       style={{
         minHeight: '100vh',
         background: '#F7F9FC',
@@ -327,6 +355,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
       }}
     >
       <style>{`
+        .businz-sa-root {
+          overflow-x: clip;
+          max-width: 100%;
+        }
         .businz-sa-sidebar {
           position: fixed;
           top: var(--local-banner-height, 0px);
@@ -344,11 +376,112 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
         .businz-sa-main {
           margin-left: 264px;
           min-height: 100vh;
+          min-width: 0;
           display: flex;
           flex-direction: column;
         }
+        .businz-sa-main-inner {
+          padding: 24px;
+          max-width: 1440px;
+          width: 100%;
+          margin: 0 auto;
+          box-sizing: border-box;
+        }
         .businz-sa-mobile-btn {
           display: none;
+        }
+        .sa-topbar-mobile-brand {
+          display: none;
+          align-items: center;
+          gap: 8px;
+        }
+        .sa-page-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 16px;
+          flex-wrap: nowrap;
+        }
+        .sa-page-header-left {
+          min-width: 0;
+          flex: 1 1 auto;
+        }
+        .sa-page-actions {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          flex-shrink: 0;
+          flex-wrap: nowrap;
+          max-width: 100%;
+          min-width: 0;
+        }
+        .sa-filter-select {
+          width: auto;
+        }
+        .sa-kpi-grid {
+          display: grid;
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+          gap: 16px;
+          align-items: stretch;
+        }
+        .sa-two-col {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 24px;
+          align-items: stretch;
+        }
+        .sa-three-col {
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 16px;
+          align-items: stretch;
+        }
+        .sa-plans-grid {
+          display: grid;
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+          gap: 16px;
+          align-items: stretch;
+        }
+        .sa-form-grid-2 {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 16px;
+        }
+        .sa-form-grid-3 {
+          display: grid;
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 16px;
+        }
+        .sa-btn-primary:hover:not(:disabled) {
+          background: #0891B2 !important;
+        }
+        .sa-btn-secondary:hover:not(:disabled) {
+          background: #F8FAFC !important;
+          border-color: #CBD5E1 !important;
+        }
+        .sa-menu-item:hover:not(:disabled) {
+          background: #F1F5F9 !important;
+        }
+        .sa-menu-item-danger:hover:not(:disabled) {
+          background: #FEF2F2 !important;
+        }
+        @media (max-width: 1220px) {
+          .sa-plans-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+          }
+        }
+        @media (max-width: 1120px) {
+          .sa-kpi-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+          }
+          .sa-page-header {
+            flex-wrap: wrap;
+          }
+          .sa-page-actions {
+            flex-wrap: wrap;
+            flex-shrink: 1;
+            width: 100%;
+          }
         }
         @media (max-width: 1023px) {
           .businz-sa-sidebar {
@@ -364,6 +497,33 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
           }
           .businz-sa-mobile-btn {
             display: inline-flex;
+          }
+          .sa-topbar-mobile-brand {
+            display: inline-flex;
+          }
+          .sa-two-col {
+            grid-template-columns: 1fr;
+          }
+          .sa-three-col {
+            grid-template-columns: 1fr;
+          }
+        }
+        @media (max-width: 640px) {
+          .businz-sa-main-inner {
+            padding: 16px;
+          }
+          .sa-kpi-grid,
+          .sa-plans-grid,
+          .sa-form-grid-2,
+          .sa-form-grid-3 {
+            grid-template-columns: 1fr;
+          }
+          .sa-filter-select {
+            width: 100% !important;
+            min-width: 0 !important;
+          }
+          .sa-profile-email-trigger {
+            display: none !important;
           }
         }
       `}</style>
@@ -383,14 +543,19 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
 
       {/* Fixed Full-Height Sidebar */}
       <aside className={`businz-sa-sidebar ${mobileMenuOpen ? 'open' : ''}`} aria-label="Super Admin navigation">
-        {/* Brand Header */}
+        {/* Brand Header — exact 72px height aligned with Top Bar */}
         <div
+          data-testid="sa-sidebar-brand"
           style={{
-            padding: '20px 20px 18px',
+            height: PORTAL_UI.headerHeight,
+            minHeight: PORTAL_UI.headerHeight,
+            padding: '0 20px',
             borderBottom: '1px solid #E7ECF3',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            boxSizing: 'border-box',
+            flexShrink: 0,
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -418,7 +583,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
         </div>
 
         {/* Menu Items (Exact 6 items) */}
-        <nav style={{ padding: '14px 12px', display: 'flex', flexDirection: 'column', gap: 4, flex: 1 }}>
+        <nav style={{ padding: '16px 12px', display: 'flex', flexDirection: 'column', gap: 4, flex: 1 }}>
           {navItems.map((item) => {
             const active = nav === item.key;
             return (
@@ -431,7 +596,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   width: '100%',
-                  padding: '10px 14px',
+                  height: 42,
+                  padding: '0 14px',
                   borderRadius: 12,
                   border: 'none',
                   background: active ? '#0E7490' : 'transparent',
@@ -465,46 +631,16 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
             );
           })}
         </nav>
-
-        {/* Footer Admin Identity & Sign Out */}
-        <div style={{ padding: 14, borderTop: '1px solid #E7ECF3', background: '#FAFBFD' }}>
-          <div style={{ fontSize: 13, fontWeight: 700, color: '#1E293B', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {cachedUser?.email || 'platform.admin@businz.local'}
-          </div>
-          <div style={{ fontSize: 11, color: '#0E7490', fontWeight: 600, marginTop: 2 }}>
-            Platform Super Admin · Timeout {timeoutMinutes}m
-          </div>
-          <button
-            type="button"
-            onClick={onLogout}
-            style={{
-              marginTop: 10,
-              width: '100%',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 6,
-              padding: '8px 12px',
-              borderRadius: 10,
-              border: '1px solid #E2E8F0',
-              background: '#FFFFFF',
-              color: '#334155',
-              fontSize: 13,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            <LogOut size={14} /> Sign Out
-          </button>
-        </div>
       </aside>
 
       {/* Main Content Area */}
       <div className="businz-sa-main">
-        {/* Compact Top Bar */}
+        {/* Clean Top Bar — exact 72px height aligned with Sidebar Logo Area */}
         <header
+          data-testid="sa-topbar"
           style={{
-            height: 64,
+            height: PORTAL_UI.headerHeight,
+            minHeight: PORTAL_UI.headerHeight,
             background: '#FFFFFF',
             borderBottom: '1px solid #E7ECF3',
             padding: '0 24px',
@@ -514,9 +650,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
             position: 'sticky',
             top: 'var(--local-banner-height, 0px)',
             zIndex: 20,
+            boxSizing: 'border-box',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
             <button
               type="button"
               className="businz-sa-mobile-btn"
@@ -524,44 +661,219 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
               style={{
                 alignItems: 'center',
                 justifyContent: 'center',
-                width: 36,
-                height: 36,
+                width: 40,
+                height: 40,
                 borderRadius: 10,
                 border: '1px solid #E2E8F0',
                 background: '#FFFFFF',
                 color: '#1E293B',
                 cursor: 'pointer',
+                flexShrink: 0,
               }}
               aria-label="Open navigation menu"
             >
               <Menu size={18} />
             </button>
-            <span style={{ fontSize: 15, fontWeight: 700, color: '#1E293B' }}>
-              {selectedCompanyId
-                ? `Companies / ${companyDetail?.company?.companyName || 'Company Details'}`
-                : navItems.find((i) => i.key === nav)?.label}
-            </span>
+            <div className="sa-topbar-mobile-brand">
+              <img src="/logo.png" alt="BUSINZ" style={{ width: 28, height: 28, borderRadius: 7, objectFit: 'contain' }} />
+              <span style={{ fontSize: 15, fontWeight: 800, color: '#1E293B' }}>
+                BUSINZ <span style={{ color: '#0E7490' }}>HRMS</span>
+              </span>
+            </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onLogout}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '7px 14px',
-              borderRadius: 10,
-              border: 'none',
-              background: '#0E7490',
-              color: '#FFFFFF',
-              fontSize: 13,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            <LogOut size={14} /> Sign Out
-          </button>
+          {/* Single Top-Right Profile Menu (email, role, Security & 2FA, Sign Out) */}
+          <div ref={profileMenuRef} style={{ position: 'relative', flexShrink: 0 }}>
+            <button
+              type="button"
+              data-testid="sa-profile-menu-btn"
+              aria-haspopup="menu"
+              aria-expanded={profileMenuOpen}
+              onClick={() => setProfileMenuOpen((open) => !open)}
+              className="sa-btn-secondary"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 10,
+                height: 40,
+                padding: '0 12px 0 6px',
+                borderRadius: 12,
+                border: profileMenuOpen ? '1px solid #0E7490' : '1px solid #E2E8F0',
+                background: '#FFFFFF',
+                color: '#1E293B',
+                cursor: 'pointer',
+                maxWidth: '100%',
+              }}
+            >
+              <span
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 9999,
+                  background: '#0E7490',
+                  color: '#FFFFFF',
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  display: 'grid',
+                  placeItems: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                {adminInitials}
+              </span>
+              <span
+                className="sa-profile-email-trigger"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'flex-start',
+                  lineHeight: 1.2,
+                  maxWidth: 190,
+                  overflow: 'hidden',
+                }}
+              >
+                <span
+                  title={adminEmail}
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 600,
+                    color: '#1E293B',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    maxWidth: '100%',
+                  }}
+                >
+                  {adminEmail}
+                </span>
+                <span style={{ fontSize: 11, fontWeight: 600, color: '#0E7490' }}>Platform Super Admin</span>
+              </span>
+              <ChevronDown
+                size={15}
+                color="#64748B"
+                style={{
+                  flexShrink: 0,
+                  transform: profileMenuOpen ? 'rotate(180deg)' : 'none',
+                  transition: 'transform 0.15s ease',
+                }}
+              />
+            </button>
+
+            {profileMenuOpen && (
+              <div
+                data-testid="sa-profile-menu"
+                role="menu"
+                style={{
+                  position: 'absolute',
+                  top: 'calc(100% + 8px)',
+                  right: 0,
+                  width: 268,
+                  background: '#FFFFFF',
+                  border: '1px solid #E7ECF3',
+                  borderRadius: 14,
+                  boxShadow: '0 20px 25px -5px rgba(15, 23, 42, 0.10), 0 8px 10px -6px rgba(15, 23, 42, 0.04)',
+                  overflow: 'hidden',
+                  zIndex: 60,
+                }}
+              >
+                <div style={{ padding: '14px 16px', background: '#FAFBFD', borderBottom: '1px solid #E7ECF3' }}>
+                  <div
+                    title={adminEmail}
+                    style={{
+                      fontSize: 13.5,
+                      fontWeight: 700,
+                      color: '#1E293B',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {adminEmail}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 6 }}>
+                    <span
+                      style={{
+                        display: 'inline-block',
+                        padding: '2px 8px',
+                        borderRadius: 9999,
+                        background: '#ECFEFF',
+                        color: '#0E7490',
+                        fontSize: 11,
+                        fontWeight: 700,
+                      }}
+                    >
+                      Platform Super Admin
+                    </span>
+                    <span style={{ fontSize: 11, color: '#64748B' }}>Timeout {timeoutMinutes}m</span>
+                  </div>
+                </div>
+
+                <div style={{ padding: 6, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="sa-profile-security-btn"
+                    className="sa-menu-item"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setSettingsTabPreset('security');
+                      setSelectedCompanyId(null);
+                      setNav('settings');
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      width: '100%',
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      border: 'none',
+                      background: 'transparent',
+                      color: '#1E293B',
+                      fontSize: 13.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <ShieldCheck size={16} color="#0E7490" />
+                    Security & 2FA
+                  </button>
+
+                  <div style={{ height: 1, background: '#F1F5F9', margin: '4px 6px' }} />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="sa-profile-signout-btn"
+                    className="sa-menu-item-danger"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      onLogout();
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      width: '100%',
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      border: 'none',
+                      background: 'transparent',
+                      color: '#B91C1C',
+                      fontSize: 13.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <LogOut size={16} />
+                    Sign Out
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </header>
 
         {/* Notice Toast (avoid duplicating the active DB error banner/card) */}
@@ -631,7 +943,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
         )}
 
         {/* Active Page Body */}
-        <main style={{ padding: 24, maxWidth: 1360, width: '100%', margin: '0 auto', boxSizing: 'border-box' }}>
+        <main className="businz-sa-main-inner">
           {selectedCompanyId ? (
             <CompanyDetailPage
               detail={companyDetail}
@@ -711,6 +1023,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
             />
           ) : (
             <SettingsView
+              initialSubTab={settingsTabPreset}
               onNotify={notify}
               onSessionTimeoutUpdated={(mins) => setTimeoutMinutes(mins)}
             />
@@ -737,45 +1050,45 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
 
       {/* Quick Action Modal: Start Trial */}
       {showStartTrialModal && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(15,23,42,0.45)', display: 'grid', placeItems: 'center', padding: 16 }}>
-          <div style={{ width: '100%', maxWidth: 460, background: '#FFFFFF', borderRadius: 20, border: '1px solid #E7ECF3', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)' }}>
-            <div style={{ padding: '16px 22px', borderBottom: '1px solid #E7ECF3', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>Start Free Trial</h3>
-              <button type="button" onClick={() => setShowStartTrialModal(false)} style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer' }}>
+        <div style={PORTAL_UI.modalOverlay}>
+          <div style={{ width: '100%', maxWidth: 500, background: '#FFFFFF', borderRadius: 20, border: '1px solid #E7ECF3', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)', overflow: 'hidden' }}>
+            <div style={PORTAL_UI.modalHeader}>
+              <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: '#1E293B' }}>Start Free Trial</h3>
+              <button type="button" onClick={() => setShowStartTrialModal(false)} style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer', padding: 4 }} aria-label="Close">
                 <X size={18} />
               </button>
             </div>
-            <div style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={PORTAL_UI.modalBody}>
               <div>
-                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Company</label>
-                <select value={trialCompanyId} onChange={(e) => setTrialCompanyId(e.target.value)} style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF' }}>
+                <label style={PORTAL_UI.label}>Company</label>
+                <select value={trialCompanyId} onChange={(e) => setTrialCompanyId(e.target.value)} style={PORTAL_UI.select}>
                   {nonLegacyCompanies.map((c) => (
                     <option key={c.id} value={c.id}>{c.name} ({c.companyCode})</option>
                   ))}
                 </select>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 120px', gap: 10 }}>
+              <div className="sa-form-grid-2">
                 <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Trial Plan</label>
-                  <select value={trialPlanCode} onChange={(e) => setTrialPlanCode(e.target.value)} style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF' }}>
+                  <label style={PORTAL_UI.label}>Trial Plan</label>
+                  <select value={trialPlanCode} onChange={(e) => setTrialPlanCode(e.target.value)} style={PORTAL_UI.select}>
                     {plans.filter((p) => p.code !== 'GRANDFATHERED_VRM' && p.isActive).map((p) => (
                       <option key={p.code} value={p.code}>{p.name}</option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Days</label>
-                  <input type="number" min={1} max={365} value={trialDaysInput} onChange={(e) => setTrialDaysInput(e.target.value)} style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1' }} />
+                  <label style={PORTAL_UI.label}>Trial Days</label>
+                  <input type="number" min={1} max={365} value={trialDaysInput} onChange={(e) => setTrialDaysInput(e.target.value)} style={PORTAL_UI.input} />
                 </div>
               </div>
               <div>
-                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Reason</label>
-                <input value={trialReason} onChange={(e) => setTrialReason(e.target.value)} placeholder="e.g. Evaluation trial approved" style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1' }} />
+                <label style={PORTAL_UI.label}>Reason</label>
+                <input value={trialReason} onChange={(e) => setTrialReason(e.target.value)} placeholder="e.g. Evaluation trial approved" style={PORTAL_UI.input} />
               </div>
             </div>
-            <div style={{ padding: '14px 22px', borderTop: '1px solid #E7ECF3', display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button type="button" onClick={() => setShowStartTrialModal(false)} style={{ padding: '8px 16px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
-              <button type="button" disabled={modalBusy} onClick={handleStartTrialSubmit} style={{ padding: '8px 16px', borderRadius: 10, border: 'none', background: '#0E7490', color: '#FFFFFF', fontWeight: 600, cursor: 'pointer' }}>
+            <div style={PORTAL_UI.modalFooter}>
+              <button type="button" className="sa-btn-secondary" onClick={() => setShowStartTrialModal(false)} style={PORTAL_UI.btnSecondary}>Cancel</button>
+              <button type="button" className="sa-btn-primary" disabled={modalBusy} onClick={handleStartTrialSubmit} style={PORTAL_UI.btnPrimary}>
                 {modalBusy ? 'Starting…' : 'Start Trial'}
               </button>
             </div>
@@ -785,82 +1098,84 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
 
       {/* Quick Action Modal: Record Payment */}
       {showRecordPayModal && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(15,23,42,0.45)', display: 'grid', placeItems: 'center', padding: 16 }}>
-          <div style={{ width: '100%', maxWidth: 500, background: '#FFFFFF', borderRadius: 20, border: '1px solid #E7ECF3', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)' }}>
-            <div style={{ padding: '16px 22px', borderBottom: '1px solid #E7ECF3', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>Record Subscription Payment</h3>
-              <button type="button" onClick={() => setShowRecordPayModal(false)} style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer' }}>
+        <div style={PORTAL_UI.modalOverlay}>
+          <div style={{ width: '100%', maxWidth: 560, maxHeight: '90vh', overflow: 'hidden', display: 'flex', flexDirection: 'column', background: '#FFFFFF', borderRadius: 20, border: '1px solid #E7ECF3', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)' }}>
+            <div style={PORTAL_UI.modalHeader}>
+              <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: '#1E293B' }}>Record Subscription Payment</h3>
+              <button type="button" onClick={() => setShowRecordPayModal(false)} style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer', padding: 4 }} aria-label="Close">
                 <X size={18} />
               </button>
             </div>
-            <div style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ ...PORTAL_UI.modalBody, overflowY: 'auto' }}>
               <div>
-                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Company *</label>
-                <select value={payCompanyId} onChange={(e) => setPayCompanyId(e.target.value)} style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF' }}>
+                <label style={PORTAL_UI.label}>Company *</label>
+                <select value={payCompanyId} onChange={(e) => setPayCompanyId(e.target.value)} style={PORTAL_UI.select}>
                   {nonLegacyCompanies.map((c) => (
                     <option key={c.id} value={c.id}>{c.name} ({c.companyCode})</option>
                   ))}
                 </select>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div className="sa-form-grid-2">
                 <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Plan</label>
-                  <select value={payPlanCode} onChange={(e) => setPayPlanCode(e.target.value)} style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF' }}>
+                  <label style={PORTAL_UI.label}>Plan</label>
+                  <select value={payPlanCode} onChange={(e) => setPayPlanCode(e.target.value)} style={PORTAL_UI.select}>
                     {plans.filter((p) => p.code !== 'GRANDFATHERED_VRM' && p.isActive).map((p) => (
                       <option key={p.code} value={p.code}>{p.name}</option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Period</label>
-                  <select value={payPeriod} onChange={(e) => setPayPeriod(e.target.value as any)} style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF' }}>
+                  <label style={PORTAL_UI.label}>Billing Period</label>
+                  <select value={payPeriod} onChange={(e) => setPayPeriod(e.target.value as any)} style={PORTAL_UI.select}>
                     <option value="MONTHLY">Monthly</option>
                     <option value="ANNUAL">Yearly</option>
                     <option value="CUSTOM">Custom</option>
                   </select>
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+              <div className="sa-form-grid-2">
                 <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Amount (₹) *</label>
-                  <input type="number" min={1} value={payAmount} onChange={(e) => setPayAmount(e.target.value)} placeholder="e.g. 14999" style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', boxSizing: 'border-box' }} />
+                  <label style={PORTAL_UI.label}>Amount (₹) *</label>
+                  <input type="number" min={1} value={payAmount} onChange={(e) => setPayAmount(e.target.value)} placeholder="e.g. 14999" style={PORTAL_UI.input} />
                 </div>
                 <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Payment Date</label>
-                  <input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} style={{ width: '100%', padding: '9px 10px', borderRadius: 10, border: '1px solid #CBD5E1', boxSizing: 'border-box' }} />
+                  <label style={PORTAL_UI.label}>Payment Date</label>
+                  <input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} style={PORTAL_UI.input} />
                 </div>
+              </div>
+              <div className="sa-form-grid-2">
                 <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Method</label>
-                  <select value={payMethod} onChange={(e) => setPayMethod(e.target.value)} style={{ width: '100%', padding: '9px 10px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF' }}>
+                  <label style={PORTAL_UI.label}>Payment Method</label>
+                  <select value={payMethod} onChange={(e) => setPayMethod(e.target.value)} style={PORTAL_UI.select}>
                     <option value="BANK_TRANSFER">Bank Transfer / NEFT</option>
                     <option value="UPI">UPI</option>
                     <option value="CHEQUE">Cheque</option>
                     <option value="CARD">Card</option>
                   </select>
                 </div>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>UTR / Reference *</label>
-                  <input value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="e.g. UTR20261215001" style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1' }} />
-                </div>
-                <div>
-                  <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Proof Note / Receipt Name</label>
-                  <input value={payProofName} onChange={(e) => setPayProofName(e.target.value)} placeholder="e.g. bank-slip.pdf" style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1' }} />
+                  <label style={PORTAL_UI.label}>UTR / Reference *</label>
+                  <input value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="e.g. UTR20261215001" style={PORTAL_UI.input} />
                 </div>
               </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#334155', cursor: 'pointer' }}>
+              <div className="sa-form-grid-2">
+                <div>
+                  <label style={PORTAL_UI.label}>Proof Note / Receipt Name</label>
+                  <input value={payProofName} onChange={(e) => setPayProofName(e.target.value)} placeholder="e.g. bank-slip.pdf" style={PORTAL_UI.input} />
+                </div>
+                <div>
+                  <label style={PORTAL_UI.label}>Notes</label>
+                  <input value={payReason} onChange={(e) => setPayReason(e.target.value)} placeholder="Optional audit note" style={PORTAL_UI.input} />
+                </div>
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13.5, color: '#334155', cursor: 'pointer' }}>
                 <input type="checkbox" checked={payVerifyNow} onChange={(e) => setPayVerifyNow(e.target.checked)} style={{ accentColor: '#0E7490' }} />
                 <span>Approve immediately and activate/renew company</span>
               </label>
-              <div>
-                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Notes</label>
-                <input value={payReason} onChange={(e) => setPayReason(e.target.value)} placeholder="Optional audit note" style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1' }} />
-              </div>
             </div>
-            <div style={{ padding: '14px 22px', borderTop: '1px solid #E7ECF3', display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button type="button" onClick={() => setShowRecordPayModal(false)} style={{ padding: '8px 16px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
-              <button type="button" disabled={modalBusy} onClick={handleRecordPaymentSubmit} style={{ padding: '8px 16px', borderRadius: 10, border: 'none', background: '#0E7490', color: '#FFFFFF', fontWeight: 600, cursor: 'pointer' }}>
+            <div style={PORTAL_UI.modalFooter}>
+              <button type="button" className="sa-btn-secondary" onClick={() => setShowRecordPayModal(false)} style={PORTAL_UI.btnSecondary}>Cancel</button>
+              <button type="button" className="sa-btn-primary" disabled={modalBusy} onClick={handleRecordPaymentSubmit} style={PORTAL_UI.btnPrimary}>
                 {modalBusy ? 'Saving…' : 'Save Payment'}
               </button>
             </div>
@@ -870,41 +1185,36 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
 
       {/* Suspend / Reactivate Confirmation Modal (from Companies list) */}
       {suspendTarget && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(15,23,42,0.45)', display: 'grid', placeItems: 'center', padding: 16 }}>
-          <div style={{ width: '100%', maxWidth: 460, background: '#FFFFFF', borderRadius: 20, border: '1px solid #E7ECF3', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)' }}>
-            <div style={{ padding: '16px 22px', borderBottom: '1px solid #E7ECF3', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
+        <div style={PORTAL_UI.modalOverlay}>
+          <div style={{ width: '100%', maxWidth: 480, background: '#FFFFFF', borderRadius: 20, border: '1px solid #E7ECF3', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)', overflow: 'hidden' }}>
+            <div style={PORTAL_UI.modalHeader}>
+              <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: '#1E293B' }}>
                 {suspendTarget.action === 'SUSPEND' ? `Suspend ${suspendTarget.company.name}` : `Reactivate ${suspendTarget.company.name}`}
               </h3>
-              <button type="button" onClick={() => setSuspendTarget(null)} style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer' }}>
+              <button type="button" onClick={() => setSuspendTarget(null)} style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer', padding: 4 }} aria-label="Close">
                 <X size={18} />
               </button>
             </div>
-            <div style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <p style={{ margin: 0, fontSize: 13, color: '#475569' }}>
+            <div style={PORTAL_UI.modalBody}>
+              <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.5, color: '#475569' }}>
                 {suspendTarget.action === 'SUSPEND'
                   ? 'Access for this company will be paused immediately. No employee, attendance, or payroll data will be deleted, and other companies will not be affected.'
                   : 'Workspace access will be restored immediately with all preserved company data.'}
               </p>
               <div>
-                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Reason (required) *</label>
-                <textarea rows={3} value={suspendReason} onChange={(e) => setSuspendReason(e.target.value)} placeholder="Enter reason for Activity Log…" style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14 }} />
+                <label style={PORTAL_UI.label}>Reason (required) *</label>
+                <textarea rows={3} value={suspendReason} onChange={(e) => setSuspendReason(e.target.value)} placeholder="Enter reason for Activity Log…" style={PORTAL_UI.textarea} />
               </div>
             </div>
-            <div style={{ padding: '14px 22px', borderTop: '1px solid #E7ECF3', display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button type="button" onClick={() => setSuspendTarget(null)} style={{ padding: '8px 16px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+            <div style={PORTAL_UI.modalFooter}>
+              <button type="button" className="sa-btn-secondary" onClick={() => setSuspendTarget(null)} style={PORTAL_UI.btnSecondary}>Cancel</button>
               <button
                 type="button"
                 disabled={modalBusy}
                 onClick={handleSuspendConfirm}
                 style={{
-                  padding: '8px 16px',
-                  borderRadius: 10,
-                  border: 'none',
+                  ...PORTAL_UI.btnPrimary,
                   background: suspendTarget.action === 'SUSPEND' ? '#DC2626' : '#15803D',
-                  color: '#FFFFFF',
-                  fontWeight: 600,
-                  cursor: 'pointer',
                 }}
               >
                 {modalBusy ? 'Updating…' : suspendTarget.action === 'SUSPEND' ? 'Confirm Suspend' : 'Confirm Reactivate'}
@@ -913,45 +1223,33 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
           </div>
         </div>
       )}
+
       {/* Archive / Restore Confirmation Modal (NO permanent delete!) */}
       {archiveTarget && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(15,23,42,0.45)', display: 'grid', placeItems: 'center', padding: 16 }}>
-          <div style={{ width: '100%', maxWidth: 460, background: '#FFFFFF', borderRadius: 20, border: '1px solid #E7ECF3', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)' }}>
-            <div style={{ padding: '16px 22px', borderBottom: '1px solid #E7ECF3', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
+        <div style={PORTAL_UI.modalOverlay}>
+          <div style={{ width: '100%', maxWidth: 480, background: '#FFFFFF', borderRadius: 20, border: '1px solid #E7ECF3', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)', overflow: 'hidden' }}>
+            <div style={PORTAL_UI.modalHeader}>
+              <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: '#1E293B' }}>
                 {archiveTarget.action === 'ARCHIVE' ? `Archive ${archiveTarget.company.name}` : `Restore ${archiveTarget.company.name}`}
               </h3>
-              <button type="button" onClick={() => setArchiveTarget(null)} style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer' }}>
+              <button type="button" onClick={() => setArchiveTarget(null)} style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer', padding: 4 }} aria-label="Close">
                 <X size={18} />
               </button>
             </div>
-            <div style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <p style={{ margin: 0, fontSize: 13, color: '#475569' }}>
+            <div style={PORTAL_UI.modalBody}>
+              <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.5, color: '#475569' }}>
                 {archiveTarget.action === 'ARCHIVE'
                   ? 'Archiving hides this company from active lists and blocks logins while keeping 100% of its employees, payroll, attendance, and documents safely preserved. You can restore it anytime.'
                   : 'Restoring returns this company to active lists with all preserved records intact.'}
               </p>
               <div>
-                <label style={{ display: 'block', fontSize: 13, fontWeight: 600, marginBottom: 4 }}>Reason (required) *</label>
-                <textarea rows={3} value={archiveReason} onChange={(e) => setArchiveReason(e.target.value)} placeholder="Enter reason for Activity Log…" style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }} />
+                <label style={PORTAL_UI.label}>Reason (required) *</label>
+                <textarea rows={3} value={archiveReason} onChange={(e) => setArchiveReason(e.target.value)} placeholder="Enter reason for Activity Log…" style={PORTAL_UI.textarea} />
               </div>
             </div>
-            <div style={{ padding: '14px 22px', borderTop: '1px solid #E7ECF3', display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button type="button" onClick={() => setArchiveTarget(null)} style={{ padding: '8px 16px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
-              <button
-                type="button"
-                disabled={modalBusy}
-                onClick={handleArchiveConfirm}
-                style={{
-                  padding: '8px 16px',
-                  borderRadius: 10,
-                  border: 'none',
-                  background: '#0E7490',
-                  color: '#FFFFFF',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
+            <div style={PORTAL_UI.modalFooter}>
+              <button type="button" className="sa-btn-secondary" onClick={() => setArchiveTarget(null)} style={PORTAL_UI.btnSecondary}>Cancel</button>
+              <button type="button" className="sa-btn-primary" disabled={modalBusy} onClick={handleArchiveConfirm} style={PORTAL_UI.btnPrimary}>
                 {modalBusy ? 'Updating…' : archiveTarget.action === 'ARCHIVE' ? 'Confirm Archive' : 'Confirm Restore'}
               </button>
             </div>

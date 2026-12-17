@@ -462,7 +462,18 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, sessionNot
 
         {/* Main Content Area */}
         <div style={{ maxWidth: '480px', margin: 'auto 0', zIndex: 2, padding: '40px 0' }}>
+          <style>{`
+            h1.login-hero-heading {
+              color: #FFFFFF !important;
+              font-size: 3rem !important;
+              font-weight: 800 !important;
+              line-height: 1.15 !important;
+              letter-spacing: -0.03em !important;
+              margin: 0 0 28px 0 !important;
+            }
+          `}</style>
           <h1
+            className="login-hero-heading"
             style={{
               fontSize: '3rem',
               fontWeight: 800,
@@ -476,7 +487,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, sessionNot
             <br />
             <span
               style={{
-                background: 'linear-gradient(90deg, #0E7490 0%, #38bdf8 100%)',
+                background: 'linear-gradient(90deg, #38BDF8 0%, #E0F2FE 100%)',
                 WebkitBackgroundClip: 'text',
                 WebkitTextFillColor: 'transparent',
               }}

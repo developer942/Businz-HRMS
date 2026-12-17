@@ -6,18 +6,27 @@ import {
   type SuperAdminSecuritySettings,
   type SystemJobDescriptor,
 } from '../../services/saasService';
-import { formatDateTimeDDMMYYYY, formatStatusLabel, getStatusBadgeStyle } from './portalHelpers';
+import { PORTAL_UI, formatDateTimeDDMMYYYY, formatStatusLabel, getStatusBadgeStyle } from './portalHelpers';
 import { PortalStateCard } from './PortalStateCard';
 
+export type SettingsTab = 'jobs' | 'security' | 'alerts';
+
 interface SettingsViewProps {
+  initialSubTab?: SettingsTab;
   onNotify: (type: 'success' | 'error', text: string) => void;
   onSessionTimeoutUpdated: (minutes: number) => void;
 }
 
-type SettingsTab = 'jobs' | 'security' | 'alerts';
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  initialSubTab = 'jobs',
+  onNotify,
+  onSessionTimeoutUpdated,
+}) => {
+  const [subTab, setSubTab] = useState<SettingsTab>(initialSubTab);
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionTimeoutUpdated }) => {
-  const [subTab, setSubTab] = useState<SettingsTab>('jobs');
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [jobs, setJobs] = useState<SystemJobDescriptor[]>([]);
   const [runningJob, setRunningJob] = useState<string | null>(null);
   const [security, setSecurity] = useState<SuperAdminSecuritySettings | null>(null);
@@ -143,15 +152,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      <div>
-        <h2 style={{ margin: 0, fontSize: 24, fontWeight: 700, color: '#1E293B' }}>Settings</h2>
-        <p style={{ margin: '4px 0 0', fontSize: 14, color: '#64748B' }}>
-          Manage automated system jobs, Super Admin two-factor login, session timeout, and renewal alert rules.
-        </p>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: PORTAL_UI.gap }}>
+      {/* Single Page Title */}
+      <div className="sa-page-header">
+        <div className="sa-page-header-left">
+          <h2 style={PORTAL_UI.pageTitle}>Settings</h2>
+          <p style={PORTAL_UI.pageSubtitle}>
+            Manage automated system jobs, two-factor login, session timeout, and renewal alert rules.
+          </p>
+        </div>
       </div>
 
-      {/* Sub-tabs */}
+      {/* Sub-tabs (40px height) */}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         {[
           { key: 'jobs', label: 'System Jobs', icon: <Sliders size={15} /> },
@@ -168,14 +180,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 7,
-                padding: '9px 16px',
+                height: 40,
+                padding: '0 16px',
                 borderRadius: 12,
                 border: active ? '1px solid #0E7490' : '1px solid #E7ECF3',
                 background: active ? '#0E7490' : '#FFFFFF',
                 color: active ? '#FFFFFF' : '#334155',
-                fontSize: 14,
+                fontSize: 13.5,
                 fontWeight: 600,
                 cursor: 'pointer',
+                whiteSpace: 'nowrap',
               }}
             >
               {t.icon}
@@ -194,7 +208,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
         <>
       {/* SUB-TAB 1: SYSTEM JOBS */}
       {subTab === 'jobs' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {loading && jobs.length === 0 ? (
             <div style={{ padding: 32, textAlign: 'center', color: '#64748B' }}>Loading system jobs…</div>
           ) : (
@@ -202,27 +216,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
               <div
                 key={job.jobKey}
                 style={{
-                  background: '#FFFFFF',
-                  border: '1px solid #E7ECF3',
-                  borderRadius: 16,
-                  padding: 20,
+                  ...PORTAL_UI.card,
                   display: 'flex',
                   flexWrap: 'wrap',
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   gap: 16,
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
                 }}
               >
-                <div style={{ flex: '1 1 320px' }}>
+                <div style={{ flex: '1 1 320px', minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                    <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#1E293B' }}>{job.name}</h3>
-                    <span style={{ ...getStatusBadgeStyle(job.lastStatus), padding: '3px 10px', borderRadius: 9999, fontSize: 11, fontWeight: 600 }}>
+                    <h3 style={PORTAL_UI.sectionTitle}>{job.name}</h3>
+                    <span style={{ ...getStatusBadgeStyle(job.lastStatus), padding: '3px 10px', borderRadius: 9999, fontSize: 11.5, fontWeight: 600 }}>
                       {formatStatusLabel(job.lastStatus)}
                     </span>
                   </div>
                   <p style={{ margin: '6px 0 0', fontSize: 13, color: '#64748B' }}>{job.description}</p>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, marginTop: 10, fontSize: 12, color: '#475569' }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, marginTop: 10, fontSize: 12.5, color: '#475569' }}>
                     <span>Schedule: <strong>{job.scheduleLabel}</strong></span>
                     <span>Last run: <strong>{formatDateTimeDDMMYYYY(job.lastRunAt)}</strong></span>
                     {job.lastTriggeredBy && <span>Triggered by: <strong>{job.lastTriggeredBy}</strong></span>}
@@ -239,16 +249,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
                   disabled={runningJob === job.jobKey}
                   onClick={() => handleRunJob(job.jobKey)}
                   style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    padding: '9px 16px',
-                    borderRadius: 12,
+                    ...PORTAL_UI.btnSecondary,
                     border: '1px solid #0E7490',
                     background: '#ECFEFF',
                     color: '#0E7490',
-                    fontSize: 13,
-                    fontWeight: 600,
                     cursor: runningJob === job.jobKey ? 'wait' : 'pointer',
                   }}
                 >
@@ -262,14 +266,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
 
       {/* SUB-TAB 2: SECURITY & 2FA */}
       {subTab === 'security' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: PORTAL_UI.gap }}>
           {/* Two-Factor Authentication Card */}
-          <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, padding: 22 }}>
+          <div style={PORTAL_UI.card}>
             <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <KeyRound size={18} color="#0E7490" />
-                  <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: '#1E293B' }}>
+                  <h3 style={PORTAL_UI.sectionTitle}>
                     Two-Factor Login (Authenticator App)
                   </h3>
                 </div>
@@ -285,6 +289,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
                   fontWeight: 700,
                   background: security?.totpEnabled ? '#DCFCE7' : '#FEF3C7',
                   color: security?.totpEnabled ? '#15803D' : '#B45309',
+                  whiteSpace: 'nowrap',
                 }}
               >
                 {security?.totpEnabled ? '2FA Enabled' : '2FA Not Enabled'}
@@ -295,8 +300,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
               <div style={{ marginTop: 16 }}>
                 <button
                   type="button"
+                  className="sa-btn-primary"
                   onClick={handleStart2fa}
-                  style={{ padding: '10px 18px', borderRadius: 12, border: 'none', background: '#0E7490', color: '#FFFFFF', fontSize: 14, fontWeight: 600, cursor: 'pointer' }}
+                  style={PORTAL_UI.btnPrimary}
                 >
                   Set Up Two-Factor Login
                 </button>
@@ -308,19 +314,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
                 <div style={{ fontSize: 14, fontWeight: 600, color: '#1E293B' }}>
                   1. Add this key to your Authenticator App ({setupData.account})
                 </div>
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                   <code style={{ padding: '8px 12px', borderRadius: 8, background: '#FFFFFF', border: '1px solid #CBD5E1', fontSize: 14, letterSpacing: 1.5, fontWeight: 700 }}>
                     {setupData.secret}
                   </code>
                   <button
                     type="button"
+                    className="sa-btn-secondary"
                     onClick={() => {
                       navigator.clipboard?.writeText(setupData.secret);
                       onNotify('success', 'Authenticator key copied.');
                     }}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '8px 12px', borderRadius: 8, border: '1px solid #CBD5E1', background: '#FFFFFF', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
+                    style={PORTAL_UI.btnSecondary}
                   >
-                    <Copy size={13} /> Copy Key
+                    <Copy size={14} /> Copy Key
                   </button>
                 </div>
                 <div style={{ fontSize: 12, color: '#64748B', wordBreak: 'break-all' }}>
@@ -334,19 +341,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
                     value={totpCode}
                     onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                     placeholder="123456"
-                    style={{ width: 160, padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 16, letterSpacing: 3, textAlign: 'center' }}
+                    style={{ ...PORTAL_UI.input, width: 160, fontSize: 16, letterSpacing: 3, textAlign: 'center' }}
                   />
                   <button
                     type="button"
                     onClick={handleConfirm2fa}
-                    style={{ padding: '10px 18px', borderRadius: 10, border: 'none', background: '#15803D', color: '#FFFFFF', fontWeight: 600, cursor: 'pointer' }}
+                    style={{ ...PORTAL_UI.btnPrimary, background: '#15803D' }}
                   >
                     Verify & Enable 2FA
                   </button>
                   <button
                     type="button"
+                    className="sa-btn-secondary"
                     onClick={() => setSetupData(null)}
-                    style={{ padding: '10px 14px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', color: '#475569', cursor: 'pointer' }}
+                    style={PORTAL_UI.btnSecondary}
                   >
                     Cancel
                   </button>
@@ -370,27 +378,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
             )}
 
             {security?.totpEnabled && (
-              <div style={{ marginTop: 16, padding: 14, borderRadius: 12, background: '#FAFBFD', border: '1px solid #E2E8F0' }}>
-                <div style={{ fontSize: 13, color: '#475569', marginBottom: 10 }}>
+              <div style={{ marginTop: 16, padding: 16, borderRadius: 12, background: '#FAFBFD', border: '1px solid #E2E8F0' }}>
+                <div style={{ fontSize: 13, color: '#475569', marginBottom: 12 }}>
                   Recovery codes remaining: <strong>{security.backupCodesRemaining}</strong> · Verified: {formatDateTimeDDMMYYYY(security.totpVerifiedAt)}
                 </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
                   <input
                     value={disableCode}
                     onChange={(e) => setDisableCode(e.target.value)}
                     placeholder="Current 6-digit code or backup code"
-                    style={{ padding: '8px 12px', borderRadius: 9, border: '1px solid #CBD5E1', fontSize: 13, width: 220 }}
+                    style={{ ...PORTAL_UI.input, width: 230 }}
                   />
                   <input
                     value={disableReason}
                     onChange={(e) => setDisableReason(e.target.value)}
                     placeholder="Reason for disabling"
-                    style={{ padding: '8px 12px', borderRadius: 9, border: '1px solid #CBD5E1', fontSize: 13, flex: '1 1 180px' }}
+                    style={{ ...PORTAL_UI.input, flex: '1 1 200px', width: 'auto' }}
                   />
                   <button
                     type="button"
                     onClick={handleDisable2fa}
-                    style={{ padding: '8px 14px', borderRadius: 9, border: '1px solid #FECACA', background: '#FEF2F2', color: '#B91C1C', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}
+                    style={{ ...PORTAL_UI.btnSecondary, border: '1px solid #FECACA', background: '#FEF2F2', color: '#B91C1C' }}
                   >
                     Disable 2FA
                   </button>
@@ -400,10 +408,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
           </div>
 
           {/* Session Timeout Card */}
-          <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, padding: 22 }}>
+          <div style={PORTAL_UI.card}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Clock size={18} color="#0E7490" />
-              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: '#1E293B' }}>Super Admin Session Timeout</h3>
+              <h3 style={PORTAL_UI.sectionTitle}>Super Admin Session Timeout</h3>
             </div>
             <p style={{ margin: '4px 0 14px', fontSize: 13, color: '#64748B' }}>
               Automatically signs out the Super Admin Portal after inactivity and enforces strict server-side token expiry.
@@ -415,7 +423,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
                   type="button"
                   onClick={() => setTimeoutInput(String(m))}
                   style={{
-                    padding: '7px 14px',
+                    height: 40,
+                    padding: '0 14px',
                     borderRadius: 10,
                     border: Number(timeoutInput) === m ? '1px solid #0E7490' : '1px solid #CBD5E1',
                     background: Number(timeoutInput) === m ? '#0E7490' : '#FFFFFF',
@@ -434,13 +443,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
                 max={480}
                 value={timeoutInput}
                 onChange={(e) => setTimeoutInput(e.target.value)}
-                style={{ width: 90, padding: '8px 10px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14 }}
+                style={{ ...PORTAL_UI.input, width: 92 }}
               />
               <button
                 type="button"
+                className="sa-btn-primary"
                 disabled={savingTimeout}
                 onClick={handleSaveTimeout}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 16px', borderRadius: 10, border: 'none', background: '#0E7490', color: '#FFFFFF', fontSize: 13, fontWeight: 600, cursor: 'pointer' }}
+                style={PORTAL_UI.btnPrimary}
               >
                 <Check size={14} /> {savingTimeout ? 'Saving…' : 'Save Timeout'}
               </button>
@@ -448,10 +458,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
           </div>
 
           {/* Data Privacy Boundary Card */}
-          <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, padding: 22 }}>
+          <div style={PORTAL_UI.card}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
               <Shield size={18} color="#15803D" />
-              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: '#1E293B' }}>Tenant Data Privacy Controls</h3>
+              <h3 style={PORTAL_UI.sectionTitle}>Tenant Data Privacy Controls</h3>
             </div>
             <p style={{ margin: '0 0 12px', fontSize: 13, color: '#64748B' }}>
               Enforced on the backend API so private employee data never enters the Super Admin Portal:
@@ -464,7 +474,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
                 'GPS locations & routes hidden',
                 'Company admins blocked (403)',
               ].map((item) => (
-                <div key={item} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', borderRadius: 10, background: '#F0FDF4', color: '#15803D', fontWeight: 600 }}>
+                <div key={item} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderRadius: 10, background: '#F0FDF4', color: '#15803D', fontWeight: 600 }}>
                   <Check size={14} /> {item}
                 </div>
               ))}
@@ -475,18 +485,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
 
       {/* SUB-TAB 3: RENEWAL ALERT RULES */}
       {subTab === 'alerts' && (
-        <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, padding: 20 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+        <div style={PORTAL_UI.card}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 16 }}>
             <div>
-              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#1E293B' }}>Renewal Reminder Schedule</h3>
+              <h3 style={PORTAL_UI.sectionTitle}>Renewal Reminder Schedule</h3>
               <p style={{ margin: '2px 0 0', fontSize: 13, color: '#64748B' }}>
                 Choose which days before expiry automatic reminders are queued (runs hourly via System Jobs).
               </p>
             </div>
             <button
               type="button"
+              className="sa-btn-primary"
               onClick={handleSaveAlertRules}
-              style={{ padding: '9px 16px', borderRadius: 10, border: 'none', background: '#0E7490', color: '#FFFFFF', fontWeight: 600, fontSize: 13, cursor: 'pointer' }}
+              style={PORTAL_UI.btnPrimary}
             >
               Save Schedule
             </button>
@@ -495,7 +506,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNotify, onSessionT
             {alertRules.map((rule, idx) => (
               <div
                 key={rule.milestoneDays}
-                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9' }}
+                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 14px', borderRadius: 12, background: '#FAFBFD', border: '1px solid #F1F5F9' }}
               >
                 <div style={{ fontSize: 14, fontWeight: 600, color: '#1E293B' }}>
                   {rule.milestoneDays === 0 ? 'On expiry day' : `${rule.milestoneDays} days before expiry`}

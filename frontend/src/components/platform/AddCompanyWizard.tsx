@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { saasService, type SaasPlanRecord } from '../../services/saasService';
 import { calculateCalendarBillingEnd } from '../../utils/billingDates';
-import { formatCurrencyINR, formatDateDDMMYYYY, isLocalTestEnvironment } from './portalHelpers';
+import { PORTAL_UI, formatCurrencyINR, formatDateDDMMYYYY, isLocalTestEnvironment } from './portalHelpers';
 import { PortalStateCard } from './PortalStateCard';
 
 interface AddCompanyWizardProps {
@@ -359,17 +359,7 @@ export const AddCompanyWizard: React.FC<AddCompanyWizardProps> = ({
   const stepLabels = ['Company', 'Plan', 'Modules & Limit', 'CEO Login', 'Payment', 'Review'];
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 1000,
-        background: 'rgba(15, 23, 42, 0.45)',
-        display: 'grid',
-        placeItems: 'center',
-        padding: 16,
-      }}
-    >
+    <div style={PORTAL_UI.modalOverlay}>
       <div
         style={{
           width: '100%',
@@ -385,18 +375,9 @@ export const AddCompanyWizard: React.FC<AddCompanyWizardProps> = ({
         }}
       >
         {/* Header */}
-        <div
-          style={{
-            padding: '16px 24px',
-            borderBottom: '1px solid #E7ECF3',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexShrink: 0,
-          }}
-        >
+        <div style={PORTAL_UI.modalHeader}>
           <div>
-            <h3 style={{ margin: 0, fontSize: 19, fontWeight: 700, color: '#1E293B' }}>
+            <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: '#1E293B' }}>
               {createdResult ? 'Company Created Successfully' : 'Add New Company'}
             </h3>
             <p style={{ margin: '2px 0 0', fontSize: 13, color: '#64748B' }}>
@@ -408,7 +389,7 @@ export const AddCompanyWizard: React.FC<AddCompanyWizardProps> = ({
           <button
             type="button"
             onClick={() => (createdResult ? onCreated(createdResult.companyId) : onClose())}
-            style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer', padding: 6 }}
+            style={{ background: 'none', border: 'none', color: '#64748B', cursor: 'pointer', padding: 4 }}
             aria-label="Close"
           >
             <X size={20} />
@@ -583,102 +564,88 @@ export const AddCompanyWizard: React.FC<AddCompanyWizardProps> = ({
                 </div>
               )}
 
-              {/* STEP 1: COMPANY DETAILS */}
+              {/* STEP 1: COMPANY DETAILS (Equal 2-Column Grid, 40px Inputs) */}
               {step === 1 && (
                 <>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 180px', gap: 14 }}>
+                  <div className="sa-form-grid-2">
                     <div>
-                      <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 5 }}>
-                        Company Name *
-                      </label>
+                      <label style={PORTAL_UI.label}>Company Name *</label>
                       <input
                         value={name}
                         onChange={(e) => setName(e.target.value)}
                         placeholder="e.g. Acme Manufacturing Pvt Ltd"
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }}
+                        style={PORTAL_UI.input}
                       />
                     </div>
                     <div>
-                      <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 5 }}>
-                        Company Code *
-                      </label>
+                      <label style={PORTAL_UI.label}>Company Code *</label>
                       <input
                         value={companyCode}
                         onChange={(e) => setCompanyCode(e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, ''))}
                         placeholder="e.g. ACME"
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }}
+                        style={PORTAL_UI.input}
                       />
                     </div>
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+                  <div className="sa-form-grid-2">
                     <div>
-                      <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 5 }}>
-                        GSTIN (optional)
-                      </label>
+                      <label style={PORTAL_UI.label}>GSTIN (optional)</label>
                       <input
                         value={gstin}
                         onChange={(e) => setGstin(e.target.value.toUpperCase())}
                         placeholder="e.g. 33AABCU9603R1ZM"
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }}
+                        style={PORTAL_UI.input}
                       />
                     </div>
                     <div>
-                      <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 5 }}>
-                        Contact Person
-                      </label>
+                      <label style={PORTAL_UI.label}>Contact Person</label>
                       <input
                         value={contactPerson}
                         onChange={(e) => setContactPerson(e.target.value)}
                         placeholder="e.g. Priya Sundaram"
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }}
+                        style={PORTAL_UI.input}
                       />
                     </div>
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+                  <div className="sa-form-grid-2">
                     <div>
-                      <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 5 }}>
-                        Company Email
-                      </label>
+                      <label style={PORTAL_UI.label}>Company Email</label>
                       <input
                         type="email"
                         value={contactEmail}
                         onChange={(e) => setContactEmail(e.target.value)}
                         placeholder="e.g. billing@acme.test"
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }}
+                        style={PORTAL_UI.input}
                       />
                     </div>
                     <div>
-                      <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 5 }}>
-                        Company Phone
-                      </label>
+                      <label style={PORTAL_UI.label}>Company Phone</label>
                       <input
                         value={contactPhone}
                         onChange={(e) => setContactPhone(e.target.value)}
                         placeholder="e.g. 9876500001"
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }}
+                        style={PORTAL_UI.input}
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 5 }}>
-                      Address
-                    </label>
+                    <label style={PORTAL_UI.label}>Address</label>
                     <textarea
                       rows={2}
                       value={address}
                       onChange={(e) => setAddress(e.target.value)}
                       placeholder="Registered office address, city, state"
-                      style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box', resize: 'vertical' }}
+                      style={PORTAL_UI.textarea}
                     />
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+                  <div className="sa-form-grid-2">
                     <div>
-                      <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 5 }}>Time Zone</label>
-                      <select value={timezone} onChange={(e) => setTimezone(e.target.value)} style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, background: '#FFFFFF' }}>
+                      <label style={PORTAL_UI.label}>Time Zone</label>
+                      <select value={timezone} onChange={(e) => setTimezone(e.target.value)} style={PORTAL_UI.select}>
                         <option value="Asia/Kolkata">Asia/Kolkata (IST)</option>
                         <option value="Asia/Dubai">Asia/Dubai (GST)</option>
                         <option value="Asia/Singapore">Asia/Singapore (SGT)</option>
@@ -686,8 +653,8 @@ export const AddCompanyWizard: React.FC<AddCompanyWizardProps> = ({
                       </select>
                     </div>
                     <div>
-                      <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 5 }}>Currency</label>
-                      <select value={currency} onChange={(e) => setCurrency(e.target.value)} style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, background: '#FFFFFF' }}>
+                      <label style={PORTAL_UI.label}>Currency</label>
+                      <select value={currency} onChange={(e) => setCurrency(e.target.value)} style={PORTAL_UI.select}>
                         <option value="INR">INR (₹)</option>
                         <option value="USD">USD ($)</option>
                         <option value="AED">AED</option>
@@ -887,7 +854,7 @@ export const AddCompanyWizard: React.FC<AddCompanyWizardProps> = ({
                       )}
 
                       {/* Live Price, Start Date & Renewal Date Summary */}
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10, padding: 14, borderRadius: 12, background: '#F8FAFC', border: '1px solid #E2E8F0' }}>
+                      <div className="sa-form-grid-3" style={{ padding: 14, borderRadius: 12, background: '#F8FAFC', border: '1px solid #E2E8F0' }}>
                         <div>
                           <div style={{ fontSize: 11, color: '#64748B', fontWeight: 600 }}>PRICE</div>
                           <div style={{ fontSize: 15, fontWeight: 700, color: '#1E293B', marginTop: 4 }}>
@@ -1022,38 +989,32 @@ export const AddCompanyWizard: React.FC<AddCompanyWizardProps> = ({
                     </div>
                   </div>
                   <div>
-                    <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 5 }}>
-                      CEO Full Name *
-                    </label>
+                    <label style={PORTAL_UI.label}>CEO Full Name *</label>
                     <input
                       value={adminName}
                       onChange={(e) => setAdminName(e.target.value)}
                       placeholder="e.g. Rajesh Kumar"
-                      style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }}
+                      style={PORTAL_UI.input}
                     />
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+                  <div className="sa-form-grid-2">
                     <div>
-                      <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 5 }}>
-                        CEO Work Email *
-                      </label>
+                      <label style={PORTAL_UI.label}>CEO Work Email *</label>
                       <input
                         type="email"
                         value={adminEmail}
                         onChange={(e) => setAdminEmail(e.target.value)}
                         placeholder="e.g. ceo@acme.test"
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }}
+                        style={PORTAL_UI.input}
                       />
                     </div>
                     <div>
-                      <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 5 }}>
-                        CEO Phone
-                      </label>
+                      <label style={PORTAL_UI.label}>CEO Phone</label>
                       <input
                         value={adminPhone}
                         onChange={(e) => setAdminPhone(e.target.value)}
                         placeholder="e.g. 9876500002"
-                        style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }}
+                        style={PORTAL_UI.input}
                       />
                     </div>
                   </div>
@@ -1107,42 +1068,36 @@ export const AddCompanyWizard: React.FC<AddCompanyWizardProps> = ({
                         : 'Company will be created with payment status "Not Paid". You can record payment anytime from Company Details or Payments.'}
                     </div>
                   ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 16, borderRadius: 14, background: '#FAFBFD', border: '1px solid #E2E8F0' }}>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, padding: 16, borderRadius: 14, background: '#FAFBFD', border: '1px solid #E2E8F0' }}>
+                      <div className="sa-form-grid-2">
                         <div>
-                          <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 4 }}>
-                            Amount ({currency}) *
-                          </label>
+                          <label style={PORTAL_UI.label}>Amount ({currency}) *</label>
                           <input
                             type="number"
                             min={1}
                             value={paymentAmount}
                             onChange={(e) => setPaymentAmount(e.target.value)}
                             placeholder="e.g. 2999"
-                            style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }}
+                            style={PORTAL_UI.input}
                           />
                         </div>
                         <div>
-                          <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 4 }}>
-                            Payment Date *
-                          </label>
+                          <label style={PORTAL_UI.label}>Payment Date *</label>
                           <input
                             type="date"
                             value={paymentDate}
                             onChange={(e) => setPaymentDate(e.target.value)}
-                            style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }}
+                            style={PORTAL_UI.input}
                           />
                         </div>
                       </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                      <div className="sa-form-grid-2">
                         <div>
-                          <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 4 }}>
-                            Payment Method *
-                          </label>
+                          <label style={PORTAL_UI.label}>Payment Method *</label>
                           <select
                             value={paymentMethod}
                             onChange={(e) => setPaymentMethod(e.target.value)}
-                            style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, background: '#FFFFFF' }}
+                            style={PORTAL_UI.select}
                           >
                             <option value="BANK_TRANSFER">Bank Transfer / NEFT / IMPS</option>
                             <option value="UPI">UPI</option>
@@ -1152,34 +1107,21 @@ export const AddCompanyWizard: React.FC<AddCompanyWizardProps> = ({
                           </select>
                         </div>
                         <div>
-                          <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 4 }}>
-                            Reference / UTR Number *
-                          </label>
+                          <label style={PORTAL_UI.label}>Reference / UTR Number *</label>
                           <input
                             value={paymentReference}
                             onChange={(e) => setPaymentReference(e.target.value)}
                             placeholder="e.g. UTR-2026-0001"
-                            style={{ width: '100%', padding: '9px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 14, boxSizing: 'border-box' }}
+                            style={PORTAL_UI.input}
                           />
                         </div>
                       </div>
                       <div>
-                        <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#334155', marginBottom: 4 }}>
-                          Payment Proof (optional)
-                        </label>
+                        <label style={PORTAL_UI.label}>Payment Proof (optional)</label>
                         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                           <label
                             style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 6,
-                              padding: '8px 14px',
-                              borderRadius: 10,
-                              border: '1px solid #CBD5E1',
-                              background: '#FFFFFF',
-                              fontSize: 13,
-                              fontWeight: 600,
-                              color: '#334155',
+                              ...PORTAL_UI.btnSecondary,
                               cursor: 'pointer',
                             }}
                           >
@@ -1190,7 +1132,7 @@ export const AddCompanyWizard: React.FC<AddCompanyWizardProps> = ({
                             value={proofFilename}
                             onChange={(e) => setProofFilename(e.target.value)}
                             placeholder="or enter receipt filename"
-                            style={{ flex: 1, minWidth: 180, padding: '8px 12px', borderRadius: 10, border: '1px solid #CBD5E1', fontSize: 13 }}
+                            style={{ ...PORTAL_UI.input, flex: '1 1 200px', width: 'auto' }}
                           />
                         </div>
                       </div>
@@ -1261,36 +1203,20 @@ export const AddCompanyWizard: React.FC<AddCompanyWizardProps> = ({
             {/* Footer */}
             <div
               style={{
-                padding: '14px 24px',
-                borderTop: '1px solid #E7ECF3',
-                display: 'flex',
+                ...PORTAL_UI.modalFooter,
                 justifyContent: 'space-between',
-                alignItems: 'center',
-                flexShrink: 0,
-                background: '#FFFFFF',
               }}
             >
               <button
                 type="button"
+                className="sa-btn-secondary"
                 disabled={submitting}
                 onClick={() => {
                   setError(null);
                   if (step === 1) onClose();
                   else setStep((step - 1) as any);
                 }}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  background: '#FFFFFF',
-                  border: '1px solid #CBD5E1',
-                  borderRadius: 12,
-                  padding: '9px 16px',
-                  fontSize: 14,
-                  fontWeight: 600,
-                  color: '#334155',
-                  cursor: 'pointer',
-                }}
+                style={PORTAL_UI.btnSecondary}
               >
                 {step > 1 && <ArrowLeft size={15} />}
                 {step === 1 ? 'Cancel' : 'Back'}
@@ -1299,21 +1225,13 @@ export const AddCompanyWizard: React.FC<AddCompanyWizardProps> = ({
               {step < 6 ? (
                 <button
                   type="button"
+                  className="sa-btn-primary"
                   disabled={step === 2 && (plansFailed || plansLoading || isSelectedPlanBlockedForPaid)}
                   onClick={() => {
                     if (canAdvance()) setStep((step + 1) as any);
                   }}
                   style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    background: '#0E7490',
-                    border: 'none',
-                    borderRadius: 12,
-                    padding: '9px 18px',
-                    fontSize: 14,
-                    fontWeight: 600,
-                    color: '#FFFFFF',
+                    ...PORTAL_UI.btnPrimary,
                     cursor: step === 2 && (plansFailed || plansLoading || isSelectedPlanBlockedForPaid) ? 'not-allowed' : 'pointer',
                     opacity: step === 2 && (plansFailed || plansLoading || isSelectedPlanBlockedForPaid) ? 0.5 : 1,
                   }}
@@ -1323,16 +1241,11 @@ export const AddCompanyWizard: React.FC<AddCompanyWizardProps> = ({
               ) : (
                 <button
                   type="button"
+                  className="sa-btn-primary"
                   disabled={submitting}
                   onClick={handleSubmit}
                   style={{
-                    background: '#0E7490',
-                    border: 'none',
-                    borderRadius: 12,
-                    padding: '10px 20px',
-                    fontSize: 14,
-                    fontWeight: 600,
-                    color: '#FFFFFF',
+                    ...PORTAL_UI.btnPrimary,
                     cursor: submitting ? 'wait' : 'pointer',
                     opacity: submitting ? 0.7 : 1,
                   }}

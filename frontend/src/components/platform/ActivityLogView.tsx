@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { RefreshCw, Search } from 'lucide-react';
 import { saasService } from '../../services/saasService';
-import { formatActionLabel, formatDateTimeDDMMYYYY, summarizeJsonDiff } from './portalHelpers';
+import { PORTAL_UI, formatActionLabel, formatDateTimeDDMMYYYY, summarizeJsonDiff } from './portalHelpers';
 import { PortalStateCard } from './PortalStateCard';
 
 interface ActivityLogViewProps {
@@ -53,39 +53,31 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({ companies, onN
   });
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: 24, fontWeight: 700, color: '#1E293B' }}>Activity Log</h2>
-          <p style={{ margin: '4px 0 0', fontSize: 14, color: '#64748B' }}>
-            Complete record of Super Admin sign-ins, company changes, plan updates, module toggles, payments, and suspensions.
+    <div style={{ display: 'flex', flexDirection: 'column', gap: PORTAL_UI.gap }}>
+      {/* Single Page Title & Refresh Button in One Line */}
+      <div className="sa-page-header">
+        <div className="sa-page-header-left">
+          <h2 style={PORTAL_UI.pageTitle}>Activity Log</h2>
+          <p style={PORTAL_UI.pageSubtitle}>
+            Audit trail of sign-ins, company changes, plan updates, modules, payments, and suspensions.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadLogs()}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '9px 14px',
-            borderRadius: 12,
-            border: '1px solid #E7ECF3',
-            background: '#FFFFFF',
-            color: '#1E293B',
-            fontSize: 13,
-            fontWeight: 600,
-            cursor: 'pointer',
-          }}
-        >
-          <RefreshCw size={14} /> Refresh
-        </button>
+        <div className="sa-page-actions">
+          <button
+            type="button"
+            className="sa-btn-secondary"
+            onClick={() => void loadLogs()}
+            style={PORTAL_UI.btnSecondary}
+          >
+            <RefreshCw size={15} /> Refresh
+          </button>
+        </div>
       </div>
 
-      {/* Filters */}
-      <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, padding: 16, display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-        <div style={{ position: 'relative', flex: '1 1 240px' }}>
-          <Search size={16} color="#94A3B8" style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)' }} />
+      {/* Filters (All 40px height) */}
+      <div style={{ ...PORTAL_UI.card, padding: 16, display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
+        <div style={{ position: 'relative', flex: '1 1 240px', minWidth: 200 }}>
+          <Search size={16} color="#94A3B8" style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -93,14 +85,15 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({ companies, onN
               if (e.key === 'Enter') void loadLogs();
             }}
             placeholder="Search by admin, action, company, or reason…"
-            style={{ width: '100%', padding: '9px 12px 9px 36px', borderRadius: 10, border: '1px solid #E2E8F0', fontSize: 14 }}
+            style={{ ...PORTAL_UI.input, paddingLeft: 36, border: '1px solid #E2E8F0' }}
           />
         </div>
 
         <select
+          className="sa-filter-select"
           value={categoryFilter}
           onChange={(e) => setCategoryFilter(e.target.value)}
-          style={{ padding: '9px 12px', borderRadius: 10, border: '1px solid #E2E8F0', background: '#FFFFFF', fontSize: 14 }}
+          style={{ ...PORTAL_UI.select, width: 'auto', minWidth: 170, border: '1px solid #E2E8F0', fontSize: 13.5 }}
         >
           <option value="ALL">All Activity</option>
           <option value="LOGIN">Logins & Security</option>
@@ -112,9 +105,10 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({ companies, onN
         </select>
 
         <select
+          className="sa-filter-select"
           value={companyFilter}
           onChange={(e) => setCompanyFilter(e.target.value)}
-          style={{ padding: '9px 12px', borderRadius: 10, border: '1px solid #E2E8F0', background: '#FFFFFF', fontSize: 14 }}
+          style={{ ...PORTAL_UI.select, width: 'auto', minWidth: 170, border: '1px solid #E2E8F0', fontSize: 13.5 }}
         >
           <option value="">All Companies</option>
           {companies.map((c) => (
@@ -126,8 +120,9 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({ companies, onN
 
         <button
           type="button"
+          className="sa-btn-primary"
           onClick={() => void loadLogs()}
-          style={{ padding: '9px 16px', borderRadius: 10, border: 'none', background: '#0E7490', color: '#FFFFFF', fontWeight: 600, fontSize: 13, cursor: 'pointer' }}
+          style={PORTAL_UI.btnPrimary}
         >
           Apply
         </button>
@@ -141,48 +136,73 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({ companies, onN
       ) : filtered.length === 0 ? (
         <PortalStateCard variant="empty" title="No Activity Entries" message="No activity entries match your filters." />
       ) : (
-        <div style={{ background: '#FFFFFF', border: '1px solid #E7ECF3', borderRadius: 16, overflow: 'hidden', boxShadow: '0 1px 3px rgba(0,0,0,0.04)' }}>
+        <div style={PORTAL_UI.tableCard}>
           <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+            <table data-testid="sa-activity-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
               <thead>
-                <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E7ECF3', textAlign: 'left', color: '#64748B', fontSize: 12, textTransform: 'uppercase' }}>
-                  <th style={{ padding: '12px 16px' }}>Time</th>
-                  <th style={{ padding: '12px 14px' }}>Who</th>
-                  <th style={{ padding: '12px 14px' }}>What</th>
-                  <th style={{ padding: '12px 14px' }}>Old Value</th>
-                  <th style={{ padding: '12px 14px' }}>New Value</th>
-                  <th style={{ padding: '12px 14px' }}>IP</th>
-                  <th style={{ padding: '12px 16px' }}>Reason</th>
+                <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E7ECF3' }}>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 10px 12px 14px' }}>Time</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 10px' }}>Who</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 10px' }}>What</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 10px' }}>Old Value</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 10px' }}>New Value</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 10px' }}>IP</th>
+                  <th style={{ ...PORTAL_UI.th, padding: '12px 14px 12px 10px' }}>Reason</th>
                 </tr>
               </thead>
               <tbody>
                 {filtered.map((log) => (
-                  <tr key={log.id} style={{ borderBottom: '1px solid #F1F5F9', verticalAlign: 'top' }}>
-                    <td style={{ padding: '12px 16px', whiteSpace: 'nowrap', color: '#64748B' }}>
+                  <tr key={log.id} style={{ height: 54, borderBottom: '1px solid #F1F5F9', verticalAlign: 'middle' }}>
+                    <td style={{ padding: '10px 10px 10px 14px', whiteSpace: 'nowrap', color: '#64748B', fontVariantNumeric: 'tabular-nums' }}>
                       {formatDateTimeDDMMYYYY(log.created_at)}
                     </td>
-                    <td style={{ padding: '12px 14px', fontWeight: 600, color: '#1E293B' }}>{log.actor_email}</td>
-                    <td style={{ padding: '12px 14px' }}>
-                      <span style={{ display: 'inline-block', padding: '2px 9px', borderRadius: 9999, background: '#ECFEFF', color: '#0E7490', fontWeight: 600, fontSize: 12 }}>
+                    <td style={{ padding: '10px 10px', maxWidth: 155 }}>
+                      <div
+                        title={log.actor_email}
+                        style={{ fontWeight: 600, color: '#1E293B', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 145 }}
+                      >
+                        {log.actor_email}
+                      </div>
+                    </td>
+                    <td style={{ padding: '10px 10px', whiteSpace: 'nowrap', maxWidth: 155 }}>
+                      <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: 9999, background: '#ECFEFF', color: '#0E7490', fontWeight: 600, fontSize: 11, whiteSpace: 'nowrap' }}>
                         {formatActionLabel(log.action)}
                       </span>
                       {(log.target_company_name || log.target_company_id) && (
-                        <div style={{ fontSize: 12, color: '#64748B', marginTop: 4 }}>
+                        <div
+                          title={log.target_company_name || log.target_company_id}
+                          style={{ fontSize: 11, color: '#64748B', marginTop: 3, maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                        >
                           {log.target_company_name || log.target_company_id}
                         </div>
                       )}
                     </td>
-                    <td style={{ padding: '12px 14px', color: '#64748B', maxWidth: 200 }}>
-                      {summarizeJsonDiff(log.old_values)}
+                    <td style={{ padding: '10px 10px', color: '#64748B', maxWidth: 130 }}>
+                      <div
+                        title={summarizeJsonDiff(log.old_values)}
+                        style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 120 }}
+                      >
+                        {summarizeJsonDiff(log.old_values)}
+                      </div>
                     </td>
-                    <td style={{ padding: '12px 14px', color: '#1E293B', maxWidth: 220 }}>
-                      {summarizeJsonDiff(log.new_values)}
+                    <td style={{ padding: '10px 10px', color: '#1E293B', maxWidth: 155 }}>
+                      <div
+                        title={summarizeJsonDiff(log.new_values)}
+                        style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 145 }}
+                      >
+                        {summarizeJsonDiff(log.new_values)}
+                      </div>
                     </td>
-                    <td style={{ padding: '12px 14px', color: '#64748B', whiteSpace: 'nowrap', fontFamily: 'monospace', fontSize: 12 }}>
+                    <td style={{ padding: '10px 10px', color: '#64748B', whiteSpace: 'nowrap', fontFamily: 'monospace', fontSize: 11.5 }}>
                       {log.ip_address || '—'}
                     </td>
-                    <td style={{ padding: '12px 16px', color: '#475569', maxWidth: 240 }}>
-                      {log.reason || '—'}
+                    <td style={{ padding: '10px 14px 10px 10px', color: '#475569', maxWidth: 165 }}>
+                      <div
+                        title={log.reason || '—'}
+                        style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 155 }}
+                      >
+                        {log.reason || '—'}
+                      </div>
                     </td>
                   </tr>
                 ))}
