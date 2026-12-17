@@ -361,8 +361,6 @@ class _HomeShellState extends ConsumerState<HomeShell>
     ];
 
     final activeTab = tabs[_index];
-    final scheme = Theme.of(context).colorScheme;
-
     final isDark = Theme.of(context).brightness == Brightness.dark;
     // Home dashboard uses the custom clean BusinzAppHeader inside SafeArea.
     // Inner tabs display a crisp, GPU-light frosted glass AppBar with a clear
@@ -433,17 +431,11 @@ class _HomeShellState extends ConsumerState<HomeShell>
                         end: Alignment.bottomRight,
                       ),
                     ),
-                    child: CircleAvatar(
+                    child: UserAvatarCircle(
+                      name: user.name,
+                      avatarUrl: user.avatarUrl,
                       radius: 16,
-                      backgroundColor: scheme.primaryContainer,
-                      child: Text(
-                        initialsOf(user.name),
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w800,
-                          color: scheme.onPrimaryContainer,
-                        ),
-                      ),
+                      fontSize: 11.5,
                     ),
                   ),
                 ),

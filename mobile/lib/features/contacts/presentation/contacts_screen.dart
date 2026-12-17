@@ -600,15 +600,12 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                                 ],
                         ),
                         const SizedBox(height: 12),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          crossAxisAlignment: WrapCrossAlignment.center,
+                        Row(
                           children: [
                             Container(
+                              height: 40,
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 11,
-                                vertical: 8,
                               ),
                               decoration: BoxDecoration(
                                 color: scheme.surfaceContainerLowest,
@@ -630,6 +627,8 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                                   const SizedBox(width: 6),
                                   Text(
                                     countText,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: Theme.of(context)
                                         .textTheme
                                         .labelLarge
@@ -638,34 +637,47 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                                 ],
                               ),
                             ),
-                            OutlinedButton.icon(
-                              key: const Key('contacts_date_filter_button'),
-                              onPressed: () => _showDateFilterSheet(all),
-                              style: OutlinedButton.styleFrom(
-                                backgroundColor: _hasDateFilter
-                                    ? scheme.primaryContainer
-                                    : scheme.surfaceContainerLowest,
-                                side: BorderSide(
-                                  color: _hasDateFilter
-                                      ? scheme.primary
-                                      : scheme.outlineVariant,
-                                ),
-                                foregroundColor: _hasDateFilter
-                                    ? scheme.primary
-                                    : scheme.onSurface,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 8,
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: OutlinedButton.icon(
+                                  key: const Key('contacts_date_filter_button'),
+                                  onPressed: () => _showDateFilterSheet(all),
+                                  style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size(0, 40),
+                                    backgroundColor: _hasDateFilter
+                                        ? scheme.primaryContainer
+                                        : scheme.surfaceContainerLowest,
+                                    side: BorderSide(
+                                      color: _hasDateFilter
+                                          ? scheme.primary
+                                          : scheme.outlineVariant,
+                                    ),
+                                    foregroundColor: _hasDateFilter
+                                        ? scheme.primary
+                                        : scheme.onSurface,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 8,
+                                    ),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.calendar_today_rounded,
+                                    size: 15,
+                                  ),
+                                  label: Text(
+                                    _dateFilterLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 ),
                               ),
-                              icon: const Icon(
-                                Icons.calendar_today_rounded,
-                                size: 15,
-                              ),
-                              label: Text(_dateFilterLabel),
                             ),
-                            FilledButton.tonalIcon(
+                            const SizedBox(width: 8),
+                            IconButton.filledTonal(
                               key: const Key('contacts_download_button'),
+                              tooltip: _exporting ? 'Exporting…' : 'Download',
                               onPressed: (_exporting || contacts.isEmpty)
                                   ? null
                                   : () => _showExportSheet(
@@ -676,20 +688,26 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                                             ? _dateFilterLabel
                                             : null,
                                       ),
+                              style: IconButton.styleFrom(
+                                minimumSize: const Size(40, 40),
+                                fixedSize: const Size(40, 40),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(
+                                    AppTokens.radiusInput,
+                                  ),
+                                ),
+                              ),
                               icon: _exporting
                                   ? const SizedBox.square(
-                                      dimension: 16,
+                                      dimension: 18,
                                       child: CircularProgressIndicator(
                                         strokeWidth: 2,
                                       ),
                                     )
                                   : const Icon(
                                       Icons.download_rounded,
-                                      size: 18,
+                                      size: 20,
                                     ),
-                              label: Text(
-                                _exporting ? 'Exporting…' : 'Download',
-                              ),
                             ),
                           ],
                         ),
@@ -1776,8 +1794,10 @@ class _TwoSidedCardCaptureSheetState
     final hasPartialBackOnly =
         _frontError != null && _backError == null && _backExtracted != null;
 
-    return FractionallySizedBox(
-      heightFactor: .90,
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+      ),
       child: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
           16,
@@ -1790,25 +1810,20 @@ class _TwoSidedCardCaptureSheetState
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'Scan business card',
+              'Scan Card',
               style: Theme.of(context)
                   .textTheme
                   .titleLarge
                   ?.copyWith(fontWeight: FontWeight.w800),
             ),
-            const SizedBox(height: 4),
-            Text(
-              'Capture the front of the card, then optionally add the back side to combine both into one contact.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
             const SizedBox(height: 14),
 
-            // CARD FRONT (Required)
+            // FRONT (Required)
             _buildSideCard(
               context: context,
               side: 'front',
-              title: 'Card Front',
-              badge: 'Required',
+              title: 'Front',
+              badge: _front == null ? 'Required' : 'Added',
               image: _front,
               errorText: _frontError,
               onCamera: () => _captureSide('front', ImageSource.camera),
@@ -1824,12 +1839,12 @@ class _TwoSidedCardCaptureSheetState
             ),
             const SizedBox(height: 12),
 
-            // CARD BACK — OPTIONAL
+            // BACK (Optional)
             _buildSideCard(
               context: context,
               side: 'back',
-              title: 'Card Back — Optional',
-              badge: _back == null ? 'Skip if single-sided' : 'Added',
+              title: 'Back',
+              badge: _back == null ? 'Optional' : 'Added',
               image: _back,
               errorText: _backError,
               isOptionalEmpty: _back == null,
@@ -1948,23 +1963,13 @@ class _TwoSidedCardCaptureSheetState
               label: Text(
                 _extracting
                     ? (_retryingSide != null
-                        ? 'Retrying Card ${_retryingSide == 'back' ? 'Back' : 'Front'}…'
-                        : (_back != null
-                            ? 'Extracting Front & Back…'
-                            : 'Extracting Contact Details…'))
+                        ? 'Retrying ${_retryingSide == 'back' ? 'Back' : 'Front'}…'
+                        : 'Extracting…')
                     : (_back != null
-                        ? 'Extract Contact Details (Front & Back)'
-                        : 'Extract Contact Details'),
+                        ? 'Extract Front & Back'
+                        : 'Extract Details'),
               ),
             ),
-            if (_front != null && _back == null && !_extracting) ...[
-              const SizedBox(height: 6),
-              Text(
-                'Single-sided card? Tap "Extract Contact Details" directly without adding a back side.',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
           ],
         ),
       ),
@@ -2115,14 +2120,6 @@ class _TwoSidedCardCaptureSheetState
               ],
             ),
           ] else ...[
-            if (side == 'back')
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text(
-                  'Add Back Side if phone, email, or address is printed on the reverse.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ),
             Row(
               children: [
                 Expanded(
@@ -2130,8 +2127,9 @@ class _TwoSidedCardCaptureSheetState
                     key: Key('mobile_${side}_camera_btn'),
                     onPressed: _extracting ? null : onCamera,
                     icon: const Icon(Icons.camera_alt_outlined, size: 17),
-                    label: Text(
-                      side == 'back' ? 'Add Back (Camera)' : 'Use Camera',
+                    label: const Text(
+                      'Camera',
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
@@ -2142,8 +2140,9 @@ class _TwoSidedCardCaptureSheetState
                     key: Key('mobile_${side}_gallery_btn'),
                     onPressed: _extracting ? null : onGallery,
                     icon: const Icon(Icons.photo_library_outlined, size: 17),
-                    label: Text(
-                      side == 'back' ? 'Add Back (Gallery)' : 'Gallery',
+                    label: const Text(
+                      'Gallery',
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),

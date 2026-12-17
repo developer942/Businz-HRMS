@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useHRMS } from '../../context/HRMSContext';
+import { authService } from '../../services/authService';
 import { Role } from '../../types/hrms';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { 
@@ -58,6 +59,7 @@ export const UserProfile: React.FC<UserProfileProps> = ({ onLogout, isEmbedded =
     designations,
     changeEmployeePassword,
     updateEmployee,
+    syncAllWithCloud,
     setActiveModule,
     resetToDashboard
   } = useHRMS();
@@ -65,12 +67,114 @@ export const UserProfile: React.FC<UserProfileProps> = ({ onLogout, isEmbedded =
   const [activeTab, setActiveTab] = useState<ProfileTab>('profile');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isDirty, setIsDirty] = useState(false);
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
+  const [avatarImgError, setAvatarImgError] = useState(false);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
   const matchingEmp = employees.find(
     e => e.id === currentUser.id || 
          e.employeeId === currentUser.employeeId || 
          (e.email && currentUser.email && e.email.toLowerCase() === currentUser.email.toLowerCase())
   );
+
+  const activeAvatarSrc = (currentUser.avatar || matchingEmp?.avatar || '').trim();
+  const hasValidAvatar = Boolean(
+    !avatarImgError &&
+    activeAvatarSrc &&
+    (activeAvatarSrc.startsWith('data:image') || activeAvatarSrc.startsWith('http') || activeAvatarSrc.startsWith('/'))
+  );
+
+  React.useEffect(() => {
+    setAvatarImgError(false);
+  }, [activeAvatarSrc]);
+
+  React.useEffect(() => {
+    const empAvatar = (matchingEmp?.avatar || '').trim();
+    if (empAvatar && empAvatar !== (currentUser.avatar || '').trim()) {
+      updateCurrentUser({ avatar: empAvatar });
+    }
+  }, [matchingEmp?.avatar]);
+
+  const compressAvatarFile = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read the selected image.'));
+      reader.onload = () => {
+        const rawUrl = String(reader.result || '');
+        if (!rawUrl.startsWith('data:image/')) {
+          reject(new Error('Please choose a valid JPEG, PNG, or WebP photo.'));
+          return;
+        }
+        const img = new Image();
+        img.onerror = () => reject(new Error('Unsupported or corrupted image file.'));
+        img.onload = () => {
+          const maxDim = 512;
+          let width = img.naturalWidth || img.width || maxDim;
+          let height = img.naturalHeight || img.height || maxDim;
+          if (width > maxDim || height > maxDim) {
+            if (width >= height) {
+              height = Math.max(1, Math.round((height * maxDim) / width));
+              width = maxDim;
+            } else {
+              width = Math.max(1, Math.round((width * maxDim) / height));
+              height = maxDim;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(rawUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL('image/jpeg', 0.82));
+        };
+        img.src = rawUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+
+  const handleAvatarSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showToast('Please select a JPEG, PNG, or WebP photo.');
+      return;
+    }
+    setIsUploadingAvatar(true);
+    try {
+      const compressed = await compressAvatarFile(file);
+      const saved = await authService.updateMyAvatar(compressed);
+      const nextUrl = saved.avatarUrl || compressed;
+      updateCurrentUser({ avatar: nextUrl });
+      setAvatarImgError(false);
+      syncAllWithCloud?.().catch(() => {});
+      showToast('Profile photo updated successfully!');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not upload profile photo.');
+    } finally {
+      setIsUploadingAvatar(false);
+    }
+  };
+
+  const handleAvatarRemove = async () => {
+    if (isUploadingAvatar) return;
+    setIsUploadingAvatar(true);
+    try {
+      await authService.updateMyAvatar(null);
+      updateCurrentUser({ avatar: '' });
+      setAvatarImgError(false);
+      syncAllWithCloud?.().catch(() => {});
+      showToast('Profile photo removed.');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not remove profile photo.');
+    } finally {
+      setIsUploadingAvatar(false);
+    }
+  };
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -404,25 +508,49 @@ export const UserProfile: React.FC<UserProfileProps> = ({ onLogout, isEmbedded =
                 border: '1px solid #e2e8f0',
                 marginBottom: '24px'
               }}>
-                <div style={{ position: 'relative' }}>
-                  <div style={{
-                    width: '74px',
-                    height: '74px',
-                    borderRadius: '50%',
-                    backgroundColor: '#0E7490',
-                    color: '#ffffff',
-                    fontSize: '1.6rem',
-                    fontWeight: 800,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    boxShadow: '0 4px 12px rgba(14, 116, 144, 0.2)'
-                  }}>
-                    {currentUser.name ? currentUser.name.split(' ').map(p => p[0]).filter(Boolean).join('').slice(0, 2).toUpperCase() : 'VM'}
+                <div style={{ position: 'relative', flexShrink: 0 }}>
+                  <input
+                    ref={avatarInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    style={{ display: 'none' }}
+                    onChange={handleAvatarSelected}
+                  />
+                  <div
+                    onClick={() => !isUploadingAvatar && avatarInputRef.current?.click()}
+                    title="Click to upload profile photo"
+                    style={{
+                      width: '74px',
+                      height: '74px',
+                      borderRadius: '50%',
+                      backgroundColor: '#0E7490',
+                      color: '#ffffff',
+                      fontSize: '1.6rem',
+                      fontWeight: 800,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      overflow: 'hidden',
+                      cursor: isUploadingAvatar ? 'wait' : 'pointer',
+                      border: '2px solid #E2E8F0',
+                      boxShadow: '0 4px 12px rgba(14, 116, 144, 0.2)'
+                    }}
+                  >
+                    {hasValidAvatar ? (
+                      <img
+                        src={activeAvatarSrc}
+                        alt={profileForm.name || currentUser.name}
+                        onError={() => setAvatarImgError(true)}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      />
+                    ) : (
+                      currentUser.name ? currentUser.name.split(' ').map(p => p[0]).filter(Boolean).join('').slice(0, 2).toUpperCase() : 'VM'
+                    )}
                   </div>
                   <button
                     type="button"
-                    title="Change Avatar"
+                    title="Upload Profile Photo"
+                    disabled={isUploadingAvatar}
                     style={{
                       position: 'absolute',
                       bottom: 0,
@@ -435,17 +563,17 @@ export const UserProfile: React.FC<UserProfileProps> = ({ onLogout, isEmbedded =
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      cursor: 'pointer',
+                      cursor: isUploadingAvatar ? 'wait' : 'pointer',
                       boxShadow: '0 2px 5px rgba(0,0,0,0.1)'
                     }}
-                    onClick={() => showToast('Avatar upload dialog opened.')}
+                    onClick={() => avatarInputRef.current?.click()}
                   >
                     <Camera size={14} color="#0E7490" />
                   </button>
                 </div>
 
                 <div style={{ flex: 1 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                     <h3 style={{ fontSize: '1.2rem', fontWeight: 800, color: '#0f172a', margin: 0 }}>
                       {profileForm.name || currentUser.name}
                     </h3>
@@ -465,6 +593,41 @@ export const UserProfile: React.FC<UserProfileProps> = ({ onLogout, isEmbedded =
                   </div>
                   <div style={{ fontSize: '0.78rem', color: '#94a3b8', marginTop: '2px' }}>
                     Employee Code: <strong>{assignedEmployeeId}</strong> • Member since {formatDateDDMMYYYY(assignedJoiningDate)}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '8px' }}>
+                    <button
+                      type="button"
+                      disabled={isUploadingAvatar}
+                      onClick={() => avatarInputRef.current?.click()}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        padding: 0,
+                        color: '#0E7490',
+                        fontSize: '0.78rem',
+                        fontWeight: 700,
+                        cursor: isUploadingAvatar ? 'wait' : 'pointer'
+                      }}
+                    >
+                      {isUploadingAvatar ? 'Uploading photo…' : (hasValidAvatar ? 'Change Photo' : 'Upload Photo')}
+                    </button>
+                    {hasValidAvatar && !isUploadingAvatar && (
+                      <button
+                        type="button"
+                        onClick={handleAvatarRemove}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          color: '#DC2626',
+                          fontSize: '0.78rem',
+                          fontWeight: 600,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Remove
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

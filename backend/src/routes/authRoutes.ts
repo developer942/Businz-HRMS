@@ -15,12 +15,14 @@ import {
   resetPassword,
   selectCompany,
   switchCompany,
+  updateMyAvatar,
   verifyEmailOtpLogin,
   verifyMobileOtpLogin,
   verifyResetOtp,
   verifySuperAdminMfa,
 } from '../controllers/authController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
+import { requireTenantContext } from '../middleware/tenantContext.js';
 import { authRateLimiter } from '../middleware/rateLimiter.js';
 
 export const authRouter = Router();
@@ -34,6 +36,7 @@ authRouter.get('/companies', authenticateToken, listMyCompanies);
 authRouter.post('/refresh', refreshSession);
 authRouter.post('/logout', logout);
 authRouter.get('/me', authenticateToken, me);
+authRouter.put('/me/avatar', authenticateToken, requireTenantContext, updateMyAvatar);
 authRouter.post('/change-password', authenticateToken, changePassword);
 
 // Public OTP Capability Status (exposes no credentials)

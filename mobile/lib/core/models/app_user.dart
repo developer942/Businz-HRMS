@@ -286,6 +286,7 @@ class AppUser {
   AppUser copyWith({
     bool? mustChangePassword,
     String? avatarUrl,
+    bool clearAvatar = false,
     String? attendanceMethod,
     String? canonicalAttendanceMethod,
     bool? isGrandfathered,
@@ -302,7 +303,7 @@ class AppUser {
         department: department,
         designation: designation,
         companyId: companyId,
-        avatarUrl: avatarUrl ?? this.avatarUrl,
+        avatarUrl: clearAvatar ? null : (avatarUrl ?? this.avatarUrl),
         mustChangePassword: mustChangePassword ?? this.mustChangePassword,
         attendanceMethod: attendanceMethod ?? this.attendanceMethod,
         canonicalAttendanceMethod:

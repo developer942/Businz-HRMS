@@ -221,6 +221,8 @@ export interface AuthUser {
   mustChangePassword?: boolean;
   attendanceMethod?: string;
   canonicalAttendanceMethod?: string;
+  avatarUrl?: string | null;
+  avatar?: string | null;
   sessionTimeoutMinutes?: number;
   totpEnabled?: boolean;
 }
@@ -267,12 +269,16 @@ export const isCeoOrHrUser = (user?: any): boolean => {
 
 export const toAppUser = (user: AuthUser): User => {
   const compId = user.company_id || user.companyId || 'company-a';
+  const resolvedAvatar =
+    (typeof user.avatarUrl === 'string' && user.avatarUrl.trim()) ||
+    (typeof user.avatar === 'string' && user.avatar.trim()) ||
+    '';
   return {
     id: user.id,
     name: user.name,
     email: user.email,
     role: normalizeRole(user.role),
-    avatar: '',
+    avatar: resolvedAvatar,
     employeeId: user.employeeId || '',
     department: user.department || 'General',
     designation: user.designation || user.role || 'Employee',
@@ -1163,6 +1169,35 @@ export const authService = {
     const tokenCid = tokenPayload?.company_id || tokenPayload?.companyId || tokenPayload?.activeCompanyId;
     if (typeof tokenCid === 'string' && tokenCid.trim()) return tokenCid.trim();
     return 'company-a';
+  },
+
+  /**
+   * Self-service profile photo upload/clear for the currently signed-in user.
+   */
+  async updateMyAvatar(avatarUrl: string | null): Promise<{ avatarUrl: string | null }> {
+    const response = await this.authFetch(`${getApiBase()}/auth/me/avatar`, {
+      method: 'PUT',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ avatarUrl }),
+    });
+    if (!response.ok) {
+      throw new Error(await readError(response, 'Could not update profile photo.'));
+    }
+    const body = (await response.json()) as ApiResponse<{ avatarUrl?: string | null; avatar?: string | null }>;
+    const saved = body.data?.avatarUrl ?? body.data?.avatar ?? null;
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage?.getItem('vrm_hrms_current_user');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          parsed.avatar = saved || '';
+          safeSetStorageItem('vrm_hrms_current_user', JSON.stringify(parsed));
+        }
+      } catch { }
+    }
+    emitSessionUpdated();
+    return { avatarUrl: saved };
   },
 
   /**

@@ -100,6 +100,8 @@ function buildSessionUserPayload(user, snapshot, subscriptionAccess, memberships
         lastLoginAt: user.lastLoginAt,
         attendanceMethod: user.attendanceMethod || 'Face Attendance',
         canonicalAttendanceMethod: user.canonicalAttendanceMethod || 'FACE_ATTENDANCE',
+        avatarUrl: user.avatarUrl || user.avatar || null,
+        avatar: user.avatarUrl || user.avatar || null,
         enabledModules: snapshot?.enabledModules || user.enabledModules || [],
         entitlementsLoaded: Boolean(snapshot || Array.isArray(user.enabledModules)),
         subscriptionStatus: subscriptionAccess?.effectiveStatus ||
@@ -736,8 +738,90 @@ export const me = async (req, res, next) => {
                     ? {
                         attendanceMethod: liveAccount.attendanceMethod || 'Face Attendance',
                         canonicalAttendanceMethod: liveAccount.canonicalAttendanceMethod || 'FACE_ATTENDANCE',
+                        avatarUrl: liveAccount.avatarUrl || null,
+                        avatar: liveAccount.avatarUrl || null,
                     }
                     : {}),
+            },
+        });
+    }
+    catch (err) {
+        next(err);
+    }
+};
+const MAX_SELF_AVATAR_BYTES = 2 * 1024 * 1024; // 2 MB decoded image cap
+const VALID_AVATAR_DATA_URI = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\r\n]+)$/i;
+/**
+ * Self-service endpoint allowing any authenticated employee (Employee, Accounts,
+ * Manager, HR, or CEO) to upload or clear their own profile photo.
+ * Strictly tenant-scoped to the caller's own employee record inside PostgreSQL.
+ */
+export const updateMyAvatar = async (req, res, next) => {
+    try {
+        if (!req.user) {
+            res.status(401).json({
+                success: false,
+                error: { code: 'UNAUTHORIZED', message: 'Authentication required', details: [] },
+            });
+            return;
+        }
+        const rawInput = req.body?.avatarUrl ?? req.body?.avatar ?? null;
+        let normalizedAvatar = null;
+        if (rawInput !== null && rawInput !== undefined && String(rawInput).trim() !== '') {
+            const candidate = String(rawInput).trim();
+            const match = candidate.match(VALID_AVATAR_DATA_URI);
+            if (!match) {
+                res.status(400).json({
+                    success: false,
+                    error: {
+                        code: 'INVALID_AVATAR_IMAGE',
+                        message: 'Profile photo must be a valid JPEG, PNG, or WebP image.',
+                        details: [],
+                    },
+                });
+                return;
+            }
+            const base64Clean = match[2].replace(/\s+/g, '');
+            const decodedBytes = Buffer.from(base64Clean, 'base64').byteLength;
+            if (decodedBytes <= 0 || decodedBytes > MAX_SELF_AVATAR_BYTES) {
+                res.status(400).json({
+                    success: false,
+                    error: {
+                        code: 'AVATAR_TOO_LARGE',
+                        message: 'Profile photo exceeds the 2 MB limit. Please choose a smaller image.',
+                        details: [],
+                    },
+                });
+                return;
+            }
+            const mimeSubtype = match[1].toLowerCase() === 'jpg' ? 'jpeg' : match[1].toLowerCase();
+            normalizedAvatar = `data:image/${mimeSubtype};base64,${base64Clean}`;
+        }
+        const activeCompanyId = req.tenant?.companyId || req.user.company_id || 'company-a';
+        const updated = await authRepository.updateSelfAvatar({
+            userId: req.user.id,
+            employeeId: req.user.employeeId,
+            email: req.user.email,
+            companyId: activeCompanyId,
+            avatarUrl: normalizedAvatar,
+        });
+        if (!updated) {
+            res.status(404).json({
+                success: false,
+                error: {
+                    code: 'EMPLOYEE_PROFILE_NOT_FOUND',
+                    message: 'Your employee profile record could not be found in this workspace.',
+                    details: [],
+                },
+            });
+            return;
+        }
+        res.status(200).json({
+            success: true,
+            data: {
+                employeeId: updated.employeeCode,
+                avatarUrl: updated.avatarUrl,
+                avatar: updated.avatarUrl,
             },
         });
     }

@@ -1,7 +1,7 @@
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
-import { hasDatabaseColumn, query, runWithTenantContext } from '../config/database.js';
+import { hasDatabaseColumn, query, runWithTenantContext, withTenantTransaction } from '../config/database.js';
 import { AccountStatus, AuthenticatedUser, CredentialEmailStatus, UserRole } from '../types/auth.js';
 import { generateTemporaryPassword, validatePasswordComplexity } from '../services/passwordService.js';
 import { sendCredentialEmail } from '../services/emailService.js';
@@ -129,6 +129,7 @@ export interface UserAccount {
   attendanceMethod?: string;
   canonicalAttendanceMethod?: string;
   roleExplicitlySet?: boolean;
+  avatarUrl?: string;
 }
 
 const inMemoryTestOverrides = new Map<string, UserAccount>();
@@ -291,7 +292,14 @@ export class AuthRepository {
 
           if (selected) {
               let empAccount: UserAccount | null = null;
-              if (selected.employeeRecordId) {
+              const hasAvatarUrlCol = await hasDatabaseColumn('employees', 'avatar_url');
+              if (selected.employeeRecordId || selected.employeeCode || platformUser.email) {
+                const empLookupSql = selected.employeeRecordId
+                  ? `WHERE employee.id = $1::uuid AND employee.company_id = $2`
+                  : `WHERE (LOWER(TRIM(employee.employee_id)) = LOWER(TRIM($1)) OR LOWER(TRIM(employee.email)) = LOWER(TRIM($2))) AND employee.company_id = $3`;
+                const empLookupParams = selected.employeeRecordId
+                  ? [selected.employeeRecordId, selected.companyId]
+                  : [selected.employeeCode || '', platformUser.email || '', selected.companyId];
                 const empRes = await runWithTenantContext(selected.companyId, false, () =>
                   query(
                     `SELECT employee.id, employee.auth_id, employee.employee_id, employee.first_name, employee.last_name,
@@ -299,13 +307,14 @@ export class AuthRepository {
                             employee.account_status, employee.credential_email_status, employee.credential_email_sent_at,
                             employee.last_login_at, employee.password, employee.company_id,
                             employee.profile_data, employee.attendance_method,
+                            ${hasAvatarUrlCol ? 'employee.avatar_url,' : ''}
                             department.name AS department, role.key AS role_key, role.name AS role_name
                      FROM employees employee
                      LEFT JOIN departments department ON department.id = employee.department_id
                      LEFT JOIN roles role ON role.id = employee.role_id
-                     WHERE employee.id = $1::uuid AND employee.company_id = $2
+                     ${empLookupSql}
                      LIMIT 1`,
-                    [selected.employeeRecordId, selected.companyId]
+                    empLookupParams
                   )
                 ).catch(() => ({ rows: [] as any[] }));
                 if (empRes.rows[0]) {
@@ -349,6 +358,7 @@ export class AuthRepository {
                 roleExplicitlySet: empAccount?.roleExplicitlySet,
                 attendanceMethod: empAccount?.attendanceMethod || 'Face Attendance',
                 canonicalAttendanceMethod: empAccount?.canonicalAttendanceMethod || 'FACE_ATTENDANCE',
+                avatarUrl: empAccount?.avatarUrl,
               };
           }
         }
@@ -357,6 +367,7 @@ export class AuthRepository {
       const hasCompanyId = await hasDatabaseColumn('employees', 'company_id');
       const hasProfileData = await hasDatabaseColumn('employees', 'profile_data');
       const hasAttendanceMethod = await hasDatabaseColumn('employees', 'attendance_method');
+      const hasAvatarUrl = await hasDatabaseColumn('employees', 'avatar_url');
       const params: unknown[] = [clean];
       let companyFilter = '';
       if (targetCompanyId && hasCompanyId) {
@@ -372,6 +383,7 @@ export class AuthRepository {
                 ${hasCompanyId ? ', employee.company_id' : ''}
                 ${hasProfileData ? ', employee.profile_data' : ''}
                 ${hasAttendanceMethod ? ', employee.attendance_method' : ''}
+                ${hasAvatarUrl ? ', employee.avatar_url' : ''}
          FROM employees employee
          LEFT JOIN departments department ON department.id = employee.department_id
          LEFT JOIN roles role ON role.id = employee.role_id
@@ -433,6 +445,14 @@ export class AuthRepository {
     const passwordChangedAt = typeof profileData?.passwordChangedAt === 'string' ? profileData.passwordChangedAt : undefined;
 
     const methodPolicy = resolveAuthoritativeEmployeeAttendanceMethod(data);
+    const rawAvatar =
+      typeof data.avatar_url === 'string' && data.avatar_url.trim()
+        ? data.avatar_url.trim()
+        : typeof profileData?.avatar === 'string' && profileData.avatar.trim()
+          ? profileData.avatar.trim()
+          : typeof profileData?.avatarUrl === 'string' && profileData.avatarUrl.trim()
+            ? profileData.avatarUrl.trim()
+            : undefined;
     return {
       id: data.auth_id || data.id,
       email: data.email || '',
@@ -457,6 +477,7 @@ export class AuthRepository {
       roleExplicitlySet,
       attendanceMethod: methodPolicy.label,
       canonicalAttendanceMethod: methodPolicy.canonical,
+      avatarUrl: rawAvatar,
     };
   }
 
@@ -515,6 +536,7 @@ export class AuthRepository {
       const hasCompanyId = await hasDatabaseColumn('employees', 'company_id');
       const hasProfileData = await hasDatabaseColumn('employees', 'profile_data');
       const hasAttendanceMethod = await hasDatabaseColumn('employees', 'attendance_method');
+      const hasAvatarUrl = await hasDatabaseColumn('employees', 'avatar_url');
       const digits10 = normalizedPhone.replace(/^\+91/, '');
 
       const result = await query(
@@ -526,6 +548,7 @@ export class AuthRepository {
                 ${hasCompanyId ? ', employee.company_id' : ''}
                 ${hasProfileData ? ', employee.profile_data' : ''}
                 ${hasAttendanceMethod ? ', employee.attendance_method' : ''}
+                ${hasAvatarUrl ? ', employee.avatar_url' : ''}
          FROM employees employee
          LEFT JOIN departments department ON department.id = employee.department_id
          LEFT JOIN roles role ON role.id = employee.role_id
@@ -1371,6 +1394,120 @@ export class AuthRepository {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Self-service profile photo update for the currently authenticated employee.
+   * Updates BOTH `employees.avatar_url` and `employees.profile_data.avatar` inside
+   * a tenant-scoped transaction so Mobile and Web profiles stay immediately in sync.
+   */
+  async updateSelfAvatar(params: {
+    userId?: string;
+    employeeId?: string;
+    email?: string;
+    companyId: string;
+    avatarUrl: string | null;
+  }): Promise<{ employeeRecordId: string; employeeCode: string; avatarUrl: string | null } | null> {
+    const cleanCompany = (params.companyId || 'company-a').trim() || 'company-a';
+    const cleanUserId = (params.userId || '').trim();
+    const cleanEmpCode = (params.employeeId || '').trim();
+    const cleanEmail = (params.email || '').trim().toLowerCase();
+    const normalizedAvatar = params.avatarUrl && params.avatarUrl.trim() ? params.avatarUrl.trim() : null;
+
+    const hasCompanyId = await hasDatabaseColumn('employees', 'company_id');
+    const hasProfileData = await hasDatabaseColumn('employees', 'profile_data');
+    const hasAvatarUrl = await hasDatabaseColumn('employees', 'avatar_url');
+
+    const updated = await withTenantTransaction(cleanCompany, false, async (client) => {
+      const clauses: string[] = [];
+      const values: unknown[] = [];
+
+      const hasAuthId = await hasDatabaseColumn('employees', 'auth_id');
+      if (cleanUserId && /^[0-9a-fA-F-]{36}$/.test(cleanUserId)) {
+        values.push(cleanUserId);
+        clauses.push(hasAuthId ? `(id = $${values.length}::uuid OR auth_id = $${values.length}::uuid)` : `id = $${values.length}::uuid`);
+      }
+      let empCodeParamIdx = -1;
+      if (cleanEmpCode) {
+        values.push(cleanEmpCode);
+        empCodeParamIdx = values.length;
+        clauses.push(`LOWER(TRIM(employee_id)) = LOWER(TRIM($${empCodeParamIdx}))`);
+      }
+      if (cleanEmail) {
+        values.push(cleanEmail);
+        clauses.push(`LOWER(TRIM(email)) = LOWER(TRIM($${values.length}))`);
+      }
+      if (clauses.length === 0) return null;
+
+      let companySql = '';
+      if (hasCompanyId) {
+        values.push(cleanCompany);
+        companySql = `AND company_id = $${values.length}`;
+      }
+
+      const orderSql =
+        empCodeParamIdx > 0
+          ? `ORDER BY CASE WHEN LOWER(TRIM(employee_id)) = LOWER(TRIM($${empCodeParamIdx})) THEN 0 ELSE 1 END`
+          : '';
+
+      const found = await client.query(
+        `SELECT id, employee_id
+           FROM public.employees
+          WHERE (${clauses.join(' OR ')})
+            ${companySql}
+          ${orderSql}
+          LIMIT 1`,
+        values
+      );
+      if (found.rows.length === 0) return null;
+
+      const empRow = found.rows[0];
+      const setParts: string[] = ['updated_at = NOW()'];
+      const updateVals: unknown[] = [];
+
+      if (hasAvatarUrl) {
+        updateVals.push(normalizedAvatar);
+        setParts.push(`avatar_url = $${updateVals.length}`);
+      }
+      if (hasProfileData) {
+        if (normalizedAvatar) {
+          updateVals.push(normalizedAvatar);
+          setParts.push(
+            `profile_data = jsonb_set(COALESCE(profile_data, '{}'::jsonb), '{avatar}', to_jsonb($${updateVals.length}::text), true)`
+          );
+        } else {
+          setParts.push(`profile_data = COALESCE(profile_data, '{}'::jsonb) - 'avatar' - 'avatarUrl'`);
+        }
+      }
+
+      updateVals.push(empRow.id);
+      const idIdx = updateVals.length;
+      let updateWhere = `WHERE id = $${idIdx}::uuid`;
+      if (hasCompanyId) {
+        updateVals.push(cleanCompany);
+        updateWhere += ` AND company_id = $${updateVals.length}`;
+      }
+
+      await client.query(`UPDATE public.employees SET ${setParts.join(', ')} ${updateWhere}`, updateVals);
+
+      return {
+        employeeRecordId: String(empRow.id),
+        employeeCode: String(empRow.employee_id || cleanEmpCode),
+        avatarUrl: normalizedAvatar,
+      };
+    });
+
+    if (updated) {
+      this.invalidateUserCache({
+        id: cleanUserId,
+        employeeId: updated.employeeCode,
+        email: cleanEmail,
+      });
+      memoryCache.invalidatePattern('emp_');
+      memoryCache.invalidatePattern('employees_');
+    }
+
+    return updated;
   }
 
   async verifyPassword(

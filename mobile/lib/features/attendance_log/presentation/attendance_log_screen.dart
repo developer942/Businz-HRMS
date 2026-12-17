@@ -241,10 +241,11 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
           final status = _text(record, ['status'], 'Unknown').toLowerCase();
           final matchesStatus = switch (_statusFilter) {
             'All' => true,
-            'Present' => status.contains('present'),
-            'Late' => status.contains('late'),
-            'Missed Out' => status.contains('miss') || status == 'mu',
+            'Present' => status.contains('present') || status.contains('wfh') || status.contains('duty'),
             'Absent' => status.contains('absent') || status.contains('leave'),
+            'Late' => status.contains('late'),
+            'Half Day' => status.contains('half'),
+            'Missed Out' => status.contains('miss') || status == 'mu',
             _ => true,
           };
           if (!matchesStatus) return false;
@@ -305,14 +306,14 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
                 child: Row(
                   children: [
                     _MonthStatCell(
-                      label: 'Logs',
-                      value: '${monthRecords.length}',
-                      color: scheme.onSurface,
-                    ),
-                    _MonthStatCell(
                       label: 'Present',
                       value: '$presentCount',
                       color: AppTokens.brandPrimary,
+                    ),
+                    _MonthStatCell(
+                      label: 'Absent',
+                      value: '$absentCount',
+                      color: AppTokens.danger,
                     ),
                     _MonthStatCell(
                       label: 'Late',
@@ -320,9 +321,9 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
                       color: AppTokens.warning,
                     ),
                     _MonthStatCell(
-                      label: 'Half/Abs',
-                      value: '${halfDayCount + absentCount}',
-                      color: scheme.onSurfaceVariant,
+                      label: 'Half Day',
+                      value: '$halfDayCount',
+                      color: scheme.secondary,
                     ),
                   ],
                 ),
@@ -342,7 +343,7 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
-                  children: ['All', 'Present', 'Late', 'Missed Out', 'Absent']
+                  children: ['All', 'Present', 'Absent', 'Late', 'Half Day', 'Missed Out']
                       .map((st) => Padding(
                             padding: const EdgeInsets.only(right: 8),
                             child: FilterChip(
@@ -633,6 +634,9 @@ class _MonthStatCell extends StatelessWidget {
             const SizedBox(height: 2),
             Text(
               label,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,

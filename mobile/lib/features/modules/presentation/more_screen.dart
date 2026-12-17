@@ -114,17 +114,11 @@ class _MoreScreenState extends ConsumerState<MoreScreen> {
                       end: Alignment.bottomRight,
                     ),
                   ),
-                  child: CircleAvatar(
+                  child: UserAvatarCircle(
+                    name: user.name,
+                    avatarUrl: user.avatarUrl,
                     radius: 26,
-                    backgroundColor: scheme.primaryContainer,
-                    child: Text(
-                      initialsOf(user.name),
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 16,
-                        color: scheme.onPrimaryContainer,
-                      ),
-                    ),
+                    fontSize: 16,
                   ),
                 ),
                 const SizedBox(width: 14),

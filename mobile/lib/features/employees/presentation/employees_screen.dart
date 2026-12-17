@@ -118,12 +118,16 @@ class _EmployeesScreenState extends ConsumerState<EmployeesScreen> {
                         _value(employee, ['designation', 'jobTitle']);
                     final code =
                         _value(employee, ['employeeId', 'employee_id']);
+                    final avatarUrl =
+                        _value(employee, ['avatarUrl', 'avatar_url', 'avatar']);
                     return Card(
                       child: ListTile(
                         contentPadding: const EdgeInsets.symmetric(
                             horizontal: 16, vertical: 7),
-                        leading: CircleAvatar(
-                          child: Text(_initials(name)),
+                        leading: UserAvatarCircle(
+                          name: name.isEmpty ? code : name,
+                          avatarUrl: avatarUrl,
+                          radius: 20,
                         ),
                         title: Text(name.isEmpty ? code : name,
                             maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -158,14 +162,17 @@ class _EmployeeProfile extends StatelessWidget {
     final name = _fullName(employee);
     final code = _value(employee, ['employeeId', 'employee_id']);
     final status = _value(employee, ['status', 'accountStatus'], 'Active');
+    final avatarUrl =
+        _value(employee, ['avatarUrl', 'avatar_url', 'avatar']);
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 40),
       children: [
         Center(
-          child: CircleAvatar(
+          child: UserAvatarCircle(
+            name: name.isEmpty ? code : name,
+            avatarUrl: avatarUrl,
             radius: 42,
-            child: Text(_initials(name),
-                style: Theme.of(context).textTheme.headlineSmall),
+            fontSize: 24,
           ),
         ),
         const SizedBox(height: 14),
@@ -252,10 +259,4 @@ String _value(Map<String, dynamic> item, List<String> keys,
     }
   }
   return fallback;
-}
-
-String _initials(String value) {
-  final parts =
-      value.trim().split(RegExp(r'\s+')).where((part) => part.isNotEmpty);
-  return parts.take(2).map((part) => part.substring(0, 1).toUpperCase()).join();
 }

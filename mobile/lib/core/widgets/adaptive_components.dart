@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../config/app_config.dart';
 import '../theme/app_tokens.dart';
 import 'apple_glass.dart';
 
@@ -562,4 +565,105 @@ String initialsOf(String name) {
       .toList();
   if (parts.isEmpty) return 'U';
   return parts.map((p) => p[0].toUpperCase()).join();
+}
+
+/// Circular employee avatar that renders base64 data URIs, HTTPS/relative URLs,
+/// or clean monogram initials fallback without throwing on malformed values.
+class UserAvatarCircle extends StatelessWidget {
+  const UserAvatarCircle({
+    super.key,
+    required this.name,
+    this.avatarUrl,
+    this.radius = 24,
+    this.fontSize,
+    this.backgroundColor,
+    this.foregroundColor,
+  });
+
+  final String name;
+  final String? avatarUrl;
+  final double radius;
+  final double? fontSize;
+  final Color? backgroundColor;
+  final Color? foregroundColor;
+
+  static Uint8List? _decodeDataUri(String raw) {
+    final comma = raw.indexOf(',');
+    if (comma < 0) return null;
+    try {
+      final b64 = raw.substring(comma + 1).replaceAll(RegExp(r'\s+'), '');
+      if (b64.isEmpty) return null;
+      return base64Decode(b64);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String? _resolveNetworkUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    if (trimmed.startsWith('/')) {
+      return '${AppConfig.apiOrigin}$trimmed';
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final bg = backgroundColor ?? scheme.primaryContainer;
+    final fg = foregroundColor ?? scheme.onPrimaryContainer;
+    final size = radius * 2;
+    final raw = (avatarUrl ?? '').trim();
+
+    Widget fallback() => Center(
+          child: Text(
+            initialsOf(name),
+            style: TextStyle(
+              fontSize: fontSize ?? (radius * 0.68).clamp(11.0, 28.0),
+              fontWeight: FontWeight.w800,
+              color: fg,
+            ),
+          ),
+        );
+
+    Widget content = fallback();
+    if (raw.startsWith('data:image/')) {
+      final bytes = _decodeDataUri(raw);
+      if (bytes != null && bytes.isNotEmpty) {
+        content = Image.memory(
+          bytes,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (_, __, ___) => fallback(),
+        );
+      }
+    } else {
+      final netUrl = _resolveNetworkUrl(raw);
+      if (netUrl != null) {
+        content = Image.network(
+          netUrl,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => fallback(),
+        );
+      }
+    }
+
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: bg,
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: content,
+    );
+  }
 }

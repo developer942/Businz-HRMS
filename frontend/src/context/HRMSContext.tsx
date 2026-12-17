@@ -1489,7 +1489,12 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       try {
         localStorage.setItem('vrm_hrms_current_user', JSON.stringify(updated));
       } catch (e) {
-        console.error('Error saving current user to storage', e);
+        try {
+          const compact = { ...updated, avatar: '' };
+          localStorage.setItem('vrm_hrms_current_user', JSON.stringify(compact));
+        } catch {
+          console.error('Error saving current user to storage', e);
+        }
       }
       return updated;
     });
@@ -1617,6 +1622,23 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const [employees, setEmployees] = useState<Employee[]>([]);
+
+  // Keep Header / Sidebar / My Profile avatar synced with the employee's authoritative PostgreSQL record
+  useEffect(() => {
+    if (!employees.length || (!currentUser.id && !currentUser.employeeId && !currentUser.email)) return;
+    const matched = employees.find(
+      (e) =>
+        (currentUser.id && e.id === currentUser.id) ||
+        (currentUser.employeeId && e.employeeId && e.employeeId.toLowerCase() === currentUser.employeeId.toLowerCase()) ||
+        (currentUser.email && e.email && e.email.toLowerCase() === currentUser.email.toLowerCase())
+    );
+    if (!matched) return;
+    const nextAvatar = (matched.avatar || '').trim();
+    const curAvatar = (currentUser.avatar || '').trim();
+    if (nextAvatar && nextAvatar !== curAvatar) {
+      updateCurrentUser({ avatar: nextAvatar });
+    }
+  }, [employees, currentUser.id, currentUser.employeeId, currentUser.email]);
 
   // Supabase Database Employee Entity Mapper
   const resolveEmployeeDepartmentName = (d: any, depts?: DepartmentItem[]): string => {
@@ -8378,7 +8400,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         updateCurrentUser({
           name: `${mergedEmployee.firstName} ${mergedEmployee.lastName}`.trim(), email: mergedEmployee.email,
           department: mergedEmployee.department, designation: mergedEmployee.designation,
-          attendanceMethod: mergedEmployee.attendanceMethod
+          attendanceMethod: mergedEmployee.attendanceMethod,
+          avatar: mergedEmployee.avatar || ''
         });
       }
       if (typeof window !== 'undefined') {

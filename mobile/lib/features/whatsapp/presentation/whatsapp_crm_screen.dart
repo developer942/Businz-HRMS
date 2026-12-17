@@ -368,8 +368,13 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                           }
                         },
                         decoration: InputDecoration(
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 12,
+                          ),
                           hintText: 'Search ${_section.toLowerCase()}…',
-                          prefixIcon: const Icon(Icons.search_rounded),
+                          prefixIcon: const Icon(Icons.search_rounded, size: 20),
                         ),
                       ),
                     ),
@@ -391,6 +396,13 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                       const SizedBox(width: 8),
                       FilledButton.icon(
                         onPressed: _createCampaign,
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          minimumSize: const Size(0, 44),
+                        ),
                         icon: const Icon(Icons.send_rounded, size: 16),
                         label: const Text('Bulk Send'),
                       ),
@@ -439,7 +451,12 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                     await _future;
                   },
                   child: ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      4,
+                      16,
+                      createAction != null ? 96 : 32,
+                    ),
                     itemCount: items.length,
                     separatorBuilder: (_, __) => const SizedBox(height: 8),
                     itemBuilder: (context, index) => switch (_section) {
@@ -657,25 +674,62 @@ class _CampaignCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(children: [
-                Expanded(
-                    child: Text(name,
-                        style: const TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.w700))),
-                StatusPill(status),
-              ]),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  StatusPill(status),
+                ],
+              ),
               if (template.isNotEmpty) ...[
                 const SizedBox(height: 5),
-                Text('Template: $template'),
+                Text(
+                  'Template: $template',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                ),
               ],
               const SizedBox(height: 14),
-              Row(children: [
-                _CampaignMetric('Recipients', total),
-                _CampaignMetric('Sent', sent),
-                _CampaignMetric('Delivered', delivered),
-                _CampaignMetric('Read', read),
-                if (failed > 0) _CampaignMetric('Failed', failed),
-              ]),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .surfaceContainerLowest
+                      .withValues(alpha: 0.7),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .outlineVariant
+                        .withValues(alpha: 0.55),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _CampaignMetric('Recipients', total),
+                    _CampaignMetric('Sent', sent),
+                    _CampaignMetric('Delivered', delivered),
+                    _CampaignMetric('Read', read),
+                    if (failed > 0) _CampaignMetric('Failed', failed),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
@@ -752,18 +806,37 @@ class _CampaignDetailSheetState extends ConsumerState<_CampaignDetailSheet> {
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               const SizedBox(height: 14),
-              Row(children: [
-                _CampaignMetric(
-                    'Total',
-                    _number(
-                        broadcast, ['totalRecipients', 'total_recipients'])),
-                _CampaignMetric(
-                    'Sent', _number(broadcast, ['sentCount', 'sent_count'])),
-                _CampaignMetric('Delivered',
-                    _number(broadcast, ['deliveredCount', 'delivered_count'])),
-                _CampaignMetric('Failed',
-                    _number(broadcast, ['failedCount', 'failed_count'])),
-              ]),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .surfaceContainerLowest
+                      .withValues(alpha: 0.7),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .outlineVariant
+                        .withValues(alpha: 0.55),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _CampaignMetric(
+                        'Total',
+                        _number(
+                            broadcast, ['totalRecipients', 'total_recipients'])),
+                    _CampaignMetric(
+                        'Sent', _number(broadcast, ['sentCount', 'sent_count'])),
+                    _CampaignMetric('Delivered',
+                        _number(broadcast, ['deliveredCount', 'delivered_count'])),
+                    _CampaignMetric('Failed',
+                        _number(broadcast, ['failedCount', 'failed_count'])),
+                  ],
+                ),
+              ),
               const SizedBox(height: 18),
               Text(
                 'Recipients (${recipients.length})',
@@ -815,17 +888,48 @@ class _CampaignMetric extends StatelessWidget {
   final int value;
 
   @override
-  Widget build(BuildContext context) => Expanded(
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Expanded(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Text('$value',
-                style:
-                    const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-            Text(label, style: Theme.of(context).textTheme.bodySmall),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                '$value',
+                maxLines: 1,
+                softWrap: false,
+                style: const TextStyle(
+                  fontSize: 17,
+                  height: 1.15,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            const SizedBox(height: 3),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                label,
+                maxLines: 1,
+                softWrap: false,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontSize: 11,
+                      height: 1.2,
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w500,
+                    ),
+              ),
+            ),
           ],
         ),
-      );
+      ),
+    );
+  }
 }
 
 class WhatsAppTemplateBuilderScreen extends ConsumerStatefulWidget {

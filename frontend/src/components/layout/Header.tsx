@@ -651,7 +651,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
             }}
           >
             {currentUser.avatar ? (
-              <img src={currentUser.avatar} alt={currentUser.name} className="user-avatar" />
+              <img src={currentUser.avatar} alt={currentUser.name} className="user-avatar" style={{ objectFit: 'cover' }} />
             ) : (
               <div className="user-avatar-circle">
                 {userInitial}

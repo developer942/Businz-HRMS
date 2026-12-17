@@ -71,6 +71,7 @@ class AuthController extends AsyncNotifier<AppUser?> {
     final changed = fresh.id != cached.id ||
         fresh.role != cached.role ||
         fresh.name != cached.name ||
+        fresh.avatarUrl != cached.avatarUrl ||
         fresh.companyId != cached.companyId ||
         fresh.mustChangePassword != cached.mustChangePassword ||
         fresh.subscriptionStatus != cached.subscriptionStatus ||
@@ -133,6 +134,20 @@ class AuthController extends AsyncNotifier<AppUser?> {
     if (user != null) {
       state = AsyncData(user.copyWith(mustChangePassword: false));
     }
+  }
+
+  Future<String?> updateMyAvatar(String? avatarUrl) async {
+    final saved = await ref.read(authRepositoryProvider).updateMyAvatar(avatarUrl);
+    final user = state.value;
+    if (user != null) {
+      state = AsyncData(
+        saved == null
+            ? user.copyWith(clearAvatar: true)
+            : user.copyWith(avatarUrl: saved),
+      );
+    }
+    ref.read(hrmsRepositoryProvider).invalidateCache();
+    return saved;
   }
 
   Future<bool> switchCompany(String companyId) async {

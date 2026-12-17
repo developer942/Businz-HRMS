@@ -1,7 +1,11 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/config/app_config.dart';
@@ -11,11 +15,170 @@ import '../../../core/widgets/adaptive_components.dart';
 import '../../../core/widgets/apple_glass.dart';
 import '../../auth/application/auth_controller.dart';
 
-class ProfileSettingsScreen extends ConsumerWidget {
-  const ProfileSettingsScreen({super.key});
+typedef ProfileAvatarPickerOverride = Future<({Uint8List bytes, String mimeType})?> Function(
+  ImageSource source,
+);
+
+class ProfileSettingsScreen extends ConsumerStatefulWidget {
+  const ProfileSettingsScreen({
+    super.key,
+    this.imagePickerOverride,
+  });
+
+  final ProfileAvatarPickerOverride? imagePickerOverride;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ProfileSettingsScreen> createState() =>
+      _ProfileSettingsScreenState();
+}
+
+class _ProfileSettingsScreenState extends ConsumerState<ProfileSettingsScreen> {
+  bool _uploadingAvatar = false;
+
+  Future<void> _openAvatarPickerSheet(bool hasExistingPhoto) async {
+    if (_uploadingAvatar) return;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheetCtx) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Profile Photo',
+              style: Theme.of(sheetCtx)
+                  .textTheme
+                  .titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    key: const Key('profile_avatar_camera_btn'),
+                    onPressed: () => Navigator.pop(sheetCtx, 'camera'),
+                    icon: const Icon(Icons.camera_alt_outlined, size: 18),
+                    label: const Text('Camera'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    key: const Key('profile_avatar_gallery_btn'),
+                    onPressed: () => Navigator.pop(sheetCtx, 'gallery'),
+                    icon: const Icon(Icons.photo_library_outlined, size: 18),
+                    label: const Text('Gallery'),
+                  ),
+                ),
+              ],
+            ),
+            if (hasExistingPhoto) ...[
+              const SizedBox(height: 10),
+              TextButton.icon(
+                key: const Key('profile_avatar_remove_btn'),
+                style: TextButton.styleFrom(
+                  foregroundColor: Theme.of(sheetCtx).colorScheme.error,
+                ),
+                onPressed: () => Navigator.pop(sheetCtx, 'remove'),
+                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                label: const Text('Remove Photo'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'remove') {
+      await _saveAvatar(null);
+      return;
+    }
+    final source =
+        action == 'camera' ? ImageSource.camera : ImageSource.gallery;
+    await _pickAndUploadAvatar(source);
+  }
+
+  Future<void> _pickAndUploadAvatar(ImageSource source) async {
+    try {
+      Uint8List bytes;
+      String mime = 'image/jpeg';
+      if (widget.imagePickerOverride != null) {
+        final picked = await widget.imagePickerOverride!(source);
+        if (picked == null) return;
+        bytes = picked.bytes;
+        mime = picked.mimeType;
+      } else {
+        final picked = await ImagePicker().pickImage(
+          source: source,
+          maxWidth: 512,
+          maxHeight: 512,
+          imageQuality: 80,
+        );
+        if (picked == null) return;
+        bytes = await picked.readAsBytes();
+        final lower = picked.name.toLowerCase();
+        if (lower.endsWith('.png')) {
+          mime = 'image/png';
+        } else if (lower.endsWith('.webp')) {
+          mime = 'image/webp';
+        }
+      }
+      if (bytes.length > 2 * 1024 * 1024) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Photo is larger than 2 MB. Please pick a smaller image.'),
+          ),
+        );
+        return;
+      }
+      final dataUri = 'data:$mime;base64,${base64Encode(bytes)}';
+      await _saveAvatar(dataUri);
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not pick photo: $err')),
+      );
+    }
+  }
+
+  Future<void> _saveAvatar(String? dataUri) async {
+    setState(() => _uploadingAvatar = true);
+    try {
+      await ref.read(authControllerProvider.notifier).updateMyAvatar(dataUri);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              dataUri == null
+                  ? 'Profile photo removed.'
+                  : 'Profile photo updated.',
+            ),
+          ),
+        );
+    } catch (err) {
+      if (!mounted) return;
+      final clean = err.toString().replaceFirst('ApiException: ', '');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            clean.isNotEmpty ? clean : 'Could not update profile photo.',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _uploadingAvatar = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final user = ref.watch(authControllerProvider).value;
     if (user == null) {
       return const Center(child: CircularProgressIndicator());
@@ -23,6 +186,7 @@ class ProfileSettingsScreen extends ConsumerWidget {
     final themeMode = ref.watch(themeModeProvider);
     final permissions = ref.watch(permissionProvider).value;
     final scheme = Theme.of(context).colorScheme;
+    final hasPhoto = (user.avatarUrl ?? '').trim().isNotEmpty;
 
     final effectiveTheme =
         themeMode == ThemeMode.dark ? ThemeMode.dark : ThemeMode.light;
@@ -40,27 +204,71 @@ class ProfileSettingsScreen extends ConsumerWidget {
             children: [
               Row(
                 children: [
-                  Container(
-                    padding: const EdgeInsets.all(2.5),
-                    decoration: const BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: LinearGradient(
-                        colors: AppTokens.glossyBrandGradient,
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                    ),
-                    child: CircleAvatar(
-                      radius: 29,
-                      backgroundColor: scheme.primaryContainer,
-                      child: Text(
-                        initialsOf(user.name),
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          color: scheme.onPrimaryContainer,
+                  GestureDetector(
+                    key: const Key('profile_avatar_upload_btn'),
+                    onTap: _uploadingAvatar
+                        ? null
+                        : () => _openAvatarPickerSheet(hasPhoto),
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(2.5),
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: LinearGradient(
+                              colors: AppTokens.glossyBrandGradient,
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                            ),
+                          ),
+                          child: _uploadingAvatar
+                              ? CircleAvatar(
+                                  radius: 29,
+                                  backgroundColor: scheme.primaryContainer,
+                                  child: const SizedBox.square(
+                                    dimension: 22,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.4,
+                                    ),
+                                  ),
+                                )
+                              : UserAvatarCircle(
+                                  name: user.name,
+                                  avatarUrl: user.avatarUrl,
+                                  radius: 29,
+                                  fontSize: 20,
+                                ),
                         ),
-                      ),
+                        Positioned(
+                          right: -2,
+                          bottom: -2,
+                          child: Container(
+                            width: 24,
+                            height: 24,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: scheme.surface,
+                              border: Border.all(
+                                color: scheme.primary,
+                                width: 1.4,
+                              ),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x1A000000),
+                                  blurRadius: 4,
+                                  offset: Offset(0, 1),
+                                ),
+                              ],
+                            ),
+                            child: Icon(
+                              Icons.camera_alt_rounded,
+                              size: 13,
+                              color: scheme.primary,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(width: 14),
@@ -89,6 +297,23 @@ class ProfileSettingsScreen extends ConsumerWidget {
                             user.employeeId,
                             style: Theme.of(context).textTheme.bodySmall,
                           ),
+                        const SizedBox(height: 4),
+                        InkWell(
+                          onTap: _uploadingAvatar
+                              ? null
+                              : () => _openAvatarPickerSheet(hasPhoto),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Text(
+                            _uploadingAvatar
+                                ? 'Uploading photo…'
+                                : (hasPhoto ? 'Change photo' : 'Upload photo'),
+                            style: TextStyle(
+                              color: scheme.primary,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),

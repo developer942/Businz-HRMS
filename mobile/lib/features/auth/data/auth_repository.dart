@@ -153,6 +153,35 @@ class AuthRepository {
     }
   }
 
+  /// Self-service profile photo upload/clear persisted to PostgreSQL (`employees.avatar_url`)
+  /// so both Mobile and Web immediately show the updated photo.
+  Future<String?> updateMyAvatar(String? avatarUrl) async {
+    final response = await _api.put('/auth/me/avatar', body: {
+      'avatarUrl': avatarUrl,
+    });
+    final data = response['data'];
+    final saved = data is Map
+        ? (data['avatarUrl'] ?? data['avatar'])?.toString().trim()
+        : avatarUrl?.trim();
+    final normalized = (saved != null && saved.isNotEmpty) ? saved : null;
+    final token = await _store.readAccessToken();
+    final cachedUser = await _store.readUser();
+    if (token != null && token.isNotEmpty && cachedUser != null) {
+      if (normalized != null) {
+        cachedUser['avatarUrl'] = normalized;
+      } else {
+        cachedUser.remove('avatarUrl');
+        cachedUser.remove('avatar');
+      }
+      await _store.save(
+        accessToken: token,
+        refreshToken: await _store.readRefreshToken(),
+        user: cachedUser,
+      );
+    }
+    return normalized;
+  }
+
   Future<void> requestPasswordReset(String identifier) async {
     await _api.publicPost('/auth/forgot-password', {
       'email_or_employee_id': identifier.trim().toLowerCase(),
