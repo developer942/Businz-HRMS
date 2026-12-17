@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
-import { env } from '../config/env.js';
 import { query } from '../config/database.js';
+import { executeTenantScopedDataGatewayQuery } from '../services/dataGatewaySqlExecutor.js';
 import { authRepository, scrubProfilePasswordFields } from '../repositories/authRepository.js';
 import { resolveOvernightAttendanceSession } from '../services/shiftAttendanceEngine.js';
 import { rbacRepository } from '../repositories/rbacRepository.js';
@@ -1706,47 +1706,32 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
       }
     }
 
-    // Forward validated request to internal PostgREST service
-    const baseRestUrl = (env.DB_REST_URL || 'http://127.0.0.1:3001').replace(/\/$/, '');
-    const targetUrl = `${baseRestUrl}/rest/v1/${table}${queryString ? `?${queryString}` : ''}`;
-    const serviceKey = env.DB_REST_SERVICE_KEY || env.DB_REST_KEY || '';
-
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      apikey: serviceKey,
-      Authorization: `Bearer ${serviceKey}`,
-    };
-    if (prefer) {
-      headers.Prefer = prefer;
-    }
-
-    const upstreamRes = await fetch(targetUrl, {
+    // Execute validated request directly against PostgreSQL inside a tenant-scoped
+    // transaction (`SET LOCAL app.current_company_id = callerCompanyId`) so PostgreSQL
+    // FORCE ROW LEVEL SECURITY returns only this company's authorized rows (never
+    // routing through unauthenticated PostgREST `web_anon`).
+    const sqlResult = await executeTenantScopedDataGatewayQuery({
+      table,
       method,
-      headers,
-      body: payload !== undefined && method !== 'GET' && method !== 'HEAD' ? JSON.stringify(payload) : undefined,
+      queryString,
+      payload,
+      prefer,
+      companyId: callerCompanyId,
+      isGlobalLookup: TENANT_GLOBAL_LOOKUP_TABLES.has(table),
     });
 
-    if (!upstreamRes.ok) {
-      const errText = await upstreamRes.text().catch(() => '');
-      res.status(upstreamRes.status).json({
+    if (!sqlResult.ok) {
+      res.status(sqlResult.status).json({
         success: false,
         error: {
           code: 'DATA_GATEWAY_UPSTREAM_ERROR',
-          message: errText || `Upstream status ${upstreamRes.status}`,
+          message: sqlResult.errorText || `Database status ${sqlResult.status}`,
         },
       });
       return;
     }
 
-    const text = await upstreamRes.text();
-    let data: any = null;
-    if (text) {
-      try {
-        data = JSON.parse(text);
-      } catch {
-        data = null;
-      }
-    }
+    let data: any = sqlResult.data;
 
     // Immediately write-through any legacy company_settings.loan_records_data writes into
     // public.advance_salary_requests so Web/CEO/HR and newer Mobile clients see them instantly.

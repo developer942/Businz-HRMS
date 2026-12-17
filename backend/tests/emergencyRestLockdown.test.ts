@@ -1,8 +1,17 @@
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import http from 'node:http';
 import jwt from 'jsonwebtoken';
 import fs from 'node:fs';
 import path from 'node:path';
+
+const { mockExecuteDataGateway } = vi.hoisted(() => ({
+  mockExecuteDataGateway: vi.fn(),
+}));
+
+vi.mock('../src/services/dataGatewaySqlExecutor.js', () => ({
+  executeTenantScopedDataGatewayQuery: (...args: any[]) => mockExecuteDataGateway(...args),
+}));
+
 import { app } from '../src/app.js';
 import { env } from '../src/config/env.js';
 
@@ -122,38 +131,36 @@ describe('Emergency /rest/v1/ Lockdown & Employee Salary/Bank/Aadhaar Protection
   });
 
   beforeEach(() => {
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.startsWith(baseUrl)) {
-        return originalFetch(input, init);
+    mockExecuteDataGateway.mockReset();
+    mockExecuteDataGateway.mockImplementation(async (params: { table: string }) => {
+      if (params.table === 'employees') {
+        return { ok: true, status: 200, data: JSON.parse(JSON.stringify(mockEmployeesPayload)) };
       }
-      if (url.includes('/rest/v1/employees')) {
-        return new Response(JSON.stringify(mockEmployeesPayload), {
+      if (params.table === 'payroll_records') {
+        return {
+          ok: true,
           status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      if (url.includes('/rest/v1/payroll_records')) {
-        return new Response(
-          JSON.stringify([
+          data: [
             { id: 'pr-1', employee_id: '00000000-0000-4000-8000-000000000010', net_salary: 40000 },
             { id: 'pr-2', employee_id: '00000000-0000-4000-8000-000000000020', net_salary: 110000 },
-          ]),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
+          ],
+        };
       }
-      if (url.includes('/rest/v1/employee_documents')) {
-        return new Response(
-          JSON.stringify([
+      if (params.table === 'employee_documents') {
+        return {
+          ok: true,
+          status: 200,
+          data: [
             { id: 'doc-1', employee_id: '00000000-0000-4000-8000-000000000010', doc_type: 'Aadhaar' },
             { id: 'doc-2', employee_id: '00000000-0000-4000-8000-000000000020', doc_type: 'Aadhaar' },
-          ]),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
+          ],
+        };
       }
-      if (url.includes('/rest/v1/company_settings')) {
-        return new Response(
-          JSON.stringify([
+      if (params.table === 'company_settings') {
+        return {
+          ok: true,
+          status: 200,
+          data: [
             {
               setting_key: 'employee_profiles_data',
               setting_val: {
@@ -188,16 +195,11 @@ describe('Emergency /rest/v1/ Lockdown & Employee Salary/Bank/Aadhaar Protection
               setting_key: 'candidates_data',
               setting_val: [{ id: 'c1', name: 'Private Candidate' }],
             },
-          ]),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
+          ],
+        };
       }
-      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
-    }) as any;
-  });
-
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
+      return { ok: true, status: 200, data: [] };
+    });
   });
 
   it('rejects unauthenticated and legacy vrm_session_* tokens on data gateway with 401', async () => {

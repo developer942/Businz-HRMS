@@ -2,9 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Request, Response } from 'express';
 
 const mockQuery = vi.fn();
+const mockExecuteDataGateway = vi.fn();
 
 vi.mock('../src/config/database.js', () => ({
   query: (...args: any[]) => mockQuery(...args),
+}));
+
+vi.mock('../src/services/dataGatewaySqlExecutor.js', () => ({
+  executeTenantScopedDataGatewayQuery: (...args: any[]) => mockExecuteDataGateway(...args),
 }));
 
 import {
@@ -72,8 +77,6 @@ describe('Task assigner-only deletion enforcement', () => {
       { id: 'uuid-emp-test', employeeId: 'VRM-018', email: 'arun@vrm.com', name: 'Arun Kumar', role: 'Employee' },
     ];
 
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
-
     for (const user of rolesToBlock) {
       mockQuery.mockResolvedValueOnce({ rows: [] }); // resolveCallerIdentifiers
       mockQuery.mockResolvedValueOnce({ rows: [taskRow] }); // SELECT enterprise_tasks
@@ -95,8 +98,7 @@ describe('Task assigner-only deletion enforcement', () => {
       expect(res.body?.error?.message).toBe('Only the person who assigned this task can delete it.');
     }
 
-    expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
+    expect(mockExecuteDataGateway).not.toHaveBeenCalled();
   });
 
   it('allows the original assigner (even a regular Employee) to delete their own assigned task', async () => {
@@ -114,10 +116,7 @@ describe('Task assigner-only deletion enforcement', () => {
 
     mockQuery.mockResolvedValueOnce({ rows: [] }); // resolveCallerIdentifiers
     mockQuery.mockResolvedValueOnce({ rows: [taskRow] }); // SELECT enterprise_tasks
-
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    mockExecuteDataGateway.mockResolvedValueOnce({ ok: true, status: 200, data: [] });
 
     const req = {
       user: {
@@ -138,7 +137,6 @@ describe('Task assigner-only deletion enforcement', () => {
     await proxyDataGatewayRequest(req, res, next);
 
     expect(res.statusCode).toBe(200);
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    fetchSpy.mockRestore();
+    expect(mockExecuteDataGateway).toHaveBeenCalledTimes(1);
   });
 });

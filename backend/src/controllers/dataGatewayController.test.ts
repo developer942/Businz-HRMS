@@ -5,7 +5,12 @@ vi.mock('../config/database.js', () => ({
   query: vi.fn(),
 }));
 
+vi.mock('../services/dataGatewaySqlExecutor.js', () => ({
+  executeTenantScopedDataGatewayQuery: vi.fn(),
+}));
+
 import { query } from '../config/database.js';
+import { executeTenantScopedDataGatewayQuery } from '../services/dataGatewaySqlExecutor.js';
 import {
   resolveEffectiveGatewayRoles,
   mergeLoanRecordsSetting,
@@ -227,15 +232,14 @@ describe('dataGatewayController — Asset permissions & Advance Salary persisten
         updatedBy: 'Test',
       });
 
-      const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      vi.mocked(executeTenantScopedDataGatewayQuery).mockResolvedValueOnce({
         ok: true,
         status: 200,
-        text: async () =>
-          JSON.stringify([
-            { id: 'ast-1', name: 'Laptop A', assigned_employee_id: 'uuid-emp-26' },
-            { id: 'ast-2', name: 'Phone B', assigned_employee_id: 'uuid-other' },
-          ]),
-      } as any);
+        data: [
+          { id: 'ast-1', name: 'Laptop A', assigned_employee_id: 'uuid-emp-26' },
+          { id: 'ast-2', name: 'Phone B', assigned_employee_id: 'uuid-other' },
+        ],
+      });
 
       const req = {
         user: {
@@ -260,7 +264,6 @@ describe('dataGatewayController — Asset permissions & Advance Salary persisten
         success: true,
         data: [{ id: 'ast-1', name: 'Laptop A', assigned_employee_id: 'uuid-emp-26' }],
       });
-      fetchMock.mockRestore();
     });
 
     it('returns all company assets for department-based HR staff (no 403)', async () => {
@@ -277,15 +280,14 @@ describe('dataGatewayController — Asset permissions & Advance Salary persisten
         ],
       } as any);
 
-      const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      vi.mocked(executeTenantScopedDataGatewayQuery).mockResolvedValueOnce({
         ok: true,
         status: 200,
-        text: async () =>
-          JSON.stringify([
-            { id: 'ast-1', name: 'Laptop A', assigned_employee_id: 'uuid-emp-26' },
-            { id: 'ast-2', name: 'Phone B', assigned_employee_id: 'uuid-hr-10' },
-          ]),
-      } as any);
+        data: [
+          { id: 'ast-1', name: 'Laptop A', assigned_employee_id: 'uuid-emp-26' },
+          { id: 'ast-2', name: 'Phone B', assigned_employee_id: 'uuid-hr-10' },
+        ],
+      });
 
       const req = {
         user: {
@@ -313,7 +315,6 @@ describe('dataGatewayController — Asset permissions & Advance Salary persisten
           { id: 'ast-2', name: 'Phone B', assigned_employee_id: 'uuid-hr-10' },
         ],
       });
-      fetchMock.mockRestore();
     });
   });
 
@@ -375,48 +376,46 @@ describe('dataGatewayController — Asset permissions & Advance Salary persisten
 
     it('enforces tenant filter injection and blocks cross-tenant query spoofing across every ALLOWED_TABLE', async () => {
       vi.mocked(query).mockResolvedValue({ rows: [] } as any);
-      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({
+      vi.mocked(executeTenantScopedDataGatewayQuery).mockResolvedValue({
         ok: true,
         status: 200,
-        text: async () => JSON.stringify([]),
-      }) as any);
+        data: [],
+      });
 
-      try {
-        for (const table of ALL_ALLOWED_TABLES) {
-          // 1. Authorized company-a GET must inject company_id=eq.company-a for all tenant-owned tables (roles is shared lookup)
-          const reqOk = {
+      for (const table of ALL_ALLOWED_TABLES) {
+        // 1. Authorized company-a GET must inject company_id=eq.company-a for all tenant-owned tables (roles is shared lookup)
+        const reqOk = {
+          user: { id: 'ceo-a', employeeId: 'VRM-001', email: 'ceo@vrm.in', name: 'CEO', role: 'CEO', company_id: 'company-a' },
+          tenant: { companyId: 'company-a' },
+          body: { path: `/${table}?select=*`, method: 'GET' },
+        } as unknown as Request;
+        const jsonOk = vi.fn();
+        const statusOk = vi.fn(() => ({ json: jsonOk }));
+        await proxyDataGatewayRequest(reqOk, { status: statusOk } as unknown as Response, vi.fn() as NextFunction);
+        expect(statusOk).toHaveBeenCalledWith(200);
+        const lastCallArg = vi.mocked(executeTenantScopedDataGatewayQuery).mock.calls.at(-1)?.[0];
+        expect(lastCallArg?.table).toBe(table);
+        expect(lastCallArg?.companyId).toBe('company-a');
+        if (table !== 'roles') {
+          expect(lastCallArg?.queryString).toContain('company_id=eq.company-a');
+        }
+
+        // 2. Spoofing company_id=eq.company-b on GET must be rejected with 403 TENANT_CONTEXT_MISMATCH
+        if (table !== 'roles') {
+          const reqSpoof = {
             user: { id: 'ceo-a', employeeId: 'VRM-001', email: 'ceo@vrm.in', name: 'CEO', role: 'CEO', company_id: 'company-a' },
             tenant: { companyId: 'company-a' },
-            body: { path: `/${table}?select=*`, method: 'GET' },
+            body: { path: `/${table}?company_id=eq.company-b`, method: 'GET' },
           } as unknown as Request;
-          const jsonOk = vi.fn();
-          const statusOk = vi.fn(() => ({ json: jsonOk }));
-          await proxyDataGatewayRequest(reqOk, { status: statusOk } as unknown as Response, vi.fn() as NextFunction);
-          expect(statusOk).toHaveBeenCalledWith(200);
-          const calledUrl = String(fetchMock.mock.calls[fetchMock.mock.calls.length - 1][0]);
-          if (table !== 'roles') {
-            expect(calledUrl).toContain('company_id=eq.company-a');
-          }
-
-          // 2. Spoofing company_id=eq.company-b on GET must be rejected with 403 TENANT_CONTEXT_MISMATCH
-          if (table !== 'roles') {
-            const reqSpoof = {
-              user: { id: 'ceo-a', employeeId: 'VRM-001', email: 'ceo@vrm.in', name: 'CEO', role: 'CEO', company_id: 'company-a' },
-              tenant: { companyId: 'company-a' },
-              body: { path: `/${table}?company_id=eq.company-b`, method: 'GET' },
-            } as unknown as Request;
-            const jsonSpoof = vi.fn();
-            const statusSpoof = vi.fn(() => ({ json: jsonSpoof }));
-            await proxyDataGatewayRequest(reqSpoof, { status: statusSpoof } as unknown as Response, vi.fn() as NextFunction);
-            expect(statusSpoof).toHaveBeenCalledWith(403);
-            expect(jsonSpoof).toHaveBeenCalledWith(expect.objectContaining({
-              success: false,
-              error: expect.objectContaining({ code: 'TENANT_CONTEXT_MISMATCH' }),
-            }));
-          }
+          const jsonSpoof = vi.fn();
+          const statusSpoof = vi.fn(() => ({ json: jsonSpoof }));
+          await proxyDataGatewayRequest(reqSpoof, { status: statusSpoof } as unknown as Response, vi.fn() as NextFunction);
+          expect(statusSpoof).toHaveBeenCalledWith(403);
+          expect(jsonSpoof).toHaveBeenCalledWith(expect.objectContaining({
+            success: false,
+            error: expect.objectContaining({ code: 'TENANT_CONTEXT_MISMATCH' }),
+          }));
         }
-      } finally {
-        fetchMock.mockRestore();
       }
     });
 
@@ -434,55 +433,53 @@ describe('dataGatewayController — Asset permissions & Advance Salary persisten
         updatedBy: 'Test',
       } as any);
 
-      const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        text: async () => JSON.stringify([
-          { id: 'ca-1', employee_id: 'uuid-emp-1', asset_name: 'Own Device' },
-          { id: 'ca-2', employee_id: 'uuid-other', asset_name: 'Other Device' },
-        ]),
-      } as any).mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        text: async () => JSON.stringify([
-          { id: 'pt-1', employee_id: 'uuid-emp-1', latitude: 13.0 },
-          { id: 'pt-2', employee_id: 'uuid-other', latitude: 13.1 },
-        ]),
-      } as any);
-
-      try {
-        const resAssetsJson = vi.fn();
-        await proxyDataGatewayRequest(
-          {
-            user: { id: 'uuid-emp-1', employeeId: 'VRM-101', email: 'arjun@vrm.in', name: 'Arjun K', role: 'Employee', company_id: 'company-a' },
-            tenant: { companyId: 'company-a' },
-            body: { path: '/company_assets?select=*', method: 'GET' },
-          } as unknown as Request,
-          { status: vi.fn(() => ({ json: resAssetsJson })) } as unknown as Response,
-          vi.fn() as NextFunction
-        );
-        expect(resAssetsJson).toHaveBeenCalledWith({
-          success: true,
-          data: [{ id: 'ca-1', employee_id: 'uuid-emp-1', asset_name: 'Own Device' }],
+      vi.mocked(executeTenantScopedDataGatewayQuery)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          data: [
+            { id: 'ca-1', employee_id: 'uuid-emp-1', asset_name: 'Own Device' },
+            { id: 'ca-2', employee_id: 'uuid-other', asset_name: 'Other Device' },
+          ],
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          data: [
+            { id: 'pt-1', employee_id: 'uuid-emp-1', latitude: 13.0 },
+            { id: 'pt-2', employee_id: 'uuid-other', latitude: 13.1 },
+          ],
         });
 
-        const resPtsJson = vi.fn();
-        await proxyDataGatewayRequest(
-          {
-            user: { id: 'uuid-emp-1', employeeId: 'VRM-101', email: 'arjun@vrm.in', name: 'Arjun K', role: 'Employee', company_id: 'company-a' },
-            tenant: { companyId: 'company-a' },
-            body: { path: '/field_location_points?select=*', method: 'GET' },
-          } as unknown as Request,
-          { status: vi.fn(() => ({ json: resPtsJson })) } as unknown as Response,
-          vi.fn() as NextFunction
-        );
-        expect(resPtsJson).toHaveBeenCalledWith({
-          success: true,
-          data: [{ id: 'pt-1', employee_id: 'uuid-emp-1', latitude: 13.0 }],
-        });
-      } finally {
-        fetchMock.mockRestore();
-      }
+      const resAssetsJson = vi.fn();
+      await proxyDataGatewayRequest(
+        {
+          user: { id: 'uuid-emp-1', employeeId: 'VRM-101', email: 'arjun@vrm.in', name: 'Arjun K', role: 'Employee', company_id: 'company-a' },
+          tenant: { companyId: 'company-a' },
+          body: { path: '/company_assets?select=*', method: 'GET' },
+        } as unknown as Request,
+        { status: vi.fn(() => ({ json: resAssetsJson })) } as unknown as Response,
+        vi.fn() as NextFunction
+      );
+      expect(resAssetsJson).toHaveBeenCalledWith({
+        success: true,
+        data: [{ id: 'ca-1', employee_id: 'uuid-emp-1', asset_name: 'Own Device' }],
+      });
+
+      const resPtsJson = vi.fn();
+      await proxyDataGatewayRequest(
+        {
+          user: { id: 'uuid-emp-1', employeeId: 'VRM-101', email: 'arjun@vrm.in', name: 'Arjun K', role: 'Employee', company_id: 'company-a' },
+          tenant: { companyId: 'company-a' },
+          body: { path: '/field_location_points?select=*', method: 'GET' },
+        } as unknown as Request,
+        { status: vi.fn(() => ({ json: resPtsJson })) } as unknown as Response,
+        vi.fn() as NextFunction
+      );
+      expect(resPtsJson).toHaveBeenCalledWith({
+        success: true,
+        data: [{ id: 'pt-1', employee_id: 'uuid-emp-1', latitude: 13.0 }],
+      });
     });
   });
 });
