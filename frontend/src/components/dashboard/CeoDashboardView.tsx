@@ -31,6 +31,7 @@ import { FilterReportsState } from '../common/FilterReportsModal';
 import { AttendanceCategoryType } from './AttendanceCategoryModal';
 import { formatCurrency, toNum } from '../../utils/numbers';
 import { getMonthInfo, isDateInMonth } from '../../utils/monthUtils';
+import { getUpcomingCelebrations } from '../../utils/celebrationsUtils';
 import { pettyCashService } from '../../services/pettyCashService';
 import { isModuleEntitledForUser } from '../../utils/roleAccess';
 
@@ -295,11 +296,15 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = React.memo(({
     ])
       .then(([acc, reqs]) => {
         if (!active) return;
-        const rawBal = toNum((acc as any)?.current_balance) || toNum((acc as any)?.currentBalance) || 0;
-        const totalReceived = toNum((acc as any)?.total_cash_received) || toNum((acc as any)?.totalCashReceived) || 0;
-        const totalSpent = toNum((acc as any)?.total_spent) || toNum((acc as any)?.totalSpent) || 0;
-        const computedBal = rawBal > 0 ? rawBal : (totalReceived > 0 ? Math.max(0, totalReceived - totalSpent) : 0);
-        const bal = computedBal > 0 ? computedBal : (isGrandfatheredVrm ? 17903.79 : 0);
+        const hasAccount = Boolean(
+          acc &&
+            (acc.id ||
+              (acc as any)?.current_balance != null ||
+              (acc as any)?.currentBalance != null)
+        );
+        const bal = hasAccount
+          ? toNum((acc as any)?.current_balance ?? (acc as any)?.currentBalance ?? 0)
+          : 0;
         const pending = Array.isArray(reqs)
           ? reqs.filter(r => r.status === 'PENDING_CEO_APPROVAL').length
           : 0;
@@ -432,52 +437,10 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = React.memo(({
     return { paid, casual, sick, other, total };
   }, [leaveRequests, currentUser]);
 
-  // 6. Celebrations (Birthdays & Work Anniversaries from real employee data)
+  // 6. Celebrations (Upcoming Birthdays & Work Anniversaries: today through next 7 days only)
   const celebrations = useMemo(() => {
-    const today = new Date();
-    const curMonth = today.getMonth() + 1;
-    const curDay = today.getDate();
-    const results: Array<{ id: string; name: string; type: 'Birthday' | 'Anniversary'; label: string; dateStr: string; isToday: boolean }> = [];
-
     const pool = (filteredEmployees && filteredEmployees.length > 0) ? filteredEmployees : employees;
-
-    pool.forEach(emp => {
-      if (emp.dob) {
-        const parts = emp.dob.split('-').map(Number);
-        const m = parts[1];
-        const d = parts[2];
-        if (m === curMonth && Math.abs(d - curDay) <= 14) {
-          results.push({
-            id: `bday-${emp.id || emp.employeeId}`,
-            name: `${emp.firstName || ''} ${emp.lastName || ''}`.trim() || (emp as any).name || 'Employee',
-            type: 'Birthday',
-            label: d === curDay ? 'Birthday Today! 🎂' : `Birthday on ${d}/${m} 🎂`,
-            dateStr: `${d}/${m}`,
-            isToday: d === curDay
-          });
-        }
-      }
-      if (emp.joiningDate) {
-        const parts = emp.joiningDate.split('-').map(Number);
-        const y = parts[0];
-        const m = parts[1];
-        const d = parts[2];
-        const years = today.getFullYear() - y;
-        if (years > 0 && m === curMonth && Math.abs(d - curDay) <= 14) {
-          results.push({
-            id: `anniv-${emp.id || emp.employeeId}`,
-            name: `${emp.firstName || ''} ${emp.lastName || ''}`.trim() || (emp as any).name || 'Employee',
-            type: 'Anniversary',
-            label: `${years} Year${years > 1 ? 's' : ''} Work Anniversary 🎉`,
-            dateStr: `${d}/${m}`,
-            isToday: d === curDay
-          });
-        }
-      }
-    });
-
-    results.sort((a, b) => (b.isToday ? 1 : 0) - (a.isToday ? 1 : 0));
-    return results;
+    return getUpcomingCelebrations(pool, { windowDays: 7 });
   }, [filteredEmployees, employees]);
 
   // Donut chart stroke calculations for Attendance Overview (144px viewBox, r=52)
@@ -1452,7 +1415,7 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = React.memo(({
                 <span className="ceo-card-title">Celebrations</span>
               </div>
               <span className="ceo-pill-btn amber">
-                {celebrations.length} This Month
+                {celebrations.length} This Week
               </span>
             </div>
 
@@ -1462,8 +1425,8 @@ export const CeoDashboardView: React.FC<CeoDashboardViewProps> = React.memo(({
                   <div style={{ width: '40px', height: '40px', borderRadius: '12px', backgroundColor: '#FFFBEB', border: '1px solid #FEF3C7', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '8px' }}>
                     <Gift size={18} color="#D97706" />
                   </div>
-                  <div style={{ fontWeight: 700, fontSize: '0.84rem', color: '#1E293B' }}>No celebrations this month</div>
-                  <div style={{ fontSize: '0.72rem', color: '#64748B', marginTop: '3px' }}>Upcoming birthdays and work anniversaries will appear here.</div>
+                  <div style={{ fontWeight: 700, fontSize: '0.84rem', color: '#1E293B' }}>No celebrations this week</div>
+                  <div style={{ fontSize: '0.72rem', color: '#64748B', marginTop: '3px' }}>Birthdays and work anniversaries in the next 7 days will appear here.</div>
                 </div>
               ) : (
                 <div className="ceo-celebrations-list hide-scrollbar">

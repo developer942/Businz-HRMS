@@ -169,12 +169,25 @@ export const PettyCashManagement: React.FC = () => {
 
   const currentBalance = Number(activeAccount?.current_balance || 0);
 
+  const periodLabel = useMemo(() => {
+    if (selectedMonth !== 'ALL' && selectedYear !== 'ALL') {
+      return `${selectedMonth.slice(0, 3)} ${selectedYear}`;
+    }
+    if (selectedYear !== 'ALL') return selectedYear;
+    if (selectedMonth !== 'ALL') return selectedMonth.slice(0, 3);
+    return 'All Time';
+  }, [selectedMonth, selectedYear]);
+
   const filteredRequests = requests.filter((r) =>
     matchesCalendarMonthYear(r.request_date || r.created_at, selectedMonth, selectedYear)
   );
-  const filteredDisbursements = disbursements.filter((d) =>
-    matchesCalendarMonthYear(d.payment_date || d.disbursed_at || d.created_at, selectedMonth, selectedYear)
-  );
+  const filteredDisbursements = disbursements.filter((d) => {
+    const effectiveDate =
+      d.is_credited || d.status === 'CONFIRMED'
+        ? d.confirmed_at || d.payment_date || d.disbursed_at || d.created_at
+        : d.payment_date || d.disbursed_at || d.created_at;
+    return matchesCalendarMonthYear(effectiveDate, selectedMonth, selectedYear);
+  });
   const filteredExpenses = expenses.filter((e) =>
     matchesCalendarMonthYear(e.expense_date || e.created_at, selectedMonth, selectedYear)
   );
@@ -390,10 +403,13 @@ export const PettyCashManagement: React.FC = () => {
         <PettyCashCeoView
           activeAccount={activeAccount}
           requests={filteredRequests}
+          allRequests={requests}
           disbursements={filteredDisbursements}
+          allDisbursements={disbursements}
           expenses={filteredExpenses}
           ledger={filteredLedger}
           isPeriodFiltered={isPeriodFiltered}
+          periodLabel={periodLabel}
           onOpenAssignCustodian={() => setIsAssignModalOpen(true)}
           onOpenReconcile={() => setIsReconcileModalOpen(true)}
           onSelectRequestForApproval={(req) => setSelectedRequestForApproval(req)}
@@ -406,9 +422,12 @@ export const PettyCashManagement: React.FC = () => {
         <PettyCashAccountsView
           activeAccount={activeAccount}
           requests={filteredRequests}
+          allRequests={requests}
           disbursements={filteredDisbursements}
+          allDisbursements={disbursements}
           expenses={filteredExpenses}
           isPeriodFiltered={isPeriodFiltered}
+          periodLabel={periodLabel}
           onOpenDisburseModal={(req) => setSelectedRequestForDisburse(req)}
           onViewProof={(url, title) => setProofViewer({ isOpen: true, url, title })}
           onRefresh={loadModuleData}
@@ -419,10 +438,13 @@ export const PettyCashManagement: React.FC = () => {
         <PettyCashCustodianView
           activeAccount={activeAccount}
           requests={filteredRequests}
+          allRequests={requests}
           disbursements={filteredDisbursements}
+          allDisbursements={disbursements}
           expenses={filteredExpenses}
           ledger={filteredLedger}
           isPeriodFiltered={isPeriodFiltered}
+          periodLabel={periodLabel}
           onOpenRequestModal={() => setIsRequestModalOpen(true)}
           onOpenAddExpenseModal={() => setIsAddExpenseModalOpen(true)}
           onOpenConfirmReceiptModal={(disb) => setSelectedDisbursementForReceipt(disb)}

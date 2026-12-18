@@ -16,6 +16,7 @@ import { Employee, AttendanceRecord, LeaveRequest, TaskItem, HolidayItem } from 
 import { formatDateDDMMYYYY, formatTimeDisplay } from '../../utils/dateUtils';
 import { isAccountsRole, isCeoRole, isHrRole } from '../../utils/roleAccess';
 import { getMonthInfo, getLocalDateStr, isDateInMonth, countLeaveDaysInMonth } from '../../utils/monthUtils';
+import { getUpcomingCelebrations, CelebrationItem } from '../../utils/celebrationsUtils';
 import { isAttendanceExemptEmployee } from '../../data/hrmsInitialData';
 import { getEmployeeTotalLeaveSummary } from '../../services/leaveQuotaService';
 import {
@@ -790,46 +791,11 @@ export const Dashboard: React.FC = React.memo(() => {
   ).length;
   const donutAbsent = Math.max(0, absentToday - donutLeave);
 
-  // Dynamic Celebrations derived from real employees
-  const celebrations = useMemo(() => {
-    const today = new Date();
-    const curMonth = today.getMonth() + 1;
-    const curDay = today.getDate();
-    const results: Array<{ id: string; name: string; type: 'Birthday' | 'Anniversary'; label: string }> = [];
-
-    filteredEmployees.forEach(emp => {
-      if (emp.dob) {
-        const parts = emp.dob.split('-').map(Number);
-        const m = parts[1];
-        const d = parts[2];
-        if (m === curMonth && Math.abs(d - curDay) <= 7) {
-          results.push({
-            id: `bday-${emp.id}`,
-            name: `${emp.firstName} ${emp.lastName}`.trim(),
-            type: 'Birthday',
-            label: d === curDay ? 'Birthday Today! 🎂' : `Birthday on ${d}/${m} 🎂`
-          });
-        }
-      }
-      if (emp.joiningDate) {
-        const parts = emp.joiningDate.split('-').map(Number);
-        const y = parts[0];
-        const m = parts[1];
-        const d = parts[2];
-        const years = today.getFullYear() - y;
-        if (years > 0 && m === curMonth && Math.abs(d - curDay) <= 7) {
-          results.push({
-            id: `anniv-${emp.id}`,
-            name: `${emp.firstName} ${emp.lastName}`.trim(),
-            type: 'Anniversary',
-            label: `${years} Year${years > 1 ? 's' : ''} Work Anniversary 🎉`
-          });
-        }
-      }
-    });
-
-    return results;
-  }, [filteredEmployees]);
+  // Dynamic Celebrations derived from real employees (today through next 7 days only)
+  const celebrations = useMemo(
+    () => getUpcomingCelebrations(filteredEmployees, { windowDays: 7 }),
+    [filteredEmployees]
+  );
 
   const getGreeting = () => {
     const hr = new Date().getHours();
@@ -2249,11 +2215,11 @@ export const Dashboard: React.FC = React.memo(() => {
               <div style={{ textAlign: 'center', padding: '36px 16px', color: '#64748B', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%' }}>
                 <Gift size={32} color="#CBD5E1" style={{ marginBottom: '10px' }} />
                 <div style={{ fontWeight: 600, fontSize: '0.88rem', color: '#475569' }}>No celebrations this week</div>
-                <div style={{ fontSize: '0.75rem', color: '#94A3B8', marginTop: '4px' }}>Upcoming birthdays and work anniversaries will appear here.</div>
+                <div style={{ fontSize: '0.75rem', color: '#94A3B8', marginTop: '4px' }}>Birthdays and work anniversaries in the next 7 days will appear here.</div>
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {celebrations.map((c: { id: string; name: string; type: 'Birthday' | 'Anniversary'; label: string }) => (
+                {celebrations.map((c: CelebrationItem) => (
                   <div
                     key={c.id}
                     style={{
@@ -2267,10 +2233,25 @@ export const Dashboard: React.FC = React.memo(() => {
                     }}
                   >
                     {c.type === 'Birthday' ? <Gift size={22} color="#D97706" /> : <Award size={22} color="#4338CA" />}
-                    <div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontWeight: 700, fontSize: '0.86rem', color: c.type === 'Birthday' ? '#92400E' : '#3730A3' }}>{c.name}</div>
                       <div style={{ fontSize: '0.75rem', color: c.type === 'Birthday' ? '#B45309' : '#4338CA' }}>{c.label}</div>
                     </div>
+                    <span
+                      style={{
+                        fontSize: '0.7rem',
+                        fontWeight: 700,
+                        padding: '3px 9px',
+                        borderRadius: '9999px',
+                        backgroundColor: c.isToday ? '#0E7490' : (c.type === 'Birthday' ? '#FFFBEB' : '#FFFFFF'),
+                        color: c.isToday ? '#FFFFFF' : (c.type === 'Birthday' ? '#B45309' : '#4338CA'),
+                        border: c.isToday ? 'none' : `1px solid ${c.type === 'Birthday' ? '#FDE68A' : '#C7D2FE'}`,
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {c.dateStr}
+                    </span>
                   </div>
                 ))}
               </div>

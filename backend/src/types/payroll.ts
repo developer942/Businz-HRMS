@@ -423,6 +423,7 @@ export interface PayslipResponseData {
     bankName?: string;
     accountNumber?: string;
     ifscCode?: string;
+    withPf?: boolean;
   };
   payroll: {
     month: number;
@@ -438,6 +439,7 @@ export interface PayslipResponseData {
     lopDays: number;
     paidDays?: number;
     totalPaidDays?: number;
+    withPf?: boolean;
     status: string;
   };
   earnings: {

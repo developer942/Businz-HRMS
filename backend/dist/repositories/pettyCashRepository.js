@@ -26,6 +26,81 @@ const DEFAULT_CATEGORIES = [
     { id: 'cat-009', company_id: 'company-a', name: 'Advance', description: 'Short-term petty cash employee or vendor advances', is_active: true, created_at: new Date().toISOString(), updated_at: new Date().toISOString() },
     { id: 'cat-010', company_id: 'company-a', name: 'Toll Charge', description: 'Highway toll, FASTag, and parking toll charges', is_active: true, created_at: new Date().toISOString(), updated_at: new Date().toISOString() },
 ];
+// Authoritative SQL predicates for confirmed vs pending disbursements and wallet balance.
+// A disbursement is credited into the wallet ONLY when status = 'CONFIRMED', or for legacy
+// pre-confirmation rows that already have a CREDIT / DISBURSEMENT entry in petty_cash_ledger.
+const CREDITED_DISBURSEMENT_CONDITION_SQL = `(
+  d.status = 'CONFIRMED'
+  OR (
+    d.status = 'DISBURSED'
+    AND EXISTS (
+      SELECT 1
+      FROM public.petty_cash_ledger l
+      WHERE l.reference_id = d.id
+        AND l.transaction_type = 'CREDIT'
+        AND l.reference_type = 'DISBURSEMENT'
+    )
+  )
+)`;
+const PENDING_RECEIPT_DISBURSEMENT_CONDITION_SQL = `(
+  d.status = 'DISBURSED'
+  AND NOT EXISTS (
+    SELECT 1
+    FROM public.petty_cash_ledger l
+    WHERE l.reference_id = d.id
+      AND l.transaction_type = 'CREDIT'
+      AND l.reference_type = 'DISBURSEMENT'
+  )
+)`;
+// Single source of truth for an account's wallet balance:
+// Handover-In credits + Confirmed disbursements + Legacy direct-credited disbursements
+// - Handover-Out adjustments - Active (non-reversed) daily expenses.
+// Never includes unconfirmed DISBURSED rows awaiting custodian receipt confirmation.
+const AUTHORITATIVE_ACCOUNT_BALANCE_SQL = `(
+  COALESCE((
+    SELECT SUM(l.amount)
+    FROM public.petty_cash_ledger l
+    WHERE l.account_id = a.id
+      AND l.transaction_type = 'CREDIT'
+      AND l.reference_type = 'RECONCILIATION_ADJUSTMENT'
+  ), 0)
+  +
+  COALESCE((
+    SELECT SUM(d.disbursed_amount)
+    FROM public.petty_cash_disbursements d
+    WHERE d.account_id = a.id
+      AND d.status = 'CONFIRMED'
+  ), 0)
+  +
+  COALESCE((
+    SELECT SUM(l.amount)
+    FROM public.petty_cash_ledger l
+    WHERE l.account_id = a.id
+      AND l.transaction_type = 'CREDIT'
+      AND l.reference_type = 'DISBURSEMENT'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM public.petty_cash_disbursements d2
+        WHERE d2.id = l.reference_id
+          AND d2.status = 'CONFIRMED'
+      )
+  ), 0)
+  -
+  COALESCE((
+    SELECT SUM(l.amount)
+    FROM public.petty_cash_ledger l
+    WHERE l.account_id = a.id
+      AND l.transaction_type = 'ADJUSTMENT'
+      AND l.reference_type = 'RECONCILIATION_ADJUSTMENT'
+  ), 0)
+  -
+  COALESCE((
+    SELECT SUM(e.amount)
+    FROM public.petty_cash_expenses e
+    WHERE e.account_id = a.id
+      AND e.is_reversed = false
+  ), 0)
+)`;
 export class PettyCashRepository {
     // In-memory synchronized store for offline and test environments
     accounts = new Map();
@@ -95,6 +170,45 @@ export class PettyCashRepository {
        LIMIT 1`, [cleanId, cleanCode]);
         return res.rows[0]?.id ? String(res.rows[0].id) : null;
     }
+    isDisbursementCreditedInMemory(d) {
+        if (d.status === 'CONFIRMED' || d.is_credited === true)
+            return true;
+        if (d.status !== 'DISBURSED')
+            return false;
+        return this.ledger.some((l) => l.reference_id === d.id &&
+            l.transaction_type === 'CREDIT' &&
+            l.reference_type === 'DISBURSEMENT');
+    }
+    enrichAccountFromMemory(acc, scope) {
+        let totalCashReceived = new Decimal(0);
+        let totalSpent = new Decimal(0);
+        let pendingReceiptAmount = new Decimal(0);
+        let pendingReceiptCount = 0;
+        for (const d of this.disbursements.values()) {
+            const inScope = scope === 'company' ? d.company_id === acc.company_id : d.account_id === acc.id;
+            const credited = this.isDisbursementCreditedInMemory(d);
+            if (inScope && credited) {
+                totalCashReceived = totalCashReceived.plus(d.disbursed_amount || 0);
+            }
+            if (d.account_id === acc.id && d.status === 'DISBURSED' && !credited) {
+                pendingReceiptAmount = pendingReceiptAmount.plus(d.disbursed_amount || 0);
+                pendingReceiptCount += 1;
+            }
+        }
+        for (const e of this.expenses.values()) {
+            const inScope = scope === 'company' ? e.company_id === acc.company_id : e.account_id === acc.id;
+            if (inScope && !e.is_reversed && e.status !== 'REVERSED') {
+                totalSpent = totalSpent.plus(e.amount || 0);
+            }
+        }
+        return {
+            ...acc,
+            total_cash_received: totalCashReceived.toDecimalPlaces(2).toNumber(),
+            total_spent: totalSpent.toDecimalPlaces(2).toNumber(),
+            pending_receipt_amount: pendingReceiptAmount.toDecimalPlaces(2).toNumber(),
+            pending_receipt_count: pendingReceiptCount,
+        };
+    }
     // ============================================================
     // 1. CUSTODIAN ACCOUNT MANAGEMENT
     // ============================================================
@@ -102,8 +216,30 @@ export class PettyCashRepository {
         try {
             const res = await query(`SELECT 
            a.*,
-           COALESCE((SELECT SUM(d.disbursed_amount) FROM public.petty_cash_disbursements d WHERE d.company_id = a.company_id AND d.status IN ('DISBURSED', 'CONFIRMED')), 0) AS total_cash_received,
-           COALESCE((SELECT SUM(e.amount) FROM public.petty_cash_expenses e WHERE e.company_id = a.company_id AND e.is_reversed = false), 0) AS total_spent
+           COALESCE((
+             SELECT SUM(d.disbursed_amount)
+             FROM public.petty_cash_disbursements d
+             WHERE d.company_id = a.company_id
+               AND ${CREDITED_DISBURSEMENT_CONDITION_SQL}
+           ), 0) AS total_cash_received,
+           COALESCE((
+             SELECT SUM(e.amount)
+             FROM public.petty_cash_expenses e
+             WHERE e.company_id = a.company_id
+               AND e.is_reversed = false
+           ), 0) AS total_spent,
+           COALESCE((
+             SELECT SUM(d.disbursed_amount)
+             FROM public.petty_cash_disbursements d
+             WHERE d.account_id = a.id
+               AND ${PENDING_RECEIPT_DISBURSEMENT_CONDITION_SQL}
+           ), 0) AS pending_receipt_amount,
+           COALESCE((
+             SELECT COUNT(*)::int
+             FROM public.petty_cash_disbursements d
+             WHERE d.account_id = a.id
+               AND ${PENDING_RECEIPT_DISBURSEMENT_CONDITION_SQL}
+           ), 0) AS pending_receipt_count
          FROM public.petty_cash_accounts a 
          WHERE a.company_id = $1 AND a.status = 'ACTIVE' LIMIT 1`, [companyId || 'company-a']);
             if (res && res.rows && res.rows[0]) {
@@ -121,6 +257,8 @@ export class PettyCashRepository {
                     current_balance: Number(data.current_balance),
                     total_cash_received: Number(data.total_cash_received || 0),
                     total_spent: Number(data.total_spent || 0),
+                    pending_receipt_amount: Number(data.pending_receipt_amount || 0),
+                    pending_receipt_count: Number(data.pending_receipt_count || 0),
                     low_balance_threshold: Number(data.low_balance_threshold),
                     reconciliation_status: data.reconciliation_status || 'NONE',
                     reconciliation_notes: data.reconciliation_notes,
@@ -171,7 +309,7 @@ export class PettyCashRepository {
         }
         for (const acc of this.accounts.values()) {
             if (acc.company_id === (companyId || 'company-a') && acc.status === 'ACTIVE') {
-                return acc;
+                return this.enrichAccountFromMemory(acc, 'company');
             }
         }
         return null;
@@ -180,8 +318,30 @@ export class PettyCashRepository {
         try {
             const res = await query(`SELECT 
            a.*,
-           COALESCE((SELECT SUM(d.disbursed_amount) FROM public.petty_cash_disbursements d WHERE d.account_id = a.id AND d.status IN ('DISBURSED', 'CONFIRMED')), 0) AS total_cash_received,
-           COALESCE((SELECT SUM(e.amount) FROM public.petty_cash_expenses e WHERE e.account_id = a.id AND e.is_reversed = false), 0) AS total_spent
+           COALESCE((
+             SELECT SUM(d.disbursed_amount)
+             FROM public.petty_cash_disbursements d
+             WHERE d.account_id = a.id
+               AND ${CREDITED_DISBURSEMENT_CONDITION_SQL}
+           ), 0) AS total_cash_received,
+           COALESCE((
+             SELECT SUM(e.amount)
+             FROM public.petty_cash_expenses e
+             WHERE e.account_id = a.id
+               AND e.is_reversed = false
+           ), 0) AS total_spent,
+           COALESCE((
+             SELECT SUM(d.disbursed_amount)
+             FROM public.petty_cash_disbursements d
+             WHERE d.account_id = a.id
+               AND ${PENDING_RECEIPT_DISBURSEMENT_CONDITION_SQL}
+           ), 0) AS pending_receipt_amount,
+           COALESCE((
+             SELECT COUNT(*)::int
+             FROM public.petty_cash_disbursements d
+             WHERE d.account_id = a.id
+               AND ${PENDING_RECEIPT_DISBURSEMENT_CONDITION_SQL}
+           ), 0) AS pending_receipt_count
          FROM public.petty_cash_accounts a 
          WHERE a.id = $1 LIMIT 1`, [accountId]);
             if (res && res.rows && res.rows[0]) {
@@ -199,6 +359,8 @@ export class PettyCashRepository {
                     current_balance: Number(data.current_balance),
                     total_cash_received: Number(data.total_cash_received || 0),
                     total_spent: Number(data.total_spent || 0),
+                    pending_receipt_amount: Number(data.pending_receipt_amount || 0),
+                    pending_receipt_count: Number(data.pending_receipt_count || 0),
                     low_balance_threshold: Number(data.low_balance_threshold),
                     reconciliation_status: data.reconciliation_status || 'NONE',
                     reconciliation_notes: data.reconciliation_notes,
@@ -214,7 +376,7 @@ export class PettyCashRepository {
         }
         const acc = this.accounts.get(accountId);
         if (acc)
-            return acc;
+            return this.enrichAccountFromMemory(acc, 'account');
         if (isRealSupabaseConfigured()) {
             try {
                 const supabase = getSupabaseAdmin();
@@ -772,10 +934,21 @@ export class PettyCashRepository {
             if (!disbursed.equals(approved)) {
                 throw new Error(`Disbursement amount (₹${disbursed.toFixed(2)}) must exactly match the full CEO-approved amount (₹${approved.toFixed(2)})`);
             }
-            // Check for duplicate disbursement on same request
+            // Check for duplicate disbursement on same request (in-memory & DB)
             for (const d of this.disbursements.values()) {
                 if (d.request_id === request.id) {
                     throw new Error('This request has already been disbursed');
+                }
+            }
+            try {
+                const existingDisb = await query(`SELECT id FROM public.petty_cash_disbursements WHERE request_id = $1 LIMIT 1`, [request.id]);
+                if (existingDisb && existingDisb.rows && existingDisb.rows.length > 0) {
+                    throw new Error('This request has already been disbursed');
+                }
+            }
+            catch (dbErr) {
+                if (!this.isDbUnavailableError(dbErr)) {
+                    throw dbErr;
                 }
             }
             const id = crypto.randomUUID();
@@ -795,6 +968,8 @@ export class PettyCashRepository {
                 remarks: params.remarks,
                 payment_proof_url: params.paymentProofUrl,
                 status: 'DISBURSED',
+                confirmed_at: null,
+                is_credited: false,
                 created_at: new Date().toISOString(),
             };
             // Accounts recording a disbursement is not proof that the custodian has
@@ -833,7 +1008,26 @@ export class PettyCashRepository {
     }
     async getDisbursements(companyId, filters) {
         try {
-            const res = await query(`SELECT * FROM public.petty_cash_disbursements WHERE company_id = $1 ORDER BY created_at DESC`, [companyId || 'company-a']);
+            const res = await query(`SELECT
+           d.*,
+           COALESCE(
+             (
+               SELECT MAX(r.confirmed_at)
+               FROM public.petty_cash_receipts r
+               WHERE r.disbursement_id = d.id AND r.status = 'CONFIRMED'
+             ),
+             (
+               SELECT MAX(l.created_at)
+               FROM public.petty_cash_ledger l
+               WHERE l.reference_id = d.id
+                 AND l.transaction_type = 'CREDIT'
+                 AND l.reference_type = 'DISBURSEMENT'
+             )
+           ) AS confirmed_at,
+           (${CREDITED_DISBURSEMENT_CONDITION_SQL}) AS is_credited
+         FROM public.petty_cash_disbursements d
+         WHERE d.company_id = $1
+         ORDER BY d.created_at DESC`, [companyId || 'company-a']);
             if (res && res.rows) {
                 for (const row of res.rows) {
                     const d = {
@@ -851,6 +1045,8 @@ export class PettyCashRepository {
                         remarks: row.remarks,
                         payment_proof_url: row.payment_proof_url,
                         status: row.status,
+                        confirmed_at: row.confirmed_at ? new Date(row.confirmed_at).toISOString() : null,
+                        is_credited: Boolean(row.is_credited),
                         created_at: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
                     };
                     this.disbursements.set(d.id, d);
@@ -865,55 +1061,94 @@ export class PettyCashRepository {
             if (d.company_id === (companyId || 'company-a')) {
                 if (filters?.status && d.status !== filters.status)
                     continue;
-                list.push(d);
+                const credited = this.isDisbursementCreditedInMemory(d);
+                let confirmedAt = d.confirmed_at ?? null;
+                if (!confirmedAt && credited) {
+                    for (const r of this.receipts.values()) {
+                        if (r.disbursement_id === d.id && r.status === 'CONFIRMED') {
+                            confirmedAt = r.confirmed_at;
+                            break;
+                        }
+                    }
+                }
+                list.push({
+                    ...d,
+                    is_credited: credited,
+                    confirmed_at: confirmedAt,
+                });
             }
         }
         return list.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
     }
     async getDisbursementById(id) {
-        const cached = this.disbursements.get(id);
-        if (cached)
-            return cached;
         try {
-            const result = await query(`SELECT * FROM public.petty_cash_disbursements WHERE id = $1 LIMIT 1`, [id]);
+            const result = await query(`SELECT
+           d.*,
+           COALESCE(
+             (
+               SELECT MAX(r.confirmed_at)
+               FROM public.petty_cash_receipts r
+               WHERE r.disbursement_id = d.id AND r.status = 'CONFIRMED'
+             ),
+             (
+               SELECT MAX(l.created_at)
+               FROM public.petty_cash_ledger l
+               WHERE l.reference_id = d.id
+                 AND l.transaction_type = 'CREDIT'
+                 AND l.reference_type = 'DISBURSEMENT'
+             )
+           ) AS confirmed_at,
+           (${CREDITED_DISBURSEMENT_CONDITION_SQL}) AS is_credited
+         FROM public.petty_cash_disbursements d
+         WHERE d.id = $1
+         LIMIT 1`, [id]);
             const row = result.rows[0];
-            if (!row)
-                return null;
-            const disbursement = {
-                id: row.id,
-                disbursement_number: row.disbursement_number,
-                company_id: row.company_id,
-                request_id: row.request_id,
-                account_id: row.account_id,
-                disbursed_by_id: row.disbursed_by_id,
-                disbursed_by_name: row.disbursed_by_name,
-                disbursed_amount: Number(row.disbursed_amount),
-                payment_mode: row.payment_mode,
-                payment_date: row.payment_date instanceof Date
-                    ? row.payment_date.toISOString().slice(0, 10)
-                    : String(row.payment_date || ''),
-                payment_reference: row.payment_reference,
-                remarks: row.remarks,
-                payment_proof_url: row.payment_proof_url,
-                status: row.status,
-                created_at: row.created_at
-                    ? new Date(row.created_at).toISOString()
-                    : new Date().toISOString(),
-            };
-            this.disbursements.set(disbursement.id, disbursement);
-            return disbursement;
+            if (row) {
+                const disbursement = {
+                    id: row.id,
+                    disbursement_number: row.disbursement_number,
+                    company_id: row.company_id,
+                    request_id: row.request_id,
+                    account_id: row.account_id,
+                    disbursed_by_id: row.disbursed_by_id,
+                    disbursed_by_name: row.disbursed_by_name,
+                    disbursed_amount: Number(row.disbursed_amount),
+                    payment_mode: row.payment_mode,
+                    payment_date: row.payment_date instanceof Date
+                        ? row.payment_date.toISOString().slice(0, 10)
+                        : String(row.payment_date || ''),
+                    payment_reference: row.payment_reference,
+                    remarks: row.remarks,
+                    payment_proof_url: row.payment_proof_url,
+                    status: row.status,
+                    confirmed_at: row.confirmed_at ? new Date(row.confirmed_at).toISOString() : null,
+                    is_credited: Boolean(row.is_credited),
+                    created_at: row.created_at
+                        ? new Date(row.created_at).toISOString()
+                        : new Date().toISOString(),
+                };
+                this.disbursements.set(disbursement.id, disbursement);
+                return disbursement;
+            }
         }
         catch (error) {
             console.warn('[PettyCashRepository] DB getDisbursementById fallback:', error);
-            return null;
         }
+        const cached = this.disbursements.get(id);
+        if (cached) {
+            return {
+                ...cached,
+                is_credited: this.isDisbursementCreditedInMemory(cached),
+            };
+        }
+        return null;
     }
     // ============================================================
     // 4. EMPLOYEE RECEIPT CONFIRMATION (Atomic Credit)
     // ============================================================
     async confirmReceipt(params) {
         return this.acquireLock(async () => {
-            // Check idempotency
+            // Check idempotency (in-memory & DB)
             for (const r of this.receipts.values()) {
                 if (r.idempotency_key === params.idempotencyKey) {
                     if (params.companyId && r.company_id !== params.companyId)
@@ -922,9 +1157,42 @@ export class PettyCashRepository {
                     return { receipt: r, newBalance: acc ? acc.current_balance : 0 };
                 }
             }
+            try {
+                const existingRec = await query(`SELECT * FROM public.petty_cash_receipts WHERE idempotency_key = $1 LIMIT 1`, [params.idempotencyKey]);
+                if (existingRec && existingRec.rows && existingRec.rows[0]) {
+                    const row = existingRec.rows[0];
+                    if (!params.companyId || row.company_id === params.companyId) {
+                        const receipt = {
+                            id: row.id,
+                            receipt_number: row.receipt_number,
+                            company_id: row.company_id,
+                            request_id: row.request_id,
+                            disbursement_id: row.disbursement_id,
+                            account_id: row.account_id,
+                            custodian_id: row.custodian_id,
+                            status: row.status,
+                            amount_received: row.amount_received != null ? Number(row.amount_received) : undefined,
+                            discrepancy_reason: row.discrepancy_reason,
+                            idempotency_key: row.idempotency_key,
+                            confirmed_at: row.confirmed_at ? new Date(row.confirmed_at).toISOString() : new Date().toISOString(),
+                        };
+                        this.receipts.set(receipt.id, receipt);
+                        const acc = await this.getAccountById(receipt.account_id);
+                        return { receipt, newBalance: acc ? acc.current_balance : 0 };
+                    }
+                }
+            }
+            catch (dbErr) {
+                if (!this.isDbUnavailableError(dbErr)) {
+                    throw dbErr;
+                }
+            }
             const disbursement = await this.getDisbursementById(params.disbursementId);
             if (!disbursement || (params.companyId && disbursement.company_id !== params.companyId)) {
                 throw new Error('Disbursement record not found');
+            }
+            if (disbursement.status === 'CONFIRMED' || disbursement.is_credited) {
+                throw new Error('Receipt has already been confirmed for this disbursement');
             }
             const request = await this.getRequestById(disbursement.request_id, params.companyId);
             if (!request)
@@ -997,8 +1265,11 @@ export class PettyCashRepository {
             account.current_balance = balanceAfter.toNumber();
             account.updated_at = new Date().toISOString();
             disbursement.status = 'CONFIRMED';
+            disbursement.is_credited = true;
             request.status = 'COMPLETED';
             request.updated_at = new Date().toISOString();
+            const confirmedAtIso = new Date().toISOString();
+            disbursement.confirmed_at = confirmedAtIso;
             const receipt = {
                 id: receiptId,
                 receipt_number: receiptNumber,
@@ -1006,11 +1277,11 @@ export class PettyCashRepository {
                 request_id: request.id,
                 disbursement_id: disbursement.id,
                 account_id: account.id,
-                custodian_id: params.custodianId,
+                custodian_id: account.custodian_id,
                 status: 'CONFIRMED',
                 amount_received: disbursedAmount.toNumber(),
                 idempotency_key: params.idempotencyKey,
-                confirmed_at: new Date().toISOString(),
+                confirmed_at: confirmedAtIso,
             };
             // Create immutable credit ledger entry
             const ledgerEntry = {
@@ -1025,12 +1296,21 @@ export class PettyCashRepository {
                 balance_after: balanceAfter.toNumber(),
                 description: `Confirmed cash receipt from Accounts (${disbursement.payment_mode} - Ref: ${disbursement.payment_reference})`,
                 idempotency_key: `LEDGER-CR-${params.idempotencyKey}`,
-                created_by_id: params.custodianId,
+                created_by_id: account.custodian_id,
                 created_by_name: params.custodianName,
-                created_at: new Date().toISOString(),
+                created_at: confirmedAtIso,
             };
             try {
                 await withTransaction(async (client) => {
+                    // Lock account row first so balance_before/balance_after are computed from fresh DB state
+                    const lockedAccount = await client.query(`SELECT current_balance FROM public.petty_cash_accounts WHERE id = $1 FOR UPDATE`, [account.id]);
+                    if (!lockedAccount.rows || lockedAccount.rows.length !== 1) {
+                        throw new Error('Petty cash account disappeared during receipt confirmation');
+                    }
+                    const lockedDisb = await client.query(`SELECT status FROM public.petty_cash_disbursements WHERE id = $1 FOR UPDATE`, [disbursement.id]);
+                    if (lockedDisb.rows && lockedDisb.rows.length === 1 && lockedDisb.rows[0].status === 'CONFIRMED') {
+                        throw new Error('Receipt has already been confirmed for this disbursement');
+                    }
                     const inserted = await client.query(`INSERT INTO public.petty_cash_receipts (
               id, receipt_number, company_id, request_id, disbursement_id,
               account_id, custodian_id, status, amount_received,
@@ -1043,27 +1323,31 @@ export class PettyCashRepository {
                         receipt.custodian_id, receipt.amount_received,
                         receipt.idempotency_key, receipt.confirmed_at,
                     ]);
-                    if (inserted.rowCount === 0)
+                    if (!inserted.rows || inserted.rows.length === 0)
                         return;
-                    const updatedAccount = await client.query(`UPDATE public.petty_cash_accounts
-             SET current_balance = current_balance + $1, updated_at = NOW()
-             WHERE id = $2
-             RETURNING current_balance`, [ledgerEntry.amount, account.id]);
-                    if (updatedAccount.rowCount !== 1) {
-                        throw new Error('Petty cash account disappeared during receipt confirmation');
-                    }
-                    const persistedBalance = Number(updatedAccount.rows[0].current_balance);
-                    if (!new Decimal(persistedBalance).equals(balanceAfter)) {
-                        throw new Error('Petty cash balance changed concurrently; receipt confirmation aborted');
-                    }
                     await client.query(`UPDATE public.petty_cash_disbursements SET status = 'CONFIRMED' WHERE id = $1`, [disbursement.id]);
                     await client.query(`UPDATE public.petty_cash_requests
              SET status = 'COMPLETED', updated_at = NOW() WHERE id = $1`, [request.id]);
+                    // Recompute authoritative balance in DB (never double-credits and never includes unconfirmed disbursements)
+                    const updatedAccount = await client.query(`UPDATE public.petty_cash_accounts a
+             SET current_balance = ROUND(${AUTHORITATIVE_ACCOUNT_BALANCE_SQL}::numeric, 2),
+                 updated_at = NOW()
+             WHERE a.id = $1
+             RETURNING current_balance`, [account.id]);
+                    if (!updatedAccount.rows || updatedAccount.rows.length !== 1) {
+                        throw new Error('Petty cash account disappeared during receipt confirmation');
+                    }
+                    const persistedBalance = new Decimal(updatedAccount.rows[0].current_balance).toDecimalPlaces(2);
+                    const ledgerBalanceBefore = persistedBalance.minus(disbursedAmount).toDecimalPlaces(2);
+                    account.current_balance = persistedBalance.toNumber();
+                    ledgerEntry.balance_before = ledgerBalanceBefore.toNumber();
+                    ledgerEntry.balance_after = persistedBalance.toNumber();
                     await client.query(`INSERT INTO public.petty_cash_ledger (
               id, company_id, account_id, transaction_type, reference_type,
               reference_id, amount, balance_before, balance_after, description,
               idempotency_key, created_by_id, created_by_name, created_at
-            ) VALUES ($1,$2,$3,'CREDIT','RECEIPT_CONFIRMATION',$4,$5,$6,$7,$8,$9,$10,$11,$12)`, [
+            ) VALUES ($1,$2,$3,'CREDIT','RECEIPT_CONFIRMATION',$4,$5,$6,$7,$8,$9,$10,$11,$12)
+            ON CONFLICT (idempotency_key) DO NOTHING`, [
                         ledgerEntry.id, ledgerEntry.company_id, ledgerEntry.account_id,
                         ledgerEntry.reference_id, ledgerEntry.amount,
                         ledgerEntry.balance_before, ledgerEntry.balance_after,
@@ -1074,6 +1358,9 @@ export class PettyCashRepository {
                 });
             }
             catch (error) {
+                if (!this.isDbUnavailableError(error)) {
+                    throw error;
+                }
                 console.warn('[PettyCashRepository] DB confirm receipt fallback:', error);
             }
             this.receipts.set(receiptId, receipt);
@@ -1235,17 +1522,12 @@ export class PettyCashRepository {
             catch (dbErr) {
                 console.warn('[PettyCashRepository] DB insert ledger debit fallback:', dbErr);
             }
-            // Recalculate true balance in DB (handed-over opening credit + disbursements - active expenses)
+            // Recalculate true balance in DB (opening handover + CONFIRMED/credited disbursements - active expenses).
+            // Strictly excludes unconfirmed DISBURSED rows awaiting custodian receipt confirmation.
             try {
                 const balRes = await query(`UPDATE public.petty_cash_accounts a
-           SET current_balance = (
-             COALESCE((SELECT SUM(l.amount) FROM public.petty_cash_ledger l WHERE l.account_id = a.id AND l.transaction_type = 'CREDIT' AND l.reference_type = 'RECONCILIATION_ADJUSTMENT'), 0)
-             +
-             COALESCE((SELECT SUM(d.disbursed_amount) FROM public.petty_cash_disbursements d WHERE d.account_id = a.id AND d.status IN ('DISBURSED', 'CONFIRMED')), 0)
-             -
-             COALESCE((SELECT SUM(e.amount) FROM public.petty_cash_expenses e WHERE e.account_id = a.id AND e.is_reversed = false), 0)
-           ),
-           updated_at = NOW()
+           SET current_balance = ROUND(${AUTHORITATIVE_ACCOUNT_BALANCE_SQL}::numeric, 2),
+               updated_at = NOW()
            WHERE a.id = $1
            RETURNING current_balance`, [account.id]);
                 if (balRes && balRes.rows && balRes.rows[0]) {
@@ -1437,15 +1719,7 @@ export class PettyCashRepository {
             this.expenses.set(expense.id, expense);
             this.accounts.set(account.id, account);
             this.ledger.unshift(ledgerEntry);
-            // Persist to PostgreSQL
-            try {
-                await query(`UPDATE public.petty_cash_accounts 
-           SET current_balance = $1, updated_at = NOW() 
-           WHERE id = $2`, [balanceAfter.toNumber(), account.id]);
-            }
-            catch (dbErr) {
-                console.warn('[PettyCashRepository] DB reverse balance fallback:', dbErr);
-            }
+            // Persist to PostgreSQL: mark expense reversed first, then recompute authoritative wallet balance
             try {
                 const isUuid = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
                 const revUuid = isUuid(params.reversedById) ? params.reversedById : (isUuid(account.custodian_id) ? account.custodian_id : null);
@@ -1456,6 +1730,22 @@ export class PettyCashRepository {
             }
             catch (dbErr) {
                 console.warn('[PettyCashRepository] DB update reversed expense fallback:', dbErr);
+            }
+            try {
+                const balRes = await query(`UPDATE public.petty_cash_accounts a
+           SET current_balance = ROUND(${AUTHORITATIVE_ACCOUNT_BALANCE_SQL}::numeric, 2),
+               updated_at = NOW()
+           WHERE a.id = $1
+           RETURNING current_balance`, [account.id]);
+                if (balRes && balRes.rows && balRes.rows[0]) {
+                    account.current_balance = Number(balRes.rows[0].current_balance);
+                    ledgerEntry.balance_after = account.current_balance;
+                    ledgerEntry.balance_before = new Decimal(account.current_balance).minus(reversalAmount).toDecimalPlaces(2).toNumber();
+                    this.accounts.set(account.id, account);
+                }
+            }
+            catch (dbErr) {
+                console.warn('[PettyCashRepository] DB reverse balance fallback:', dbErr);
             }
             try {
                 await query(`INSERT INTO public.petty_cash_ledger (
@@ -1556,15 +1846,7 @@ export class PettyCashRepository {
             this.expenses.set(expense.id, expense);
             this.accounts.set(account.id, account);
             this.ledger.unshift(ledgerEntry);
-            // Persist to PostgreSQL
-            try {
-                await query(`UPDATE public.petty_cash_accounts 
-           SET current_balance = $1, updated_at = NOW() 
-           WHERE id = $2`, [balanceAfter.toNumber(), account.id]);
-            }
-            catch (dbErr) {
-                console.warn('[PettyCashRepository] DB balance update on resubmit fallback:', dbErr);
-            }
+            // Persist to PostgreSQL: re-activate expense first, then recompute authoritative wallet balance
             try {
                 await query(`UPDATE public.petty_cash_expenses 
            SET is_reversed = false, status = 'RECORDED', reason = $1, 
@@ -1575,6 +1857,22 @@ export class PettyCashRepository {
             }
             catch (dbErr) {
                 console.warn('[PettyCashRepository] DB expense update on resubmit fallback:', dbErr);
+            }
+            try {
+                const balRes = await query(`UPDATE public.petty_cash_accounts a
+           SET current_balance = ROUND(${AUTHORITATIVE_ACCOUNT_BALANCE_SQL}::numeric, 2),
+               updated_at = NOW()
+           WHERE a.id = $1
+           RETURNING current_balance`, [account.id]);
+                if (balRes && balRes.rows && balRes.rows[0]) {
+                    account.current_balance = Number(balRes.rows[0].current_balance);
+                    ledgerEntry.balance_after = account.current_balance;
+                    ledgerEntry.balance_before = new Decimal(account.current_balance).plus(expenseAmount).toDecimalPlaces(2).toNumber();
+                    this.accounts.set(account.id, account);
+                }
+            }
+            catch (dbErr) {
+                console.warn('[PettyCashRepository] DB balance update on resubmit fallback:', dbErr);
             }
             try {
                 await query(`INSERT INTO public.petty_cash_ledger (
@@ -1601,7 +1899,7 @@ export class PettyCashRepository {
             catch (dbErr) {
                 console.warn('[PettyCashRepository] DB ledger insert on resubmit fallback:', dbErr);
             }
-            return { expense, newBalance: balanceAfter.toNumber(), oldReason };
+            return { expense, newBalance: account.current_balance, oldReason };
         });
     }
     // ============================================================

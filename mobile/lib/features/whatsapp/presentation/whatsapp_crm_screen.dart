@@ -192,6 +192,18 @@ bool isMetaReengagementWindowError(String raw) =>
     raw.toLowerCase().contains('more than 24 hours') ||
     raw.toLowerCase().contains('re-engagement');
 
+const Color _kWaHeaderLight = Color(0xFF075E54);
+const Color _kWaHeaderDark = Color(0xFF1F2C34);
+const Color _kWaAccentGreen = Color(0xFF00A884);
+const Color _kWaUnreadGreen = Color(0xFF25D366);
+const Color _kWaWallpaperLight = Color(0xFFEFEAE2);
+const Color _kWaWallpaperDark = Color(0xFF0B141A);
+const Color _kWaOutgoingLight = Color(0xFFD9FDD3);
+const Color _kWaOutgoingDark = Color(0xFF005C4B);
+const Color _kWaIncomingLight = Color(0xFFFFFFFF);
+const Color _kWaIncomingDark = Color(0xFF202C33);
+const Color _kWaBlueTick = Color(0xFF53BDEB);
+
 class WhatsAppCrmScreen extends ConsumerStatefulWidget {
   const WhatsAppCrmScreen({super.key});
 
@@ -201,14 +213,22 @@ class WhatsAppCrmScreen extends ConsumerStatefulWidget {
 
 class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
   String _section = 'Inbox';
+  String _inboxFilter = 'All';
   String _search = '';
   bool _syncing = false;
+  final _searchCtrl = TextEditingController();
   late Future<List<Map<String, dynamic>>> _future;
 
   @override
   void initState() {
     super.initState();
     _future = _load();
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   Future<List<Map<String, dynamic>>> _load() {
@@ -248,19 +268,82 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
     });
   }
 
-  void _reload() => setState(() => _future = _load());
+  void _reload() => setState(() {
+        _future = _load();
+      });
 
   Future<void> _openConversation(Map<String, dynamic> conversation) async {
     final id = _text(conversation, ['id']);
     if (id.isEmpty) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (_) => _ConversationSheet(conversation: conversation),
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => WhatsAppChatScreen(conversation: conversation),
+      ),
     );
-    _reload();
+    if (mounted) _reload();
+  }
+
+  Future<void> _openProfileFromConversation(
+      Map<String, dynamic> conversation) async {
+    final contactId = _text(
+      conversation,
+      ['contactId', 'contact_id'],
+      _text(_map(conversation['contact']), ['id']),
+    );
+    final phone = _text(
+      conversation,
+      ['contactPhone', 'contact_phone', 'phone'],
+      _text(_map(conversation['contact']), ['phone', 'phoneNormalized']),
+    );
+    final name = _text(
+      conversation,
+      ['contactName', 'contact_name', 'name'],
+      _text(_map(conversation['contact']), ['name'], 'WhatsApp contact'),
+    );
+    final updated = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => WhatsAppContactProfileScreen(
+          contactId: contactId,
+          initialContact: {
+            ..._map(conversation['contact']),
+            if (contactId.isNotEmpty) 'id': contactId,
+            'name': name,
+            if (phone.isNotEmpty) 'phone': phone,
+            if (_text(conversation, ['contactAvatarUrl', 'contact_avatar_url'])
+                .isNotEmpty)
+              'avatarUrl':
+                  _text(conversation, ['contactAvatarUrl', 'contact_avatar_url']),
+            if (_text(conversation, ['contactCategory', 'contact_category'])
+                .isNotEmpty)
+              'category':
+                  _text(conversation, ['contactCategory', 'contact_category']),
+            if (_text(conversation, ['contactConsent', 'contact_consent'])
+                .isNotEmpty)
+              'consentStatus':
+                  _text(conversation, ['contactConsent', 'contact_consent']),
+          },
+          conversation: conversation,
+          openedFromChat: false,
+          onOpenChat: () => _openConversation(conversation),
+        ),
+      ),
+    );
+    if (updated == true && mounted) _reload();
+  }
+
+  Future<void> _openContactProfile(Map<String, dynamic> contact) async {
+    final id = _text(contact, ['id']);
+    final updated = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => WhatsAppContactProfileScreen(
+          contactId: id,
+          initialContact: contact,
+          openedFromChat: false,
+          onOpenChat: () => _openContact(contact),
+        ),
+      ),
+    );
+    if (updated == true && mounted) _reload();
   }
 
   Future<void> _openContact(Map<String, dynamic> contact) async {
@@ -269,11 +352,26 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
     try {
       final conversation =
           await ref.read(hrmsRepositoryProvider).startCrmConversation(id);
-      if (mounted) await _openConversation(conversation);
+      if (mounted) {
+        final merged = <String, dynamic>{
+          ...conversation,
+          if (_text(conversation, ['contactName', 'contact_name']).isEmpty)
+            'contactName': _text(contact, ['name'], 'WhatsApp contact'),
+          if (_text(conversation, ['contactPhone', 'contact_phone']).isEmpty)
+            'contactPhone': _text(contact, ['phone', 'phoneNormalized']),
+          if (_text(conversation, ['contactId', 'contact_id']).isEmpty)
+            'contactId': id,
+          'contact': {
+            ...contact,
+            ..._map(conversation['contact']),
+          },
+        };
+        await _openConversation(merged);
+      }
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+            .showSnackBar(SnackBar(content: Text(_safeError(error))));
       }
     }
   }
@@ -307,6 +405,7 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final permissions = ref.watch(permissionProvider).value;
     final canRunCampaigns = permissions == null ||
         permissions.can('whatsapp_crm', 'edit') ||
@@ -321,9 +420,11 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
             ? _createCampaign
             : null;
     return Scaffold(
-      backgroundColor: Colors.transparent,
+      backgroundColor: isDark ? const Color(0xFF111B21) : Colors.white,
       floatingActionButton: createAction != null
           ? FloatingActionButton.extended(
+              backgroundColor: _kWaAccentGreen,
+              foregroundColor: Colors.white,
               onPressed: createAction,
               icon: Icon(_section == 'Campaigns'
                   ? Icons.campaign_rounded
@@ -334,33 +435,84 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
           : null,
       body: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF111B21) : Colors.white,
+              border: Border(
+                bottom: BorderSide(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.08)
+                      : const Color(0xFFE9EDEF),
+                ),
+              ),
+            ),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: ['Inbox', 'Contacts', 'Templates', 'Campaigns']
-                        .map(
-                          (section) => Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: FilterChip(
-                              selected: _section == section,
-                              label: Text(section),
-                              avatar: Icon(_sectionIcon(section), size: 18),
-                              onSelected: (_) => _changeSection(section),
+                        .map((section) {
+                      final selected = _section == section;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: Material(
+                          color: selected
+                              ? _kWaHeaderLight
+                              : (isDark
+                                  ? const Color(0xFF202C33)
+                                  : const Color(0xFFF0F2F5)),
+                          borderRadius: BorderRadius.circular(999),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () => _changeSection(section),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 9,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    _sectionIcon(section),
+                                    size: 17,
+                                    color: selected
+                                        ? Colors.white
+                                        : (isDark
+                                            ? const Color(0xFF8696A0)
+                                            : _kWaHeaderLight),
+                                  ),
+                                  const SizedBox(width: 7),
+                                  Text(
+                                    section,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: selected
+                                          ? Colors.white
+                                          : (isDark
+                                              ? const Color(0xFFE9EDEF)
+                                              : const Color(0xFF111B21)),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        )
-                        .toList(),
+                        ),
+                      );
+                    }).toList(),
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Row(
                   children: [
                     Expanded(
                       child: TextField(
+                        controller: _searchCtrl,
                         onChanged: (value) {
                           setState(() => _search = value);
                           if (_section == 'Inbox' || _section == 'Contacts') {
@@ -369,12 +521,53 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                         },
                         decoration: InputDecoration(
                           isDense: true,
+                          filled: true,
+                          fillColor: isDark
+                              ? const Color(0xFF202C33)
+                              : const Color(0xFFF0F2F5),
                           contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 12,
+                            horizontal: 14,
+                            vertical: 11,
                           ),
-                          hintText: 'Search ${_section.toLowerCase()}…',
-                          prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                          hintText: _section == 'Inbox'
+                              ? 'Search chats or phone numbers…'
+                              : 'Search ${_section.toLowerCase()}…',
+                          prefixIcon: Icon(
+                            Icons.search_rounded,
+                            size: 20,
+                            color: isDark
+                                ? const Color(0xFF8696A0)
+                                : const Color(0xFF54656F),
+                          ),
+                          suffixIcon: _search.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.close_rounded,
+                                      size: 18),
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    setState(() => _search = '');
+                                    if (_section == 'Inbox' ||
+                                        _section == 'Contacts') {
+                                      _reload();
+                                    }
+                                  },
+                                )
+                              : null,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: BorderSide.none,
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: BorderSide.none,
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(24),
+                            borderSide: const BorderSide(
+                              color: _kWaAccentGreen,
+                              width: 1.2,
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -397,6 +590,8 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                       FilledButton.icon(
                         onPressed: _createCampaign,
                         style: FilledButton.styleFrom(
+                          backgroundColor: _kWaAccentGreen,
+                          foregroundColor: Colors.white,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 14,
                             vertical: 12,
@@ -409,6 +604,54 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                     ],
                   ],
                 ),
+                if (_section == 'Inbox') ...[
+                  const SizedBox(height: 9),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: ['All', 'Unread', 'Open', 'Closed'].map((f) {
+                        final active = _inboxFilter == f;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () => setState(() => _inboxFilter = f),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: active
+                                    ? (isDark
+                                        ? const Color(0xFF0A332C)
+                                        : const Color(0xFFD8FDD2))
+                                    : (isDark
+                                        ? const Color(0xFF202C33)
+                                        : const Color(0xFFF0F2F5)),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                f,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: active
+                                      ? (isDark
+                                          ? _kWaUnreadGreen
+                                          : const Color(0xFF0A5C36))
+                                      : (isDark
+                                          ? const Color(0xFF8696A0)
+                                          : const Color(0xFF54656F)),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -424,45 +667,76 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                 }
                 final rawItems = snapshot.data ?? const [];
                 final q = _search.trim().toLowerCase();
-                final items =
-                    q.isEmpty || _section == 'Inbox' || _section == 'Contacts'
-                        ? rawItems
-                        : rawItems.where((row) {
-                            return _text(row, [
-                                  'name',
-                                  'templateName',
-                                  'campaignName'
-                                ]).toLowerCase().contains(q) ||
-                                _text(row, ['bodyText', 'body_text', 'status'])
-                                    .toLowerCase()
-                                    .contains(q);
-                          }).toList(growable: false);
+                List<Map<String, dynamic>> items;
+                if (_section == 'Inbox') {
+                  items = rawItems.where((row) {
+                    final unread = _number(row, ['unreadCount', 'unread_count']);
+                    final st = _text(row, ['status'], 'open').toLowerCase();
+                    if (_inboxFilter == 'Unread' && unread <= 0) return false;
+                    if (_inboxFilter == 'Open' && st == 'closed') return false;
+                    if (_inboxFilter == 'Closed' && st != 'closed') return false;
+                    return true;
+                  }).toList(growable: false);
+                } else if (q.isEmpty || _section == 'Contacts') {
+                  items = rawItems;
+                } else {
+                  items = rawItems.where((row) {
+                    return _text(row, [
+                          'name',
+                          'templateName',
+                          'campaignName'
+                        ]).toLowerCase().contains(q) ||
+                        _text(row, ['bodyText', 'body_text', 'status'])
+                            .toLowerCase()
+                            .contains(q);
+                  }).toList(growable: false);
+                }
                 if (items.isEmpty) {
                   return EmptyState(
                     icon: _sectionIcon(_section),
-                    title: 'No ${_section.toLowerCase()} found',
-                    message:
-                        'Records synchronized from the existing WhatsApp Cloud API backend will appear here.',
+                    title: _section == 'Inbox' && _inboxFilter != 'All'
+                        ? 'No ${_inboxFilter.toLowerCase()} chats'
+                        : 'No ${_section.toLowerCase()} found',
+                    message: _section == 'Inbox' && _inboxFilter != 'All'
+                        ? 'Switch to All to see every WhatsApp conversation.'
+                        : 'Records synchronized from the existing WhatsApp Cloud API backend will appear here.',
                   );
                 }
+                final isFlatList =
+                    _section == 'Inbox' || _section == 'Contacts';
                 return RefreshIndicator(
+                  color: _kWaAccentGreen,
                   onRefresh: () async {
                     _reload();
                     await _future;
                   },
                   child: ListView.separated(
-                    padding: EdgeInsets.fromLTRB(
-                      16,
-                      4,
-                      16,
-                      createAction != null ? 96 : 32,
-                    ),
+                    padding: isFlatList
+                        ? const EdgeInsets.only(bottom: 32)
+                        : EdgeInsets.fromLTRB(
+                            16,
+                            10,
+                            16,
+                            createAction != null ? 96 : 32,
+                          ),
                     itemCount: items.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    separatorBuilder: (_, __) => isFlatList
+                        ? Divider(
+                            height: 0.6,
+                            thickness: 0.6,
+                            indent: 76,
+                            endIndent: 16,
+                            color: isDark
+                                ? Colors.white.withValues(alpha: 0.08)
+                                : const Color(0xFFE9EDEF),
+                          )
+                        : const SizedBox(height: 10),
                     itemBuilder: (context, index) => switch (_section) {
                       'Contacts' => _ContactTile(
                           contact: items[index],
                           onTap: () => _openContact(items[index]),
+                          onOpenProfile: () =>
+                              _openContactProfile(items[index]),
                         ),
                       'Templates' => _TemplateCard(template: items[index]),
                       'Campaigns' => _CampaignCard(
@@ -472,6 +746,8 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
                       _ => _ConversationTile(
                           conversation: items[index],
                           onTap: () => _openConversation(items[index]),
+                          onAvatarTap: () =>
+                              _openProfileFromConversation(items[index]),
                         ),
                     },
                   ),
@@ -486,71 +762,275 @@ class _WhatsAppCrmScreenState extends ConsumerState<WhatsAppCrmScreen> {
 }
 
 class _ConversationTile extends StatelessWidget {
-  const _ConversationTile({required this.conversation, required this.onTap});
+  const _ConversationTile({
+    required this.conversation,
+    required this.onTap,
+    required this.onAvatarTap,
+  });
   final Map<String, dynamic> conversation;
   final VoidCallback onTap;
+  final VoidCallback onAvatarTap;
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final name = _text(conversation, ['contactName', 'contact_name', 'name'],
         'WhatsApp contact');
     final phone = _text(conversation, ['contactPhone', 'contact_phone']);
-    final last = _text(conversation, ['lastMessageText', 'last_message_text'],
-        'No messages yet');
+    final avatarUrl = _text(
+      conversation,
+      ['contactAvatarUrl', 'contact_avatar_url', 'avatarUrl'],
+      _text(_map(conversation['contact']), ['avatarUrl', 'avatar_url']),
+    );
+    final rawLast = _text(conversation, ['lastMessageText', 'last_message_text']);
+    final lastPreview = rawLast.isNotEmpty
+        ? rawLast.replaceAll(RegExp(r'\s+'), ' ').trim()
+        : (phone.isNotEmpty ? phone : 'Tap to start chatting');
+    final tsRaw = _text(conversation, [
+      'lastMessageAt',
+      'last_message_at',
+      'lastMessageTimestamp',
+      'updatedAt',
+      'updated_at',
+    ]);
+    final tsLabel = _formatInboxTimestamp(tsRaw);
     final unread = int.tryParse(
             '${conversation['unreadCount'] ?? conversation['unread_count'] ?? 0}') ??
         0;
-    return Card(
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-        leading: CircleAvatar(
-          backgroundColor: const Color(0xFFDCFCE7),
-          child: Text(_initials(name),
-              style: const TextStyle(
-                  color: Color(0xFF166534), fontWeight: FontWeight.w800)),
-        ),
-        title: Row(children: [
-          Expanded(
-              child: Text(name,
-                  style: const TextStyle(fontWeight: FontWeight.w700))),
-          if (unread > 0)
-            Badge(
-              label: Text('$unread'),
-              backgroundColor: const Color(0xFF22C55E),
-            ),
-        ]),
-        subtitle: Text(
-          [phone, last].where((value) => value.isNotEmpty).join('\n'),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-        ),
-        isThreeLine: phone.isNotEmpty,
+    final status = _text(conversation, ['status'], 'open').toLowerCase();
+
+    return Material(
+      color: isDark ? const Color(0xFF111B21) : Colors.white,
+      child: InkWell(
         onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          child: Row(
+            children: [
+              GestureDetector(
+                onTap: onAvatarTap,
+                child: _WhatsAppAvatar(
+                  name: name,
+                  avatarUrl: avatarUrl,
+                  radius: 25,
+                ),
+              ),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15.5,
+                              fontWeight:
+                                  unread > 0 ? FontWeight.w800 : FontWeight.w700,
+                              color: isDark
+                                  ? const Color(0xFFE9EDEF)
+                                  : const Color(0xFF111B21),
+                            ),
+                          ),
+                        ),
+                        if (tsLabel.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            tsLabel,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: unread > 0
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: unread > 0
+                                  ? _kWaUnreadGreen
+                                  : (isDark
+                                      ? const Color(0xFF8696A0)
+                                      : const Color(0xFF667781)),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 3.5),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            lastPreview,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: unread > 0
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
+                              color: unread > 0
+                                  ? (isDark
+                                      ? const Color(0xFFD1D7DB)
+                                      : const Color(0xFF3B4A54))
+                                  : (isDark
+                                      ? const Color(0xFF8696A0)
+                                      : const Color(0xFF667781)),
+                            ),
+                          ),
+                        ),
+                        if (status == 'closed' && unread == 0) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? const Color(0xFF202C33)
+                                  : const Color(0xFFF0F2F5),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              'Closed',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: isDark
+                                    ? const Color(0xFF8696A0)
+                                    : const Color(0xFF667781),
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (unread > 0) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            constraints: const BoxConstraints(
+                              minWidth: 21,
+                              minHeight: 21,
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            alignment: Alignment.center,
+                            decoration: const BoxDecoration(
+                              color: _kWaUnreadGreen,
+                              shape: BoxShape.rectangle,
+                              borderRadius:
+                                  BorderRadius.all(Radius.circular(999)),
+                            ),
+                            child: Text(
+                              unread > 99 ? '99+' : '$unread',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 }
 
 class _ContactTile extends StatelessWidget {
-  const _ContactTile({required this.contact, required this.onTap});
+  const _ContactTile({
+    required this.contact,
+    required this.onTap,
+    required this.onOpenProfile,
+  });
   final Map<String, dynamic> contact;
   final VoidCallback onTap;
+  final VoidCallback onOpenProfile;
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final name = _text(contact, ['name'], 'Contact');
     final phone = _text(contact, ['phone', 'phoneNormalized']);
     final company = _text(contact, ['companyName', 'company_name']);
+    final avatarUrl = _text(contact, ['avatarUrl', 'avatar_url']);
     final consent =
         _text(contact, ['consentStatus', 'consent_status'], 'Unknown');
-    return Card(
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-        leading: CircleAvatar(child: Text(_initials(name))),
-        title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
-        subtitle: Text([company, phone].where((v) => v.isNotEmpty).join(' • ')),
-        trailing: StatusPill(consent),
+
+    return Material(
+      color: isDark ? const Color(0xFF111B21) : Colors.white,
+      child: InkWell(
         onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              GestureDetector(
+                onTap: onOpenProfile,
+                child: _WhatsAppAvatar(
+                  name: name,
+                  avatarUrl: avatarUrl,
+                  radius: 23,
+                ),
+              ),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: isDark
+                            ? const Color(0xFFE9EDEF)
+                            : const Color(0xFF111B21),
+                      ),
+                    ),
+                    const SizedBox(height: 2.5),
+                    Text(
+                      [company, phone].where((v) => v.isNotEmpty).join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: isDark
+                            ? const Color(0xFF8696A0)
+                            : const Color(0xFF667781),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              StatusPill(consent, compact: true),
+              const SizedBox(width: 2),
+              IconButton(
+                tooltip: 'View profile',
+                onPressed: onOpenProfile,
+                visualDensity: VisualDensity.compact,
+                icon: Icon(
+                  Icons.info_outline_rounded,
+                  size: 20,
+                  color: isDark
+                      ? const Color(0xFF8696A0)
+                      : _kWaHeaderLight,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -771,9 +1251,11 @@ class _CampaignDetailSheetState extends ConsumerState<_CampaignDetailSheet> {
           if (snapshot.hasError) {
             return AppErrorView(
               error: snapshot.error!,
-              onRetry: () => setState(() => _future = ref
-                  .read(hrmsRepositoryProvider)
-                  .crmBroadcastDetail(_text(widget.campaign, ['id']))),
+              onRetry: () => setState(() {
+                    _future = ref
+                        .read(hrmsRepositoryProvider)
+                        .crmBroadcastDetail(_text(widget.campaign, ['id']));
+                  }),
             );
           }
           final payload = snapshot.data ?? const {};
@@ -2832,24 +3314,54 @@ class _WhatsAppCampaignBuilderScreenState
   }
 }
 
-class _ConversationSheet extends ConsumerStatefulWidget {
-  const _ConversationSheet({required this.conversation});
+class WhatsAppChatScreen extends ConsumerStatefulWidget {
+  const WhatsAppChatScreen({super.key, required this.conversation});
   final Map<String, dynamic> conversation;
 
   @override
-  ConsumerState<_ConversationSheet> createState() => _ConversationSheetState();
+  ConsumerState<WhatsAppChatScreen> createState() => _WhatsAppChatScreenState();
 }
 
-class _ConversationSheetState extends ConsumerState<_ConversationSheet> {
+class _WhatsAppChatScreenState extends ConsumerState<WhatsAppChatScreen> {
   late Future<List<Map<String, dynamic>>> _future;
+  late Map<String, dynamic> _conversation;
   final _message = TextEditingController();
   bool _sending = false;
+  bool _updatingStatus = false;
 
-  String get _id => _text(widget.conversation, ['id']);
+  String get _id => _text(_conversation, ['id']);
+
+  String get _contactId => _text(
+        _conversation,
+        ['contactId', 'contact_id'],
+        _text(_map(_conversation['contact']), ['id']),
+      );
+
+  String get _contactName => _text(
+        _conversation,
+        ['contactName', 'contact_name', 'name'],
+        _text(_map(_conversation['contact']), ['name'], 'WhatsApp contact'),
+      );
+
+  String get _contactPhone => _text(
+        _conversation,
+        ['contactPhone', 'contact_phone', 'phone'],
+        _text(_map(_conversation['contact']), ['phone', 'phoneNormalized']),
+      );
+
+  String get _contactAvatar => _text(
+        _conversation,
+        ['contactAvatarUrl', 'contact_avatar_url', 'avatarUrl'],
+        _text(_map(_conversation['contact']), ['avatarUrl', 'avatar_url']),
+      );
+
+  String get _conversationStatus =>
+      _text(_conversation, ['status'], 'open').toLowerCase();
 
   @override
   void initState() {
     super.initState();
+    _conversation = Map<String, dynamic>.from(widget.conversation);
     _future = ref.read(hrmsRepositoryProvider).crmMessages(_id);
     ref
         .read(hrmsRepositoryProvider)
@@ -2863,8 +3375,9 @@ class _ConversationSheetState extends ConsumerState<_ConversationSheet> {
     super.dispose();
   }
 
-  void _reload() => setState(
-      () => _future = ref.read(hrmsRepositoryProvider).crmMessages(_id));
+  void _reload() => setState(() {
+        _future = ref.read(hrmsRepositoryProvider).crmMessages(_id);
+      });
 
   Future<void> _send() async {
     final text = _message.text.trim();
@@ -2877,7 +3390,7 @@ class _ConversationSheetState extends ConsumerState<_ConversationSheet> {
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
+            .showSnackBar(SnackBar(content: Text(_safeError(error))));
       }
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -2900,140 +3413,1394 @@ class _ConversationSheetState extends ConsumerState<_ConversationSheet> {
   }
 
   Future<void> _sendApprovedTemplate() async {
-    final contactId = _text(widget.conversation, ['contactId', 'contact_id'],
-        _text(_map(widget.conversation['contact']), ['id']));
-    final phone =
-        _text(widget.conversation, ['contactPhone', 'contact_phone', 'phone']);
-    final name = _text(widget.conversation,
-        ['contactName', 'contact_name', 'name'], 'WhatsApp contact');
     final sent = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
       builder: (_) => _ApprovedTemplateSender(
-        contactId: contactId,
-        recipientPhone: phone,
-        recipientName: name,
+        contactId: _contactId,
+        recipientPhone: _contactPhone,
+        recipientName: _contactName,
       ),
     );
     if (sent == true) _reload();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final name = _text(widget.conversation,
-        ['contactName', 'contact_name', 'name'], 'WhatsApp contact');
-    final phone = _text(widget.conversation, ['contactPhone', 'contact_phone']);
-    return FractionallySizedBox(
-      heightFactor: .96,
-      child: Scaffold(
-        appBar: AppBar(
-          automaticallyImplyLeading: false,
-          leading: IconButton(
-            onPressed: () => Navigator.pop(context),
-            icon: const Icon(Icons.close_rounded),
-          ),
-          title: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
-              if (phone.isNotEmpty)
-                Text(phone,
-                    style: Theme.of(context).textTheme.bodySmall,
-                    overflow: TextOverflow.ellipsis),
-            ],
+  Future<void> _openProfile() async {
+    final updated = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => WhatsAppContactProfileScreen(
+          contactId: _contactId,
+          initialContact: {
+            ..._map(_conversation['contact']),
+            if (_contactId.isNotEmpty) 'id': _contactId,
+            'name': _contactName,
+            if (_contactPhone.isNotEmpty) 'phone': _contactPhone,
+            if (_contactAvatar.isNotEmpty) 'avatarUrl': _contactAvatar,
+            if (_text(_conversation, ['contactCategory', 'contact_category'])
+                .isNotEmpty)
+              'category':
+                  _text(_conversation, ['contactCategory', 'contact_category']),
+            if (_text(_conversation, ['contactConsent', 'contact_consent'])
+                .isNotEmpty)
+              'consentStatus':
+                  _text(_conversation, ['contactConsent', 'contact_consent']),
+          },
+          conversation: _conversation,
+          openedFromChat: true,
+          onSendTemplate: _sendApprovedTemplate,
+          onConversationUpdated: (nextConv) {
+            if (mounted) {
+              setState(() => _conversation = {..._conversation, ...nextConv});
+            }
+          },
+          onContactUpdated: (nextContact) {
+            if (mounted) {
+              setState(() {
+                _conversation = {
+                  ..._conversation,
+                  if (_text(nextContact, ['name']).isNotEmpty)
+                    'contactName': _text(nextContact, ['name']),
+                  if (_text(nextContact, ['phone']).isNotEmpty)
+                    'contactPhone': _text(nextContact, ['phone']),
+                  if (_text(nextContact, ['consentStatus']).isNotEmpty)
+                    'contactConsent': _text(nextContact, ['consentStatus']),
+                  'contact': nextContact,
+                };
+              });
+            }
+          },
+        ),
+      ),
+    );
+    if (updated == true && mounted) _reload();
+  }
+
+  Future<void> _toggleConversationStatus() async {
+    if (_updatingStatus || _id.isEmpty) return;
+    final nextStatus = _conversationStatus == 'closed' ? 'open' : 'closed';
+    setState(() => _updatingStatus = true);
+    try {
+      await ref
+          .read(hrmsRepositoryProvider)
+          .updateCrmConversationStatus(_id, nextStatus);
+      if (!mounted) return;
+      setState(() => _conversation['status'] = nextStatus);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            nextStatus == 'closed'
+                ? 'Conversation marked as closed.'
+                : 'Conversation reopened.',
           ),
         ),
-        body: SafeArea(
-          top: false,
-          child: Column(
-            children: [
-              Expanded(
-                child: FutureBuilder<List<Map<String, dynamic>>>(
-                  future: _future,
-                  builder: (context, snapshot) {
-                    if (snapshot.connectionState != ConnectionState.done) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                    if (snapshot.hasError) {
-                      return AppErrorView(
-                          error: snapshot.error!, onRetry: _reload);
-                    }
-                    final messages = snapshot.data ?? const [];
-                    if (messages.isEmpty) {
-                      return const EmptyState(
-                        icon: Icons.chat_bubble_outline_rounded,
-                        title: 'No conversation history',
-                        message: 'Send a message to begin this conversation.',
-                      );
-                    }
-                    return ListView.builder(
-                      reverse: true,
-                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-                      itemCount: messages.length,
-                      itemBuilder: (context, reverseIndex) {
-                        final item =
-                            messages[messages.length - 1 - reverseIndex];
-                        return _MessageBubble(
-                          message: item,
-                          onSendTemplate: _sendApprovedTemplate,
-                        );
-                      },
-                    );
-                  },
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(_safeError(error))));
+      }
+    } finally {
+      if (mounted) setState(() => _updatingStatus = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final headerBg = isDark ? _kWaHeaderDark : _kWaHeaderLight;
+    final wallpaperBg = isDark ? _kWaWallpaperDark : _kWaWallpaperLight;
+
+    return Scaffold(
+      backgroundColor: wallpaperBg,
+      appBar: AppBar(
+        backgroundColor: headerBg,
+        foregroundColor: Colors.white,
+        elevation: 1,
+        titleSpacing: 0,
+        leading: IconButton(
+          tooltip: 'Back',
+          onPressed: () => Navigator.pop(context),
+          icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+        ),
+        title: InkWell(
+          key: const Key('wa_chat_profile_header'),
+          onTap: _openProfile,
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+            child: Row(
+              children: [
+                _WhatsAppAvatar(
+                  name: _contactName,
+                  avatarUrl: _contactAvatar,
+                  radius: 19,
                 ),
-              ),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surface,
-                  border: Border(
-                    top: BorderSide(
-                        color: Theme.of(context).colorScheme.outlineVariant),
-                  ),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
-                  child: Row(
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      IconButton(
-                        onPressed: _sending ? null : _pickEmoji,
-                        tooltip: 'Add emoji',
-                        icon: const Icon(Icons.emoji_emotions_outlined),
-                      ),
-                      IconButton(
-                        onPressed: _sending ? null : _sendApprovedTemplate,
-                        tooltip: 'Send approved template',
-                        icon: const Icon(Icons.description_outlined),
-                      ),
-                      Expanded(
-                        child: TextField(
-                          controller: _message,
-                          enabled: !_sending,
-                          textCapitalization: TextCapitalization.sentences,
-                          minLines: 1,
-                          maxLines: 4,
-                          onSubmitted: (_) => _send(),
-                          decoration:
-                              const InputDecoration(hintText: 'Message'),
+                      Text(
+                        _contactName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          height: 1.15,
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      IconButton.filled(
-                        onPressed: _sending ? null : _send,
-                        icon: _sending
-                            ? const SizedBox.square(
-                                dimension: 18,
-                                child:
-                                    CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.send_rounded),
+                      const SizedBox(height: 1),
+                      Text(
+                        _contactPhone.isNotEmpty
+                            ? '$_contactPhone · tap for profile'
+                            : 'Tap here for contact info',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.82),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ],
                   ),
                 ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          if (_contactPhone.isNotEmpty)
+            IconButton(
+              tooltip: 'Call contact',
+              onPressed: () => _dialOrCopyPhone(context, _contactPhone),
+              icon: const Icon(Icons.call_rounded, color: Colors.white, size: 21),
+            ),
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert_rounded, color: Colors.white),
+            onSelected: (action) {
+              switch (action) {
+                case 'profile':
+                  _openProfile();
+                case 'template':
+                  _sendApprovedTemplate();
+                case 'copy':
+                  _copyToClipboard(context, _contactPhone, 'Phone number copied');
+                case 'status':
+                  _toggleConversationStatus();
+                case 'refresh':
+                  _reload();
+              }
+            },
+            itemBuilder: (_) => [
+              const PopupMenuItem(
+                value: 'profile',
+                child: Row(
+                  children: [
+                    Icon(Icons.person_outline_rounded, size: 19),
+                    SizedBox(width: 10),
+                    Text('View contact profile'),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'template',
+                child: Row(
+                  children: [
+                    Icon(Icons.description_outlined, size: 19),
+                    SizedBox(width: 10),
+                    Text('Send approved template'),
+                  ],
+                ),
+              ),
+              if (_contactPhone.isNotEmpty)
+                const PopupMenuItem(
+                  value: 'copy',
+                  child: Row(
+                    children: [
+                      Icon(Icons.copy_rounded, size: 19),
+                      SizedBox(width: 10),
+                      Text('Copy phone number'),
+                    ],
+                  ),
+                ),
+              PopupMenuItem(
+                value: 'status',
+                child: Row(
+                  children: [
+                    Icon(
+                      _conversationStatus == 'closed'
+                          ? Icons.mark_chat_unread_outlined
+                          : Icons.check_circle_outline_rounded,
+                      size: 19,
+                    ),
+                    const SizedBox(width: 10),
+                    Text(_conversationStatus == 'closed'
+                        ? 'Reopen conversation'
+                        : 'Mark as closed'),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'refresh',
+                child: Row(
+                  children: [
+                    Icon(Icons.refresh_rounded, size: 19),
+                    SizedBox(width: 10),
+                    Text('Refresh messages'),
+                  ],
+                ),
               ),
             ],
+          ),
+        ],
+      ),
+      body: Stack(
+        children: [
+          Positioned.fill(
+            child: CustomPaint(
+              painter: _WhatsAppWallpaperPainter(isDark: isDark),
+            ),
+          ),
+          SafeArea(
+            top: false,
+            child: Column(
+              children: [
+                if (_conversationStatus == 'closed')
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 7),
+                    color: isDark
+                        ? const Color(0xFF182229)
+                        : const Color(0xFFFFF8E1),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.lock_outline_rounded,
+                          size: 15,
+                          color: isDark
+                              ? const Color(0xFFFBBF24)
+                              : const Color(0xFFB45309),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'This conversation is closed.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: isDark
+                                  ? const Color(0xFFE9EDEF)
+                                  : const Color(0xFF92400E),
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          onPressed: _toggleConversationStatus,
+                          child: const Text('Reopen'),
+                        ),
+                      ],
+                    ),
+                  ),
+                Expanded(
+                  child: FutureBuilder<List<Map<String, dynamic>>>(
+                    future: _future,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState != ConnectionState.done) {
+                        return const Center(
+                          child: CircularProgressIndicator(
+                            color: _kWaAccentGreen,
+                          ),
+                        );
+                      }
+                      if (snapshot.hasError) {
+                        return AppErrorView(
+                          error: snapshot.error!,
+                          onRetry: _reload,
+                        );
+                      }
+                      final messages = snapshot.data ?? const [];
+                      if (messages.isEmpty) {
+                        return Center(
+                          child: Container(
+                            margin: const EdgeInsets.symmetric(horizontal: 28),
+                            padding: const EdgeInsets.all(20),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? const Color(0xFF182229)
+                                  : Colors.white.withValues(alpha: 0.94),
+                              borderRadius: BorderRadius.circular(16),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.06),
+                                  blurRadius: 10,
+                                  offset: const Offset(0, 3),
+                                ),
+                              ],
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.chat_bubble_outline_rounded,
+                                  size: 36,
+                                  color: _kWaAccentGreen,
+                                ),
+                                const SizedBox(height: 10),
+                                const Text(
+                                  'No messages yet',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Send a message or an approved WhatsApp template to start chatting with $_contactName.',
+                                  textAlign: TextAlign.center,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                const SizedBox(height: 12),
+                                FilledButton.tonalIcon(
+                                  onPressed: _sendApprovedTemplate,
+                                  icon: const Icon(
+                                    Icons.description_outlined,
+                                    size: 17,
+                                  ),
+                                  label: const Text('Send Approved Template'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }
+                      return RefreshIndicator(
+                        color: _kWaAccentGreen,
+                        onRefresh: () async {
+                          _reload();
+                          await _future;
+                        },
+                        child: ListView.builder(
+                          reverse: true,
+                          padding: const EdgeInsets.fromLTRB(10, 12, 10, 10),
+                          itemCount: messages.length,
+                          itemBuilder: (context, reverseIndex) {
+                            final idx = messages.length - 1 - reverseIndex;
+                            final item = messages[idx];
+                            final prevItem = idx > 0 ? messages[idx - 1] : null;
+                            final curDayKey = _chatDayKey(
+                              _text(item, ['createdAt', 'created_at']),
+                            );
+                            final prevDayKey = prevItem == null
+                                ? ''
+                                : _chatDayKey(
+                                    _text(prevItem, ['createdAt', 'created_at']),
+                                  );
+                            final showDateChip =
+                                curDayKey.isNotEmpty && curDayKey != prevDayKey;
+                            final curSender = _text(
+                              item,
+                              ['senderType', 'sender_type'],
+                              'customer',
+                            );
+                            final prevSender = prevItem == null
+                                ? ''
+                                : _text(
+                                    prevItem,
+                                    ['senderType', 'sender_type'],
+                                    'customer',
+                                  );
+                            final isFirstInGroup =
+                                showDateChip || curSender != prevSender;
+
+                            final bubble = _MessageBubble(
+                              message: item,
+                              isFirstInGroup: isFirstInGroup,
+                              onSendTemplate: _sendApprovedTemplate,
+                            );
+
+                            if (!showDateChip) return bubble;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _ChatDateSeparator(
+                                  label: _formatChatDayLabel(
+                                    _text(item, ['createdAt', 'created_at']),
+                                  ),
+                                ),
+                                bubble,
+                              ],
+                            );
+                          },
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? const Color(0xFF202C33)
+                                : Colors.white,
+                            borderRadius: BorderRadius.circular(26),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.08),
+                                blurRadius: 4,
+                                offset: const Offset(0, 1),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              IconButton(
+                                onPressed: _sending ? null : _pickEmoji,
+                                tooltip: 'Add emoji',
+                                icon: Icon(
+                                  Icons.mood_rounded,
+                                  color: isDark
+                                      ? const Color(0xFF8696A0)
+                                      : const Color(0xFF54656F),
+                                ),
+                              ),
+                              Expanded(
+                                child: TextField(
+                                  controller: _message,
+                                  enabled: !_sending,
+                                  textCapitalization:
+                                      TextCapitalization.sentences,
+                                  minLines: 1,
+                                  maxLines: 5,
+                                  onSubmitted: (_) => _send(),
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    color: isDark
+                                        ? const Color(0xFFE9EDEF)
+                                        : const Color(0xFF111B21),
+                                  ),
+                                  decoration: InputDecoration(
+                                    hintText: 'Message',
+                                    hintStyle: TextStyle(
+                                      color: isDark
+                                          ? const Color(0xFF8696A0)
+                                          : const Color(0xFF667781),
+                                    ),
+                                    border: InputBorder.none,
+                                    enabledBorder: InputBorder.none,
+                                    focusedBorder: InputBorder.none,
+                                    filled: false,
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      vertical: 12,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                onPressed:
+                                    _sending ? null : _sendApprovedTemplate,
+                                tooltip: 'Send approved template',
+                                icon: Icon(
+                                  Icons.description_outlined,
+                                  color: isDark
+                                      ? const Color(0xFF8696A0)
+                                      : const Color(0xFF54656F),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        width: 48,
+                        height: 48,
+                        child: Material(
+                          color: _kWaAccentGreen,
+                          shape: const CircleBorder(),
+                          elevation: 2,
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: _sending ? null : _send,
+                            child: Center(
+                              child: _sending
+                                  ? const SizedBox.square(
+                                      dimension: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.send_rounded,
+                                      color: Colors.white,
+                                      size: 21,
+                                    ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class WhatsAppContactProfileScreen extends ConsumerStatefulWidget {
+  const WhatsAppContactProfileScreen({
+    super.key,
+    required this.contactId,
+    required this.initialContact,
+    this.conversation,
+    this.openedFromChat = false,
+    this.onOpenChat,
+    this.onSendTemplate,
+    this.onConversationUpdated,
+    this.onContactUpdated,
+  });
+
+  final String contactId;
+  final Map<String, dynamic> initialContact;
+  final Map<String, dynamic>? conversation;
+  final bool openedFromChat;
+  final Future<void> Function()? onOpenChat;
+  final Future<void> Function()? onSendTemplate;
+  final ValueChanged<Map<String, dynamic>>? onConversationUpdated;
+  final ValueChanged<Map<String, dynamic>>? onContactUpdated;
+
+  @override
+  ConsumerState<WhatsAppContactProfileScreen> createState() =>
+      _WhatsAppContactProfileScreenState();
+}
+
+class _WhatsAppContactProfileScreenState
+    extends ConsumerState<WhatsAppContactProfileScreen> {
+  late Map<String, dynamic> _contact;
+  Map<String, dynamic>? _conversation;
+  bool _loadingDetails = false;
+  bool _savingConsent = false;
+  bool _savingStatus = false;
+  bool _dirty = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _contact = Map<String, dynamic>.from(widget.initialContact);
+    _conversation = widget.conversation != null
+        ? Map<String, dynamic>.from(widget.conversation!)
+        : null;
+    _fetchFullProfile();
+  }
+
+  String get _lookupKey {
+    final id = widget.contactId.trim().isNotEmpty
+        ? widget.contactId.trim()
+        : _text(_contact, ['id']);
+    if (id.isNotEmpty) return id;
+    return _text(_contact, ['phoneNormalized', 'phone_normalized', 'phone']);
+  }
+
+  Future<void> _fetchFullProfile() async {
+    final key = _lookupKey;
+    if (key.isEmpty) return;
+    setState(() => _loadingDetails = true);
+    try {
+      final fetched =
+          await ref.read(hrmsRepositoryProvider).crmContactDetail(key);
+      if (!mounted) return;
+      if (fetched.isNotEmpty) {
+        setState(() {
+          _contact = {..._contact, ...fetched};
+        });
+      }
+    } catch (_) {
+      // Keep rendering immediately with initialContact data if offline/partial.
+    } finally {
+      if (mounted) setState(() => _loadingDetails = false);
+    }
+  }
+
+  Future<void> _toggleConsent() async {
+    final cid = _text(_contact, ['id'], widget.contactId);
+    if (cid.isEmpty || _savingConsent) return;
+    final current =
+        _text(_contact, ['consentStatus', 'consent_status'], 'Unknown');
+    final next = current.toLowerCase() == 'opted in'
+        ? 'Not Opted In'
+        : 'Opted In';
+    setState(() => _savingConsent = true);
+    try {
+      await ref.read(hrmsRepositoryProvider).recordCrmConsent(
+            cid,
+            consentStatus: next,
+            source: 'Mobile Contact Profile',
+          );
+      if (!mounted) return;
+      setState(() {
+        _contact['consentStatus'] = next;
+        _dirty = true;
+      });
+      widget.onContactUpdated?.call(_contact);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Consent updated to $next.')),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(_safeError(error))));
+      }
+    } finally {
+      if (mounted) setState(() => _savingConsent = false);
+    }
+  }
+
+  Future<void> _toggleConversationStatus() async {
+    final convId = _text(_conversation ?? const {}, ['id']);
+    if (convId.isEmpty || _savingStatus) return;
+    final cur = _text(_conversation ?? const {}, ['status'], 'open').toLowerCase();
+    final next = cur == 'closed' ? 'open' : 'closed';
+    setState(() => _savingStatus = true);
+    try {
+      await ref
+          .read(hrmsRepositoryProvider)
+          .updateCrmConversationStatus(convId, next);
+      if (!mounted) return;
+      setState(() {
+        _conversation!['status'] = next;
+        _dirty = true;
+      });
+      widget.onConversationUpdated?.call(_conversation!);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(next == 'closed'
+              ? 'Conversation marked closed.'
+              : 'Conversation reopened.'),
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(_safeError(error))));
+      }
+    } finally {
+      if (mounted) setState(() => _savingStatus = false);
+    }
+  }
+
+  Future<void> _editContactDetails() async {
+    final nameCtrl =
+        TextEditingController(text: _text(_contact, ['name']));
+    final companyCtrl = TextEditingController(
+        text: _text(_contact, ['companyName', 'company_name']));
+    final designationCtrl =
+        TextEditingController(text: _text(_contact, ['designation']));
+    final emailCtrl =
+        TextEditingController(text: _text(_contact, ['email']));
+    final notesCtrl =
+        TextEditingController(text: _text(_contact, ['notes']));
+    var saving = false;
+
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            6,
+            20,
+            MediaQuery.viewInsetsOf(ctx).bottom + 24,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Edit Contact Profile',
+                  style: Theme.of(ctx)
+                      .textTheme
+                      .titleLarge
+                      ?.copyWith(fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: nameCtrl,
+                  enabled: !saving,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: const InputDecoration(labelText: 'Full Name'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: companyCtrl,
+                  enabled: !saving,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: const InputDecoration(labelText: 'Company'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: designationCtrl,
+                  enabled: !saving,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: const InputDecoration(labelText: 'Designation'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: emailCtrl,
+                  enabled: !saving,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(labelText: 'Email'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: notesCtrl,
+                  enabled: !saving,
+                  minLines: 2,
+                  maxLines: 5,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    labelText: 'CRM Notes',
+                    hintText: 'Follow-up details, requirements, preferences…',
+                  ),
+                ),
+                const SizedBox(height: 18),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _kWaAccentGreen,
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: saving
+                      ? null
+                      : () async {
+                          final phone = _text(_contact,
+                              ['phone', 'phoneNormalized', 'phone_normalized']);
+                          if (nameCtrl.text.trim().isEmpty || phone.isEmpty) {
+                            ScaffoldMessenger.of(ctx).showSnackBar(
+                              const SnackBar(
+                                content:
+                                    Text('Contact name and phone are required.'),
+                              ),
+                            );
+                            return;
+                          }
+                          setSheetState(() => saving = true);
+                          try {
+                            final updated = await ref
+                                .read(hrmsRepositoryProvider)
+                                .upsertCrmContact({
+                              if (_text(_contact, ['id']).isNotEmpty)
+                                'id': _text(_contact, ['id']),
+                              'phone': phone,
+                              'name': nameCtrl.text.trim(),
+                              'companyName': companyCtrl.text.trim(),
+                              'designation': designationCtrl.text.trim(),
+                              'email': emailCtrl.text.trim(),
+                              'notes': notesCtrl.text.trim(),
+                              'category': _text(
+                                  _contact, ['category'], 'Customers'),
+                            });
+                            if (!ctx.mounted) return;
+                            if (mounted) {
+                              setState(() {
+                                _contact = {
+                                  ..._contact,
+                                  ...updated,
+                                  'name': nameCtrl.text.trim(),
+                                  'companyName': companyCtrl.text.trim(),
+                                  'designation': designationCtrl.text.trim(),
+                                  'email': emailCtrl.text.trim(),
+                                  'notes': notesCtrl.text.trim(),
+                                };
+                                _dirty = true;
+                              });
+                              widget.onContactUpdated?.call(_contact);
+                            }
+                            Navigator.pop(ctx, true);
+                          } catch (error) {
+                            if (ctx.mounted) {
+                              ScaffoldMessenger.of(ctx).showSnackBar(
+                                SnackBar(content: Text(_safeError(error))),
+                              );
+                            }
+                          } finally {
+                            if (ctx.mounted) {
+                              setSheetState(() => saving = false);
+                            }
+                          }
+                        },
+                  icon: const Icon(Icons.save_rounded),
+                  label: Text(saving ? 'Saving…' : 'Save Profile'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    nameCtrl.dispose();
+    companyCtrl.dispose();
+    designationCtrl.dispose();
+    emailCtrl.dispose();
+    notesCtrl.dispose();
+
+    if (saved == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Contact profile saved.')),
+      );
+    }
+  }
+
+  Future<void> _openTemplateModal() async {
+    if (widget.onSendTemplate != null) {
+      await widget.onSendTemplate!();
+      return;
+    }
+    final cid = _text(_contact, ['id'], widget.contactId);
+    final phone =
+        _text(_contact, ['phone', 'phoneNormalized', 'phone_normalized']);
+    final name = _text(_contact, ['name'], 'WhatsApp contact');
+    await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (_) => _ApprovedTemplateSender(
+        contactId: cid,
+        recipientPhone: phone,
+        recipientName: name,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF0B141A) : const Color(0xFFF0F2F5);
+    final cardColor = isDark ? const Color(0xFF111B21) : Colors.white;
+    final textPrimary =
+        isDark ? const Color(0xFFE9EDEF) : const Color(0xFF111B21);
+    final textMuted =
+        isDark ? const Color(0xFF8696A0) : const Color(0xFF667781);
+
+    final name = _text(_contact, ['name'], 'WhatsApp contact');
+    final phone =
+        _text(_contact, ['phone', 'phoneNormalized', 'phone_normalized']);
+    final email = _text(_contact, ['email']);
+    final company = _text(_contact, ['companyName', 'company_name']);
+    final designation = _text(_contact, ['designation']);
+    final category = _text(_contact, ['category'], 'Customers');
+    final source = _text(_contact, ['sourceType', 'source_type']);
+    final consent =
+        _text(_contact, ['consentStatus', 'consent_status'], 'Unknown');
+    final notes = _text(_contact, ['notes']);
+    final avatarUrl = _text(_contact, ['avatarUrl', 'avatar_url']);
+    final visitingCardUrl =
+        _text(_contact, ['visitingCardUrl', 'visiting_card_url']);
+    final tags = _maps(_contact['tags']);
+    final convStatus = _conversation != null
+        ? _text(_conversation!, ['status'], 'open').toLowerCase()
+        : '';
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) Navigator.pop(context, _dirty);
+      },
+      child: Scaffold(
+        backgroundColor: bg,
+        appBar: AppBar(
+          backgroundColor: isDark ? _kWaHeaderDark : _kWaHeaderLight,
+          foregroundColor: Colors.white,
+          title: const Text(
+            'Contact Info',
+            style: TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w700,
+              fontSize: 18,
+            ),
+          ),
+          leading: IconButton(
+            onPressed: () => Navigator.pop(context, _dirty),
+            icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
+          ),
+          actions: [
+            IconButton(
+              tooltip: 'Edit profile',
+              onPressed: _editContactDetails,
+              icon: const Icon(Icons.edit_outlined, color: Colors.white),
+            ),
+          ],
+        ),
+        body: ListView(
+          padding: const EdgeInsets.only(bottom: 36),
+          children: [
+            // Hero Profile Card (WhatsApp Contact Info Header)
+            Container(
+              color: cardColor,
+              padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
+              child: Column(
+                children: [
+                  GestureDetector(
+                    onTap: avatarUrl.startsWith('http')
+                        ? () => _openImageViewer(context, name, avatarUrl)
+                        : null,
+                    child: _WhatsAppAvatar(
+                      name: name,
+                      avatarUrl: avatarUrl,
+                      radius: 48,
+                      fontSize: 30,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    name,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      color: textPrimary,
+                    ),
+                  ),
+                  if (phone.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    GestureDetector(
+                      onTap: () =>
+                          _copyToClipboard(context, phone, 'Phone number copied'),
+                      child: Text(
+                        phone,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w500,
+                          color: textMuted,
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (company.isNotEmpty || designation.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      [designation, company]
+                          .where((s) => s.isNotEmpty)
+                          .join(' · '),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: _kWaAccentGreen,
+                      ),
+                    ),
+                  ],
+                  if (_loadingDetails) ...[
+                    const SizedBox(height: 10),
+                    const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: _kWaAccentGreen,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 18),
+                  // WhatsApp-style Quick Action Tiles
+                  Row(
+                    children: [
+                      _ProfileActionButton(
+                        icon: Icons.chat_rounded,
+                        label: 'Message',
+                        onTap: () {
+                          if (widget.openedFromChat) {
+                            Navigator.pop(context, _dirty);
+                          } else if (widget.onOpenChat != null) {
+                            Navigator.pop(context, _dirty);
+                            widget.onOpenChat!();
+                          }
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                      _ProfileActionButton(
+                        icon: Icons.call_rounded,
+                        label: 'Call',
+                        onTap: phone.isEmpty
+                            ? null
+                            : () => _dialOrCopyPhone(context, phone),
+                      ),
+                      const SizedBox(width: 8),
+                      _ProfileActionButton(
+                        icon: Icons.description_outlined,
+                        label: 'Template',
+                        onTap: _openTemplateModal,
+                      ),
+                      const SizedBox(width: 8),
+                      _ProfileActionButton(
+                        icon: Icons.copy_rounded,
+                        label: 'Copy',
+                        onTap: phone.isEmpty
+                            ? null
+                            : () => _copyToClipboard(
+                                context, phone, 'Phone number copied'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 10),
+
+            // Contact Details Card
+            Material(
+              color: cardColor,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(16, 8, 16, 6),
+                    child: Text(
+                      'CRM DETAILS',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.6,
+                        color: _kWaAccentGreen,
+                      ),
+                    ),
+                  ),
+                  if (phone.isNotEmpty)
+                    ListTile(
+                      dense: true,
+                      leading: Icon(Icons.phone_outlined, color: textMuted),
+                      title: Text(phone,
+                          style: TextStyle(
+                              fontWeight: FontWeight.w600, color: textPrimary)),
+                      subtitle: Text('Mobile / WhatsApp',
+                          style: TextStyle(color: textMuted, fontSize: 12)),
+                      trailing: IconButton(
+                        tooltip: 'Copy phone',
+                        onPressed: () => _copyToClipboard(
+                            context, phone, 'Phone number copied'),
+                        icon: Icon(Icons.copy_rounded,
+                            size: 18, color: textMuted),
+                      ),
+                    ),
+                  if (email.isNotEmpty)
+                    ListTile(
+                      dense: true,
+                      leading: Icon(Icons.email_outlined, color: textMuted),
+                      title: Text(email,
+                          style: TextStyle(
+                              fontWeight: FontWeight.w600, color: textPrimary)),
+                      subtitle: Text('Email',
+                          style: TextStyle(color: textMuted, fontSize: 12)),
+                      onTap: () =>
+                          _copyToClipboard(context, email, 'Email copied'),
+                    ),
+                  if (company.isNotEmpty)
+                    ListTile(
+                      dense: true,
+                      leading: Icon(Icons.business_outlined, color: textMuted),
+                      title: Text(company,
+                          style: TextStyle(
+                              fontWeight: FontWeight.w600, color: textPrimary)),
+                      subtitle: Text(
+                        designation.isNotEmpty ? designation : 'Company',
+                        style: TextStyle(color: textMuted, fontSize: 12),
+                      ),
+                    ),
+                  ListTile(
+                    dense: true,
+                    leading: Icon(Icons.category_outlined, color: textMuted),
+                    title: Text(category,
+                        style: TextStyle(
+                            fontWeight: FontWeight.w600, color: textPrimary)),
+                    subtitle: Text(
+                      source.isNotEmpty
+                          ? 'Category · ${source.replaceAll('_', ' ')}'
+                          : 'Category',
+                      style: TextStyle(color: textMuted, fontSize: 12),
+                    ),
+                  ),
+                  ListTile(
+                    dense: true,
+                    leading: Icon(Icons.verified_user_outlined, color: textMuted),
+                    title: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text('WhatsApp Consent',
+                            style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                color: textPrimary)),
+                        StatusPill(consent, compact: true),
+                      ],
+                    ),
+                    subtitle: Text(
+                      'Tap toggle to update broadcast opt-in status',
+                      style: TextStyle(color: textMuted, fontSize: 12),
+                    ),
+                    trailing: _savingConsent
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : TextButton(
+                            onPressed: _toggleConsent,
+                            child: Text(
+                              consent.toLowerCase() == 'opted in'
+                                  ? 'Opt Out'
+                                  : 'Opt In',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: _kWaAccentGreen,
+                              ),
+                            ),
+                          ),
+                  ),
+                  if (convStatus.isNotEmpty)
+                    ListTile(
+                      dense: true,
+                      leading: Icon(
+                        convStatus == 'closed'
+                            ? Icons.lock_outline_rounded
+                            : Icons.forum_outlined,
+                        color: textMuted,
+                      ),
+                      title: Text(
+                        'Chat Status: ${convStatus[0].toUpperCase()}${convStatus.substring(1)}',
+                        style: TextStyle(
+                            fontWeight: FontWeight.w600, color: textPrimary),
+                      ),
+                      trailing: _savingStatus
+                          ? const SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : TextButton(
+                              onPressed: _toggleConversationStatus,
+                              child: Text(
+                                convStatus == 'closed' ? 'Reopen' : 'Close',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: _kWaAccentGreen,
+                                ),
+                              ),
+                            ),
+                    ),
+                  if (tags.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: tags.map((tag) {
+                          final tName = _text(tag, ['name']);
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: _kWaAccentGreen.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              tName,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: _kWaHeaderLight,
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 10),
+
+            // Notes Card
+            Material(
+              color: cardColor,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'NOTES',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.6,
+                            color: _kWaAccentGreen,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: _editContactDetails,
+                        icon: const Icon(Icons.edit_outlined, size: 16),
+                        label: const Text('Edit'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    notes.isNotEmpty
+                        ? notes
+                        : 'No notes added yet. Tap Edit to save customer remarks or follow-up notes.',
+                    style: TextStyle(
+                      fontSize: 14,
+                      height: 1.4,
+                      color: notes.isNotEmpty ? textPrimary : textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            ),
+
+            if (visitingCardUrl.startsWith('http')) ...[
+              const SizedBox(height: 10),
+              Container(
+                color: cardColor,
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'VISITING CARD',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.6,
+                        color: _kWaAccentGreen,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    GestureDetector(
+                      onTap: () => _openImageViewer(
+                        context,
+                        '$name · Visiting Card',
+                        visitingCardUrl,
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Image.network(
+                          visitingCardUrl,
+                          height: 170,
+                          width: double.infinity,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const _MediaUnavailable(
+                            label: 'Visiting card preview unavailable',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ProfileActionButton extends StatelessWidget {
+  const _ProfileActionButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final enabled = onTap != null;
+    return Expanded(
+      child: Material(
+        color: isDark ? const Color(0xFF1F2C34) : const Color(0xFFF7F8FA),
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: isDark
+                    ? Colors.white.withValues(alpha: 0.08)
+                    : const Color(0xFFE9EDEF),
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  icon,
+                  size: 21,
+                  color: enabled
+                      ? _kWaAccentGreen
+                      : Theme.of(context).disabledColor,
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: enabled
+                        ? (isDark
+                            ? const Color(0xFFE9EDEF)
+                            : const Color(0xFF111B21))
+                        : Theme.of(context).disabledColor,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -3290,8 +5057,9 @@ class _ApprovedTemplateSenderState
             if (snapshot.hasError) {
               return AppErrorView(
                 error: snapshot.error!,
-                onRetry: () => setState(() =>
-                    _future = ref.read(hrmsRepositoryProvider).crmTemplates()),
+                onRetry: () => setState(() {
+                      _future = ref.read(hrmsRepositoryProvider).crmTemplates();
+                    }),
               );
             }
             final templates = (snapshot.data ?? const [])
@@ -3399,23 +5167,29 @@ class _ApprovedTemplateSenderState
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message, this.onSendTemplate});
+  const _MessageBubble({
+    required this.message,
+    this.isFirstInGroup = true,
+    this.onSendTemplate,
+  });
   final Map<String, dynamic> message;
+  final bool isFirstInGroup;
   final VoidCallback? onSendTemplate;
 
   @override
   Widget build(BuildContext context) {
-    final sender = _text(message, ['senderType', 'sender_type'], 'customer');
+    final sender =
+        _text(message, ['senderType', 'sender_type'], 'customer').toLowerCase();
     final mine = sender == 'agent' || sender == 'bot';
     final contentType =
         _text(message, ['contentType', 'content_type'], 'text').toLowerCase();
     final rawText = _text(message, ['contentText', 'content_text', 'text']);
-    final status = _text(message, ['status']);
+    final status = _text(message, ['status']).toLowerCase();
     final rawFailure = _text(message,
         ['failureReason', 'failure_reason', 'errorMessage', 'error_message']);
     final friendlyFailure = formatMetaFailureReason(rawFailure);
     final is24hClosed = isMetaReengagementWindowError(rawFailure);
-    final failed = status.toLowerCase() == 'failed';
+    final failed = status == 'failed';
     final text = rawText.isNotEmpty
         ? rawText
         : failed && friendlyFailure.isNotEmpty
@@ -3424,6 +5198,7 @@ class _MessageBubble extends StatelessWidget {
                 ? '[Unsupported or empty message]'
                 : '[${contentType[0].toUpperCase()}${contentType.substring(1)} attachment]';
     final created = _text(message, ['createdAt', 'created_at']);
+    final timeStr = _time(created);
     final templateName = _text(message, ['templateName', 'template_name']);
     final variables =
         _map(message['templateVariables'] ?? message['template_variables']);
@@ -3453,160 +5228,535 @@ class _MessageBubble extends StatelessWidget {
         ? _maps(interactive['buttons'])
         : _maps(variables['buttons']);
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bubbleBg = mine
+        ? (isDark ? _kWaOutgoingDark : _kWaOutgoingLight)
+        : (isDark ? _kWaIncomingDark : _kWaIncomingLight);
+    final textColor =
+        isDark ? const Color(0xFFE9EDEF) : const Color(0xFF111B21);
+    final metaColor =
+        isDark ? const Color(0xFF99AEB8) : const Color(0xFF667781);
+
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 310),
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.fromLTRB(13, 10, 13, 7),
-        decoration: BoxDecoration(
-          color: mine
-              ? (isDark ? const Color(0xFF134E4A) : const Color(0xFFDCF8C6))
-              : Theme.of(context).colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(16).copyWith(
-            bottomRight: mine ? const Radius.circular(4) : null,
-            bottomLeft: mine ? null : const Radius.circular(4),
+      child: GestureDetector(
+        onLongPress: rawText.isEmpty
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                _copyToClipboard(context, rawText, 'Message copied');
+              },
+        child: Container(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.sizeOf(context).width * 0.80,
           ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            if (templateName.isNotEmpty)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 7),
-                  child: Text(
-                    'Template · $templateName',
-                    style: TextStyle(
-                      color: isDark
-                          ? AppTokens.brandSoft
-                          : const Color(0xFF166534),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
+          margin: EdgeInsets.only(
+            top: isFirstInGroup ? 6 : 2,
+            bottom: 2,
+            left: mine ? 44 : 2,
+            right: mine ? 2 : 44,
+          ),
+          padding: const EdgeInsets.fromLTRB(11, 7, 11, 6),
+          decoration: BoxDecoration(
+            color: bubbleBg,
+            borderRadius: BorderRadius.only(
+              topLeft: Radius.circular(!mine && isFirstInGroup ? 3 : 13),
+              topRight: Radius.circular(mine && isFirstInGroup ? 3 : 13),
+              bottomLeft: const Radius.circular(13),
+              bottomRight: const Radius.circular(13),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.22 : 0.08),
+                blurRadius: 2.5,
+                offset: const Offset(0, 1),
               ),
-            if (mediaUrl.startsWith('https://'))
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: Image.network(
-                    mediaUrl,
-                    width: 284,
-                    height: 170,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => const _MediaUnavailable(
-                        label: 'Template image unavailable'),
-                  ),
-                ),
-              ),
-            if (videoUrl.isNotEmpty || documentUrl.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: _MediaUnavailable(
-                  label: videoUrl.isNotEmpty
-                      ? 'Video attachment'
-                      : 'Document attachment',
-                  icon: videoUrl.isNotEmpty
-                      ? Icons.play_circle_outline_rounded
-                      : Icons.description_outlined,
-                ),
-              ),
-            Align(alignment: Alignment.centerLeft, child: Text(text)),
-            if (failed && friendlyFailure.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Theme.of(context)
-                      .colorScheme
-                      .errorContainer
-                      .withValues(alpha: 0.6),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      friendlyFailure,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.onErrorContainer,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (templateName.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 5),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.verified_outlined,
+                        size: 13,
+                        color: isDark ? _kWaUnreadGreen : _kWaHeaderLight,
                       ),
-                    ),
-                    if (is24hClosed && onSendTemplate != null) ...[
-                      const SizedBox(height: 6),
-                      TextButton.icon(
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 4),
-                          minimumSize: const Size(0, 30),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        onPressed: onSendTemplate,
-                        icon: const Icon(Icons.description_outlined, size: 15),
-                        label: const Text(
-                          'Send Approved Template',
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          templateName.replaceAll('_', ' '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w700),
+                            color: isDark ? _kWaUnreadGreen : _kWaHeaderLight,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
+                    ],
+                  ),
+                ),
+              if (mediaUrl.startsWith('https://'))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: GestureDetector(
+                    onTap: () => _openImageViewer(context, 'Media', mediaUrl),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(9),
+                      child: Image.network(
+                        mediaUrl,
+                        width: 264,
+                        height: 165,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => const _MediaUnavailable(
+                          label: 'Template image unavailable',
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              if (videoUrl.isNotEmpty || documentUrl.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: _MediaUnavailable(
+                    label: videoUrl.isNotEmpty
+                        ? 'Video attachment'
+                        : 'Document attachment',
+                    icon: videoUrl.isNotEmpty
+                        ? Icons.play_circle_outline_rounded
+                        : Icons.description_outlined,
+                  ),
+                ),
+              Text(
+                text,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  height: 1.35,
+                  color: textColor,
+                ),
+              ),
+              if (failed && friendlyFailure.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .errorContainer
+                        .withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        friendlyFailure,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onErrorContainer,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (is24hClosed && onSendTemplate != null) ...[
+                        const SizedBox(height: 6),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            minimumSize: const Size(0, 30),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: onSendTemplate,
+                          icon: const Icon(Icons.description_outlined, size: 15),
+                          label: const Text(
+                            'Send Approved Template',
+                            style: TextStyle(
+                                fontSize: 12, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+              if (_text(variables, ['footerText', 'footer']).isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  _text(variables, ['footerText', 'footer']),
+                  style: TextStyle(fontSize: 11.5, color: metaColor),
+                ),
+              ],
+              for (final button in buttons)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(top: 6),
+                  padding: const EdgeInsets.only(top: 7, bottom: 2),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      top: BorderSide(
+                        color: isDark
+                            ? Colors.white.withValues(alpha: 0.12)
+                            : Colors.black.withValues(alpha: 0.08),
+                      ),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        _buttonIcon(_text(button, ['type'])),
+                        size: 16,
+                        color: isDark ? _kWaBlueTick : const Color(0xFF007BFC),
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          _text(button, ['text', 'title'], 'Action'),
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color:
+                                isDark ? _kWaBlueTick : const Color(0xFF007BFC),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 3),
+              Align(
+                alignment: Alignment.bottomRight,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (timeStr.isNotEmpty)
+                      Text(
+                        timeStr,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: metaColor,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    if (mine && status.isNotEmpty) ...[
+                      const SizedBox(width: 4),
+                      _WhatsAppStatusTick(status: status, metaColor: metaColor),
                     ],
                   ],
                 ),
               ),
             ],
-            if (_text(variables, ['footerText', 'footer']).isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  _text(variables, ['footerText', 'footer']),
-                  style:
-                      const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
-                ),
-              ),
-            ],
-            for (final button in buttons)
-              Container(
-                width: double.infinity,
-                margin: const EdgeInsets.only(top: 7),
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                decoration: BoxDecoration(
-                  border: Border(
-                      top: BorderSide(
-                          color: Theme.of(context).colorScheme.outlineVariant)),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(_buttonIcon(_text(button, ['type'])), size: 16),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        _text(button, ['text', 'title'], 'Action'),
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            const SizedBox(height: 4),
-            Text(
-              [_time(created), status].where((v) => v.isNotEmpty).join(' | '),
-              style: const TextStyle(fontSize: 10, color: Color(0xFF64748B)),
-            ),
-          ],
+          ),
         ),
       ),
     );
   }
+}
+
+class _WhatsAppStatusTick extends StatelessWidget {
+  const _WhatsAppStatusTick({required this.status, required this.metaColor});
+  final String status;
+  final Color metaColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return switch (status) {
+      'read' => const Icon(
+          Icons.done_all_rounded,
+          size: 15,
+          color: _kWaBlueTick,
+        ),
+      'delivered' => Icon(
+          Icons.done_all_rounded,
+          size: 15,
+          color: metaColor,
+        ),
+      'sent' => Icon(
+          Icons.done_rounded,
+          size: 15,
+          color: metaColor,
+        ),
+      'failed' => const Icon(
+          Icons.error_outline_rounded,
+          size: 14,
+          color: Color(0xFFEF4444),
+        ),
+      'sending' => Icon(
+          Icons.access_time_rounded,
+          size: 13,
+          color: metaColor,
+        ),
+      _ => const SizedBox.shrink(),
+    };
+  }
+}
+
+class _ChatDateSeparator extends StatelessWidget {
+  const _ChatDateSeparator({required this.label});
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Center(
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF182229) : const Color(0xFFE7F3FF),
+          borderRadius: BorderRadius.circular(10),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.06),
+              blurRadius: 3,
+              offset: const Offset(0, 1),
+            ),
+          ],
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            color: isDark ? const Color(0xFF8696A0) : const Color(0xFF54656F),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WhatsAppAvatar extends StatelessWidget {
+  const _WhatsAppAvatar({
+    required this.name,
+    this.avatarUrl = '',
+    this.radius = 22,
+    this.fontSize,
+  });
+
+  final String name;
+  final String avatarUrl;
+  final double radius;
+  final double? fontSize;
+
+  static const _palettes = <(Color bg, Color fg)>[
+    (Color(0xFFDCFCE7), Color(0xFF166534)),
+    (Color(0xFFCFFAFE), Color(0xFF0E7490)),
+    (Color(0xFFDBEAFE), Color(0xFF1D4ED8)),
+    (Color(0xFFFEF3C7), Color(0xFFB45309)),
+    (Color(0xFFF3E8FF), Color(0xFF7E22CE)),
+    (Color(0xFFFFE4E6), Color(0xFFBE123C)),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final hash = name.codeUnits.fold<int>(0, (acc, c) => acc + c);
+    final palette = _palettes[hash % _palettes.length];
+    final cleanUrl = avatarUrl.trim();
+    final initials = _initials(name);
+    final textStyle = TextStyle(
+      color: palette.$2,
+      fontSize: fontSize ?? (radius * 0.62),
+      fontWeight: FontWeight.w800,
+    );
+
+    if (cleanUrl.startsWith('http://') || cleanUrl.startsWith('https://')) {
+      return CircleAvatar(
+        radius: radius,
+        backgroundColor: palette.$1,
+        backgroundImage: NetworkImage(cleanUrl),
+        onBackgroundImageError: (_, __) {},
+        child: null,
+      );
+    }
+    if (cleanUrl.startsWith('data:image/')) {
+      final comma = cleanUrl.indexOf(',');
+      if (comma > 0 && comma < cleanUrl.length - 1) {
+        try {
+          final bytes = base64Decode(cleanUrl.substring(comma + 1).trim());
+          return CircleAvatar(
+            radius: radius,
+            backgroundColor: palette.$1,
+            backgroundImage: MemoryImage(bytes),
+          );
+        } catch (_) {
+          // Fall through to initials avatar
+        }
+      }
+    }
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: palette.$1,
+      child: Text(initials.isEmpty ? '?' : initials, style: textStyle),
+    );
+  }
+}
+
+class _WhatsAppWallpaperPainter extends CustomPainter {
+  const _WhatsAppWallpaperPainter({required this.isDark});
+  final bool isDark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = isDark
+          ? Colors.white.withValues(alpha: 0.028)
+          : const Color(0xFF8D7B68).withValues(alpha: 0.075)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.1;
+
+    const step = 54.0;
+    for (double y = 14; y < size.height; y += step) {
+      for (double x = 14; x < size.width; x += step) {
+        final offsetX = ((y ~/ step).isOdd) ? step * 0.5 : 0.0;
+        final cx = x + offsetX;
+        canvas.drawCircle(Offset(cx, y), 6.5, paint);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(
+              center: Offset(cx + 22, y + 18),
+              width: 11,
+              height: 8,
+            ),
+            const Radius.circular(3),
+          ),
+          paint,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _WhatsAppWallpaperPainter oldDelegate) =>
+      oldDelegate.isDark != isDark;
+}
+
+void _openImageViewer(BuildContext context, String title, String url) {
+  showDialog<void>(
+    context: context,
+    barrierColor: Colors.black87,
+    builder: (ctx) => Dialog.fullscreen(
+      backgroundColor: Colors.black,
+      child: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Row(
+                children: [
+                  IconButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    icon: const Icon(Icons.close_rounded, color: Colors.white),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: InteractiveViewer(
+                minScale: 0.8,
+                maxScale: 4.0,
+                child: Center(
+                  child: Image.network(
+                    url,
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, __, ___) => const Text(
+                      'Image could not be loaded.',
+                      style: TextStyle(color: Colors.white70),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+Future<void> _copyToClipboard(
+  BuildContext context,
+  String value,
+  String toastMessage,
+) async {
+  if (value.trim().isEmpty) return;
+  await Clipboard.setData(ClipboardData(text: value.trim()));
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text(toastMessage)),
+  );
+}
+
+Future<void> _dialOrCopyPhone(BuildContext context, String phone) async {
+  final cleaned = phone.trim();
+  if (cleaned.isEmpty) return;
+  try {
+    await _kDocumentPickerChannel.invokeMethod<bool>(
+      'dialPhone',
+      {'phone': cleaned},
+    );
+  } catch (_) {
+    if (!context.mounted) return;
+    await _copyToClipboard(
+      context,
+      cleaned,
+      'Phone number copied: $cleaned',
+    );
+  }
+}
+
+String _chatDayKey(String raw) {
+  final dt = DateTime.tryParse(raw)?.toLocal();
+  if (dt == null) return '';
+  return DateFormat('yyyy-MM-dd').format(dt);
+}
+
+String _formatChatDayLabel(String raw) {
+  final dt = DateTime.tryParse(raw)?.toLocal();
+  if (dt == null) return '';
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final target = DateTime(dt.year, dt.month, dt.day);
+  final diff = today.difference(target).inDays;
+  if (diff == 0) return 'Today';
+  if (diff == 1) return 'Yesterday';
+  if (diff > 1 && diff < 7) return DateFormat('EEEE').format(dt);
+  return DateFormat('d MMM yyyy').format(dt);
+}
+
+String _formatInboxTimestamp(String raw) {
+  final dt = DateTime.tryParse(raw)?.toLocal();
+  if (dt == null) return '';
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final target = DateTime(dt.year, dt.month, dt.day);
+  final diff = today.difference(target).inDays;
+  if (diff == 0) return DateFormat('h:mm a').format(dt);
+  if (diff == 1) return 'Yesterday';
+  if (diff > 1 && diff < 7) return DateFormat('EEE').format(dt);
+  return DateFormat('dd/MM/yy').format(dt);
 }
 
 class _MediaUnavailable extends StatelessWidget {

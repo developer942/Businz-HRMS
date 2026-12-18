@@ -262,6 +262,21 @@ class MainActivity : FlutterActivity() {
                         result.error("OPEN_ERROR", e.localizedMessage ?: "Failed to open file.", null)
                     }
                 }
+                "dialPhone" -> {
+                    val rawPhone = (call.argument<String>("phone") ?: "").trim()
+                    val cleaned = rawPhone.replace(Regex("[^+0-9]"), "")
+                    if (cleaned.isEmpty()) {
+                        result.error("INVALID_ARGS", "Missing phone number.", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleaned"))
+                        startActivity(dialIntent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("DIAL_ERROR", e.localizedMessage ?: "Unable to open phone dialer.", null)
+                    }
+                }
                 "compressImage" -> {
                     val bytes = call.argument<ByteArray>("bytes")
                     val maxDim = (call.argument<Int>("maxDimension") ?: 420).coerceIn(160, 800)

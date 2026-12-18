@@ -199,7 +199,11 @@ class StatusPill extends StatelessWidget {
         normalized.contains('auto closed') ||
         normalized.contains('half')) {
       color = AppTokens.warning;
-    } else if (normalized.contains('progress') ||
+    } else if (normalized.contains('week off') ||
+        normalized.contains('weekly off')) {
+      color = const Color(0xFF7C3AED);
+    } else if (normalized.contains('holiday') ||
+        normalized.contains('progress') ||
         normalized.contains('distribut') ||
         normalized.contains('assigned') ||
         normalized.contains('process') ||

@@ -27,9 +27,12 @@ import { pettyCashService } from '../../services/pettyCashService';
 interface PettyCashAccountsViewProps {
   activeAccount: PettyCashAccount | null;
   requests: PettyCashRequest[];
+  allRequests?: PettyCashRequest[];
   disbursements: PettyCashDisbursement[];
+  allDisbursements?: PettyCashDisbursement[];
   expenses: PettyCashExpense[];
   isPeriodFiltered?: boolean;
+  periodLabel?: string;
   onOpenDisburseModal: (request: PettyCashRequest) => void;
   onViewProof: (url: string, title: string) => void;
   onRefresh: () => void;
@@ -38,9 +41,12 @@ interface PettyCashAccountsViewProps {
 export const PettyCashAccountsView: React.FC<PettyCashAccountsViewProps> = ({
   activeAccount,
   requests,
+  allRequests,
   disbursements,
+  allDisbursements,
   expenses,
   isPeriodFiltered = false,
+  periodLabel = 'All Time',
   onOpenDisburseModal,
   onViewProof,
   onRefresh,
@@ -53,17 +59,25 @@ export const PettyCashAccountsView: React.FC<PettyCashAccountsViewProps> = ({
   const [flagNotes, setFlagNotes] = useState<string>('');
   const [submittingFlag, setSubmittingFlag] = useState<boolean>(false);
 
-  // Filter requests that are approved by CEO and awaiting cash disbursement
-  const approvedRequestsToDisburse = requests.filter(
+  // Filter requests that are approved by CEO and awaiting cash disbursement (never hidden by calendar filter)
+  const approvedRequestsToDisburse = (allRequests || requests).filter(
     (r) => r.status === 'APPROVED_BY_CEO'
   );
 
-  const pendingReceiptDisbursements = disbursements.filter(
-    (d) => d.status === 'PENDING_RECEIPT'
+  // Backend stores unconfirmed disbursements with status = 'DISBURSED' (and is_credited = false)
+  const pendingReceiptDisbursements = (allDisbursements || disbursements).filter(
+    (d) =>
+      !d.is_credited &&
+      (d.status === 'PENDING_RECEIPT' || d.status === 'DISBURSED') &&
+      (!activeAccount || d.account_id === activeAccount.id)
   );
+  const pendingReceiptAmount =
+    pendingReceiptDisbursements.length > 0
+      ? pendingReceiptDisbursements.reduce((sum, d) => sum + Number(d.disbursed_amount || 0), 0)
+      : Number(activeAccount?.pending_receipt_amount || 0);
 
   const completedDisbursements = disbursements.filter(
-    (d) => d.status === 'CONFIRMED'
+    (d) => d.status === 'CONFIRMED' || d.is_credited === true
   );
 
   const handleFlagExpense = async (e: React.FormEvent) => {
@@ -86,11 +100,11 @@ export const PettyCashAccountsView: React.FC<PettyCashAccountsViewProps> = ({
   const currentBalance = Number(activeAccount?.current_balance || 0);
 
   const computedTotalAllocated = disbursements
-    .filter((d) => d.status === 'DISBURSED' || d.status === 'CONFIRMED')
+    .filter((d) => d.status === 'CONFIRMED' || d.is_credited === true)
     .reduce((sum, d) => sum + Number(d.disbursed_amount || 0), 0);
   const totalAllocated = isPeriodFiltered
     ? computedTotalAllocated
-    : activeAccount?.total_cash_received != null && Number(activeAccount.total_cash_received) > 0
+    : activeAccount?.total_cash_received != null
     ? Number(activeAccount.total_cash_received)
     : computedTotalAllocated;
 
@@ -99,7 +113,7 @@ export const PettyCashAccountsView: React.FC<PettyCashAccountsViewProps> = ({
     .reduce((sum, e) => sum + Number(e.amount || 0), 0);
   const totalExpenses = isPeriodFiltered
     ? computedTotalExpenses
-    : activeAccount?.total_spent != null && Number(activeAccount.total_spent) > 0
+    : activeAccount?.total_spent != null
     ? Number(activeAccount.total_spent)
     : computedTotalExpenses;
 
@@ -125,6 +139,11 @@ export const PettyCashAccountsView: React.FC<PettyCashAccountsViewProps> = ({
             <div className="kpi-value" style={{ color: '#0E7490' }}>
               ₹{currentBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
             </div>
+            {pendingReceiptAmount > 0 && (
+              <div style={{ fontSize: '0.74rem', fontWeight: 600, color: '#0E7490', marginTop: '4px' }}>
+                + ₹{pendingReceiptAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })} pending receipt ({pendingReceiptDisbursements.length})
+              </div>
+            )}
           </div>
         </div>
 
@@ -167,6 +186,11 @@ export const PettyCashAccountsView: React.FC<PettyCashAccountsViewProps> = ({
             <div className="kpi-value" style={{ color: pendingReceiptDisbursements.length > 0 ? '#D97706' : '#1E293B' }}>
               {pendingReceiptDisbursements.length}
             </div>
+            {pendingReceiptAmount > 0 && (
+              <div style={{ fontSize: '0.74rem', fontWeight: 600, color: '#D97706', marginTop: '4px' }}>
+                ₹{pendingReceiptAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })} awaiting confirm
+              </div>
+            )}
           </div>
         </div>
 
@@ -181,7 +205,9 @@ export const PettyCashAccountsView: React.FC<PettyCashAccountsViewProps> = ({
           title="Vouchered and audited in ledger"
         >
           <div className="kpi-card-header">
-            <span style={{ fontWeight: 700, color: '#64748B' }}>TOTAL OPERATIONAL EXPENSES</span>
+            <span style={{ fontWeight: 700, color: '#64748B' }}>
+              {isPeriodFiltered ? `EXPENSES (${periodLabel.toUpperCase()})` : 'TOTAL OPERATIONAL EXPENSES'}
+            </span>
             <div className="kpi-icon-wrapper rose" style={{ color: '#EF4444' }}><TrendingDown size={16} /></div>
           </div>
           <div className="kpi-card-body">

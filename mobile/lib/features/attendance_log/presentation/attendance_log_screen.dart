@@ -10,6 +10,7 @@ import 'package:latlong2/latlong.dart';
 import '../../../app/providers.dart';
 import '../../../core/config/app_config.dart';
 import '../../../core/theme/app_tokens.dart';
+import '../../../core/utils/payroll_calculator.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../auth/application/auth_controller.dart';
 import '../../shared/presentation/async_content.dart';
@@ -46,9 +47,14 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
         records: [],
         names: {},
         codes: {},
+        employeesByKey: {},
+        holidays: [],
+        weeklySchedules: [],
       );
     }
     final repo = ref.read(hrmsRepositoryProvider);
+    final selfLookupId =
+        user.employeeId.isNotEmpty ? user.employeeId : user.id;
     final results = await Future.wait<dynamic>([
       repo.attendance(
         employeeId: user.isManagement ? null : user.employeeId,
@@ -57,30 +63,46 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
         repo.employees().catchError((_) => <Map<String, dynamic>>[])
       else
         Future.value(<Map<String, dynamic>>[]),
+      repo.holidays().catchError((_) => <Map<String, dynamic>>[]),
+      repo.weeklySchedules().catchError((_) => <Map<String, dynamic>>[]),
+      if (!user.isManagement && selfLookupId.isNotEmpty)
+        repo.employee(selfLookupId).catchError((_) => <String, dynamic>{})
+      else
+        Future.value(<String, dynamic>{}),
     ]);
 
     final names = <String, String>{};
     final codes = <String, String>{};
+    final employeesByKey = <String, Map<String, dynamic>>{};
     for (final emp in results[1] as List<Map<String, dynamic>>) {
-      final name = (emp['name'] ?? '').toString().trim();
+      final name = (emp['name'] ??
+              '${emp['firstName'] ?? emp['first_name'] ?? ''} ${emp['lastName'] ?? emp['last_name'] ?? ''}')
+          .toString()
+          .trim();
       final code =
           (emp['employeeId'] ?? emp['employee_id'] ?? '').toString().trim();
       final id = (emp['id'] ?? '').toString().trim();
-      if (name.isEmpty) continue;
       if (id.isNotEmpty) {
-        names[id.toLowerCase()] = name;
+        employeesByKey[id.toLowerCase()] = emp;
+        if (name.isNotEmpty) names[id.toLowerCase()] = name;
         codes[id.toLowerCase()] = code;
       }
       if (code.isNotEmpty) {
-        names[code.toLowerCase()] = name;
+        employeesByKey[code.toLowerCase()] = emp;
+        if (name.isNotEmpty) names[code.toLowerCase()] = name;
         codes[code.toLowerCase()] = code;
       }
     }
 
+    final rawSelf = results[4] as Map<String, dynamic>;
     return _AttendanceLogData(
       records: results[0] as List<Map<String, dynamic>>,
       names: names,
       codes: codes,
+      employeesByKey: employeesByKey,
+      holidays: results[2] as List<Map<String, dynamic>>,
+      weeklySchedules: results[3] as List<Map<String, dynamic>>,
+      selfProfile: rawSelf.isEmpty ? null : rawSelf,
     );
   }
 
@@ -237,25 +259,147 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
           return st.contains('absent') || st.contains('leave');
         }).length;
 
-        final filtered = monthRecords.where((record) {
+        // If management searches for a specific employee, synthesize that employee's
+        // personal Holiday & Week Off days instead of generic company-wide cards.
+        Map<String, dynamic>? matchedSingleEmployee;
+        final trimmedQuery = _search.trim().toLowerCase();
+        if (showEmployee && trimmedQuery.isNotEmpty) {
+          final uniqueEmps = <String, Map<String, dynamic>>{};
+          for (final emp in data.employeesByKey.values) {
+            final key = (emp['employeeId'] ?? emp['employee_id'] ?? emp['id'] ?? '')
+                .toString()
+                .trim()
+                .toLowerCase();
+            if (key.isEmpty || uniqueEmps.containsKey(key)) continue;
+            final empName = (emp['name'] ??
+                    '${emp['firstName'] ?? emp['first_name'] ?? ''} ${emp['lastName'] ?? emp['last_name'] ?? ''}')
+                .toString()
+                .trim()
+                .toLowerCase();
+            final empCode = (emp['employeeId'] ?? emp['employee_id'] ?? '')
+                .toString()
+                .trim()
+                .toLowerCase();
+            if (empName.contains(trimmedQuery) || empCode.contains(trimmedQuery)) {
+              uniqueEmps[key] = emp;
+            }
+          }
+          if (uniqueEmps.length == 1) {
+            matchedSingleEmployee = uniqueEmps.values.first;
+          }
+        }
+
+        final targetProfile =
+            showEmployee ? matchedSingleEmployee : data.selfProfile;
+        final targetProfileMeta = targetProfile?['profile_data'] is Map
+            ? Map<String, dynamic>.from(targetProfile!['profile_data'] as Map)
+            : targetProfile?['profileData'] is Map
+                ? Map<String, dynamic>.from(
+                    targetProfile!['profileData'] as Map)
+                : const <String, dynamic>{};
+        final targetWeeklyOff = targetProfile?['weekly_off'] ??
+            targetProfile?['weeklyOff'] ??
+            targetProfileMeta['weeklyOff'] ??
+            (targetProfileMeta['shiftDetails'] is Map
+                ? (targetProfileMeta['shiftDetails'] as Map)['weeklyOff']
+                : null);
+        final targetLocation = _text(
+          targetProfile ?? const <String, dynamic>{},
+          ['workLocation', 'work_location', 'branch', 'location'],
+          '',
+        );
+        final targetJoiningIso = _normalizeDateOnly(
+          targetProfile?['joiningDate'] ??
+              targetProfile?['joining_date'] ??
+              targetProfile?['dateOfJoining'],
+        );
+        final targetExitIso = _normalizeDateOnly(
+          targetProfile?['exitDate'] ??
+              targetProfile?['exit_date'] ??
+              targetProfile?['relievingDate'],
+        );
+
+        final baseRecordsForMerge = matchedSingleEmployee != null
+            ? monthRecords.where((r) {
+                final rid = _text(r, ['employeeId', 'employee_id'], '')
+                    .toLowerCase();
+                final mCode =
+                    (matchedSingleEmployee!['employeeId'] ??
+                            matchedSingleEmployee['employee_id'] ??
+                            '')
+                        .toString()
+                        .trim()
+                        .toLowerCase();
+                final mId = (matchedSingleEmployee['id'] ?? '')
+                    .toString()
+                    .trim()
+                    .toLowerCase();
+                return rid == mCode || (mId.isNotEmpty && rid == mId);
+              }).toList(growable: false)
+            : monthRecords;
+
+        final includeUpcomingCalendar =
+            _statusFilter == 'Holiday' || _statusFilter == 'Week Off';
+        final mergedMonthRecords = mergeAttendanceWithCalendarDays(
+          monthRecords: baseRecordsForMerge,
+          year: _year,
+          month: _month,
+          holidays: data.holidays,
+          weeklySchedules: data.weeklySchedules,
+          isManagement: showEmployee && matchedSingleEmployee == null,
+          employeeId: matchedSingleEmployee != null
+              ? (matchedSingleEmployee['employeeId'] ??
+                      matchedSingleEmployee['employee_id'] ??
+                      '')
+                  .toString()
+              : user.employeeId,
+          employeeName: matchedSingleEmployee != null
+              ? (matchedSingleEmployee['name'] ??
+                      '${matchedSingleEmployee['firstName'] ?? matchedSingleEmployee['first_name'] ?? ''} ${matchedSingleEmployee['lastName'] ?? matchedSingleEmployee['last_name'] ?? ''}')
+                  .toString()
+                  .trim()
+              : user.name,
+          employeeWeeklyOff: targetWeeklyOff,
+          employeeLocation: targetLocation,
+          joiningDateIso: targetJoiningIso,
+          exitDateIso: targetExitIso,
+          includeUpcomingHolidays: includeUpcomingCalendar,
+          includeUpcomingWeekOffs: _statusFilter == 'Week Off',
+        );
+
+        final filtered = mergedMonthRecords.where((record) {
           final status = _text(record, ['status'], 'Unknown').toLowerCase();
+          final isHoliday = status.contains('holiday') ||
+              record['calendarType'] == 'holiday';
+          final isWeekOff = status.contains('week off') ||
+              status.contains('weekly off') ||
+              record['calendarType'] == 'week_off' ||
+              record['isWeekOffAlso'] == true;
           final matchesStatus = switch (_statusFilter) {
             'All' => true,
             'Present' => status.contains('present') || status.contains('wfh') || status.contains('duty'),
             'Absent' => status.contains('absent') || status.contains('leave'),
             'Late' => status.contains('late'),
             'Half Day' => status.contains('half'),
+            'Holiday' => isHoliday,
+            'Week Off' => isWeekOff,
             'Missed Out' => status.contains('miss') || status == 'mu',
             _ => true,
           };
           if (!matchesStatus) return false;
-          if (_search.trim().isEmpty) return true;
-          final q = _search.trim().toLowerCase();
+          if (trimmedQuery.isEmpty) return true;
           final name = _employeeName(record, data.names).toLowerCase();
           final code =
               _text(record, ['employeeId', 'employee_id'], '').toLowerCase();
           final date = _date(record).toLowerCase();
-          return name.contains(q) || code.contains(q) || date.contains(q);
+          final holidayName =
+              _text(record, ['holidayName', 'holidayType', 'dayName'], '')
+                  .toLowerCase();
+          return name.contains(trimmedQuery) ||
+              code.contains(trimmedQuery) ||
+              date.contains(trimmedQuery) ||
+              holidayName.contains(trimmedQuery) ||
+              status.contains(trimmedQuery);
         }).toList(growable: false);
 
         return RefreshIndicator(
@@ -343,7 +487,16 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
-                  children: ['All', 'Present', 'Absent', 'Late', 'Half Day', 'Missed Out']
+                  children: [
+                    'All',
+                    'Present',
+                    'Absent',
+                    'Late',
+                    'Half Day',
+                    'Holiday',
+                    'Week Off',
+                    'Missed Out',
+                  ]
                       .map((st) => Padding(
                             padding: const EdgeInsets.only(right: 8),
                             child: FilterChip(
@@ -369,6 +522,20 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
                 )
               else
                 ...filtered.map((record) {
+                  if (record['isCalendarDay'] == true) {
+                    return _CalendarOffDayCard(
+                      record: record,
+                      showEmployeeContext:
+                          showEmployee && matchedSingleEmployee == null,
+                      onTap: () => _open(
+                        record,
+                        _employeeName(record, data.names),
+                        user.canCorrectAttendance &&
+                            record['isCompanyWideCalendarDay'] != true,
+                      ),
+                    );
+                  }
+
                   final date = _date(record);
                   final status = _text(record, ['status'], 'Unknown');
                   final checkIn =
@@ -652,10 +819,18 @@ class _AttendanceLogData {
     required this.records,
     required this.names,
     required this.codes,
+    required this.employeesByKey,
+    required this.holidays,
+    required this.weeklySchedules,
+    this.selfProfile,
   });
   final List<Map<String, dynamic>> records;
   final Map<String, String> names;
   final Map<String, String> codes;
+  final Map<String, Map<String, dynamic>> employeesByKey;
+  final List<Map<String, dynamic>> holidays;
+  final List<Map<String, dynamic>> weeklySchedules;
+  final Map<String, dynamic>? selfProfile;
 }
 
 class _AttendanceDetail extends ConsumerStatefulWidget {
@@ -681,6 +856,7 @@ class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
   @override
   void initState() {
     super.initState();
+    if (widget.record['isCalendarDay'] == true) return;
     _checkInPhoto =
         _text(widget.record, ['checkInPhoto', 'check_in_photo'], '');
     _checkOutPhoto =
@@ -936,6 +1112,110 @@ class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
   @override
   Widget build(BuildContext context) {
     final record = widget.record;
+    if (record['isCalendarDay'] == true) {
+      final isHoliday = record['calendarType'] == 'holiday' ||
+          _text(record, ['status'], '').toLowerCase().contains('holiday');
+      final isUpcoming = record['isUpcoming'] == true;
+      final isWeekOffAlso = record['isWeekOffAlso'] == true;
+      final dayName = _text(record, ['dayName'], '');
+      final holidayName = _text(record, ['holidayName'], 'Public Holiday');
+      final holidayType = _text(record, ['holidayType'], 'Company Holiday');
+      final holidayDesc = _text(record, ['holidayDescription'], '');
+      final accent = isHoliday ? AppTokens.info : const Color(0xFF7C3AED);
+
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    isHoliday
+                        ? Icons.celebration_rounded
+                        : Icons.weekend_rounded,
+                    color: accent,
+                    size: 22,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        isHoliday ? holidayName : '$dayName · Weekly Off',
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleLarge
+                            ?.copyWith(fontWeight: FontWeight.w800),
+                      ),
+                      Text(
+                        '${_date(record)}${dayName.isNotEmpty && isHoliday ? ' · $dayName' : ''}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                StatusPill(_text(record, ['status'], isHoliday ? 'Holiday' : 'Week Off')),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    DetailKeyValueRow(
+                      label: 'Date',
+                      value: _date(record),
+                    ),
+                    if (dayName.isNotEmpty)
+                      DetailKeyValueRow(label: 'Day', value: dayName),
+                    DetailKeyValueRow(
+                      label: 'Category',
+                      value: isHoliday
+                          ? (isWeekOffAlso
+                              ? '$holidayType · Weekly Off'
+                              : holidayType)
+                          : 'Scheduled Weekly Off',
+                    ),
+                    if (holidayDesc.isNotEmpty)
+                      DetailKeyValueRow(
+                        label: 'Details',
+                        value: holidayDesc,
+                      ),
+                    DetailKeyValueRow(
+                      label: 'Attendance',
+                      value: isUpcoming
+                          ? 'Upcoming scheduled off day'
+                          : 'No punch required',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (widget.canCorrect && !isUpcoming) ...[
+              const SizedBox(height: 14),
+              FilledButton.tonalIcon(
+                onPressed: _openCorrectionSheet,
+                icon: const Icon(Icons.edit_calendar_outlined),
+                label: const Text('Log Worked Punch / Correct Status'),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
     final lat = _number(record, ['locationLat', 'location_lat']);
     final lng = _number(record, ['locationLng', 'location_lng']);
     final address = _text(record, ['locationAddress', 'location_address'], '');
@@ -1490,4 +1770,376 @@ double? _number(Map<String, dynamic> source, List<String> keys) {
     if (parsed != null) return parsed;
   }
   return null;
+}
+
+class _CalendarOffDayCard extends StatelessWidget {
+  const _CalendarOffDayCard({
+    required this.record,
+    required this.showEmployeeContext,
+    required this.onTap,
+  });
+
+  final Map<String, dynamic> record;
+  final bool showEmployeeContext;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isHoliday = record['calendarType'] == 'holiday' ||
+        _text(record, ['status'], '').toLowerCase().contains('holiday');
+    final isUpcoming = record['isUpcoming'] == true;
+    final isWeekOffAlso = record['isWeekOffAlso'] == true;
+    final status =
+        _text(record, ['status'], isHoliday ? 'Holiday' : 'Week Off');
+    final dateLabel = _date(record);
+    final dayName = _text(record, ['dayName'], '');
+    final holidayName = _text(record, ['holidayName'], 'Public Holiday');
+    final holidayType = _text(record, ['holidayType'], 'Public Holiday');
+    final accent = isHoliday ? AppTokens.info : const Color(0xFF7C3AED);
+
+    final primaryTitle = showEmployeeContext
+        ? (isHoliday ? holidayName : '$dayName · Weekly Off')
+        : dateLabel;
+
+    final subtitleParts = <String>[
+      if (showEmployeeContext) dateLabel,
+      if (!showEmployeeContext && isHoliday) holidayName,
+      if (isHoliday && isWeekOffAlso)
+        '${dayName.isNotEmpty ? dayName : 'Sunday'} (Week Off)'
+      else if (isHoliday)
+        holidayType
+      else if (!showEmployeeContext)
+        '${dayName.isNotEmpty ? '$dayName · ' : ''}Scheduled Weekly Off'
+      else
+        'Company Weekly Off',
+      if (isUpcoming) 'Upcoming',
+    ];
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
+        side: BorderSide(color: accent.withValues(alpha: 0.25)),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(
+                  isHoliday
+                      ? Icons.celebration_rounded
+                      : Icons.weekend_rounded,
+                  size: 20,
+                  color: accent,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      primaryTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitleParts.join(' · '),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              StatusPill(status),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Normalizes a date value (`YYYY-MM-DD`, ISO timestamp, `DD-MM-YYYY`, or
+/// `DD/MM/YYYY`) into a canonical `YYYY-MM-DD` date string.
+String? _normalizeDateOnly(dynamic raw) {
+  if (raw == null) return null;
+  final s = raw.toString().trim();
+  if (s.isEmpty || s == '—' || s == '-') return null;
+  final ymd = RegExp(r'^(\d{4})-(\d{1,2})-(\d{1,2})').firstMatch(s);
+  if (ymd != null) {
+    if (s.contains('T') &&
+        (s.endsWith('Z') || RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(s))) {
+      final parsed = DateTime.tryParse(s);
+      if (parsed != null) {
+        final ist = parsed.toUtc().add(const Duration(hours: 5, minutes: 30));
+        return DateFormat('yyyy-MM-dd').format(ist);
+      }
+    }
+    final y = int.tryParse(ymd.group(1)!);
+    final m = int.tryParse(ymd.group(2)!);
+    final d = int.tryParse(ymd.group(3)!);
+    if (y != null && m != null && d != null && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return '${y.toString().padLeft(4, '0')}-${m.toString().padLeft(2, '0')}-${d.toString().padLeft(2, '0')}';
+    }
+  }
+  final dmy = RegExp(r'^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$').firstMatch(s);
+  if (dmy != null) {
+    final d = int.tryParse(dmy.group(1)!);
+    final m = int.tryParse(dmy.group(2)!);
+    final y = int.tryParse(dmy.group(3)!);
+    if (y != null && m != null && d != null && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return '${y.toString().padLeft(4, '0')}-${m.toString().padLeft(2, '0')}-${d.toString().padLeft(2, '0')}';
+    }
+  }
+  final parsed = DateTime.tryParse(s);
+  return parsed == null ? null : DateFormat('yyyy-MM-dd').format(parsed);
+}
+
+bool _holidayAppliesToLocation(
+  Map<String, dynamic> holiday,
+  String? employeeLocation,
+) {
+  final rawLoc = (holiday['applicableLocation'] ??
+          holiday['location'] ??
+          holiday['branch'] ??
+          '')
+      .toString()
+      .trim()
+      .toLowerCase();
+  if (rawLoc.isEmpty ||
+      rawLoc == 'all' ||
+      rawLoc == 'all locations' ||
+      rawLoc == 'all branches' ||
+      rawLoc == 'company wide' ||
+      rawLoc == 'any') {
+    return true;
+  }
+  final empLoc = (employeeLocation ?? '').trim().toLowerCase();
+  if (empLoc.isEmpty) return true;
+  return empLoc.contains(rawLoc) || rawLoc.contains(empLoc);
+}
+
+/// Merges real [monthRecords] with missing company **Holiday** and **Week Off**
+/// days for `(year, month)` so employees and managers never see missing dates
+/// in the Attendance Log.
+///
+/// - Real attendance records on a Holiday or Week Off (e.g., Sunday overtime)
+///   are preserved intact and never duplicated in single-employee view.
+/// - In company-wide management view (`isManagement: true`), adds one clean
+///   company-level Holiday / Week Off entry per calendar date (zero N-employee
+///   duplication).
+/// - Uses Asia/Kolkata (`UTC+05:30`) today cutoff so future dates do not appear
+///   above today's logs in the default "All" tab, while still showing full-month
+///   Holidays / Week Offs when those filters are selected or for past/future months.
+List<Map<String, dynamic>> mergeAttendanceWithCalendarDays({
+  required List<Map<String, dynamic>> monthRecords,
+  required int year,
+  required int month,
+  required List<Map<String, dynamic>> holidays,
+  required List<Map<String, dynamic>> weeklySchedules,
+  required bool isManagement,
+  String? employeeId,
+  String? employeeName,
+  dynamic employeeWeeklyOff,
+  String? employeeLocation,
+  String? joiningDateIso,
+  String? exitDateIso,
+  bool includeUpcomingHolidays = false,
+  bool includeUpcomingWeekOffs = false,
+  DateTime? todayOverride,
+}) {
+  final daysInMonth = DateTime(year, month + 1, 0).day;
+  final mPad = month.toString().padLeft(2, '0');
+  final monthStartIso = '$year-$mPad-01';
+  final monthEndIso = '$year-$mPad-${daysInMonth.toString().padLeft(2, '0')}';
+
+  final nowIst = todayOverride ??
+      DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+  final todayIso = DateFormat('yyyy-MM-dd').format(nowIst);
+
+  String maxRecordIso = '';
+  final existingDates = <String>{};
+  for (final r in monthRecords) {
+    final d = _isoDate(r);
+    if (d.isEmpty) continue;
+    existingDates.add(d);
+    if (d.compareTo(maxRecordIso) > 0) {
+      maxRecordIso = d;
+    }
+  }
+
+  final String cutoffIso;
+  if (monthEndIso.compareTo(todayIso) < 0) {
+    // Past month -> include every day of the month.
+    cutoffIso = monthEndIso;
+  } else if (monthStartIso.compareTo(todayIso) > 0) {
+    // Future month -> include every scheduled Holiday & Week Off in that month.
+    cutoffIso = monthEndIso;
+  } else {
+    // Current month -> include elapsed days up to today (or max logged date).
+    cutoffIso =
+        maxRecordIso.isNotEmpty && maxRecordIso.compareTo(todayIso) > 0
+            ? maxRecordIso
+            : todayIso;
+  }
+
+  // Expand configured company holidays (including multi-day holidays) into YYYY-MM-DD map.
+  final holidayByDate = <String, Map<String, dynamic>>{};
+  for (final h in holidays) {
+    if (!isManagement && !_holidayAppliesToLocation(h, employeeLocation)) {
+      continue;
+    }
+    final startIso = _normalizeDateOnly(
+      h['startDate'] ?? h['date'] ?? h['holidayDate'] ?? h['holiday_date'],
+    );
+    if (startIso == null) continue;
+    final startDt = DateTime.tryParse(startIso);
+    if (startDt == null) continue;
+
+    final endIso = _normalizeDateOnly(h['endDate'] ?? h['end_date']);
+    final endDt = endIso != null ? DateTime.tryParse(endIso) : null;
+    final daysCount = int.tryParse('${h['daysCount'] ?? 1}') ?? 1;
+    DateTime effectiveEnd = startDt;
+    if (endDt != null && !endDt.isBefore(startDt)) {
+      effectiveEnd = endDt;
+    } else if (daysCount > 1) {
+      effectiveEnd = startDt.add(Duration(days: daysCount - 1));
+    }
+
+    var cur = startDt;
+    var safety = 0;
+    while (!cur.isAfter(effectiveEnd) && safety < 31) {
+      final dIso = DateFormat('yyyy-MM-dd').format(cur);
+      if (dIso.compareTo(monthStartIso) >= 0 &&
+          dIso.compareTo(monthEndIso) <= 0) {
+        holidayByDate.putIfAbsent(dIso, () => h);
+      }
+      cur = cur.add(const Duration(days: 1));
+      safety++;
+    }
+  }
+
+  final syntheticEntries = <Map<String, dynamic>>[];
+  for (var day = 1; day <= daysInMonth; day++) {
+    final dIso = '$year-$mPad-${day.toString().padLeft(2, '0')}';
+
+    // Respect employee tenure boundaries for single-employee views.
+    if (!isManagement) {
+      if (joiningDateIso != null &&
+          joiningDateIso.isNotEmpty &&
+          dIso.compareTo(joiningDateIso) < 0) {
+        continue;
+      }
+      if (exitDateIso != null &&
+          exitDateIso.isNotEmpty &&
+          dIso.compareTo(exitDateIso) > 0) {
+        continue;
+      }
+      // Never duplicate or overwrite a day where the employee already has a log.
+      if (existingDates.contains(dIso)) {
+        continue;
+      }
+    }
+
+    final dt = DateTime(year, month, day);
+    final holiday = holidayByDate[dIso];
+    final isWeekOff = PayrollCalculator.isDateWeeklyOff(
+      dt,
+      isManagement ? null : employeeWeeklyOff,
+      weeklySchedules,
+    );
+    if (holiday == null && !isWeekOff) continue;
+
+    final withinCutoff = dIso.compareTo(cutoffIso) <= 0;
+    final allowUpcoming = (holiday != null && includeUpcomingHolidays) ||
+        (holiday == null && isWeekOff && includeUpcomingWeekOffs);
+    if (!withinCutoff && !allowUpcoming) continue;
+
+    final dayName = DateFormat('EEEE').format(dt);
+    final isUpcoming = dIso.compareTo(todayIso) > 0;
+
+    if (holiday != null) {
+      final holidayName = _text(
+        holiday,
+        ['name', 'title', 'holidayName'],
+        'Public Holiday',
+      );
+      final holidayType = _text(
+        holiday,
+        ['type', 'policyName'],
+        'Public Holiday',
+      );
+      final holidayDesc = _text(holiday, ['description', 'notes'], '');
+      syntheticEntries.add(<String, dynamic>{
+        'id': 'cal-holiday-$dIso',
+        'date': dIso,
+        'shiftDate': dIso,
+        'status': 'Holiday',
+        'holidayName': holidayName,
+        'holidayType': holidayType,
+        'holidayDescription': holidayDesc,
+        'dayName': dayName,
+        'isWeekOffAlso': isWeekOff,
+        'isUpcoming': isUpcoming,
+        'isCalendarDay': true,
+        'calendarType': 'holiday',
+        'isCompanyWideCalendarDay': isManagement,
+        'employeeId': isManagement ? '' : (employeeId ?? ''),
+        'employeeName': isManagement ? holidayName : (employeeName ?? ''),
+      });
+    } else {
+      syntheticEntries.add(<String, dynamic>{
+        'id': 'cal-weekoff-$dIso',
+        'date': dIso,
+        'shiftDate': dIso,
+        'status': 'Week Off',
+        'holidayName': 'Weekly Off',
+        'holidayType': 'Scheduled Weekly Off',
+        'dayName': dayName,
+        'isWeekOffAlso': true,
+        'isUpcoming': isUpcoming,
+        'isCalendarDay': true,
+        'calendarType': 'week_off',
+        'isCompanyWideCalendarDay': isManagement,
+        'employeeId': isManagement ? '' : (employeeId ?? ''),
+        'employeeName':
+            isManagement ? '$dayName · Weekly Off' : (employeeName ?? ''),
+      });
+    }
+  }
+
+  final combined = <Map<String, dynamic>>[
+    ...monthRecords,
+    ...syntheticEntries,
+  ];
+  combined.sort((a, b) {
+    final cmp = _isoDate(b).compareTo(_isoDate(a));
+    if (cmp != 0) return cmp;
+    // On identical dates in management view, place the calendar header first.
+    final aCal = a['isCalendarDay'] == true ? 0 : 1;
+    final bCal = b['isCalendarDay'] == true ? 0 : 1;
+    return aCal.compareTo(bCal);
+  });
+  return combined;
 }

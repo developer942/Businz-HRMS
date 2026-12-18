@@ -48,7 +48,9 @@ class _PettyCashScreenState extends ConsumerState<PettyCashScreen> {
     };
   }
 
-  void _reload() => setState(() => _future = _load());
+  void _reload() => setState(() {
+        _future = _load();
+      });
 
   Future<void> _create() async {
     final amount = TextEditingController();
@@ -604,6 +606,7 @@ class _PettyCashScreenState extends ConsumerState<PettyCashScreen> {
           final custodian = snapshot.data?['custodian'] is Map
               ? Map<String, dynamic>.from(snapshot.data!['custodian'] as Map)
               : <String, dynamic>{};
+          final activeAccountId = _value(custodian, ['id']);
           final custodianId = _value(custodian,
               ['custodian_id', 'custodianId', 'employee_id', 'employeeId']);
           final custodianCode = _value(custodian, [
@@ -620,6 +623,31 @@ class _PettyCashScreenState extends ConsumerState<PettyCashScreen> {
                       .contains(value));
           final balance = _number(custodian,
               ['available_balance', 'availableBalance', 'current_balance']);
+          final confirmedAllocated = _number(
+              custodian, ['total_cash_received', 'totalCashReceived']);
+          final totalSpent =
+              _number(custodian, ['total_spent', 'totalSpent']);
+          final List<Map<String, dynamic>> pendingDisbItems =
+              (disbursements is List ? disbursements : const [])
+                  .whereType<Map>()
+                  .map((raw) => Map<String, dynamic>.from(raw))
+                  .where((item) => _isPendingReceipt(item, activeAccountId))
+                  .toList();
+          final pendingReceiptAmount = pendingDisbItems.isNotEmpty
+              ? pendingDisbItems.fold<double>(
+                  0.0,
+                  (double sum, Map<String, dynamic> item) =>
+                      sum +
+                      _number(item,
+                          ['disbursed_amount', 'disbursedAmount', 'amount']),
+                )
+              : _number(custodian,
+                  ['pending_receipt_amount', 'pendingReceiptAmount']);
+          final pendingReceiptCount = pendingDisbItems.isNotEmpty
+              ? pendingDisbItems.length
+              : _number(custodian,
+                      ['pending_receipt_count', 'pendingReceiptCount'])
+                  .round();
           return RefreshIndicator(
             onRefresh: () async {
               _reload();
@@ -634,7 +662,7 @@ class _PettyCashScreenState extends ConsumerState<PettyCashScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Custodian Wallet',
+                        Text('Available Petty Cash',
                             style: Theme.of(context).textTheme.labelLarge),
                         const SizedBox(height: 6),
                         Text(_money(balance),
@@ -647,6 +675,117 @@ class _PettyCashScreenState extends ConsumerState<PettyCashScreen> {
                             custodian,
                             ['custodian_name', 'custodianName'],
                             'No active custodian')),
+                        if (pendingReceiptAmount > 0) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFECFEFF),
+                              borderRadius: BorderRadius.circular(10),
+                              border:
+                                  Border.all(color: const Color(0xFFCFFAFE)),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '+ ${_money(pendingReceiptAmount)} pending receipt${pendingReceiptCount > 0 ? ' ($pendingReceiptCount)' : ''}',
+                                  style: const TextStyle(
+                                    color: Color(0xFF0E7490),
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  isCustodian
+                                      ? 'Confirm receipt below to credit ${_money(balance + pendingReceiptAmount)} to your available balance.'
+                                      : 'Awaiting custodian receipt confirmation. Balance updates to ${_money(balance + pendingReceiptAmount)} once confirmed.',
+                                  style: const TextStyle(
+                                    color: Color(0xFF155E75),
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        if (confirmedAllocated > 0 || totalSpent > 0) ...[
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF8FAFC),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                        color: const Color(0xFFE7ECF3)),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'Confirmed Allocated',
+                                        style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                            color: Color(0xFF64748B)),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        _money(confirmedAllocated),
+                                        style: const TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w800,
+                                            color: Color(0xFF059669)),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 8),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF8FAFC),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                        color: const Color(0xFFE7ECF3)),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'Total Spent',
+                                        style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                            color: Color(0xFF64748B)),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        _money(totalSpent),
+                                        style: const TextStyle(
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w800,
+                                            color: Color(0xFFDC2626)),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                         const SizedBox(height: 14),
                         Wrap(
                           spacing: 8,
@@ -705,7 +844,7 @@ class _PettyCashScreenState extends ConsumerState<PettyCashScreen> {
                           ?.copyWith(fontWeight: FontWeight.w800)),
                   const SizedBox(height: 10),
                   for (final item in disbursements) ...[
-                    _disbursementCard(item, isCustodian),
+                    _disbursementCard(item, isCustodian, activeAccountId),
                     const SizedBox(height: 10),
                   ],
                 ],
@@ -948,19 +1087,50 @@ class _PettyCashScreenState extends ConsumerState<PettyCashScreen> {
     );
   }
 
-  Widget _disbursementCard(Map<String, dynamic> item, bool isCustodian) {
+  static bool _isPendingReceipt(
+      Map<String, dynamic> item, String activeAccountId) {
+    final isCredited =
+        item['is_credited'] == true || item['isCredited'] == true;
+    if (isCredited) return false;
+    final status = _value(
+        item, ['receipt_status', 'receiptStatus', 'status'], '').toLowerCase();
+    if (status.contains('confirm') ||
+        status.contains('completed') ||
+        status.contains('disput')) {
+      return false;
+    }
+    final accountId = _value(item, ['account_id', 'accountId']);
+    if (activeAccountId.isNotEmpty &&
+        accountId.isNotEmpty &&
+        accountId != activeAccountId) {
+      return false;
+    }
+    return status.isEmpty ||
+        status == 'disbursed' ||
+        status.contains('pending');
+  }
+
+  Widget _disbursementCard(
+      Map<String, dynamic> item, bool isCustodian, String activeAccountId) {
     final id = _value(item, ['id']);
     final amount =
         _number(item, ['disbursed_amount', 'disbursedAmount', 'amount']);
-    final status = _value(
+    final rawStatus = _value(
         item, ['receipt_status', 'receiptStatus', 'status'], 'Pending receipt');
+    final isCredited =
+        item['is_credited'] == true || item['isCredited'] == true;
+    final status = (isCredited && rawStatus.toUpperCase() == 'DISBURSED')
+        ? 'CONFIRMED'
+        : rawStatus;
     final mode = _value(item, ['payment_mode', 'paymentMode']);
     final refNo = _value(item, ['payment_reference', 'paymentReference']);
     final payDate =
         formatDisplayDate(_value(item, ['payment_date', 'paymentDate']));
     final proofUrl = _value(item, ['payment_proof_url', 'paymentProofUrl']);
-    final pending = !status.toLowerCase().contains('confirm') &&
-        !status.toLowerCase().contains('completed');
+    final pending = _isPendingReceipt(item, activeAccountId);
+    final confirmed = isCredited ||
+        status.toLowerCase().contains('confirm') ||
+        status.toLowerCase().contains('completed');
 
     return Card(
       child: Padding(
@@ -994,7 +1164,7 @@ class _PettyCashScreenState extends ConsumerState<PettyCashScreen> {
                     onPressed: () => _confirmReceipt(id, amount),
                     child: const Text('Confirm'),
                   )
-                else if (!pending)
+                else if (confirmed)
                   const Icon(Icons.check_circle_rounded, color: Colors.green),
               ],
             ),

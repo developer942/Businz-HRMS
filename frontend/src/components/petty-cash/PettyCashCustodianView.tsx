@@ -32,10 +32,13 @@ import { downloadCSV, downloadExcel, downloadPDF, ExportColumn } from '../../uti
 interface PettyCashCustodianViewProps {
   activeAccount: PettyCashAccount | null;
   requests: PettyCashRequest[];
+  allRequests?: PettyCashRequest[];
   disbursements: PettyCashDisbursement[];
+  allDisbursements?: PettyCashDisbursement[];
   expenses: PettyCashExpense[];
   ledger: PettyCashLedgerEntry[];
   isPeriodFiltered?: boolean;
+  periodLabel?: string;
   onOpenRequestModal: () => void;
   onOpenAddExpenseModal: () => void;
   onOpenConfirmReceiptModal: (disbursement: PettyCashDisbursement) => void;
@@ -46,10 +49,13 @@ interface PettyCashCustodianViewProps {
 export const PettyCashCustodianView: React.FC<PettyCashCustodianViewProps> = ({
   activeAccount,
   requests,
+  allRequests,
   disbursements,
+  allDisbursements,
   expenses,
   ledger,
   isPeriodFiltered = false,
+  periodLabel = 'All Time',
   onOpenRequestModal,
   onOpenAddExpenseModal,
   onOpenConfirmReceiptModal,
@@ -124,12 +130,13 @@ export const PettyCashCustodianView: React.FC<PettyCashCustodianViewProps> = ({
 
   const currentBalance = Number(activeAccount?.current_balance || 0);
 
+  // Only count CONFIRMED / ledger-credited disbursements so Total Cash Received matches Available Petty Cash
   const computedTotalReceived = disbursements
-    .filter((d) => d.status === 'DISBURSED' || d.status === 'CONFIRMED')
+    .filter((d) => d.status === 'CONFIRMED' || d.is_credited === true)
     .reduce((sum, d) => sum + Number(d.disbursed_amount || 0), 0);
   const totalReceived = isPeriodFiltered
     ? computedTotalReceived
-    : activeAccount?.total_cash_received != null && Number(activeAccount.total_cash_received) > 0
+    : activeAccount?.total_cash_received != null
     ? Number(activeAccount.total_cash_received)
     : computedTotalReceived;
 
@@ -138,20 +145,25 @@ export const PettyCashCustodianView: React.FC<PettyCashCustodianViewProps> = ({
     .reduce((sum, e) => sum + Number(e.amount || 0), 0);
   const totalSpent = isPeriodFiltered
     ? computedTotalSpent
-    : activeAccount?.total_spent != null && Number(activeAccount.total_spent) > 0
+    : activeAccount?.total_spent != null
     ? Number(activeAccount.total_spent)
     : computedTotalSpent;
   const lowThreshold = Number(activeAccount?.low_balance_threshold || 1000);
   const isLowBalance = activeAccount && currentBalance <= lowThreshold;
 
-  // Check for disbursements pending receipt confirmation by this custodian's active account
-  const pendingReceiptDisbursements = disbursements.filter(
+  // Check for ALL unconfirmed disbursements pending receipt confirmation (never hidden by calendar filter)
+  const pendingReceiptDisbursements = (allDisbursements || disbursements).filter(
     (d) =>
+      !d.is_credited &&
       (d.status === 'PENDING_RECEIPT' || d.status === 'DISBURSED') &&
       (!activeAccount || d.account_id === activeAccount.id)
   );
+  const pendingReceiptAmount =
+    pendingReceiptDisbursements.length > 0
+      ? pendingReceiptDisbursements.reduce((sum, d) => sum + Number(d.disbursed_amount || 0), 0)
+      : Number(activeAccount?.pending_receipt_amount || 0);
 
-  const pendingRequestsCount = requests.filter(
+  const pendingRequestsCount = (allRequests || requests).filter(
     (r) => r.status === 'PENDING_CEO_APPROVAL'
   ).length;
 
@@ -260,41 +272,83 @@ export const PettyCashCustodianView: React.FC<PettyCashCustodianViewProps> = ({
     <div>
       {/* Pending Cash Receipt Action Banner */}
       {pendingReceiptDisbursements.length > 0 && (
-        <div className="action-prompt-card">
-          <div className="action-prompt-left">
-            <div
-              style={{
-                width: '42px',
-                height: '42px',
-                borderRadius: '50%',
-                background: '#0E7490',
-                color: '#FFFFFF',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <BellRing size={22} />
+        <div
+          className="action-prompt-card"
+          style={{ flexDirection: 'column', alignItems: 'stretch', gap: '12px' }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+            <div className="action-prompt-left">
+              <div
+                style={{
+                  width: '42px',
+                  height: '42px',
+                  borderRadius: '50%',
+                  background: '#0E7490',
+                  color: '#FFFFFF',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <BellRing size={22} />
+              </div>
+              <div className="action-prompt-text">
+                <h4>
+                  {pendingReceiptDisbursements.length === 1
+                    ? 'Accounts Cash Disbursement Ready for Confirmation!'
+                    : `${pendingReceiptDisbursements.length} Cash Disbursements Ready for Confirmation (Total ₹${pendingReceiptAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })})`}
+                </h4>
+                <p>
+                  Confirm receipt below to immediately credit your Available Petty Cash balance.
+                </p>
+              </div>
             </div>
-            <div className="action-prompt-text">
-              <h4>Accounts Cash Disbursement Ready for Confirmation!</h4>
-              <p>
-                Accounts has disbursed ₹
-                {Number(pendingReceiptDisbursements[0].disbursed_amount).toLocaleString('en-IN', {
-                  minimumFractionDigits: 2,
-                })}{' '}
-                via {pendingReceiptDisbursements[0].payment_mode} (Ref: {pendingReceiptDisbursements[0].payment_reference}
-                ). Please verify physical/bank receipt to credit your available balance.
-              </p>
-            </div>
+            {pendingReceiptDisbursements.length === 1 && (
+              <button
+                className="btn-primary"
+                onClick={() => onOpenConfirmReceiptModal(pendingReceiptDisbursements[0])}
+              >
+                <ShieldCheck size={16} /> Confirm Receipt Now
+              </button>
+            )}
           </div>
 
-          <button
-            className="btn-primary"
-            onClick={() => onOpenConfirmReceiptModal(pendingReceiptDisbursements[0])}
-          >
-            <ShieldCheck size={16} /> Confirm Receipt Now
-          </button>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            {pendingReceiptDisbursements.map((disb) => (
+              <div
+                key={disb.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '10px',
+                  background: '#FFFFFF',
+                  border: '1px solid #CFFAFE',
+                  borderRadius: '10px',
+                  padding: '10px 14px',
+                }}
+              >
+                <div style={{ fontSize: '0.84rem', color: '#1E293B' }}>
+                  <strong style={{ color: '#0E7490' }}>{disb.disbursement_number}</strong> •{' '}
+                  <strong>
+                    ₹{Number(disb.disbursed_amount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                  </strong>{' '}
+                  via {disb.payment_mode} (Ref: {disb.payment_reference}) • {formatDateDDMMYYYY(disb.payment_date)}
+                </div>
+                {pendingReceiptDisbursements.length > 1 && (
+                  <button
+                    className="btn-primary"
+                    style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                    onClick={() => onOpenConfirmReceiptModal(disb)}
+                  >
+                    <ShieldCheck size={14} /> Confirm Receipt
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -304,8 +358,12 @@ export const PettyCashCustodianView: React.FC<PettyCashCustodianViewProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <AlertTriangle size={18} />
             <span>
-              <strong>Low Petty Cash Balance:</strong> Available cash (₹{currentBalance.toFixed(2)}) is below your alert
-              threshold of ₹{lowThreshold.toFixed(2)}. Consider requesting replenishment.
+              <strong>Low Petty Cash Balance:</strong> Confirmed available cash (₹
+              {currentBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}) is below your alert threshold of
+              ₹{lowThreshold.toLocaleString('en-IN', { minimumFractionDigits: 2 })}.{' '}
+              {pendingReceiptAmount > 0
+                ? `Confirm the pending receipt above to add ₹${pendingReceiptAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}.`
+                : 'Consider requesting replenishment.'}
             </span>
           </div>
           <button className="btn-secondary btn-sm" onClick={onOpenRequestModal}>
@@ -334,6 +392,11 @@ export const PettyCashCustodianView: React.FC<PettyCashCustodianViewProps> = ({
             <div className="kpi-value" style={{ color: '#0E7490' }}>
               ₹{currentBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
             </div>
+            {pendingReceiptAmount > 0 && (
+              <div style={{ fontSize: '0.74rem', fontWeight: 600, color: '#0E7490', marginTop: '4px' }}>
+                + ₹{pendingReceiptAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })} pending confirmation ({pendingReceiptDisbursements.length})
+              </div>
+            )}
           </div>
         </div>
 
@@ -345,16 +408,23 @@ export const PettyCashCustodianView: React.FC<PettyCashCustodianViewProps> = ({
             backgroundColor: '#FFFFFF',
             transition: 'all 0.2s ease',
           }}
-          title="All confirmed disbursements to date"
+          title="All confirmed disbursements credited to wallet"
         >
           <div className="kpi-card-header">
-            <span style={{ fontWeight: 700, color: '#64748B' }}>TOTAL CASH RECEIVED</span>
+            <span style={{ fontWeight: 700, color: '#64748B' }}>
+              {isPeriodFiltered ? `CASH RECEIVED (${periodLabel.toUpperCase()})` : 'TOTAL CASH RECEIVED'}
+            </span>
             <div className="kpi-icon-wrapper emerald" style={{ color: '#10B981' }}><ShieldCheck size={16} /></div>
           </div>
           <div className="kpi-card-body">
             <div className="kpi-value" style={{ color: '#059669' }}>
               ₹{totalReceived.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
             </div>
+            {pendingReceiptAmount > 0 && (
+              <div style={{ fontSize: '0.74rem', fontWeight: 600, color: '#D97706', marginTop: '4px' }}>
+                ₹{pendingReceiptAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })} awaiting receipt
+              </div>
+            )}
           </div>
         </div>
 
@@ -369,7 +439,9 @@ export const PettyCashCustodianView: React.FC<PettyCashCustodianViewProps> = ({
           title="Recorded daily expenses"
         >
           <div className="kpi-card-header">
-            <span style={{ fontWeight: 700, color: '#64748B' }}>TOTAL SPENT & VOUCHERED</span>
+            <span style={{ fontWeight: 700, color: '#64748B' }}>
+              {isPeriodFiltered ? `SPENT (${periodLabel.toUpperCase()})` : 'TOTAL SPENT & VOUCHERED'}
+            </span>
             <div className="kpi-icon-wrapper rose" style={{ color: '#EF4444' }}><TrendingDown size={16} /></div>
           </div>
           <div className="kpi-card-body">

@@ -61,16 +61,27 @@ const mapPayrollRecord = (row: any): FullPayrollCalculationResult => {
   const grossSalary = row.gross_salary !== undefined && row.gross_salary !== null
     ? Number(row.gross_salary)
     : fixedGross + bonus + overtimeAmount + (Number(row.attendance_bonus) || 0) + (Number(row.incentive) || 0) + (Number(row.commission) || 0) + (Number(row.other_earnings) || 0);
-  const pfAmount = Number(row.pf_amount ?? row.employer_pf_contribution) || 0;
-  const esicAmount = Number(row.esic_amount ?? row.employer_esic_contribution) || 0;
+  const snapshot = row.calculation_snapshot && typeof row.calculation_snapshot === 'object' ? row.calculation_snapshot : null;
+  const pfAmount = Number(row.pf_amount ?? snapshot?.pfAmount ?? snapshot?.epfDeduction ?? row.employer_pf_contribution) || 0;
+  const esicAmount = Number(row.esic_amount ?? snapshot?.esicAmount ?? snapshot?.esiDeduction ?? row.employer_esic_contribution) || 0;
   const lopAmount = Number(row.lop_amount ?? row.leave_deduction) || 0;
-  const professionalTax = Number(row.professional_tax ?? row.tax_deduction) || 0;
+  // IMPORTANT: Never map legacy SQL `tax_deduction` into `professionalTax` because Web persists
+  // total statutory deductions (EPF + ESIC + PT combined) inside `payroll_records.tax_deduction`.
+  const professionalTax = Number(row.professional_tax ?? snapshot?.professionalTax ?? 0) || 0;
   const totalDeductions = row.total_deductions !== undefined && row.total_deductions !== null
     ? Number(row.total_deductions)
-    : pfAmount + esicAmount + professionalTax + lopAmount + (Number(row.advance_recovery) || 0) + (Number(row.loan_recovery) || 0) + (Number(row.other_deductions) || 0);
-  const snapshot = row.calculation_snapshot && typeof row.calculation_snapshot === 'object' ? row.calculation_snapshot : null;
+    : (Number(snapshot?.totalDeductions) > 0
+      ? Number(snapshot.totalDeductions)
+      : Math.max(
+          0,
+          Number(((grossSalary - (Number(row.net_salary) || 0))).toFixed(2)) ||
+            (pfAmount + esicAmount + professionalTax + (Number(row.advance_recovery) || 0) + (Number(row.loan_recovery) || 0) + (Number(row.other_deductions) || 0))
+        ));
   const lateAttendanceDeduction = Number(row.late_attendance_deduction ?? snapshot?.lateAttendanceDeduction ?? 0) || 0;
   const netSalary = Number(row.net_salary) || 0;
+  const withPf = typeof row.with_pf === 'boolean'
+    ? row.with_pf
+    : (typeof snapshot?.withPf === 'boolean' ? snapshot.withPf : undefined);
 
   return {
     employeeId: row.employee_code || row.employee_id,
@@ -80,6 +91,7 @@ const mapPayrollRecord = (row: any): FullPayrollCalculationResult => {
     status: row.status,
     payrollMonth,
     payrollYear,
+    ...(typeof withPf === 'boolean' ? { withPf } : {}),
     monthlySalary: Number(row.monthly_salary ?? snapshot?.monthlySalary ?? grossSalary),
     basicSalary,
     da,
@@ -212,7 +224,10 @@ export function mapSettingsPayrollRecord(raw: any): FullPayrollCalculationResult
 
   const pfAmount = Number(raw.pfAmount ?? raw.epfDeduction ?? 0) || 0;
   const esicAmount = Number(raw.esicAmount ?? raw.esiDeduction ?? 0) || 0;
-  const professionalTax = Number(raw.professionalTax ?? raw.taxDeduction ?? 0) || 0;
+  // IMPORTANT: Never map Web `taxDeduction` to `professionalTax` — `taxDeduction` stores combined
+  // statutory deductions (EPF + ESIC + PT), which previously showed PF/ESIC under Professional Tax.
+  const professionalTax = Number(raw.professionalTax ?? 0) || 0;
+  const withPf = typeof raw.withPf === 'boolean' ? raw.withPf : undefined;
   const lopAmount = Number(raw.lopAmount ?? raw.leaveDeduction ?? 0) || 0;
   const lateAttendanceDeduction = Number(raw.lateAttendanceDeduction ?? 0) || 0;
   const advanceRecovery = Number(raw.advanceRecovery ?? raw.advanceDeduction ?? 0) || 0;
@@ -232,6 +247,7 @@ export function mapSettingsPayrollRecord(raw: any): FullPayrollCalculationResult
     status: raw.status || 'Processed',
     payrollMonth,
     payrollYear,
+    ...(typeof withPf === 'boolean' ? { withPf } : {}),
     monthlySalary,
     basicSalary,
     da,
@@ -1062,14 +1078,24 @@ export class PayrollRepository {
               statusRank((mapped as any).status) > statusRank((savedOverlay as any).status)
                 ? (mapped as any).status
                 : (savedOverlay as any).status;
+            // Overlay Web's authoritative `company_settings.payroll_records_data` ON TOP of legacy SQL
+            // `payroll_records` so complete earnings/deductions breakdowns (Basic/HRA/DA/Conv, EPF, ESIC,
+            // PT, Late, calendar day summary, withPf) are never overwritten by legacy SQL zero/lumped columns.
+            const hasRichMappedBreakdown =
+              Array.isArray(mapped.earningsBreakdown) && mapped.earningsBreakdown.length > 0;
             merged.set(key, {
-              ...savedOverlay,
               ...mapped,
+              ...savedOverlay,
+              ...(hasRichMappedBreakdown ? mapped : {}),
+              employeeId: mapped.employeeId || savedOverlay.employeeId,
+              ...((mapped as any).employeeName ? { employeeName: (mapped as any).employeeName } : {}),
+              ...((mapped as any).designation ? { designation: (mapped as any).designation } : {}),
+              ...((mapped as any).department ? { department: (mapped as any).department } : {}),
               companyId: cleanCompany,
-              earningsBreakdown: (mapped.earningsBreakdown && mapped.earningsBreakdown.length > 0)
+              earningsBreakdown: hasRichMappedBreakdown
                 ? mapped.earningsBreakdown
                 : (savedOverlay.earningsBreakdown || []),
-              deductionsBreakdown: (mapped.deductionsBreakdown && mapped.deductionsBreakdown.length > 0)
+              deductionsBreakdown: (hasRichMappedBreakdown && Array.isArray(mapped.deductionsBreakdown) && mapped.deductionsBreakdown.length > 0)
                 ? mapped.deductionsBreakdown
                 : (savedOverlay.deductionsBreakdown || []),
               status: authoritativeStatus,
@@ -1143,6 +1169,27 @@ export class PayrollRepository {
       'July', 'August', 'September', 'October', 'November', 'December'
     ];
 
+    const empAny = emp as any;
+    const empSalaryDetails = empAny.salaryDetails || empAny.profile_data?.salaryDetails || {};
+    const empBankDetails = empAny.bankDetails || empAny.profile_data?.bankDetails || {};
+    const resolvedMonthlyCtc =
+      Number(empSalaryDetails.monthlyCtc || empAny.monthlyCtc || 0) ||
+      (Number(empAny.basicSalary || 0) > 0 ? Math.round(Number(empAny.basicSalary) / 0.4) : 0) ||
+      Number(record.monthlySalary || 0) ||
+      Number(record.grossSalary || 0);
+    const resolvedWithPf =
+      typeof record.withPf === 'boolean'
+        ? record.withPf
+        : empSalaryDetails.salaryScheme === 'WITHOUT_PF'
+          ? false
+          : empSalaryDetails.salaryScheme === 'WITH_PF'
+            ? true
+            : typeof empSalaryDetails.withPf === 'boolean'
+              ? empSalaryDetails.withPf
+              : typeof empAny.withPf === 'boolean'
+                ? empAny.withPf
+                : undefined;
+
     return {
       company: {
         company_id: compSettings.company_id || targetCompanyId,
@@ -1174,12 +1221,13 @@ export class PayrollRepository {
         department: emp.department,
         designation: emp.designation,
         joiningDate: emp.joiningDate,
-        monthlyCtc: record.monthlySalary,
-        panNumber: emp.panNumber || emp.salaryDetails?.panNumber,
-        uanNumber: emp.uanNumber || emp.salaryDetails?.uanNumber,
-        bankName: emp.bankName,
-        accountNumber: emp.accountNumber,
-        ifscCode: emp.ifscCode,
+        monthlyCtc: resolvedMonthlyCtc,
+        panNumber: emp.panNumber || empSalaryDetails.panNumber || empAny.profile_data?.panNumber,
+        uanNumber: emp.uanNumber || empSalaryDetails.uanNumber || empAny.profile_data?.uanNumber,
+        bankName: emp.bankName || empBankDetails.bankName,
+        accountNumber: emp.accountNumber || empBankDetails.accountNumber,
+        ifscCode: emp.ifscCode || empBankDetails.ifscCode,
+        ...(typeof resolvedWithPf === 'boolean' ? { withPf: resolvedWithPf } : {}),
       },
       payroll: {
         month: record.payrollMonth,
@@ -1195,6 +1243,7 @@ export class PayrollRepository {
         lopDays: record.lopDays,
         paidDays: record.paidDays ?? record.totalPaidDays,
         totalPaidDays: record.totalPaidDays ?? record.paidDays,
+        ...(typeof resolvedWithPf === 'boolean' ? { withPf: resolvedWithPf } : {}),
         status: record.status || 'PROCESSED',
       },
       earnings: {

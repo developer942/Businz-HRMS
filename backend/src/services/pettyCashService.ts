@@ -601,12 +601,19 @@ export class PettyCashService {
   async getCeoDashboardMetrics(companyId: string): Promise<CeoDashboardMetrics> {
     const activeCustodian = await pettyCashRepository.getActiveAccount(companyId);
     const allRequests = await pettyCashRepository.getRequests(companyId);
+    const allDisbursements = await pettyCashRepository.getDisbursements(companyId);
     const pendingRequests = allRequests.filter(r => r.status === 'PENDING_CEO_APPROVAL');
     const approvedRequests = allRequests.filter(r => r.status === 'APPROVED_BY_CEO' || r.status === 'COMPLETED');
     const recentExpenses = await pettyCashRepository.getExpenses(companyId);
     const recentLedger = await pettyCashRepository.getLedger(companyId, undefined, 20);
 
-    const totalCashAllocated = approvedRequests.reduce((sum, r) => sum + (r.approved_amount || r.requested_amount), 0);
+    const computedConfirmedAllocated = allDisbursements
+      .filter(d => d.status === 'CONFIRMED' || d.is_credited === true)
+      .reduce((sum, d) => sum + d.disbursed_amount, 0);
+    const totalCashAllocated =
+      activeCustodian?.total_cash_received != null
+        ? activeCustodian.total_cash_received
+        : computedConfirmedAllocated;
     const totalExpenses = recentExpenses.filter(e => !e.is_reversed).reduce((sum, e) => sum + e.amount, 0);
     const remainingBalance = activeCustodian ? activeCustodian.current_balance : 0;
     const isLowBalance = activeCustodian ? remainingBalance <= activeCustodian.low_balance_threshold : false;
@@ -630,8 +637,8 @@ export class PettyCashService {
     const allRequests = await pettyCashRepository.getRequests(companyId);
     const ceoApprovedRequests = allRequests.filter(r => r.status === 'APPROVED_BY_CEO');
     const allDisbursements = await pettyCashRepository.getDisbursements(companyId);
-    const pendingReceipt = allDisbursements.filter(d => d.status === 'DISBURSED');
-    const completed = allDisbursements.filter(d => d.status === 'CONFIRMED');
+    const pendingReceipt = allDisbursements.filter(d => d.status === 'DISBURSED' && !d.is_credited);
+    const completed = allDisbursements.filter(d => d.status === 'CONFIRMED' || d.is_credited === true);
     const dailyExpenses = await pettyCashRepository.getExpenses(companyId);
 
     const totalCashDisbursed = allDisbursements.reduce((sum, d) => sum + d.disbursed_amount, 0);
@@ -654,13 +661,13 @@ export class PettyCashService {
     const myRequests = await pettyCashRepository.getRequests(companyId, { employeeId: custodianId });
     const allDisbursements = await pettyCashRepository.getDisbursements(companyId);
     const pendingReceiptConfirmations = allDisbursements.filter(
-      d => d.status === 'DISBURSED' && (activeAccount ? d.account_id === activeAccount.id : true)
+      d => d.status === 'DISBURSED' && !d.is_credited && (activeAccount ? d.account_id === activeAccount.id : true)
     );
     const myExpenses = await pettyCashRepository.getExpenses(companyId, { accountId: activeAccount?.id });
     const recentLedger = await pettyCashRepository.getLedger(companyId, activeAccount?.id, 15);
 
     const totalCashReceived = allDisbursements
-      .filter(d => d.status === 'CONFIRMED' && (activeAccount ? d.account_id === activeAccount.id : true))
+      .filter(d => (d.status === 'CONFIRMED' || d.is_credited === true) && (activeAccount ? d.account_id === activeAccount.id : true))
       .reduce((sum, d) => sum + d.disbursed_amount, 0);
 
     const totalSpent = myExpenses

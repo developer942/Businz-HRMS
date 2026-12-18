@@ -27,6 +27,12 @@ class PayrollCalculator {
     List<Map<String, dynamic>>? loanRecords,
     List<Map<String, dynamic>>? shifts,
     List<Map<String, dynamic>>? shiftAssignments,
+    List<Map<String, dynamic>>? sandwichPolicies,
+    List<Map<String, dynamic>>? weeklySchedules,
+    List<Map<String, dynamic>>? rewardRecords,
+    double? liveOvertimeHours,
+    double? liveOvertimeAmount,
+    bool preserveSavedLateWhenPolicyEmpty = false,
     DateTime? todayOverride,
   }) {
     final safeMonth = month.clamp(1, 12);
@@ -310,8 +316,9 @@ class PayrollCalculator {
       }
     }
 
-    final now = todayOverride ?? DateTime.now();
-    final todayIso = DateFormat('yyyy-MM-dd').format(now);
+    final nowIst = todayOverride ??
+        DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+    final todayIso = DateFormat('yyyy-MM-dd').format(nowIst);
     String cutoffDate;
     if (todayIso.compareTo(monthStartStr) >= 0 &&
         todayIso.compareTo(monthEndStr) <= 0) {
@@ -334,17 +341,96 @@ class PayrollCalculator {
         ? exitIso
         : monthEndStr;
 
-    // Weekly off weekday (default Sunday = DateTime.sunday)
-    final weeklyOffDays = _resolveWeeklyOffDays(
-      employee?['weekly_off'] ??
-          empProfile['weeklyOff'] ??
-          (empProfile['shiftDetails'] is Map
-              ? (empProfile['shiftDetails'] as Map)['weeklyOff']
-              : null),
-    );
+    // Weekly off rule (employee profile -> default company weekly schedule -> Sunday)
+    final dynamic rawWeeklyOff = employee?['weekly_off'] ??
+        empProfile['weeklyOff'] ??
+        (empProfile['shiftDetails'] is Map
+            ? (empProfile['shiftDetails'] as Map)['weeklyOff']
+            : null);
 
-    // Index approved leaves for this employee in this month
+    // Resolve employee shift working hours (matching Web policyEngine.ts:639-654)
+    final shiftById = <String, Map<String, dynamic>>{};
+    final shiftByName = <String, Map<String, dynamic>>{};
+    for (final s in shifts ?? const <Map<String, dynamic>>[]) {
+      final sid = (s['id'] ?? '').toString().trim().toLowerCase();
+      final sName =
+          (s['shiftName'] ?? s['shift_name'] ?? s['name'] ?? '')
+              .toString()
+              .trim()
+              .toLowerCase();
+      if (sid.isNotEmpty) shiftById[sid] = s;
+      if (sName.isNotEmpty) shiftByName[sName] = s;
+    }
+    Map<String, dynamic>? assignedShift;
+    for (final sa in shiftAssignments ?? const <Map<String, dynamic>>[]) {
+      final st = (sa['status'] ?? 'ACTIVE').toString().trim().toUpperCase();
+      if (st.isNotEmpty && st != 'ACTIVE') continue;
+      final saEmp = (sa['employee_id'] ?? sa['employeeId'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (saEmp.isNotEmpty && (saEmp == empCode || saEmp == empUuid)) {
+        final sid = (sa['shift_id'] ?? sa['shiftId'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        if (sid.isNotEmpty && shiftById.containsKey(sid)) {
+          assignedShift = shiftById[sid];
+          break;
+        }
+      }
+    }
+    if (assignedShift == null) {
+      final workShiftRaw = (employee?['work_shift'] ??
+              employee?['workShift'] ??
+              empProfile['workShift'] ??
+              (empProfile['shiftDetails'] is Map
+                  ? (empProfile['shiftDetails'] as Map)['shiftName']
+                  : null) ??
+              '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (workShiftRaw.isNotEmpty) {
+        assignedShift = shiftById[workShiftRaw] ?? shiftByName[workShiftRaw];
+      }
+    }
+
+    double resolveShiftHoursForAtt(Map<String, dynamic> att) {
+      final explicit = _firstPositive([att['shiftWorkingHours'], att['shiftHours']]);
+      if (explicit > 0) return explicit;
+      Map<String, dynamic>? matched;
+      final recShiftId = (att['shift_id'] ?? att['shiftId'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (recShiftId.isNotEmpty) matched = shiftById[recShiftId];
+      if (matched == null) {
+        final recShiftName = (att['shiftName'] ?? att['shift_name'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        if (recShiftName.isNotEmpty) matched = shiftByName[recShiftName];
+      }
+      matched ??= assignedShift;
+      if (matched != null) {
+        final wh = _firstPositive([matched['workingHours'], matched['working_hours']]);
+        if (wh > 0) return wh;
+        final st = (matched['startTime'] ?? matched['start_time'] ?? '').toString().trim();
+        final et = (matched['endTime'] ?? matched['end_time'] ?? '').toString().trim();
+        final sM = st.isNotEmpty ? _parseTimeMinutes(st) : null;
+        final eM = et.isNotEmpty ? _parseTimeMinutes(et) : null;
+        if (sM != null && eM != null) {
+          final diff = eM >= sM ? eM - sM : eM + 1440 - sM;
+          if (diff > 0) return diff / 60.0;
+        }
+      }
+      return 9.0;
+    }
+
+    // Index approved leaves & explicit sandwich unpaid dates for this employee in this month
     final leaveByDate = <String, _LeaveDayInfo>{};
+    final explicitSandwichUnpaidDates = <String>{};
     for (final lr in approvedLeaves) {
       final st = (lr['status'] ?? '').toString().trim().toLowerCase();
       if (st != 'approved') continue;
@@ -358,6 +444,15 @@ class PayrollCalculator {
       if (sIso == null || eIso == null) continue;
       if (eIso.compareTo(monthStartStr) < 0 || sIso.compareTo(monthEndStr) > 0) {
         continue;
+      }
+      final sandwichDetails = lr['sandwichDetails'];
+      if (sandwichDetails is Map && sandwichDetails['breakdown'] is List) {
+        for (final b in (sandwichDetails['breakdown'] as List)) {
+          if (b is Map && b['isSandwich'] == true && b['isPaid'] == false) {
+            final bIso = _normalizeIsoDate(b['date']);
+            if (bIso != null) explicitSandwichUnpaidDates.add(bIso);
+          }
+        }
       }
       final lType = (lr['leaveType'] ?? lr['leave_type'] ?? '').toString();
       final isUnpaid = _isUnpaidLeave(lType);
@@ -383,13 +478,11 @@ class PayrollCalculator {
       }
     }
 
+    // Two-pass day classification mirroring Web attendanceCalculationEngine.ts:627-1091
+    // so Sandwich Leave Policy & Manual Override guards match Web 100%.
+    final daySlots = <_DaySlot>[];
     int eligibleDays = 0;
     int scheduledWorkingDays = 0;
-    double presentDays = 0;
-    double paidWeekOffDays = 0;
-    double paidHolidayDays = 0;
-    double paidLeaveDays = 0;
-    double lopDays = 0;
 
     for (var d = 1; d <= calendarDays; d++) {
       final dt = DateTime(year, safeMonth, d);
@@ -414,62 +507,58 @@ class PayrollCalculator {
       final isEligible = (dIso.compareTo(activeStart) >= 0 &&
               dIso.compareTo(activeEnd) <= 0) ||
           hasExplicitPreJoiningWork;
-      if (!isEligible) continue;
-      eligibleDays++;
-
-      final isWeeklyOff = weeklyOffDays.contains(dt.weekday);
+      final isWeeklyOff = isDateWeeklyOff(dt, rawWeeklyOff, weeklySchedules);
       final isRawHoliday = holidayDates.contains(dIso);
       final isEffectiveHoliday = isRawHoliday && !isWeeklyOff;
       final isWorkingDay = !isWeeklyOff && !isEffectiveHoliday;
 
-      if (isWorkingDay) {
-        scheduledWorkingDays++;
-      }
+      final slot = _DaySlot(
+        dateIso: dIso,
+        isEligible: isEligible,
+        isWeeklyOff: isWeeklyOff,
+        isEffectiveHoliday: isEffectiveHoliday,
+        isWorkingDay: isWorkingDay,
+        isExplicitSandwichUnpaid: explicitSandwichUnpaidDates.contains(dIso),
+      );
+      daySlots.add(slot);
+
+      if (!isEligible) continue;
+      eligibleDays++;
+      if (!isWorkingDay) continue;
+      scheduledWorkingDays++;
 
       final isFuture = dIso.compareTo(cutoffDate) > 0;
-
-      if (!isWorkingDay) {
-        if (isFuture && att == null && leave == null) {
-          continue;
-        }
-        if (attStPre == 'absent' || (leave != null && leave.isUnpaid)) {
-          lopDays += 1;
-          continue;
-        }
-        if (isWeeklyOff) {
-          paidWeekOffDays += 1;
-        } else if (isEffectiveHoliday) {
-          paidHolidayDays += 1;
-        }
-        continue;
-      }
-
       if (isFuture && att == null && leave == null) {
         continue;
       }
 
       if (leave != null) {
         if (leave.isWfh) {
-          presentDays += 1;
+          slot.present = 1;
         } else if (leave.isHalfDay) {
+          slot.hasLeaveOrAbsence = true;
           if (leave.isUnpaid) {
-            lopDays += 0.5;
+            slot.lop += 0.5;
+            slot.isUnpaidLeaveOrAbsence = true;
           } else {
-            paidLeaveDays += 0.5;
+            slot.paidLeave += 0.5;
           }
           final attSt = (att?['status'] ?? '').toString().trim().toLowerCase();
           if (attSt == 'absent') {
-            lopDays += 0.5;
+            slot.lop += 0.5;
+            slot.isUnpaidLeaveOrAbsence = true;
           } else if (att != null) {
-            presentDays += 0.5;
+            slot.present += 0.5;
           } else {
-            lopDays += 0.5;
+            slot.lop += 0.5;
           }
         } else {
+          slot.hasLeaveOrAbsence = true;
           if (leave.isUnpaid) {
-            lopDays += 1;
+            slot.lop = 1;
+            slot.isUnpaidLeaveOrAbsence = true;
           } else {
-            paidLeaveDays += 1;
+            slot.paidLeave = 1;
           }
         }
         continue;
@@ -479,9 +568,9 @@ class PayrollCalculator {
         final st = (att['status'] ?? '').toString().trim().toLowerCase();
         final workedHrs = _computeWorkedHours(att);
         final hasOut = _hasCompletedOut(att['check_out'] ?? att['checkOut']);
-        final shiftHrs =
-            _firstPositive([att['shiftWorkingHours'], att['shiftHours'], 9]);
-        final isHalfByHours = hasOut &&
+        final shiftHrs = resolveShiftHoursForAtt(att);
+        final isHalfByHours = !_isManualOverride(att) &&
+            hasOut &&
             (st == 'present' || st == 'late') &&
             workedHrs > 0 &&
             workedHrs < shiftHrs * 0.7;
@@ -490,32 +579,134 @@ class PayrollCalculator {
             st == 'half-day' ||
             st == 'hd' ||
             isHalfByHours) {
-          presentDays += 0.5;
-          lopDays += 0.5;
+          slot.present = 0.5;
+          slot.lop = 0.5;
         } else if (st == 'present' ||
             st == 'late' ||
             st == 'work from home' ||
             st == 'wfh' ||
             st == 'on duty' ||
             st == 'field visit') {
-          presentDays += 1;
+          slot.present = 1;
         } else if (st == 'on leave' || st == 'leave') {
+          slot.hasLeaveOrAbsence = true;
           if (_isUnpaidLeave((att['leaveType'] ?? att['reason'] ?? '').toString())) {
-            lopDays += 1;
+            slot.lop = 1;
+            slot.isUnpaidLeaveOrAbsence = true;
           } else {
-            paidLeaveDays += 1;
+            slot.paidLeave = 1;
           }
         } else if (st == 'absent') {
-          lopDays += 1;
+          slot.lop = 1;
+          slot.hasLeaveOrAbsence = true;
+          slot.isUnpaidLeaveOrAbsence = true;
         } else {
           // Missing punch / pending defaults to 1 present matching Web autoConvertPendingToLop=false
-          presentDays += 1;
+          slot.present = 1;
         }
       } else {
         // Elapsed working day with no punch and no approved leave => LOP
-        lopDays += 1;
+        slot.lop = 1;
       }
     }
+
+    // Pass 2: Weekly offs & Holidays with active Sandwich Leave Policy (mirrors Web attendanceCalculationEngine.ts:984-1091)
+    Map<String, dynamic>? activeSandwich;
+    if (sandwichPolicies != null) {
+      for (final sp in sandwichPolicies) {
+        if ((sp['status'] ?? '').toString().trim().toLowerCase() == 'active' &&
+            sp['sandwichRuleEnabled'] == true) {
+          activeSandwich = sp;
+          break;
+        }
+      }
+    }
+
+    _DaySlot? findAdjacentWorking(int idx, int dir) {
+      var cur = idx + dir;
+      while (cur >= 0 && cur < daySlots.length) {
+        final cand = daySlots[cur];
+        if (!cand.isEligible) return null;
+        if (cand.isWorkingDay) return cand;
+        cur += dir;
+      }
+      return null;
+    }
+
+    double paidWeekOffDays = 0;
+    double paidHolidayDays = 0;
+
+    for (var i = 0; i < daySlots.length; i++) {
+      final slot = daySlots[i];
+      if (!slot.isEligible || slot.isWorkingDay) continue;
+      final att = empAttByDate[slot.dateIso];
+      final leave = leaveByDate[slot.dateIso];
+      final attSt = (att?['status'] ?? '').toString().trim().toLowerCase();
+      final isFuture = slot.dateIso.compareTo(cutoffDate) > 0;
+      if (isFuture && att == null && leave == null) {
+        continue;
+      }
+      if (attSt == 'absent' || (leave != null && leave.isUnpaid)) {
+        slot.lop = 1;
+        slot.hasLeaveOrAbsence = true;
+        slot.isUnpaidLeaveOrAbsence = true;
+        continue;
+      }
+
+      var convertToLop = false;
+      if (slot.isExplicitSandwichUnpaid) {
+        convertToLop = true;
+      } else if (activeSandwich != null) {
+        final applies =
+            (slot.isWeeklyOff && activeSandwich['countWeeklyOffAsLeave'] != false) ||
+                (slot.isEffectiveHoliday &&
+                    activeSandwich['countPublicHolidayAsLeave'] != false);
+        if (applies) {
+          final prevWork = findAdjacentWorking(i, -1);
+          final nextWork = findAdjacentWorking(i, 1);
+          final cond =
+              (activeSandwich['sandwichCondition'] ?? 'BOTH_SIDES_MANDATORY')
+                  .toString()
+                  .trim()
+                  .toUpperCase();
+          final beforeHas = prevWork?.hasLeaveOrAbsence == true;
+          final afterHas = nextWork?.hasLeaveOrAbsence == true;
+          final condMet = switch (cond) {
+            'LEAVE_ONLY_BEFORE' => beforeHas,
+            'LEAVE_ONLY_AFTER' => afterHas,
+            'EITHER_SIDE' || 'LEAVE_BEFORE_OR_AFTER' => beforeHas || afterHas,
+            _ => beforeHas && afterHas,
+          };
+          if (condMet) {
+            final payType =
+                (activeSandwich['payType'] ?? 'SAME_AS_APPLIED_LEAVE')
+                    .toString()
+                    .trim()
+                    .toUpperCase();
+            if (payType == 'UNPAID_LEAVE') {
+              convertToLop = true;
+            } else if (payType != 'PAID_LEAVE') {
+              if (prevWork?.isUnpaidLeaveOrAbsence == true ||
+                  nextWork?.isUnpaidLeaveOrAbsence == true) {
+                convertToLop = true;
+              }
+            }
+          }
+        }
+      }
+
+      if (convertToLop) {
+        slot.lop = 1;
+      } else if (slot.isWeeklyOff) {
+        paidWeekOffDays += 1;
+      } else if (slot.isEffectiveHoliday) {
+        paidHolidayDays += 1;
+      }
+    }
+
+    double presentDays = daySlots.fold<double>(0, (s, d) => s + d.present);
+    double paidLeaveDays = daySlots.fold<double>(0, (s, d) => s + d.paidLeave);
+    double lopDays = daySlots.fold<double>(0, (s, d) => s + d.lop);
 
     if (presentDays + paidLeaveDays <= 0) {
       paidWeekOffDays = 0;
@@ -533,11 +724,12 @@ class PayrollCalculator {
           .clamp(0.0, eligibleDays.toDouble()),
     );
 
-    // Prorate CTC 40% Basic / 35% HRA / 20% DA / 5% Conveyance with 1-rupee HRA reconciliation
-    final fullBasic = (monthlyCtc * 0.40).roundToDouble();
-    final fullHra = (monthlyCtc * 0.35).roundToDouble();
-    final fullDa = (monthlyCtc * 0.20).roundToDouble();
-    final fullConv = (monthlyCtc * 0.05).roundToDouble();
+    // Resolve configured CTC component percentages from Payroll Settings (defaults 40/35/20/5)
+    final pctConfig = _resolveEarningPercentages(payrollConfig);
+    final fullBasic = (monthlyCtc * (pctConfig.basicPct / 100.0)).roundToDouble();
+    final fullHra = (monthlyCtc * (pctConfig.hraPct / 100.0)).roundToDouble();
+    final fullDa = (monthlyCtc * (pctConfig.daPct / 100.0)).roundToDouble();
+    final fullConv = (monthlyCtc * (pctConfig.convPct / 100.0)).roundToDouble();
     final isFullMonth = totalPaidDays >= calendarDays && calendarDays > 0;
 
     double prorate(double v) {
@@ -569,7 +761,30 @@ class PayrollCalculator {
 
     final bonus = _num(record['bonus']);
     final attendanceBonus = _num(record['attendanceBonus']);
-    final otAmount = _num(record['overtimeAmount'] ?? record['otVariableAmount']);
+    double rewardEarnings = _num(record['rewardEarnings']);
+    if (rewardRecords != null && rewardRecords.isNotEmpty) {
+      double liveRewards = 0;
+      for (final rw in rewardRecords) {
+        if (!matchesEmp(rw['employeeId'] ?? rw['employee_id'], rw['employeeName'])) {
+          continue;
+        }
+        final st = (rw['status'] ?? '').toString().trim().toLowerCase();
+        if (st == 'approved' || st == 'active' || st == 'processed') {
+          liveRewards += _num(rw['amount'] ?? rw['rewardAmount']);
+        }
+      }
+      if (liveRewards > 0) rewardEarnings = _round2(liveRewards);
+    }
+    final otHours = _round2(
+      (liveOvertimeHours != null && liveOvertimeHours > 0)
+          ? liveOvertimeHours
+          : _num(record['overtimeHours'] ?? record['overtime_hours']),
+    );
+    final otAmount = _round2(
+      (liveOvertimeAmount != null && liveOvertimeAmount > 0)
+          ? liveOvertimeAmount
+          : _num(record['overtimeAmount'] ?? record['otVariableAmount']),
+    );
     final grossSalary = _round2(
       payableBasic +
           payableHra +
@@ -577,6 +792,7 @@ class PayrollCalculator {
           payableConv +
           bonus +
           attendanceBonus +
+          rewardEarnings +
           otAmount,
     );
 
@@ -637,7 +853,32 @@ class PayrollCalculator {
       shifts: shifts,
       shiftAssignments: shiftAssignments,
     );
-    final lateDed = lateEval.deductionAmount;
+    double lateDed = lateEval.deductionAmount;
+    String lateRuleText = lateEval.ruleApplied;
+    if (lateDed == 0 &&
+        preserveSavedLateWhenPolicyEmpty &&
+        (attendancePolicies == null || attendancePolicies.isEmpty)) {
+      final savedLateVal = _num(record['lateAttendanceDeduction']);
+      final hasExplicitSavedPaid = record['_hasExplicitCalendarSummary'] == true;
+      final savedPaid = _num(record['totalPaidDays'] ?? record['paidDays']);
+      if (savedLateVal > 0 &&
+          (!hasExplicitSavedPaid ||
+              savedPaid <= 0 ||
+              (savedPaid - totalPaidDays).abs() < 0.01)) {
+        lateDed = savedLateVal;
+        lateRuleText =
+            (record['latePolicyDetails'] ?? '').toString().trim();
+        if (lateRuleText.isEmpty && record['deductionsBreakdown'] is List) {
+          for (final item in (record['deductionsBreakdown'] as List)) {
+            if (item is Map &&
+                '${item['name'] ?? ''}'.toLowerCase().contains('late')) {
+              lateRuleText = (item['description'] ?? '').toString().trim();
+              break;
+            }
+          }
+        }
+      }
+    }
 
     // Advance Salary / Loan EMI recovery: compute LIVE from active loans when provided
     // (mirroring Web policyEngine.ts:2171-2196).
@@ -692,29 +933,33 @@ class PayrollCalculator {
     );
 
     final paidStr = _fmtDays(totalPaidDays);
+    final basicPctStr = _fmtDays(pctConfig.basicPct);
+    final hraPctStr = _fmtDays(pctConfig.hraPct);
+    final daPctStr = _fmtDays(pctConfig.daPct);
+    final convPctStr = _fmtDays(pctConfig.convPct);
     final earningsBreakdown = <Map<String, dynamic>>[
       if (payableBasic > 0)
         {
-          'name': 'BASIC SALARY',
-          'description': '40% of CTC | Paid $paidStr/$calendarDays days',
+          'name': pctConfig.basicName,
+          'description': '$basicPctStr% of CTC | Paid $paidStr/$calendarDays days',
           'amount': payableBasic,
         },
       if (payableHra > 0)
         {
-          'name': 'House Rent Allowance',
-          'description': '35% of CTC | Paid $paidStr/$calendarDays days',
+          'name': pctConfig.hraName,
+          'description': '$hraPctStr% of CTC | Paid $paidStr/$calendarDays days',
           'amount': payableHra,
         },
       if (payableDa > 0)
         {
-          'name': 'Dearness Allowance',
-          'description': '20% of CTC | Paid $paidStr/$calendarDays days',
+          'name': pctConfig.daName,
+          'description': '$daPctStr% of CTC | Paid $paidStr/$calendarDays days',
           'amount': payableDa,
         },
       if (payableConv > 0)
         {
-          'name': 'Conveyance',
-          'description': '5% of CTC | Paid $paidStr/$calendarDays days',
+          'name': pctConfig.convName,
+          'description': '$convPctStr% of CTC | Paid $paidStr/$calendarDays days',
           'amount': payableConv,
         },
       if (attendanceBonus > 0)
@@ -723,9 +968,17 @@ class PayrollCalculator {
           'description': 'Full attendance incentive',
           'amount': attendanceBonus,
         },
+      if (rewardEarnings > 0)
+        {
+          'name': 'Rewards / Incentives',
+          'description': 'Reward configured for payroll',
+          'amount': rewardEarnings,
+        },
       if (otAmount > 0)
         {
-          'name': 'Overtime Pay',
+          'name': otHours > 0
+              ? 'Overtime Pay (${_fmtDays(otHours)} hrs)'
+              : 'Overtime Pay',
           'description': 'Approved overtime hours',
           'amount': otAmount,
         },
@@ -738,33 +991,42 @@ class PayrollCalculator {
     ];
 
     final deductionsBreakdown = <Map<String, dynamic>>[
-      {
-        'name': 'EPF Employee Contribution',
-        'description': withPf
-            ? '12% of Basic + DA + Conveyance'
-            : 'Exempt (Without PF/ESIC Scheme)',
-        'amount': epfDeduction,
-      },
-      {
-        'name': 'ESIC Contribution',
-        'description': !withPf
-            ? 'Exempt (Without PF/ESIC Scheme)'
-            : esicCovered
-                ? '0.75% of Gross Salary'
-                : 'Exempt (Gross exceeds ₹${esicLimit.toInt()})',
-        'amount': esiDeduction,
-      },
+      if (withPf) ...[
+        if (epfDeduction > 0)
+          {
+            'name': "Employees' Provident Fund",
+            'description': '12% of Basic + DA + Conveyance',
+            'amount': epfDeduction,
+          },
+        if (esiDeduction > 0)
+          {
+            'name': "Employees' State Insurance Corporation",
+            'description': '0.75% of Gross Salary',
+            'amount': esiDeduction,
+          },
+      ] else ...[
+        {
+          'name': 'EPF Employee Contribution',
+          'description': 'Exempt (Without PF/ESIC Scheme — Employee Profile)',
+          'amount': 0.0,
+        },
+        {
+          'name': 'ESIC Contribution',
+          'description': 'Exempt (Without PF/ESIC Scheme — Employee Profile)',
+          'amount': 0.0,
+        },
+      ],
       if (pt > 0)
         {'name': 'Professional Tax', 'description': '', 'amount': pt},
       if (lateDed > 0)
         {
           'name': 'Late Attendance Deduction',
-          'description': lateEval.ruleApplied,
+          'description': lateRuleText,
           'amount': lateDed,
         },
       if (advDed > 0)
         {
-          'name': 'Advance Salary Recovery',
+          'name': 'Advance Salary / Loan Recovery',
           'description': '',
           'amount': advDed,
         },
@@ -783,6 +1045,9 @@ class PayrollCalculator {
       'hra': payableHra,
       'da': payableDa,
       'conveyance': payableConv,
+      'rewardEarnings': rewardEarnings,
+      'overtimeHours': otHours,
+      'overtimeAmount': otAmount,
       'grossSalary': grossSalary,
       'pfAmount': epfDeduction,
       'epfDeduction': epfDeduction,
@@ -790,12 +1055,14 @@ class PayrollCalculator {
       'esiDeduction': esiDeduction,
       'professionalTax': pt,
       'lateAttendanceDeduction': lateDed,
+      if (lateRuleText.isNotEmpty) 'latePolicyDetails': lateRuleText,
       'advanceRecovery': advDed,
       'advanceDeduction': advDed,
       'loanRecovery': loanDed,
       'withPf': withPf,
       'totalDeductions': totalDeductions,
       'netSalary': netSalary,
+      'amountInWords': IndianAmountWords.format(netSalary),
       'calendarDays': calendarDays.toDouble(),
       'workingDays': scheduledWorkingDays.toDouble(),
       'presentDays': presentDays,
@@ -988,6 +1255,167 @@ class PayrollCalculator {
     return true;
   }
 
+  static bool _isManualOverride(Map<String, dynamic> att) {
+    final method = (att['method'] ?? '').toString().trim().toLowerCase();
+    final reason = (att['reason'] ?? att['notes'] ?? '').toString().toLowerCase();
+    return method == 'manual punch' ||
+        method == 'manual' ||
+        reason.contains('manual attendance') ||
+        reason.contains('regularized from muster roll');
+  }
+
+  static bool isDateWeeklyOff(
+    DateTime date,
+    dynamic employeeWeeklyOff,
+    List<Map<String, dynamic>>? weeklySchedules,
+  ) {
+    bool hasValue(dynamic v) => v is List
+        ? v.isNotEmpty
+        : (v != null && v.toString().trim().isNotEmpty);
+
+    dynamic effectiveRule = employeeWeeklyOff;
+    if (!hasValue(effectiveRule) &&
+        weeklySchedules != null &&
+        weeklySchedules.isNotEmpty) {
+      final active = weeklySchedules.firstWhere(
+        (s) => s['isDefault'] == true,
+        orElse: () => weeklySchedules.first,
+      );
+      effectiveRule = active['offDays'] ?? active['weeklyOff'];
+    }
+    if (!hasValue(effectiveRule)) {
+      return date.weekday == DateTime.sunday;
+    }
+
+    if (effectiveRule is List) {
+      return _resolveWeeklyOffDays(effectiveRule).contains(date.weekday);
+    }
+
+    final ruleStr = effectiveRule.toString().trim();
+    final lower = ruleStr.toLowerCase();
+    const dayNames = <int, String>{
+      DateTime.monday: 'monday',
+      DateTime.tuesday: 'tuesday',
+      DateTime.wednesday: 'wednesday',
+      DateTime.thursday: 'thursday',
+      DateTime.friday: 'friday',
+      DateTime.saturday: 'saturday',
+      DateTime.sunday: 'sunday',
+    };
+    final dayName = dayNames[date.weekday] ?? 'sunday';
+    final shortName = dayName.substring(0, 3);
+
+    // Split by comma/plus/and and check fixed vs ordinal day rules
+    final cleaned = lower
+        .replaceAll(RegExp(r'\bonly\b'), ' ')
+        .replaceAll(RegExp(r'\boff\b'), ' ')
+        .replaceAll(RegExp(r'\bweekly\b'), ' ');
+    final parts = cleaned
+        .split(RegExp(r'[,;+&/]|\band\b'))
+        .map((p) => p.trim())
+        .where((p) => p.isNotEmpty);
+    final ordinalRe = RegExp(
+      r'\b(1st|2nd|3rd|4th|5th|first|second|third|fourth|fifth|last|alternate)\b',
+    );
+    for (final part in parts) {
+      if (ordinalRe.hasMatch(part)) continue;
+      if (RegExp('\\b$dayName\\b|\\b$shortName\\b').hasMatch(part)) {
+        return true;
+      }
+    }
+
+    if (!RegExp('\\b$dayName\\b|\\b$shortName\\b').hasMatch(lower)) {
+      return false;
+    }
+
+    final occurrence = ((date.day - 1) ~/ 7) + 1;
+    final isLast =
+        DateTime(date.year, date.month, date.day + 7).month != date.month;
+    final ordinals = <int>{};
+    for (final m in RegExp(r'\b([1-5])(?:st|nd|rd|th)\b').allMatches(lower)) {
+      final n = int.tryParse(m.group(1) ?? '');
+      if (n != null) ordinals.add(n);
+    }
+    if (RegExp(r'\bfirst\b').hasMatch(lower)) ordinals.add(1);
+    if (RegExp(r'\bsecond\b').hasMatch(lower)) ordinals.add(2);
+    if (RegExp(r'\bthird\b').hasMatch(lower)) ordinals.add(3);
+    if (RegExp(r'\bfourth\b').hasMatch(lower)) ordinals.add(4);
+    if (RegExp(r'\bfifth\b').hasMatch(lower)) ordinals.add(5);
+    if (RegExp(r'\blast\b').hasMatch(lower)) ordinals.add(-1);
+    if (RegExp(r'\balternate\b').hasMatch(lower)) ordinals.addAll([2, 4]);
+
+    if (ordinals.isEmpty) return true;
+    return ordinals.contains(occurrence) || (isLast && ordinals.contains(-1));
+  }
+
+  static ({
+    double basicPct,
+    double hraPct,
+    double daPct,
+    double convPct,
+    String basicName,
+    String hraName,
+    String daName,
+    String convName,
+  }) _resolveEarningPercentages(Map<String, dynamic>? payrollConfig) {
+    double basicPct = 40;
+    double hraPct = 35;
+    double daPct = 20;
+    double convPct = 5;
+    String basicName = 'BASIC SALARY';
+    String hraName = 'House Rent Allowance';
+    String daName = 'Dearness Allowance';
+    String convName = 'Conveyance';
+
+    final rawComponents = payrollConfig?['components'];
+    if (rawComponents is List && rawComponents.isNotEmpty) {
+      for (final item in rawComponents) {
+        if (item is! Map) continue;
+        if (item['active'] != true) continue;
+        if ((item['type'] ?? '').toString().trim().toUpperCase() != 'EARNING') {
+          continue;
+        }
+        if ((item['calculationMethod'] ?? '').toString().trim().toUpperCase() !=
+            'PERCENTAGE') {
+          continue;
+        }
+        final pctBase =
+            (item['percentageBase'] ?? 'CTC').toString().trim().toUpperCase();
+        if (pctBase != 'CTC') continue;
+        final val = _num(item['defaultValue']);
+        if (val <= 0) continue;
+        final code = (item['code'] ?? '').toString().trim().toUpperCase();
+        final name = (item['name'] ?? '').toString().trim();
+        final lower = name.toLowerCase();
+        if (code == 'BASIC' || lower.contains('basic')) {
+          basicPct = val;
+          if (name.isNotEmpty) basicName = name;
+        } else if (code == 'HRA' || lower.contains('house rent')) {
+          hraPct = val;
+          if (name.isNotEmpty) hraName = name;
+        } else if (code == 'DA' || lower.contains('dearness')) {
+          daPct = val;
+          if (name.isNotEmpty) daName = name;
+        } else if (code == 'CONV' ||
+            code == 'CONVEYANCE' ||
+            lower.contains('conveyance')) {
+          convPct = val;
+          if (name.isNotEmpty) convName = name;
+        }
+      }
+    }
+    return (
+      basicPct: basicPct,
+      hraPct: hraPct,
+      daPct: daPct,
+      convPct: convPct,
+      basicName: basicName,
+      hraName: hraName,
+      daName: daName,
+      convName: convName,
+    );
+  }
+
   static Set<int> _resolveWeeklyOffDays(dynamic raw) {
     final days = <int>{};
     final parts = <String>[];
@@ -1050,13 +1478,24 @@ class PayrollCalculator {
   }
 
   static int? _parseTimeMinutes(String raw) {
-    final dt = DateTime.tryParse(raw);
-    if (dt != null) {
-      final local = dt.toLocal();
-      return local.hour * 60 + local.minute;
+    final clean = raw.trim();
+    if (clean.isEmpty || clean == '--:--' || clean == '-') return null;
+    if (clean.contains('T') ||
+        clean.endsWith('Z') ||
+        RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(clean)) {
+      final dt = DateTime.tryParse(clean);
+      if (dt != null) {
+        final ist = dt.isUtc ||
+                clean.endsWith('Z') ||
+                RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(clean)
+            ? dt.toUtc().add(const Duration(hours: 5, minutes: 30))
+            : dt;
+        return ist.hour * 60 + ist.minute;
+      }
     }
-    final m = RegExp(r'(\d{1,2}):(\d{2})(?:\s*(AM|PM))?', caseSensitive: false)
-        .firstMatch(raw);
+    final m = RegExp(r'(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*(AM|PM))?',
+            caseSensitive: false)
+        .firstMatch(clean);
     if (m == null) return null;
     var h = int.tryParse(m.group(1)!) ?? 0;
     final min = int.tryParse(m.group(2)!) ?? 0;
@@ -1069,15 +1508,34 @@ class PayrollCalculator {
   static String? _normalizeIsoDate(dynamic raw) {
     final s = (raw ?? '').toString().trim();
     if (s.isEmpty) return null;
+    // Plain YYYY-MM-DD without timezone offset
+    if (RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(s)) {
+      return s;
+    }
+    // ISO timestamp with time + timezone offset -> convert to Asia/Kolkata (+05:30)
+    // matching Web attendanceCalculationEngine.ts:259-264.
+    if (s.contains('T') &&
+        (s.endsWith('Z') || RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(s))) {
+      final parsed = DateTime.tryParse(s);
+      if (parsed != null) {
+        final ist = parsed.toUtc().add(const Duration(hours: 5, minutes: 30));
+        return DateFormat('yyyy-MM-dd').format(ist);
+      }
+    }
     if (s.length >= 10 && RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(s)) {
       return s.substring(0, 10);
     }
-    final dmy = RegExp(r'^(\d{2})/(\d{2})/(\d{4})$').firstMatch(s);
+    final dmy = RegExp(r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})').firstMatch(s);
     if (dmy != null) {
-      return '${dmy.group(3)}-${dmy.group(2)}-${dmy.group(1)}';
+      return '${dmy.group(3)}-${dmy.group(2)!.padLeft(2, '0')}-${dmy.group(1)!.padLeft(2, '0')}';
     }
     final parsed = DateTime.tryParse(s);
-    if (parsed != null) return DateFormat('yyyy-MM-dd').format(parsed);
+    if (parsed != null) {
+      final ist = parsed.isUtc
+          ? parsed.add(const Duration(hours: 5, minutes: 30))
+          : parsed;
+      return DateFormat('yyyy-MM-dd').format(ist);
+    }
     return null;
   }
 
@@ -1433,12 +1891,14 @@ class PayrollCalculator {
       int startMins = defaultStartMins;
       double shiftHrs = 9.0;
       if (matched != null) {
+        final wh = _firstPositive([matched['workingHours'], matched['working_hours']]);
+        if (wh > 0) shiftHrs = wh;
         final st = (matched['startTime'] ?? matched['start_time'] ?? '').toString().trim();
         final et = (matched['endTime'] ?? matched['end_time'] ?? '').toString().trim();
         final parsedStart = st.isNotEmpty ? _parseTimeMinutes(st) : null;
         if (parsedStart != null) startMins = parsedStart;
         final parsedEnd = et.isNotEmpty ? _parseTimeMinutes(et) : null;
-        if (parsedStart != null && parsedEnd != null) {
+        if (wh <= 0 && parsedStart != null && parsedEnd != null) {
           final diff = parsedEnd >= parsedStart
               ? parsedEnd - parsedStart
               : parsedEnd + 1440 - parsedStart;
@@ -1467,7 +1927,10 @@ class PayrollCalculator {
       final shiftInfo = resolveRecordShift(rec);
       final hasOut = _hasCompletedOut(rec['check_out'] ?? rec['checkOut']);
       final workedHrs = _computeWorkedHours(rec);
-      if (hasOut && workedHrs > 0 && workedHrs < shiftInfo.shiftHrs * 0.7) {
+      if (!_isManualOverride(rec) &&
+          hasOut &&
+          workedHrs > 0 &&
+          workedHrs < shiftInfo.shiftHrs * 0.7) {
         // Half-Day by worked hours already deducts 0.5 day LOP — never double-charge Late Deduction
         continue;
       }
@@ -1527,10 +1990,15 @@ class PayrollCalculator {
 
     final dailySalary =
         calendarDays > 0 ? fullBasic / calendarDays : fullBasic / 30.0;
-    final ded = _round2(lopDays * dailySalary + halfDays * dailySalary * 0.5);
+    // Match Web policyEngine.ts:854 (`Math.max(0, Math.round(deductionAmount))`)
+    final ded = (lopDays * dailySalary + halfDays * dailySalary * 0.5)
+        .roundToDouble();
+    final parts = <String>['$allowedCount Free'];
+    if (halfDays > 0) parts.add('$halfDays Half-Day penalty');
+    if (lopDays > 0) parts.add('$lopDays Loss of Pay (LOP) penalty');
     return (
       deductionAmount: ded,
-      ruleApplied: '$allowedCount Free ($lateCount late entries)',
+      ruleApplied: '${parts.join(', ')} ($lateCount late entries)',
     );
   }
 
@@ -1982,4 +2450,27 @@ class _LeaveDayInfo {
   final bool isUnpaid;
   final bool isHalfDay;
   final bool isWfh;
+}
+
+class _DaySlot {
+  _DaySlot({
+    required this.dateIso,
+    required this.isEligible,
+    required this.isWeeklyOff,
+    required this.isEffectiveHoliday,
+    required this.isWorkingDay,
+    required this.isExplicitSandwichUnpaid,
+  });
+
+  final String dateIso;
+  final bool isEligible;
+  final bool isWeeklyOff;
+  final bool isEffectiveHoliday;
+  final bool isWorkingDay;
+  final bool isExplicitSandwichUnpaid;
+  double present = 0;
+  double paidLeave = 0;
+  double lop = 0;
+  bool hasLeaveOrAbsence = false;
+  bool isUnpaidLeaveOrAbsence = false;
 }

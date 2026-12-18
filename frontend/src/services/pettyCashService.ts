@@ -301,7 +301,45 @@ export const pettyCashService = {
     if (filters?.startDate) params.set('startDate', filters.startDate);
     if (filters?.endDate) params.set('endDate', filters.endDate);
     const qs = params.toString();
-    return request<PettyCashLedgerEntry[]>(`/ledger${qs ? `?${qs}` : ''}`);
+    const raw = await request<any[]>(`/ledger${qs ? `?${qs}` : ''}`);
+    return (raw || []).map((row, idx) => {
+      const txType = String(row.transaction_type || '').toUpperCase();
+      const refType = String(row.reference_type || '').toUpperCase();
+      const amt = Number(row.amount ?? 0);
+      const isCredit =
+        txType === 'CREDIT' ||
+        txType === 'REVERSAL' ||
+        txType === 'CASH_DISBURSEMENT_CREDIT' ||
+        txType === 'EXPENSE_REVERSAL_CREDIT';
+      const isDebit =
+        txType === 'DEBIT' ||
+        txType === 'ADJUSTMENT' ||
+        txType === 'DAILY_EXPENSE_DEBIT';
+      const normalizedType =
+        txType === 'CREDIT' && refType === 'RECONCILIATION_ADJUSTMENT'
+          ? 'RECONCILIATION_TRANSFER'
+          : txType === 'CREDIT'
+          ? 'CASH_DISBURSEMENT_CREDIT'
+          : txType === 'DEBIT'
+          ? 'DAILY_EXPENSE_DEBIT'
+          : txType === 'REVERSAL'
+          ? 'EXPENSE_REVERSAL_CREDIT'
+          : txType === 'ADJUSTMENT'
+          ? 'RECONCILIATION_TRANSFER'
+          : (row.transaction_type || 'MANUAL_ADJUSTMENT');
+
+      return {
+        ...row,
+        entry_number: row.entry_number || `PCL-${String(idx + 1).padStart(4, '0')}`,
+        transaction_type: normalizedType,
+        credit_amount: row.credit_amount != null ? Number(row.credit_amount) : (isCredit ? amt : 0),
+        debit_amount: row.debit_amount != null ? Number(row.debit_amount) : (isDebit ? amt : 0),
+        running_balance:
+          row.running_balance != null
+            ? Number(row.running_balance)
+            : Number(row.balance_after ?? 0),
+      } as PettyCashLedgerEntry;
+    });
   },
 
   // 8. Dashboards & Reports

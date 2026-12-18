@@ -1,11 +1,13 @@
-import 'dart:typed_data';
+import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
-import 'package:printing/printing.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/theme/app_tokens.dart';
@@ -30,6 +32,7 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
   String _search = '';
   String _statusFilter = 'All';
   bool _exportingExcel = false;
+  bool _downloadingPayslip = false;
   late Future<List<Map<String, dynamic>>> _future;
 
   @override
@@ -125,6 +128,59 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
     }
   }
 
+  Future<void> _downloadPayslipDirectly(Map<String, dynamic> record) async {
+    if (_downloadingPayslip) return;
+    final user = ref.read(authControllerProvider).value;
+    if (user == null) return;
+    final employeeId =
+        _text(record, ['employeeId', 'employee_id'], fallback: user.employeeId);
+    final month = _integer(record, ['payrollMonth', 'payroll_month'], _month);
+    final year = _integer(record, ['payrollYear', 'payroll_year'], _year);
+    if (employeeId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Employee identity is missing.')),
+      );
+      return;
+    }
+    setState(() => _downloadingPayslip = true);
+    try {
+      final slipData = await ref.read(hrmsRepositoryProvider).payslip(
+            employeeId,
+            month: month,
+            year: year,
+            fallbackRecord: record,
+          );
+      final fileName = officialPayslipFileName(slipData);
+      final pdfBytes = await buildOfficialPayslipPdfBytes(slipData);
+      await FileShareHelper.saveToDownloads(
+        fileName: fileName,
+        bytes: pdfBytes,
+        mimeType: 'application/pdf',
+      );
+      await FileShareHelper.openBytes(
+        fileName: fileName,
+        bytes: pdfBytes,
+        mimeType: 'application/pdf',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Payslip PDF saved to Downloads: $fileName')),
+        );
+      }
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Unable to download payslip PDF: $err'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _downloadingPayslip = false);
+    }
+  }
+
   Future<void> _openPayslip(Map<String, dynamic> record) async {
     final user = ref.read(authControllerProvider).value!;
     final employeeId =
@@ -137,33 +193,50 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
       );
       return;
     }
+    final slipFuture = ref.read(hrmsRepositoryProvider).payslip(
+          employeeId,
+          month: month,
+          year: year,
+          fallbackRecord: record,
+        );
     showDialog<void>(
       context: context,
       builder: (context) => Dialog.fullscreen(
         child: FutureBuilder<Map<String, dynamic>>(
-          future: ref.read(hrmsRepositoryProvider).payslip(
-                employeeId,
-                month: month,
-                year: year,
-                fallbackRecord: record,
+          future: slipFuture,
+          builder: (context, snapshot) {
+            final readyData = snapshot.connectionState == ConnectionState.done &&
+                    !snapshot.hasError &&
+                    snapshot.data != null
+                ? snapshot.data!
+                : null;
+            return Scaffold(
+              appBar: AppBar(
+                title: const Text('Official Employee Payslip'),
+                leading: IconButton(
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close),
+                ),
+                actions: [
+                  if (readyData != null)
+                    IconButton(
+                      tooltip: 'Download PDF',
+                      icon: const Icon(Icons.download_rounded),
+                      onPressed: () =>
+                          _PayslipView.downloadAndOpenPdf(context, readyData),
+                    ),
+                ],
               ),
-          builder: (context, snapshot) => Scaffold(
-            appBar: AppBar(
-              title: const Text('Official Employee Payslip'),
-              leading: IconButton(
-                onPressed: () => Navigator.pop(context),
-                icon: const Icon(Icons.close),
-              ),
-            ),
-            body: snapshot.connectionState != ConnectionState.done
-                ? const Center(child: CircularProgressIndicator())
-                : snapshot.hasError
-                    ? AppErrorView(
-                        error: snapshot.error!,
-                        onRetry: () => Navigator.pop(context),
-                      )
-                    : _PayslipView(data: snapshot.data ?? const {}),
-          ),
+              body: snapshot.connectionState != ConnectionState.done
+                  ? const Center(child: CircularProgressIndicator())
+                  : snapshot.hasError
+                      ? AppErrorView(
+                          error: snapshot.error!,
+                          onRetry: () => Navigator.pop(context),
+                        )
+                      : _PayslipView(data: snapshot.data ?? const {}),
+            );
+          },
         ),
       ),
     );
@@ -446,7 +519,7 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
                   .where((r) => _text(r, ['status']).toLowerCase() == 'paid')
                   .length;
 
-              // Reference Employee Personal Payslip Layout (Cobalt Card + Salary Summary + View PDF)
+              // Reference Employee Personal Payslip Layout (Cobalt Card + Salary Summary + Download PDF)
               if (!user.canViewCompanyPayroll && records.length == 1) {
                 final rec = records.first;
                 final basic = _number(rec, ['basicSalary', 'basic_salary']);
@@ -459,6 +532,10 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
                 ]);
                 final net = _number(rec,
                     ['netSalary', 'net_salary', 'netTotal', 'net_total']);
+                final paidDays = _number(
+                    rec, ['totalPaidDays', 'paidDays', 'presentDays']);
+                final calDays =
+                    _number(rec, ['calendarDays', 'calendarDaysInMonth']);
                 final status =
                     _text(rec, ['status'], fallback: 'Processed');
 
@@ -474,10 +551,12 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
                     children: [
                       BusinzPayslipCard(
                         periodLabel: period,
-                        subtitle: 'Monthly Payslip',
+                        subtitle: calDays > 0
+                            ? 'Paid ${_fmtDays(paidDays)} / ${_fmtDays(calDays)} days'
+                            : 'Monthly Payslip',
                         statusLabel: status,
                         onTap: () => _openPayslip(rec),
-                        onDownloadTap: () => _openPayslip(rec),
+                        onDownloadTap: () => _downloadPayslipDirectly(rec),
                       ),
                       const SizedBox(height: 16),
 
@@ -489,12 +568,28 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Text(
-                              'Salary Summary',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleMedium
-                                  ?.copyWith(fontWeight: FontWeight.w800),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  'Salary Summary',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleMedium
+                                      ?.copyWith(fontWeight: FontWeight.w800),
+                                ),
+                                if (calDays > 0)
+                                  Text(
+                                    '${_fmtDays(paidDays)}/${_fmtDays(calDays)} Paid Days',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelMedium
+                                        ?.copyWith(
+                                          color: scheme.primary,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                  ),
+                              ],
                             ),
                             const SizedBox(height: 14),
                             _SummaryAmountRow(
@@ -505,6 +600,11 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
                             _SummaryAmountRow(
                               label: 'Allowances',
                               amount: _money(allowances),
+                            ),
+                            const SizedBox(height: 10),
+                            _SummaryAmountRow(
+                              label: 'Gross Earnings',
+                              amount: _money(gross),
                             ),
                             const SizedBox(height: 10),
                             _SummaryAmountRow(
@@ -597,15 +697,40 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
                               radius: 12,
                             ),
                             title: const Text(
-                              'View Payslip (PDF)',
+                              'View Full Payslip',
                               style: TextStyle(
                                 fontWeight: FontWeight.w800,
                                 fontSize: 14.5,
                               ),
                             ),
+                            subtitle: const Text(
+                              'Inspect earnings, deductions & attendance breakdown',
+                              style: TextStyle(fontSize: 12),
+                            ),
                             trailing: const Icon(Icons.chevron_right_rounded),
                             onTap: () => _openPayslip(rec),
                           ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        onPressed: _downloadingPayslip
+                            ? null
+                            : () => _downloadPayslipDirectly(rec),
+                        icon: _downloadingPayslip
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.download_rounded),
+                        label: Text(
+                          _downloadingPayslip
+                              ? 'Downloading Payslip PDF…'
+                              : 'Download Payslip PDF',
                         ),
                       ),
                     ],
@@ -854,11 +979,15 @@ class _PayrollScreenState extends ConsumerState<PayrollScreen> {
                                       mainAxisAlignment: MainAxisAlignment.end,
                                       children: [
                                         TextButton.icon(
-                                          onPressed: () => _openPayslip(record),
+                                          onPressed: _downloadingPayslip
+                                              ? null
+                                              : () => _downloadPayslipDirectly(
+                                                    record,
+                                                  ),
                                           icon: const Icon(
-                                              Icons.picture_as_pdf_outlined,
+                                              Icons.download_rounded,
                                               size: 16),
-                                          label: const Text('Payslip PDF'),
+                                          label: const Text('Download PDF'),
                                         ),
                                         const SizedBox(width: 8),
                                         FilledButton.tonalIcon(
@@ -925,168 +1054,87 @@ class _SummaryAmountRow extends StatelessWidget {
       );
 }
 
-class _PayslipView extends StatelessWidget {
+class _PayslipView extends StatefulWidget {
   const _PayslipView({required this.data});
   final Map<String, dynamic> data;
 
-  List<_SlipLineItem> _buildEarningsLines() {
-    final rawBreakdown = data['earningsBreakdown'];
-    if (rawBreakdown is List && rawBreakdown.isNotEmpty) {
-      return rawBreakdown
-          .whereType<Map>()
-          .map((m) => _SlipLineItem(
-                name: (m['name'] ?? m['label'] ?? 'Earning').toString(),
-                description: (m['description'] ?? '').toString(),
-                amount: double.tryParse('${m['amount'] ?? 0}') ?? 0,
-              ))
-          .toList(growable: false);
-    }
-    final e = _map(data['earnings']);
-    final items = <_SlipLineItem>[];
-    void addIf(String label, List<String> keys) {
-      final v = _number(e, keys);
-      if (v > 0) {
-        items.add(_SlipLineItem(name: label, description: '', amount: v));
+  static Future<void> downloadAndOpenPdf(
+    BuildContext context,
+    Map<String, dynamic> data,
+  ) async {
+    try {
+      final fileName = officialPayslipFileName(data);
+      final pdfBytes = await buildOfficialPayslipPdfBytes(data);
+      await FileShareHelper.saveToDownloads(
+        fileName: fileName,
+        bytes: pdfBytes,
+        mimeType: 'application/pdf',
+      );
+      await FileShareHelper.openBytes(
+        fileName: fileName,
+        bytes: pdfBytes,
+        mimeType: 'application/pdf',
+      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Payslip PDF saved to Downloads: $fileName')),
+        );
+      }
+    } catch (err) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Unable to download payslip PDF: $err'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
       }
     }
-
-    addIf('BASIC SALARY', ['basicSalary', 'basic_salary']);
-    addIf('House Rent Allowance', ['hra', 'allowances']);
-    addIf('Dearness Allowance', ['da']);
-    addIf('Conveyance', ['conveyance']);
-    addIf('Attendance Bonus', ['attendanceBonus']);
-    addIf('Overtime Pay', ['overtimeAmount', 'ot_variable_amount']);
-    addIf('Bonus', ['bonus']);
-    addIf('Incentive', ['incentive']);
-    addIf('Other Earnings', ['otherEarnings']);
-    return items;
   }
 
-  List<_SlipLineItem> _buildDeductionsLines() {
-    final rawBreakdown = data['deductionsBreakdown'];
-    final items = <_SlipLineItem>[];
-    if (rawBreakdown is List && rawBreakdown.isNotEmpty) {
-      for (final raw in rawBreakdown.whereType<Map>()) {
-        items.add(_SlipLineItem(
-          name: (raw['name'] ?? raw['label'] ?? 'Deduction').toString(),
-          description: (raw['description'] ?? '').toString(),
-          amount: double.tryParse('${raw['amount'] ?? 0}') ?? 0,
-        ));
-      }
+  @override
+  State<_PayslipView> createState() => _PayslipViewState();
+}
+
+class _PayslipViewState extends State<_PayslipView> {
+  bool _downloading = false;
+  bool _sharing = false;
+
+  Map<String, dynamic> get data => widget.data;
+
+  Future<void> _downloadPdf() async {
+    if (_downloading) return;
+    setState(() => _downloading = true);
+    try {
+      await _PayslipView.downloadAndOpenPdf(context, data);
+    } finally {
+      if (mounted) setState(() => _downloading = false);
     }
-    final d = _map(data['deductions']);
-    final payroll = _map(data['payroll']);
-    final employee = _map(data['employee']);
-    final dynamic rawWithPf = payroll['withPf'] ?? employee['withPf'];
-    final pfRegex = RegExp(r'provident|epf|\berf\b|\bpf\b', caseSensitive: false);
-    final esiRegex = RegExp(r'insurance|esic|\besi\b', caseSensitive: false);
-
-    bool hasAny(List<String> needles) => items.any((i) {
-          final lower = i.name.toLowerCase();
-          return needles.any(lower.contains);
-        });
-    void addMissing(String label, List<String> keys, List<String> needles) {
-      final v = _number(d, keys);
-      if (v > 0 && !hasAny(needles)) {
-        items.add(_SlipLineItem(name: label, description: '', amount: v));
-      }
-    }
-
-    final pfAmt = _number(d, ['pf', 'epfDeduction']);
-    final esiAmt = _number(d, ['esic', 'esiDeduction']);
-    final hasPf = items.any((i) => pfRegex.hasMatch(i.name));
-    final hasEsi = items.any((i) => esiRegex.hasMatch(i.name));
-
-    // Mirror Web PayrollManagement.tsx:686-700 strictly:
-    // - WITH_PF: add EPF/ESIC only when amount > 0.
-    // - WITHOUT_PF (`withPf == false`): display explicit zero-amount exemption
-    //   lines with "Exempt (Without PF/ESIC Scheme — Employee Profile)".
-    final isWithoutPf = rawWithPf == false ||
-        (rawWithPf == null && pfAmt == 0 && esiAmt == 0 && !hasPf && !hasEsi);
-
-    if (!isWithoutPf) {
-      if (!hasPf && pfAmt > 0) {
-        items.add(_SlipLineItem(
-          name: 'EPF Employee Contribution',
-          description: 'As per Payroll Settings PF formula',
-          amount: pfAmt,
-        ));
-      }
-      if (!hasEsi && esiAmt > 0) {
-        items.add(_SlipLineItem(
-          name: 'ESIC Employee Contribution',
-          description: 'As per Payroll Settings ESIC formula',
-          amount: esiAmt,
-        ));
-      }
-    } else {
-      if (!hasPf) {
-        items.add(const _SlipLineItem(
-          name: 'EPF Employee Contribution',
-          description: 'Exempt (Without PF/ESIC Scheme — Employee Profile)',
-          amount: 0,
-        ));
-      }
-      if (!hasEsi) {
-        items.add(const _SlipLineItem(
-          name: 'ESIC Contribution',
-          description: 'Exempt (Without PF/ESIC Scheme — Employee Profile)',
-          amount: 0,
-        ));
-      }
-    }
-
-    addMissing(
-      'Professional Tax',
-      ['professionalTax'],
-      const ['professional tax', 'pt'],
-    );
-    addMissing(
-      'Late Attendance Deduction',
-      ['lateAttendanceDeduction'],
-      const ['late'],
-    );
-    addMissing(
-      'Advance / Loan Recovery',
-      ['advanceRecovery', 'loanRecovery'],
-      const ['advance', 'loan'],
-    );
-    addMissing('Other Deductions', ['otherDeductions'], const ['other']);
-
-    // Deduplicate statutory PF / ESIC lines matching Web PayrollManagement.tsx:702-713
-    final seen = <String>{};
-    final unique = <_SlipLineItem>[];
-    for (final item in items) {
-      final key = pfRegex.hasMatch(item.name)
-          ? 'PF_STATUTORY'
-          : esiRegex.hasMatch(item.name)
-              ? 'ESI_STATUTORY'
-              : item.name.trim().toLowerCase();
-      if (seen.add(key)) {
-        unique.add(item);
-      }
-    }
-    return unique;
   }
 
-  ({double gross, double deductions, double net}) _reconciledTotals(
-    List<_SlipLineItem> earningLines,
-    List<_SlipLineItem> deductionLines,
-  ) {
-    final earnings = _map(data['earnings']);
-    final deductions = _map(data['deductions']);
-    final sumEarnings = earningLines.fold<double>(0.0, (s, l) => s + l.amount);
-    final rawGross = _number(earnings, ['grossSalary', 'gross_salary']);
-    final gross = ((sumEarnings > 0 ? sumEarnings : rawGross) * 100).round() / 100;
-
-    final sumDeds = deductionLines.fold<double>(0.0, (s, l) => s + l.amount);
-    final rawDeds =
-        _number(deductions, ['totalDeductions', 'total_deductions']);
-    final totalDed =
-        ((sumDeds > 0 ? sumDeds : rawDeds) * 100).round() / 100;
-
-    final net = (((gross - totalDed).clamp(0.0, double.infinity)) * 100).round() / 100;
-    return (gross: gross, deductions: totalDed, net: net);
+  Future<void> _sharePdf() async {
+    if (_sharing) return;
+    setState(() => _sharing = true);
+    try {
+      final fileName = officialPayslipFileName(data);
+      final pdfBytes = await buildOfficialPayslipPdfBytes(data);
+      await FileShareHelper.shareBytes(
+        fileName: fileName,
+        bytes: pdfBytes,
+        mimeType: 'application/pdf',
+      );
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Unable to share payslip PDF: $err'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sharing = false);
+    }
   }
 
   @override
@@ -1112,10 +1160,13 @@ class _PayslipView extends StatelessWidget {
     final paidLeave = _number(payroll, ['paidLeaveDays']);
     final lopDays = _number(payroll, ['lopDays']);
     final totalPaidDays = _number(payroll, ['totalPaidDays', 'paidDays']);
+    final otHours = _number(payroll, ['overtimeHours']) > 0
+        ? _number(payroll, ['overtimeHours'])
+        : _number(data, ['overtimeHours']);
     final monthlyCtc = _number(employee, ['monthlyCtc', 'monthlySalary']);
-    final earningLines = _buildEarningsLines();
-    final deductionLines = _buildDeductionsLines();
-    final totals = _reconciledTotals(earningLines, deductionLines);
+    final earningLines = _buildPayslipEarningsLines(data);
+    final deductionLines = _buildPayslipDeductionsLines(data);
+    final totals = _reconcilePayslipTotals(data, earningLines, deductionLines);
     final grossEarnings = totals.gross;
     final totalDeductions = totals.deductions;
     final netSalary = totals.net;
@@ -1124,6 +1175,14 @@ class _PayslipView extends StatelessWidget {
         fallback: 'VRM STRUCTURES INDIA PRIVATE LIMITED');
     final regdAddress = _text(company, ['registeredAddress', 'address']);
     final branchAddress = _text(company, ['branchAddress']);
+    final bankName = _text(employee, ['bankName']);
+    final bankAccount = _text(employee, ['accountNumber']);
+    final ifsc = _text(employee, ['ifscCode']);
+    final bankSummary = [
+      if (bankName.isNotEmpty) bankName,
+      if (bankAccount.isNotEmpty) bankAccount,
+      if (ifsc.isNotEmpty) '($ifsc)',
+    ].join(' · ');
     final metaLine = [
       if (_text(company, ['phone']).isNotEmpty)
         'Phone: ${_text(company, ['phone'])}',
@@ -1199,12 +1258,14 @@ class _PayslipView extends StatelessWidget {
                 _text(employee, ['joiningDate']),
                 fallback: ''),
             if (monthlyCtc > 0) 'Employee CTC': _money(monthlyCtc),
-            'Bank Account': _text(employee, ['accountNumber']),
+            if (bankSummary.isNotEmpty) 'Bank Account': bankSummary,
             'PAN': _text(employee, ['panNumber']),
+            'UAN': _text(employee, ['uanNumber']),
             'Working Days': _fmtDays(workingDays),
             'Paid Days': calDays > 0
                 ? '${_fmtDays(totalPaidDays)} / ${_fmtDays(calDays)}'
                 : _fmtDays(totalPaidDays),
+            if (otHours > 0) 'Approved OT Hours': '${_fmtDays(otHours)} hrs',
             'Payroll Month':
                 '${_text(payroll, ['monthName'])} ${_text(payroll, ['year'])}',
             'Payment Status': status,
@@ -1322,176 +1383,1053 @@ class _PayslipView extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 16),
-        FilledButton.icon(
-          onPressed: _previewPdf,
-          icon: const Icon(Icons.picture_as_pdf_outlined),
-          label: const Text('Download / Share Official PDF'),
+        Row(
+          children: [
+            Expanded(
+              flex: 3,
+              child: FilledButton.icon(
+                onPressed: _downloading ? null : _downloadPdf,
+                icon: _downloading
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.download_rounded),
+                label: Text(_downloading ? 'Downloading…' : 'Download PDF'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              flex: 2,
+              child: OutlinedButton.icon(
+                onPressed: _sharing ? null : _sharePdf,
+                icon: _sharing
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.share_rounded, size: 18),
+                label: const Text('Share'),
+              ),
+            ),
+          ],
         ),
       ],
     );
   }
+}
 
-  Future<void> _previewPdf() async {
-    final payroll = _map(data['payroll']);
-    final employee = _map(data['employee']);
-    final employeeId =
-        _text(employee, ['employeeId', 'id'], fallback: 'employee');
-    final period = '${_text(payroll, [
-          'monthName'
-        ], fallback: 'payslip')}_${_text(payroll, ['year'])}';
-    await Printing.layoutPdf(
-      name: 'BUSINZ_Payslip_${employeeId}_$period.pdf',
-      onLayout: (_) => _buildPdf().save(),
+/// Builds a clean filename matching Web HRMS (`Payslip_Ahilesh_K_December_2026.pdf`).
+String officialPayslipFileName(Map<String, dynamic> data) {
+  final payroll = _map(data['payroll']);
+  final employee = _map(data['employee']);
+  final fullName = _text(employee, ['fullName'],
+      fallback: [employee['firstName'], employee['lastName']]
+          .where((p) => p != null && p.toString().trim().isNotEmpty)
+          .join(' '));
+  final employeeId = _text(employee, ['employeeId', 'id'], fallback: 'employee');
+  final rawOwner = fullName.isNotEmpty ? fullName : employeeId;
+  final safeOwner = rawOwner
+      .trim()
+      .replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_')
+      .replaceAll(RegExp(r'^_+|_+$'), '');
+  final monthName = _text(payroll, ['monthName'], fallback: 'Payslip')
+      .replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_');
+  final year = _text(payroll, ['year'])
+      .replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_');
+  final period = year.isNotEmpty ? '${monthName}_$year' : monthName;
+  return 'Payslip_${safeOwner.isNotEmpty ? safeOwner : 'Employee'}_$period.pdf';
+}
+
+/// Mirrors Web `CompanyDocumentParts.tsx` `formatAddressSpacing`.
+String _formatWebAddressSpacing(String raw) {
+  if (raw.trim().isEmpty) return '';
+  return raw
+      .replaceAllMapped(RegExp(r',([^\s])'), (m) => ', ${m.group(1)}')
+      .replaceAll(RegExp(r'Nagappa\s+I\s+ndustialn', caseSensitive: false),
+          'Nagappa Industrial')
+      .replaceAll(RegExp(r'ndustialn', caseSensitive: false), 'Industrial')
+      .replaceAll(RegExp(r'Industialn', caseSensitive: false), 'Industrial')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+}
+
+String _stripWebsiteProtocol(String url) =>
+    url.trim().replaceFirst(RegExp(r'^https?://', caseSensitive: false), '').replaceFirst(RegExp(r'/$'), '');
+
+String _pdfSafeText(String raw, {bool unicodeFont = false}) {
+  final normalizedSpaces = raw.replaceAll('\u00A0', ' ');
+  if (unicodeFont) return normalizedSpaces;
+  return normalizedSpaces
+      .replaceAll('₹', 'INR ')
+      .replaceAll('—', '-')
+      .replaceAll('–', '-')
+      .replaceAll('’', "'")
+      .replaceAll('‘', "'")
+      .replaceAll('“', '"')
+      .replaceAll('”', '"')
+      .replaceAll('•', '|')
+      .replaceAll('·', '|')
+      .replaceAll(RegExp(r'[^\x20-\x7E\n\r\t]'), ' ');
+}
+
+({pw.Font base, pw.Font medium, pw.Font bold, pw.Font extraBold, bool hasUnicode})?
+    _cachedPdfFonts;
+
+Future<
+    ({
+      pw.Font base,
+      pw.Font medium,
+      pw.Font bold,
+      pw.Font extraBold,
+      bool hasUnicode,
+    })> _loadPayslipPdfFonts() async {
+  if (_cachedPdfFonts != null) return _cachedPdfFonts!;
+  try {
+    final b400 = await rootBundle.load('assets/fonts/PlusJakartaSans-400.ttf');
+    final b600 = await rootBundle.load('assets/fonts/PlusJakartaSans-600.ttf');
+    final b700 = await rootBundle.load('assets/fonts/PlusJakartaSans-700.ttf');
+    final b800 = await rootBundle.load('assets/fonts/PlusJakartaSans-800.ttf');
+    if (b400.lengthInBytes < 100 ||
+        b600.lengthInBytes < 100 ||
+        b700.lengthInBytes < 100 ||
+        b800.lengthInBytes < 100) {
+      throw StateError(
+        'Empty font asset bytes: '
+        '${b400.lengthInBytes}/${b600.lengthInBytes}/${b700.lengthInBytes}/${b800.lengthInBytes}',
+      );
+    }
+    ByteData copyAligned(ByteData bd) {
+      final copy = Uint8List.fromList(
+        bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes),
+      );
+      return ByteData.sublistView(copy);
+    }
+
+    final fonts = (
+      base: pw.Font.ttf(copyAligned(b400)),
+      medium: pw.Font.ttf(copyAligned(b600)),
+      bold: pw.Font.ttf(copyAligned(b700)),
+      extraBold: pw.Font.ttf(copyAligned(b800)),
+      hasUnicode: true,
     );
+    _cachedPdfFonts = fonts;
+    return fonts;
+  } catch (err) {
+    debugPrint('[PayslipPDF] TTF font load fallback: $err');
+    final fallback = (
+      base: pw.Font.helvetica(),
+      medium: pw.Font.helvetica(),
+      bold: pw.Font.helveticaBold(),
+      extraBold: pw.Font.helveticaBold(),
+      hasUnicode: false,
+    );
+    return fallback;
+  }
+}
+
+bool _isPngOrJpegBytes(Uint8List bytes) {
+  if (bytes.length < 4) return false;
+  // PNG: 89 50 4E 47
+  if (bytes[0] == 0x89 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x4E &&
+      bytes[3] == 0x47) {
+    return true;
+  }
+  // JPEG: FF D8 FF
+  if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
+    return true;
+  }
+  return false;
+}
+
+/// Decodes `data:image/...;base64,...` or `https://...` image URLs (including
+/// WebP company stamps!) into PDF-compatible PNG/JPEG `pw.MemoryImage`.
+Future<pw.MemoryImage?> _loadPdfImage(String rawUrl) async {
+  final trimmed = rawUrl.trim();
+  if (trimmed.isEmpty) return null;
+
+  Uint8List? rawBytes;
+  try {
+    if (trimmed.startsWith('data:image/')) {
+      final comma = trimmed.indexOf(',');
+      if (comma <= 0 || comma >= trimmed.length - 1) return null;
+      rawBytes = base64Decode(trimmed.substring(comma + 1).trim());
+    } else if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      final resp = await http
+          .get(Uri.parse(trimmed))
+          .timeout(const Duration(seconds: 4));
+      if (resp.statusCode >= 200 &&
+          resp.statusCode < 300 &&
+          resp.bodyBytes.isNotEmpty) {
+        rawBytes = resp.bodyBytes;
+      }
+    }
+  } catch (_) {
+    return null;
   }
 
-  pw.Document _buildPdf() {
-    final company = _map(data['company']);
-    final employee = _map(data['employee']);
-    final payroll = _map(data['payroll']);
-    final earningLines = _buildEarningsLines();
-    final deductionLines = _buildDeductionsLines();
-    final totals = _reconciledTotals(earningLines, deductionLines);
+  if (rawBytes == null || rawBytes.isEmpty) return null;
 
-    final employeeName = _text(employee, ['fullName'],
-        fallback: [employee['firstName'], employee['lastName']]
-            .where((p) => p != null && p.toString().trim().isNotEmpty)
-            .join(' '));
-    final calDays = _number(payroll, ['calendarDays', 'calendarDaysInMonth']);
-    final totalPaidDays = _number(payroll, ['totalPaidDays', 'paidDays']);
-    final monthlyCtc = _number(employee, ['monthlyCtc', 'monthlySalary']);
+  // PNG & JPEG are directly supported by dart_pdf.
+  if (_isPngOrJpegBytes(rawBytes)) {
+    try {
+      return pw.MemoryImage(rawBytes);
+    } catch (_) {
+      // Fall through to Flutter codec re-encoding.
+    }
+  }
 
-    final document = pw.Document(
-      title: 'BUSINZ HRMS Official Payslip',
-      author: 'BUSINZ HRMS',
-    );
-    document.addPage(pw.MultiPage(
-      pageFormat: PdfPageFormat.a4,
-      margin: const pw.EdgeInsets.all(28),
-      build: (_) => [
-        pw.Row(
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
+  // Transcode WebP / GIF / BMP (e.g., Web's `stampImageUrl` data:image/webp) to PNG via dart:ui.
+  try {
+    final codec = await ui.instantiateImageCodec(rawBytes);
+    final frame = await codec.getNextFrame();
+    final pngData =
+        await frame.image.toByteData(format: ui.ImageByteFormat.png);
+    frame.image.dispose();
+    codec.dispose();
+    if (pngData != null && pngData.lengthInBytes > 0) {
+      return pw.MemoryImage(pngData.buffer.asUint8List());
+    }
+  } catch (_) {
+    return null;
+  }
+  return null;
+}
+
+List<_SlipLineItem> _buildPayslipEarningsLines(Map<String, dynamic> data) {
+  final rawBreakdown = data['earningsBreakdown'];
+  if (rawBreakdown is List && rawBreakdown.isNotEmpty) {
+    return rawBreakdown
+        .whereType<Map>()
+        .map((m) => _SlipLineItem(
+              name: (m['name'] ?? m['label'] ?? 'Earning').toString(),
+              description: (m['description'] ?? '').toString(),
+              amount: double.tryParse('${m['amount'] ?? 0}') ?? 0,
+            ))
+        .toList(growable: false);
+  }
+  final e = _map(data['earnings']);
+  final items = <_SlipLineItem>[];
+  void addIf(String label, List<String> keys) {
+    final v = _number(e, keys);
+    if (v > 0) {
+      items.add(_SlipLineItem(name: label, description: '', amount: v));
+    }
+  }
+
+  addIf('BASIC SALARY', ['basicSalary', 'basic_salary']);
+  addIf('House Rent Allowance', ['hra', 'allowances']);
+  addIf('Dearness Allowance', ['da']);
+  addIf('Conveyance', ['conveyance']);
+  addIf('Attendance Bonus', ['attendanceBonus']);
+  addIf('Rewards / Incentives', ['rewardEarnings']);
+  addIf('Overtime Pay', ['overtimeAmount', 'ot_variable_amount']);
+  addIf('Bonus', ['bonus']);
+  addIf('Incentive', ['incentive']);
+  addIf('Other Earnings', ['otherEarnings']);
+  return items;
+}
+
+List<_SlipLineItem> _buildPayslipDeductionsLines(Map<String, dynamic> data) {
+  final rawBreakdown = data['deductionsBreakdown'];
+  final items = <_SlipLineItem>[];
+  if (rawBreakdown is List && rawBreakdown.isNotEmpty) {
+    for (final raw in rawBreakdown.whereType<Map>()) {
+      items.add(_SlipLineItem(
+        name: (raw['name'] ?? raw['label'] ?? 'Deduction').toString(),
+        description: (raw['description'] ?? '').toString(),
+        amount: double.tryParse('${raw['amount'] ?? 0}') ?? 0,
+      ));
+    }
+  }
+  final d = _map(data['deductions']);
+  final payroll = _map(data['payroll']);
+  final employee = _map(data['employee']);
+  final dynamic rawWithPf = payroll['withPf'] ?? employee['withPf'];
+  final pfRegex = RegExp(r'provident|epf|\berf\b|\bpf\b', caseSensitive: false);
+  final esiRegex = RegExp(r'insurance|esic|\besi\b', caseSensitive: false);
+
+  bool hasAny(List<String> needles) => items.any((i) {
+        final lower = i.name.toLowerCase();
+        return needles.any(lower.contains);
+      });
+  void addMissing(String label, List<String> keys, List<String> needles) {
+    final v = _number(d, keys);
+    if (v > 0 && !hasAny(needles)) {
+      items.add(_SlipLineItem(name: label, description: '', amount: v));
+    }
+  }
+
+  final pfAmt = _number(d, ['pf', 'epfDeduction']);
+  final esiAmt = _number(d, ['esic', 'esiDeduction']);
+  final hasPf = items.any((i) => pfRegex.hasMatch(i.name));
+  final hasEsi = items.any((i) => esiRegex.hasMatch(i.name));
+
+  final isWithoutPf = rawWithPf == false ||
+      (rawWithPf == null && pfAmt == 0 && esiAmt == 0 && !hasPf && !hasEsi);
+
+  if (!isWithoutPf) {
+    if (!hasPf && pfAmt > 0) {
+      items.add(_SlipLineItem(
+        name: 'EPF Employee Contribution',
+        description: 'As per Payroll Settings PF formula',
+        amount: pfAmt,
+      ));
+    }
+    if (!hasEsi && esiAmt > 0) {
+      items.add(_SlipLineItem(
+        name: 'ESIC Employee Contribution',
+        description: 'As per Payroll Settings ESIC formula',
+        amount: esiAmt,
+      ));
+    }
+  } else {
+    if (!hasPf) {
+      items.add(const _SlipLineItem(
+        name: 'EPF Employee Contribution',
+        description: 'Exempt (Without PF/ESIC Scheme — Employee Profile)',
+        amount: 0,
+      ));
+    }
+    if (!hasEsi) {
+      items.add(const _SlipLineItem(
+        name: 'ESIC Contribution',
+        description: 'Exempt (Without PF/ESIC Scheme — Employee Profile)',
+        amount: 0,
+      ));
+    }
+  }
+
+  addMissing(
+    'Professional Tax',
+    ['professionalTax'],
+    const ['professional tax', 'pt'],
+  );
+  addMissing(
+    'Late Attendance Deduction',
+    ['lateAttendanceDeduction'],
+    const ['late'],
+  );
+  addMissing(
+    'Advance / Loan Recovery',
+    ['advanceRecovery', 'loanRecovery'],
+    const ['advance', 'loan'],
+  );
+  addMissing('Other Deductions', ['otherDeductions'], const ['other']);
+
+  final seen = <String>{};
+  final unique = <_SlipLineItem>[];
+  for (final item in items) {
+    final key = pfRegex.hasMatch(item.name)
+        ? 'PF_STATUTORY'
+        : esiRegex.hasMatch(item.name)
+            ? 'ESI_STATUTORY'
+            : item.name.trim().toLowerCase();
+    if (seen.add(key)) {
+      unique.add(item);
+    }
+  }
+  return unique;
+}
+
+({double gross, double deductions, double net}) _reconcilePayslipTotals(
+  Map<String, dynamic> data,
+  List<_SlipLineItem> earningLines,
+  List<_SlipLineItem> deductionLines,
+) {
+  final earnings = _map(data['earnings']);
+  final deductions = _map(data['deductions']);
+  final sumEarnings = earningLines.fold<double>(0.0, (s, l) => s + l.amount);
+  final rawGross = _number(earnings, ['grossSalary', 'gross_salary']);
+  final gross = ((sumEarnings > 0 ? sumEarnings : rawGross) * 100).round() / 100;
+
+  final sumDeds = deductionLines.fold<double>(0.0, (s, l) => s + l.amount);
+  final rawDeds =
+      _number(deductions, ['totalDeductions', 'total_deductions']);
+  final totalDed = (((sumDeds > 0 ? sumDeds : rawDeds)) * 100).round() / 100;
+
+  final net =
+      (((gross - totalDed).clamp(0.0, double.infinity)) * 100).round() / 100;
+  return (gross: gross, deductions: totalDed, net: net);
+}
+
+/// Generates an official A4 PDF document matching Web HRMS (`PayrollManagement.tsx` +
+/// `CompanyDocumentParts.tsx`) 1:1 — including PlusJakartaSans typography with real `₹`,
+/// company logo, formatted addresses, 2-column employee grid, 4-column attendance strip,
+/// unified 4-column Earnings/Deductions table, emerald NET PAY section, Authorized
+/// Signature + Company Stamp (including WebP), and official legal footer.
+Future<Uint8List> buildOfficialPayslipPdfBytes(Map<String, dynamic> data) async {
+  final company = _map(data['company']);
+  final employee = _map(data['employee']);
+  final payroll = _map(data['payroll']);
+  final earningLines = _buildPayslipEarningsLines(data);
+  final deductionLines = _buildPayslipDeductionsLines(data);
+  final totals = _reconcilePayslipTotals(data, earningLines, deductionLines);
+
+  final fontsAndImages = await Future.wait<dynamic>([
+    _loadPayslipPdfFonts(),
+    _loadPdfImage(_text(company, ['logoUrl'])),
+    _loadPdfImage(_text(company, ['signatureImageUrl'])),
+    _loadPdfImage(_text(company, ['stampImageUrl'])),
+  ]);
+
+  final fonts = fontsAndImages[0] as ({
+    pw.Font base,
+    pw.Font medium,
+    pw.Font bold,
+    pw.Font extraBold,
+    bool hasUnicode,
+  });
+  final logoImage = fontsAndImages[1] as pw.MemoryImage?;
+  final signatureImage = fontsAndImages[2] as pw.MemoryImage?;
+  final stampImage = fontsAndImages[3] as pw.MemoryImage?;
+  final u = fonts.hasUnicode;
+
+  String safe(String text) => _pdfSafeText(text, unicodeFont: u);
+  String fmtMoney(double value) => u
+      ? _pdfSafeText(
+          NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 2)
+              .format(value),
+          unicodeFont: true,
+        )
+      : _pdfMoney(value);
+
+  const colorTeal = PdfColor.fromInt(0xFF0E7490);
+  const colorSlate900 = PdfColor.fromInt(0xFF0F172A);
+  const colorSlate700 = PdfColor.fromInt(0xFF334155);
+  const colorSlate600 = PdfColor.fromInt(0xFF475569);
+  const colorSlate500 = PdfColor.fromInt(0xFF64748B);
+  const colorSlate400 = PdfColor.fromInt(0xFF94A3B8);
+  const colorSlate300 = PdfColor.fromInt(0xFFCBD5E1);
+  const colorSlate200 = PdfColor.fromInt(0xFFE2E8F0);
+  const colorSlate100 = PdfColor.fromInt(0xFFF1F5F9);
+  const colorSlate50 = PdfColor.fromInt(0xFFF8FAFC);
+  const colorGreen = PdfColor.fromInt(0xFF15803D);
+  const colorEmerald = PdfColor.fromInt(0xFF047857);
+  const colorCrimson = PdfColor.fromInt(0xFFBE123C);
+  const colorRed = PdfColor.fromInt(0xFFDC2626);
+
+  final employeeName = _text(employee, ['fullName'],
+      fallback: [employee['firstName'], employee['lastName']]
+          .where((p) => p != null && p.toString().trim().isNotEmpty)
+          .join(' '));
+  final companyName = _text(
+    company,
+    ['companyName', 'legalName'],
+    fallback: 'VRM STRUCTURES INDIA PRIVATE LIMITED',
+  );
+  final legalName = _text(
+    company,
+    ['legalName', 'companyName'],
+    fallback: companyName,
+  );
+  final regdAddress =
+      _formatWebAddressSpacing(_text(company, ['registeredAddress', 'address']));
+  final branchAddress = _formatWebAddressSpacing(_text(company, ['branchAddress']));
+  final phone = _text(company, ['phone']);
+  final email = _text(company, ['email']);
+  final website = _stripWebsiteProtocol(_text(company, ['website']));
+  final gst = _text(company, ['gst']);
+  final cin = _text(company, ['cin']);
+  final regNo = _text(company, ['registrationNumber']);
+
+  final monthName = _text(payroll, ['monthName']);
+  final yearStr = _text(payroll, ['year']);
+  final monthLabel = '$monthName $yearStr'.trim();
+  final status = _text(payroll, ['status'], fallback: 'Processed');
+  final isAccentStatus = status.toLowerCase() == 'paid' ||
+      status.toLowerCase() == 'processed' ||
+      status.toLowerCase() == 'approved';
+
+  final calDays = _number(payroll, ['calendarDays', 'calendarDaysInMonth']);
+  final workingDays = _number(payroll, ['workingDays']);
+  final presentDays = _number(payroll, ['presentDays']);
+  final paidWeekOff = _number(payroll, ['paidWeekOffDays']);
+  final paidHoliday = _number(payroll, ['paidHolidayDays']);
+  final paidLeave = _number(payroll, ['paidLeaveDays']);
+  final lopDays = _number(payroll, ['lopDays']);
+  final totalPaidDays = _number(payroll, ['totalPaidDays', 'paidDays']);
+  final otHours = _number(payroll, ['overtimeHours']) > 0
+      ? _number(payroll, ['overtimeHours'])
+      : _number(data, ['overtimeHours']);
+  final monthlyCtc = _number(employee, ['monthlyCtc', 'monthlySalary']);
+  final joiningFormatted = formatDisplayDate(
+    _text(employee, ['joiningDate']),
+    fallback: u ? '—' : '-',
+  );
+
+  final sigName = _text(
+    company,
+    ['authorizedSignatoryName', 'ownerName'],
+    fallback: 'Authorized Signatory',
+  );
+  final sigRole = _text(company, ['authorizedSignatoryDesignation']);
+  final showRoleLine =
+      sigRole.isNotEmpty && sigRole.toLowerCase() != sigName.toLowerCase();
+
+  final metaItems = <String>[
+    if (phone.isNotEmpty) 'Phone: $phone',
+    if (email.isNotEmpty) 'Email: $email',
+    if (website.isNotEmpty) 'Web: $website',
+    if (gst.isNotEmpty) 'GST: $gst',
+    if (cin.isNotEmpty) 'CIN: $cin',
+    if (regNo.isNotEmpty) 'Reg: $regNo',
+  ];
+
+  // Exact Web EmployeeDetailsGrid rows (PayrollManagement.tsx:1995-2010)
+  final empDetailRows = <(String, String)>[
+    ('Employee Name', employeeName),
+    ('Employee ID', _text(employee, ['employeeId', 'id'])),
+    ('Department', _text(employee, ['department'])),
+    ('Designation', _text(employee, ['designation'])),
+    ('Date of Joining', joiningFormatted),
+    ('Employee CTC', monthlyCtc > 0 ? fmtMoney(monthlyCtc) : (u ? '—' : '-')),
+    if (_text(employee, ['accountNumber']).isNotEmpty)
+      ('Bank Account', _text(employee, ['accountNumber'])),
+    if (_text(employee, ['panNumber']).isNotEmpty)
+      ('PAN', _text(employee, ['panNumber'])),
+    if (_text(employee, ['uanNumber']).isNotEmpty)
+      ('UAN', _text(employee, ['uanNumber'])),
+    ('Working Days', _fmtDays(workingDays)),
+    (
+      'Paid Days',
+      calDays > 0
+          ? '${_fmtDays(totalPaidDays)} / ${_fmtDays(calDays)}'
+          : _fmtDays(totalPaidDays),
+    ),
+    if (otHours > 0) ('Approved OT Hours', '${_fmtDays(otHours)} hrs'),
+    ('Payroll Month', monthLabel),
+    ('Payment Status', status),
+  ].where((r) => r.$2.trim().isNotEmpty).toList(growable: false);
+
+  // Exact Web 4-column side-by-side table row count (CompanyDocumentParts.tsx:334)
+  final tableRowCount =
+      [earningLines.length, deductionLines.length, 1].reduce((a, b) => a > b ? a : b);
+
+  pw.Widget detailCell(String label, String value, {PdfColor valueColor = colorSlate900, pw.Font? valueFont}) =>
+      pw.RichText(
+        text: pw.TextSpan(
           children: [
-            pw.Expanded(
-              child: pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
+            pw.TextSpan(
+              text: safe('$label: '),
+              style: pw.TextStyle(
+                font: fonts.bold,
+                fontSize: 8.4,
+                color: colorSlate500,
+              ),
+            ),
+            pw.TextSpan(
+              text: safe(value),
+              style: pw.TextStyle(
+                font: valueFont ?? fonts.medium,
+                fontSize: 8.4,
+                color: valueColor,
+              ),
+            ),
+          ],
+        ),
+      );
+
+  pw.Widget lineLabelCell(_SlipLineItem line) => pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Text(
+            safe(line.name),
+            style: pw.TextStyle(
+              font: fonts.base,
+              fontSize: 8.6,
+              color: colorSlate900,
+            ),
+          ),
+          if (line.description.trim().isNotEmpty)
+            pw.Padding(
+              padding: const pw.EdgeInsets.only(top: 1.5),
+              child: pw.Text(
+                safe(line.description),
+                style: pw.TextStyle(
+                  font: fonts.base,
+                  fontSize: 7.2,
+                  color: colorSlate500,
+                ),
+              ),
+            ),
+        ],
+      );
+
+  final document = pw.Document(
+    title: 'Official Employee Payslip - $monthLabel',
+    author: companyName,
+    theme: pw.ThemeData.withFont(
+      base: fonts.base,
+      bold: fonts.bold,
+    ),
+  );
+
+  document.addPage(
+    pw.MultiPage(
+      pageFormat: PdfPageFormat.a4,
+      margin: const pw.EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+      build: (_) => [
+        // 1. CompanyHeader (exact mirror of CompanyDocumentParts.tsx:124-245)
+        pw.Container(
+          padding: const pw.EdgeInsets.only(bottom: 10),
+          margin: const pw.EdgeInsets.only(bottom: 10),
+          decoration: const pw.BoxDecoration(
+            border: pw.Border(
+              bottom: pw.BorderSide(color: colorTeal, width: 1.8),
+            ),
+          ),
+          child: pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              // Top bar: Logo left, Title + Status right
+              pw.Row(
+                mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: pw.CrossAxisAlignment.center,
                 children: [
-                  pw.Text(
-                    _text(company, ['legalName', 'companyName'],
-                        fallback: 'VRM STRUCTURES INDIA PRIVATE LIMITED'),
-                    style: const pw.TextStyle(
-                        fontSize: 16, fontWeight: pw.FontWeight.bold),
-                  ),
-                  if (_text(company, ['registeredAddress', 'address'])
-                      .isNotEmpty)
-                    pw.Text(
-                      'Regd: ${_text(company, [
-                            'registeredAddress',
-                            'address'
-                          ])}',
-                      style: const pw.TextStyle(fontSize: 9),
-                    ),
-                  if (_text(company, ['branchAddress']).isNotEmpty)
-                    pw.Text('Branch: ${_text(company, ['branchAddress'])}',
-                        style: const pw.TextStyle(fontSize: 9)),
-                  pw.Text(
-                    [
-                      if (_text(company, ['phone']).isNotEmpty)
-                        'Phone: ${_text(company, ['phone'])}',
-                      if (_text(company, ['website']).isNotEmpty)
-                        'Web: ${_text(company, ['website'])}',
-                      if (_text(company, ['gst']).isNotEmpty)
-                        'GST: ${_text(company, ['gst'])}',
-                      if (_text(company, ['registrationNumber']).isNotEmpty)
-                        'Reg: ${_text(company, ['registrationNumber'])}',
-                    ].join(' | '),
-                    style: const pw.TextStyle(
-                        fontSize: 8.5, color: PdfColors.grey700),
+                  if (logoImage != null)
+                    pw.Container(
+                      constraints: const pw.BoxConstraints(
+                        maxWidth: 165,
+                        maxHeight: 46,
+                      ),
+                      child: pw.Image(logoImage, fit: pw.BoxFit.contain),
+                    )
+                  else
+                    pw.SizedBox(width: 1),
+                  pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.end,
+                    children: [
+                      pw.Text(
+                        safe('PAYSLIP FOR ${monthLabel.toUpperCase()}'),
+                        style: pw.TextStyle(
+                          font: fonts.extraBold,
+                          fontSize: 12.2,
+                          color: colorTeal,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                      pw.SizedBox(height: 3),
+                      pw.RichText(
+                        text: pw.TextSpan(
+                          children: [
+                            pw.TextSpan(
+                              text: 'Status: ',
+                              style: pw.TextStyle(
+                                font: fonts.bold,
+                                fontSize: 8.8,
+                                color: colorSlate700,
+                              ),
+                            ),
+                            pw.TextSpan(
+                              text: safe(status),
+                              style: pw.TextStyle(
+                                font: fonts.bold,
+                                fontSize: 8.8,
+                                color: isAccentStatus ? colorTeal : colorSlate600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ),
-            pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.end,
-              children: [
-                pw.Text(
-                  'PAYSLIP FOR ${_text(payroll, [
-                        'monthName'
-                      ]).toUpperCase()} ${_text(payroll, ['year'])}',
-                  style: const pw.TextStyle(
-                    fontSize: 12,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColor.fromInt(0xFF0E7490),
+              pw.SizedBox(height: 8),
+              // Full-width Company Name & Address details
+              pw.Text(
+                safe(companyName),
+                style: pw.TextStyle(
+                  font: fonts.extraBold,
+                  fontSize: 13.0,
+                  color: colorSlate900,
+                ),
+              ),
+              if (regdAddress.isNotEmpty) ...[
+                pw.SizedBox(height: 3),
+                pw.RichText(
+                  text: pw.TextSpan(
+                    children: [
+                      pw.TextSpan(
+                        text: 'Regd: ',
+                        style: pw.TextStyle(
+                          font: fonts.bold,
+                          fontSize: 8.2,
+                          color: colorSlate700,
+                        ),
+                      ),
+                      pw.TextSpan(
+                        text: safe(regdAddress),
+                        style: pw.TextStyle(
+                          font: fonts.base,
+                          fontSize: 8.2,
+                          color: colorSlate500,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                pw.Text(
-                    'Status: ${_text(payroll, [
-                          'status'
-                        ], fallback: 'Processed')}',
-                    style: const pw.TextStyle(fontSize: 9.5)),
+              ],
+              if (branchAddress.isNotEmpty) ...[
+                pw.SizedBox(height: 2),
+                pw.RichText(
+                  text: pw.TextSpan(
+                    children: [
+                      pw.TextSpan(
+                        text: 'Branch: ',
+                        style: pw.TextStyle(
+                          font: fonts.bold,
+                          fontSize: 8.2,
+                          color: colorSlate700,
+                        ),
+                      ),
+                      pw.TextSpan(
+                        text: safe(branchAddress),
+                        style: pw.TextStyle(
+                          font: fonts.base,
+                          fontSize: 8.2,
+                          color: colorSlate500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (metaItems.isNotEmpty) ...[
+                pw.SizedBox(height: 3),
+                pw.Wrap(
+                  spacing: 8,
+                  runSpacing: 2,
+                  children: [
+                    for (var i = 0; i < metaItems.length; i++)
+                      pw.RichText(
+                        text: pw.TextSpan(
+                          children: [
+                            if (i > 0)
+                              pw.TextSpan(
+                                text: '|  ',
+                                style: pw.TextStyle(
+                                  font: fonts.base,
+                                  fontSize: 8.0,
+                                  color: colorSlate300,
+                                ),
+                              ),
+                            pw.TextSpan(
+                              text: safe(metaItems[i]),
+                              style: pw.TextStyle(
+                                font: fonts.base,
+                                fontSize: 8.0,
+                                color: colorSlate500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+
+        // 2. EmployeeDetailsGrid (exact mirror of CompanyDocumentParts.tsx:249-272)
+        pw.Container(
+          padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          margin: const pw.EdgeInsets.only(bottom: 10),
+          decoration: pw.BoxDecoration(
+            color: colorSlate50,
+            border: pw.Border.all(color: colorSlate200, width: 0.8),
+            borderRadius: const pw.BorderRadius.all(pw.Radius.circular(7)),
+          ),
+          child: pw.Table(
+            columnWidths: const {
+              0: pw.FlexColumnWidth(1),
+              1: pw.FlexColumnWidth(1),
+            },
+            children: [
+              for (var i = 0; i < empDetailRows.length; i += 2)
+                pw.TableRow(
+                  children: [
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(
+                        vertical: 2.5,
+                        horizontal: 4,
+                      ),
+                      child: detailCell(
+                        empDetailRows[i].$1,
+                        empDetailRows[i].$2,
+                      ),
+                    ),
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.symmetric(
+                        vertical: 2.5,
+                        horizontal: 4,
+                      ),
+                      child: i + 1 < empDetailRows.length
+                          ? detailCell(
+                              empDetailRows[i + 1].$1,
+                              empDetailRows[i + 1].$2,
+                            )
+                          : pw.SizedBox(),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+
+        // 3. Attendance & Calendar Day Breakdown Strip (PayrollManagement.tsx:2014-2061)
+        pw.Container(
+          padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          margin: const pw.EdgeInsets.only(bottom: 10),
+          decoration: pw.BoxDecoration(
+            color: colorSlate50,
+            border: pw.Border.all(color: colorSlate200, width: 0.8),
+            borderRadius: const pw.BorderRadius.all(pw.Radius.circular(7)),
+          ),
+          child: pw.Table(
+            columnWidths: const {
+              0: pw.FlexColumnWidth(1),
+              1: pw.FlexColumnWidth(1),
+              2: pw.FlexColumnWidth(1),
+              3: pw.FlexColumnWidth(1),
+            },
+            children: [
+              pw.TableRow(
+                children: [
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(vertical: 2.5),
+                    child: detailCell('Calendar Days', _fmtDays(calDays),
+                        valueFont: fonts.bold),
+                  ),
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(vertical: 2.5),
+                    child: detailCell('Working Days', _fmtDays(workingDays),
+                        valueFont: fonts.bold),
+                  ),
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(vertical: 2.5),
+                    child: detailCell('Present Days', _fmtDays(presentDays),
+                        valueFont: fonts.bold),
+                  ),
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(vertical: 2.5),
+                    child: detailCell('Paid Week Off', _fmtDays(paidWeekOff),
+                        valueColor: colorTeal, valueFont: fonts.bold),
+                  ),
+                ],
+              ),
+              pw.TableRow(
+                children: [
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(vertical: 2.5),
+                    child: detailCell('Paid Holiday', _fmtDays(paidHoliday),
+                        valueColor: colorTeal, valueFont: fonts.bold),
+                  ),
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(vertical: 2.5),
+                    child: detailCell('Paid Leave', _fmtDays(paidLeave),
+                        valueColor: colorGreen, valueFont: fonts.bold),
+                  ),
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(vertical: 2.5),
+                    child: detailCell(
+                      'LOP Days',
+                      _fmtDays(lopDays),
+                      valueColor: lopDays > 0 ? colorRed : colorSlate900,
+                      valueFont: fonts.bold,
+                    ),
+                  ),
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(vertical: 2.5),
+                    child: detailCell(
+                      'Total Paid Days',
+                      _fmtDays(totalPaidDays),
+                      valueColor: colorTeal,
+                      valueFont: fonts.extraBold,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+
+        // 4. Unified 4-Column DynamicAmountTable (CompanyDocumentParts.tsx:338-371)
+        pw.Table(
+          border: pw.TableBorder.all(color: colorSlate200, width: 0.7),
+          columnWidths: const {
+            0: pw.FlexColumnWidth(33),
+            1: pw.FlexColumnWidth(17),
+            2: pw.FlexColumnWidth(33),
+            3: pw.FlexColumnWidth(17),
+          },
+          children: [
+            // Header row
+            pw.TableRow(
+              decoration: const pw.BoxDecoration(color: colorSlate100),
+              children: [
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(
+                      horizontal: 8, vertical: 6.5),
+                  child: pw.Text('Earnings',
+                      style: pw.TextStyle(
+                          font: fonts.bold,
+                          fontSize: 8.8,
+                          color: colorSlate900)),
+                ),
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(
+                      horizontal: 8, vertical: 6.5),
+                  child: pw.Text('Amount',
+                      textAlign: pw.TextAlign.right,
+                      style: pw.TextStyle(
+                          font: fonts.bold,
+                          fontSize: 8.8,
+                          color: colorSlate900)),
+                ),
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(
+                      horizontal: 8, vertical: 6.5),
+                  child: pw.Text('Deductions',
+                      style: pw.TextStyle(
+                          font: fonts.bold,
+                          fontSize: 8.8,
+                          color: colorSlate900)),
+                ),
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(
+                      horizontal: 8, vertical: 6.5),
+                  child: pw.Text('Amount',
+                      textAlign: pw.TextAlign.right,
+                      style: pw.TextStyle(
+                          font: fonts.bold,
+                          fontSize: 8.8,
+                          color: colorSlate900)),
+                ),
+              ],
+            ),
+            // Side-by-side earnings & deductions rows
+            for (var idx = 0; idx < tableRowCount; idx++)
+              pw.TableRow(
+                children: [
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(
+                        horizontal: 8, vertical: 5.5),
+                    child: idx < earningLines.length
+                        ? lineLabelCell(earningLines[idx])
+                        : pw.SizedBox(),
+                  ),
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(
+                        horizontal: 8, vertical: 5.5),
+                    child: idx < earningLines.length
+                        ? pw.Text(
+                            fmtMoney(earningLines[idx].amount),
+                            textAlign: pw.TextAlign.right,
+                            style: pw.TextStyle(
+                              font: fonts.base,
+                              fontSize: 8.6,
+                              color: colorSlate900,
+                            ),
+                          )
+                        : pw.SizedBox(),
+                  ),
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(
+                        horizontal: 8, vertical: 5.5),
+                    child: idx < deductionLines.length
+                        ? lineLabelCell(deductionLines[idx])
+                        : pw.SizedBox(),
+                  ),
+                  pw.Padding(
+                    padding: const pw.EdgeInsets.symmetric(
+                        horizontal: 8, vertical: 5.5),
+                    child: idx < deductionLines.length
+                        ? pw.Text(
+                            fmtMoney(deductionLines[idx].amount),
+                            textAlign: pw.TextAlign.right,
+                            style: pw.TextStyle(
+                              font: fonts.base,
+                              fontSize: 8.6,
+                              color: colorCrimson,
+                            ),
+                          )
+                        : pw.SizedBox(),
+                  ),
+                ],
+              ),
+            // Totals row
+            pw.TableRow(
+              decoration: const pw.BoxDecoration(color: colorSlate50),
+              children: [
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(
+                      horizontal: 8, vertical: 6.5),
+                  child: pw.Text('Gross Earnings',
+                      style: pw.TextStyle(
+                          font: fonts.extraBold,
+                          fontSize: 8.8,
+                          color: colorSlate900)),
+                ),
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(
+                      horizontal: 8, vertical: 6.5),
+                  child: pw.Text(
+                    fmtMoney(totals.gross),
+                    textAlign: pw.TextAlign.right,
+                    style: pw.TextStyle(
+                      font: fonts.extraBold,
+                      fontSize: 8.8,
+                      color: colorTeal,
+                    ),
+                  ),
+                ),
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(
+                      horizontal: 8, vertical: 6.5),
+                  child: pw.Text('Total Deductions',
+                      style: pw.TextStyle(
+                          font: fonts.extraBold,
+                          fontSize: 8.8,
+                          color: colorSlate900)),
+                ),
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(
+                      horizontal: 8, vertical: 6.5),
+                  child: pw.Text(
+                    fmtMoney(totals.deductions),
+                    textAlign: pw.TextAlign.right,
+                    style: pw.TextStyle(
+                      font: fonts.extraBold,
+                      fontSize: 8.8,
+                      color: colorCrimson,
+                    ),
+                  ),
+                ),
               ],
             ),
           ],
         ),
-        pw.SizedBox(height: 10),
-        pw.Divider(color: const PdfColor.fromInt(0xFF0E7490), thickness: 1.5),
-        pw.SizedBox(height: 10),
-        _pdfTable({
-          'Employee Name': employeeName,
-          'Employee ID': _text(employee, ['employeeId', 'id']),
-          'Department': _text(employee, ['department']),
-          'Designation': _text(employee, ['designation']),
-          if (_text(employee, ['joiningDate']).isNotEmpty)
-            'Date of Joining': _text(employee, ['joiningDate']),
-          if (monthlyCtc > 0) 'Employee CTC': _pdfMoney(monthlyCtc),
-          if (_text(employee, ['accountNumber']).isNotEmpty)
-            'Bank Account': _text(employee, ['accountNumber']),
-          if (_text(employee, ['panNumber']).isNotEmpty)
-            'PAN': _text(employee, ['panNumber']),
-          'Paid Days': calDays > 0
-              ? '${_fmtDays(totalPaidDays)} / ${_fmtDays(calDays)}'
-              : _fmtDays(totalPaidDays),
-        }),
+
         pw.SizedBox(height: 12),
-        pw.Text('Attendance Breakdown',
-            style: const pw.TextStyle(
-                fontSize: 11, fontWeight: pw.FontWeight.bold)),
-        pw.SizedBox(height: 4),
-        _pdfTable({
-          'Calendar Days': _fmtDays(calDays),
-          'Working Days': _fmtDays(_number(payroll, ['workingDays'])),
-          'Present Days': _fmtDays(_number(payroll, ['presentDays'])),
-          'Paid Week Off': _fmtDays(_number(payroll, ['paidWeekOffDays'])),
-          'Paid Holiday': _fmtDays(_number(payroll, ['paidHolidayDays'])),
-          'Paid Leave': _fmtDays(_number(payroll, ['paidLeaveDays'])),
-          'LOP Days': _fmtDays(_number(payroll, ['lopDays'])),
-          'Total Paid Days': _fmtDays(totalPaidDays),
-        }),
-        pw.SizedBox(height: 14),
-        pw.Row(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
-          pw.Expanded(
-            child: _pdfBreakdownSection(
-              'Earnings',
-              earningLines,
-              'Gross Earnings',
-              totals.gross,
-            ),
-          ),
-          pw.SizedBox(width: 16),
-          pw.Expanded(
-            child: _pdfBreakdownSection(
-              'Deductions',
-              deductionLines,
-              'Total Deductions',
-              totals.deductions,
-            ),
-          ),
-        ]),
-        pw.SizedBox(height: 18),
+
+        // 5. NetPaySection (exact mirror of CompanyDocumentParts.tsx:384-400)
         pw.Container(
-          padding: const pw.EdgeInsets.all(12),
-          color: const PdfColor.fromInt(0xFFECFEFF),
+          padding: const pw.EdgeInsets.only(top: 10),
+          decoration: const pw.BoxDecoration(
+            border: pw.Border(
+              top: pw.BorderSide(color: colorTeal, width: 1.8),
+            ),
+          ),
           child: pw.Row(
             mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
             crossAxisAlignment: pw.CrossAxisAlignment.center,
@@ -1500,118 +2438,163 @@ class _PayslipView extends StatelessWidget {
                 child: pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
-                    pw.Text('NET PAY',
-                        style: const pw.TextStyle(
-                            fontSize: 13, fontWeight: pw.FontWeight.bold)),
+                    pw.Text(
+                      'NET PAY',
+                      style: pw.TextStyle(
+                        font: fonts.extraBold,
+                        fontSize: 10.5,
+                        color: colorSlate900,
+                      ),
+                    ),
                     pw.SizedBox(height: 2),
                     pw.Text(
-                      IndianAmountWords.format(totals.net),
-                      style: const pw.TextStyle(
-                          fontSize: 8.5, color: PdfColors.grey700),
+                      safe(IndianAmountWords.format(totals.net)),
+                      style: pw.TextStyle(
+                        font: fonts.base,
+                        fontSize: 8.3,
+                        color: colorSlate500,
+                      ),
                     ),
                   ],
                 ),
               ),
-              pw.SizedBox(width: 10),
-              pw.Text(_pdfMoney(totals.net),
-                  style: const pw.TextStyle(
-                    fontSize: 15,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColor.fromInt(0xFF0E7490),
-                  )),
+              pw.SizedBox(width: 14),
+              pw.Text(
+                fmtMoney(totals.net),
+                style: pw.TextStyle(
+                  font: fonts.extraBold,
+                  fontSize: 15.5,
+                  color: colorEmerald,
+                ),
+              ),
             ],
           ),
         ),
-        pw.SizedBox(height: 20),
-        pw.Text(
-          'This is a computer-generated official payslip issued by BUSINZ HRMS.',
-          style: const pw.TextStyle(fontSize: 8.5, color: PdfColors.grey700),
-        ),
-      ],
-    ));
-    return document;
-  }
 
-  static pw.Widget _pdfTable(Map<String, String> values) => pw.Table(
-        border: pw.TableBorder.all(color: PdfColors.grey300, width: .5),
-        children: values.entries
-            .where((row) => row.value.isNotEmpty)
-            .map((row) => pw.TableRow(children: [
-                  pw.Padding(
-                      padding: const pw.EdgeInsets.all(5),
-                      child: pw.Text(row.key,
-                          style: const pw.TextStyle(
-                              fontSize: 9.5, color: PdfColors.grey700))),
-                  pw.Padding(
-                      padding: const pw.EdgeInsets.all(5),
-                      child: pw.Text(row.value,
-                          style: const pw.TextStyle(
-                              fontSize: 9.5, fontWeight: pw.FontWeight.bold))),
-                ]))
-            .toList(),
-      );
-
-  static pw.Widget _pdfBreakdownSection(
-    String title,
-    List<_SlipLineItem> items,
-    String totalLabel,
-    double totalAmount,
-  ) =>
-      pw.Column(
-        crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-        children: [
-          pw.Container(
-            padding: const pw.EdgeInsets.all(6),
-            color: PdfColors.grey200,
-            child: pw.Text(title,
-                style: const pw.TextStyle(
-                    fontSize: 10, fontWeight: pw.FontWeight.bold)),
-          ),
-          for (final row in items)
-            pw.Padding(
-              padding:
-                  const pw.EdgeInsets.symmetric(vertical: 4, horizontal: 4),
-              child: pw.Row(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
+        // 6. AuthorizedSignatory (exact mirror of CompanyDocumentParts.tsx:402-442)
+        pw.SizedBox(height: 16),
+        pw.Row(
+          mainAxisAlignment: pw.MainAxisAlignment.end,
+          children: [
+            pw.Container(
+              width: 240,
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.stretch,
                 children: [
-                  pw.Expanded(
-                    child: pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  pw.Container(
+                    height: 62,
+                    padding: const pw.EdgeInsets.only(bottom: 4),
+                    child: pw.Row(
+                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: pw.CrossAxisAlignment.end,
                       children: [
-                        pw.Text(row.name,
-                            style: const pw.TextStyle(fontSize: 9.5)),
-                        if (row.description.isNotEmpty)
-                          pw.Text(
-                              row.description
-                                  .replaceAll('₹', 'INR ')
-                                  .replaceAll('—', '-'),
-                              style: const pw.TextStyle(
-                                  fontSize: 7.5, color: PdfColors.grey700)),
+                        pw.Expanded(
+                          child: pw.Align(
+                            alignment: pw.Alignment.bottomLeft,
+                            child: signatureImage != null
+                                ? pw.Container(
+                                    constraints: const pw.BoxConstraints(
+                                      maxHeight: 46,
+                                      maxWidth: 135,
+                                    ),
+                                    child: pw.Image(signatureImage,
+                                        fit: pw.BoxFit.contain),
+                                  )
+                                : pw.Text(
+                                    'Authorized Signature',
+                                    style: pw.TextStyle(
+                                      font: fonts.base,
+                                      fontSize: 8.0,
+                                      color: colorSlate400,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                        if (stampImage != null) ...[
+                          pw.SizedBox(width: 10),
+                          pw.Container(
+                            constraints: const pw.BoxConstraints(
+                              maxHeight: 62,
+                              maxWidth: 92,
+                            ),
+                            child: pw.Image(stampImage, fit: pw.BoxFit.contain),
+                          ),
+                        ],
                       ],
                     ),
                   ),
-                  pw.Text(_pdfMoney(row.amount),
-                      style: const pw.TextStyle(fontSize: 9.5)),
+                  pw.Container(
+                    padding: const pw.EdgeInsets.only(top: 5),
+                    decoration: const pw.BoxDecoration(
+                      border: pw.Border(
+                        top: pw.BorderSide(color: colorSlate700, width: 1.2),
+                      ),
+                    ),
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Text(
+                          safe(sigName),
+                          style: pw.TextStyle(
+                            font: fonts.extraBold,
+                            fontSize: 8.6,
+                            color: colorSlate900,
+                          ),
+                        ),
+                        if (showRoleLine)
+                          pw.Text(
+                            safe(sigRole),
+                            style: pw.TextStyle(
+                              font: fonts.base,
+                              fontSize: 8.1,
+                              color: colorSlate500,
+                            ),
+                          ),
+                        pw.Text(
+                          safe(companyName),
+                          style: pw.TextStyle(
+                            font: fonts.base,
+                            fontSize: 7.8,
+                            color: colorSlate500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
-          pw.Divider(color: PdfColors.grey400, thickness: 0.7),
-          pw.Padding(
-            padding: const pw.EdgeInsets.symmetric(vertical: 3, horizontal: 4),
-            child: pw.Row(
-              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-              children: [
-                pw.Text(totalLabel,
-                    style: const pw.TextStyle(
-                        fontSize: 10, fontWeight: pw.FontWeight.bold)),
-                pw.Text(_pdfMoney(totalAmount),
-                    style: const pw.TextStyle(
-                        fontSize: 10, fontWeight: pw.FontWeight.bold)),
-              ],
+          ],
+        ),
+
+        // 7. CompanyFooter (exact mirror of CompanyDocumentParts.tsx:444-448)
+        pw.SizedBox(height: 14),
+        pw.Container(
+          width: double.infinity,
+          padding: const pw.EdgeInsets.only(top: 7),
+          decoration: const pw.BoxDecoration(
+            border: pw.Border(
+              top: pw.BorderSide(color: colorSlate200, width: 0.8),
             ),
           ),
-        ],
-      );
+          child: pw.Text(
+            safe(
+              regdAddress.isNotEmpty
+                  ? '$legalName | $regdAddress'
+                  : legalName,
+            ),
+            textAlign: pw.TextAlign.center,
+            style: pw.TextStyle(
+              font: fonts.base,
+              fontSize: 7.4,
+              color: colorSlate400,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+  return document.save();
 }
 
 class _SlipLineItem {
@@ -1843,9 +2826,10 @@ String _money(double value) =>
     NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 2)
         .format(value);
 
-String _pdfMoney(double value) =>
-    NumberFormat.currency(locale: 'en_IN', symbol: 'INR ', decimalDigits: 2)
-        .format(value);
+String _pdfMoney(double value) => _pdfSafeText(
+      NumberFormat.currency(locale: 'en_IN', symbol: 'INR ', decimalDigits: 2)
+          .format(value),
+    );
 
 /// Builds a neatly aligned Excel-compatible SpreadsheetML workbook for the
 /// displayed payroll records with Bank Details, OT-eligible-only OT Total Time

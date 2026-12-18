@@ -19,6 +19,8 @@ class HrmsRepository {
   DateTime? _companyInfoCacheAt;
   List<Map<String, dynamic>>? _holidaysCache;
   DateTime? _holidaysCacheAt;
+  List<Map<String, dynamic>>? _weeklySchedulesCache;
+  DateTime? _weeklySchedulesCacheAt;
   Map<String, dynamic>? _settingsBundleCache;
   DateTime? _settingsBundleCacheAt;
   final Map<String, ({List<Map<String, dynamic>> rows, DateTime at})>
@@ -48,9 +50,9 @@ class HrmsRepository {
     return future;
   }
 
-  // Tier-1 photo-free columns (includes optional OT/late duration columns).
+  // Tier-1 photo-free columns (includes optional OT/late/notes/correction columns).
   static const _attendancePayrollColumnsRich =
-      'id,employee_id,date,shift_id,shift_date,check_in,check_out,working_hours,calculated_ot_hours,status,late_status,late_duration_minutes,method';
+      'id,employee_id,date,shift_id,shift_date,check_in,check_out,working_hours,calculated_ot_hours,status,late_status,late_duration_minutes,method,notes,is_corrected';
   // Tier-2 Web-verified columns (`frontend/src/services/supabaseDirectService.ts:1314`).
   static const _attendancePayrollColumnsWeb =
       'id,employee_id,date,shift_id,shift_date,check_in,check_out,working_hours,status,late_status,method';
@@ -115,6 +117,8 @@ class HrmsRepository {
     _companyInfoCacheAt = null;
     _holidaysCache = null;
     _holidaysCacheAt = null;
+    _weeklySchedulesCache = null;
+    _weeklySchedulesCacheAt = null;
     _leaveBalanceCache.clear();
     _shiftStatusCache.clear();
     _attendanceSummaryCache = null;
@@ -195,8 +199,7 @@ class HrmsRepository {
   Future<Map<String, dynamic>> shiftStatus(String employeeId) {
     final key = employeeId.trim().toLowerCase();
     final hit = _shiftStatusCache[key];
-    if (hit != null &&
-        DateTime.now().difference(hit.at) < _shortHomeCacheTtl) {
+    if (hit != null && DateTime.now().difference(hit.at) < _shortHomeCacheTtl) {
       return Future<Map<String, dynamic>>.value(hit.data);
     }
     return _dedupe<Map<String, dynamic>>('shift_status:$key', () async {
@@ -249,7 +252,9 @@ class HrmsRepository {
   }) async {
     String cleanPhoto(dynamic raw) {
       final s = (raw ?? '').toString().trim();
-      if (s.isEmpty || s.toLowerCase() == 'null' || s.toLowerCase() == 'undefined') {
+      if (s.isEmpty ||
+          s.toLowerCase() == 'null' ||
+          s.toLowerCase() == 'undefined') {
         return '';
       }
       return s;
@@ -303,8 +308,10 @@ class HrmsRepository {
         );
         for (final row in rows) {
           final rowId = (row['id'] ?? '').toString().trim();
-          final rowEmp =
-              (row['employee_id'] ?? row['employeeId'] ?? '').toString().trim().toLowerCase();
+          final rowEmp = (row['employee_id'] ?? row['employeeId'] ?? '')
+              .toString()
+              .trim()
+              .toLowerCase();
           final matches = (cleanId.isNotEmpty && rowId == cleanId) ||
               (cleanEmp.isNotEmpty && rowEmp == cleanEmp) ||
               rows.length == 1;
@@ -334,8 +341,10 @@ class HrmsRepository {
           if (rec is! Map) continue;
           final map = Map<String, dynamic>.from(rec);
           final recId = (map['id'] ?? '').toString().trim();
-          final recDate = (map['shiftDate'] ?? map['date'] ?? '').toString().trim();
-          final recDateShort = recDate.length >= 10 ? recDate.substring(0, 10) : recDate;
+          final recDate =
+              (map['shiftDate'] ?? map['date'] ?? '').toString().trim();
+          final recDateShort =
+              recDate.length >= 10 ? recDate.substring(0, 10) : recDate;
           if ((cleanId.isNotEmpty && recId == cleanId) ||
               (cleanDate.length == 10 && recDateShort == cleanDate)) {
             final pair = extract(map);
@@ -411,12 +420,7 @@ class HrmsRepository {
       List<Map<String, dynamic>> shiftAssignments,
     });
 
-    final settingsOtRequests = settingsBundle['overtime_requests_data'] is List
-        ? (settingsBundle['overtime_requests_data'] as List)
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList(growable: false)
-        : const <Map<String, dynamic>>[];
+    final settingsOtRequests = _extractSettingsOtRecords(settingsBundle);
     final deptOtPolicies = settingsBundle['department_ot_policies_data'] is List
         ? (settingsBundle['department_ot_policies_data'] as List)
             .whereType<Map>()
@@ -470,7 +474,7 @@ class HrmsRepository {
       });
 
   Future<Map<String, dynamic>> correctAttendance(
-          Map<String, dynamic> payload) async {
+      Map<String, dynamic> payload) async {
     final res = await _api.post('/attendance/correct', body: payload);
     _shiftStatusCache.clear();
     _attendanceSummaryCache = null;
@@ -854,6 +858,99 @@ class HrmsRepository {
     return const [];
   }
 
+  Future<List<Map<String, dynamic>>> weeklySchedules() async {
+    if (_weeklySchedulesCache != null &&
+        _weeklySchedulesCacheAt != null &&
+        DateTime.now().difference(_weeklySchedulesCacheAt!) < _longCacheTtl) {
+      return _weeklySchedulesCache!;
+    }
+    final rows = await gatewayList(
+      'company_settings',
+      query:
+          'select=setting_key,setting_val&setting_key=eq.weekly_schedules_data&limit=1',
+    ).catchError((_) => <Map<String, dynamic>>[]);
+    if (rows.isNotEmpty && rows.first['setting_val'] is List) {
+      final list = (rows.first['setting_val'] as List)
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList(growable: false);
+      _weeklySchedulesCache = list;
+      _weeklySchedulesCacheAt = DateTime.now();
+      return list;
+    }
+    return const [];
+  }
+
+  static List<Map<String, dynamic>> _extractSettingsOtRecords(
+    Map<String, dynamic> settingsBundle,
+  ) {
+    final merged = <Map<String, dynamic>>[];
+    final seen = <String>{};
+    for (final key in const [
+      'overtime_records_data',
+      'overtime_requests_data'
+    ]) {
+      final raw = settingsBundle[key];
+      if (raw is! List) continue;
+      for (final item in raw) {
+        if (item is! Map) continue;
+        final m = Map<String, dynamic>.from(item);
+        final id = (m['id'] ?? '').toString().trim();
+        final dedupKey = id.isNotEmpty
+            ? id
+            : '${m['employeeId'] ?? m['employee_id']}_${m['date']}_${m['status']}';
+        if (seen.add(dedupKey)) merged.add(m);
+      }
+    }
+    return merged;
+  }
+
+  static Set<String> _expandPaidHolidayDates(
+    List<Map<String, dynamic>> holidays,
+  ) {
+    final dates = <String>{};
+    for (final h in holidays) {
+      if (h['isPaid'] == false) continue;
+      final type = (h['type'] ?? '').toString().trim().toLowerCase();
+      if (type == 'unpaid') continue;
+      final startRaw = (h['startDate'] ??
+              h['date'] ??
+              h['holidayDate'] ??
+              h['holiday_date'] ??
+              '')
+          .toString()
+          .trim();
+      if (startRaw.length < 10) continue;
+      final startIso = startRaw.substring(0, 10);
+      final startDt = DateTime.tryParse(startIso);
+      if (startDt == null) {
+        dates.add(startIso);
+        continue;
+      }
+      final endRaw = (h['endDate'] ?? h['end_date'] ?? '').toString().trim();
+      final endDt = endRaw.length >= 10
+          ? DateTime.tryParse(endRaw.substring(0, 10))
+          : null;
+      final daysCount = int.tryParse('${h['daysCount'] ?? 1}') ?? 1;
+      DateTime effectiveEnd = startDt;
+      if (endDt != null && !endDt.isBefore(startDt)) {
+        effectiveEnd = endDt;
+      } else if (daysCount > 1) {
+        effectiveEnd = startDt.add(Duration(days: daysCount - 1));
+      }
+      var cur = startDt;
+      var safety = 0;
+      while (!cur.isAfter(effectiveEnd) && safety < 31) {
+        dates.add(
+          '${cur.year}-${cur.month.toString().padLeft(2, '0')}-${cur.day.toString().padLeft(2, '0')}',
+        );
+        cur = cur.add(const Duration(days: 1));
+        safety++;
+      }
+    }
+    return dates;
+  }
+
   static List<Map<String, dynamic>> _flattenHolidays(dynamic raw) {
     final result = <Map<String, dynamic>>[];
     if (raw is List) {
@@ -1181,9 +1278,13 @@ class HrmsRepository {
       'payroll_settings_config',
       'loan_records_data',
       'leave_requests_data',
+      'sandwich_policies_data',
+      'weekly_schedules_data',
+      'employee_rewards_data',
       'overtime_policy_data',
       'department_ot_policies_data',
       'employee_ot_policies_data',
+      'overtime_records_data',
       'overtime_requests_data',
     ];
 
@@ -1191,7 +1292,7 @@ class HrmsRepository {
     final rows = await gatewayList(
       'company_settings',
       query:
-          'select=setting_key,setting_val&setting_key=in.(${keys.join(',')})&limit=30',
+          'select=setting_key,setting_val&setting_key=in.(${keys.join(',')})&limit=40',
     ).catchError((_) => <Map<String, dynamic>>[]);
 
     for (final row in rows) {
@@ -1235,6 +1336,14 @@ class HrmsRepository {
       }
     }
 
+    if (bundle['weekly_schedules_data'] is List) {
+      _weeklySchedulesCache = (bundle['weekly_schedules_data'] as List)
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList(growable: false);
+      _weeklySchedulesCacheAt = DateTime.now();
+    }
+
     _settingsBundleCache = bundle;
     _settingsBundleCacheAt = DateTime.now();
     return bundle;
@@ -1263,6 +1372,7 @@ class HrmsRepository {
       // Strictly verified public.employees columns (NOTE: exit_date lives inside
       // profile_data / employee_profiles_data, NOT as a top-level SQL column).
       for (final q in const [
+        'select=id,employee_id,first_name,last_name,designation,status,account_status,phone,basic_salary,joining_date,work_shift,attendance_method,bank_name,account_number,ifsc_code,pan_number,uan_number,company_id,department_id,profile_data,departments!employees_department_id_fkey(name)&limit=500',
         'select=id,employee_id,first_name,last_name,designation,status,account_status,phone,basic_salary,joining_date,work_shift,bank_name,account_number,ifsc_code,company_id,department_id,profile_data,departments!employees_department_id_fkey(name)&limit=500',
         'select=id,employee_id,first_name,last_name,designation,status,account_status,phone,basic_salary,joining_date,bank_name,account_number,ifsc_code,company_id,department_id,profile_data,departments!employees_department_id_fkey(name)&limit=500',
         'select=id,employee_id,first_name,last_name,designation,status,account_status,phone,basic_salary,joining_date,bank_name,account_number,ifsc_code,company_id,department_id,profile_data&limit=500',
@@ -1319,8 +1429,7 @@ class HrmsRepository {
         final rowStatus =
             (row['status'] ?? row['account_status'] ?? '').toString().trim();
         final profileStatus = (profile['status'] ?? '').toString().trim();
-        final resolvedStatus =
-            rowStatus.isNotEmpty ? rowStatus : profileStatus;
+        final resolvedStatus = rowStatus.isNotEmpty ? rowStatus : profileStatus;
 
         return <String, dynamic>{
           ...row,
@@ -1402,8 +1511,9 @@ class HrmsRepository {
 
       final authoritativeSqlStatus = (emp['status'] ?? '').toString().trim();
       final extStatus = (ext['status'] ?? '').toString().trim();
-      final finalStatus =
-          authoritativeSqlStatus.isNotEmpty ? authoritativeSqlStatus : extStatus;
+      final finalStatus = authoritativeSqlStatus.isNotEmpty
+          ? authoritativeSqlStatus
+          : extStatus;
 
       final mergedProfile = <String, dynamic>{
         ...existingProfile,
@@ -1646,21 +1756,23 @@ class HrmsRepository {
             (e) =>
                 e != null &&
                 ((e['employeeId'] ?? e['employee_id'] ?? '')
-                        .toString()
-                        .trim()
-                        .toLowerCase() ==
-                    targetNorm ||
+                            .toString()
+                            .trim()
+                            .toLowerCase() ==
+                        targetNorm ||
                     (e['id'] ?? '').toString().trim().toLowerCase() ==
                         targetNorm),
             orElse: () => null,
           );
-      final targetUuid = (matchedEmp?['id'] ?? '').toString().trim().toLowerCase();
+      final targetUuid =
+          (matchedEmp?['id'] ?? '').toString().trim().toLowerCase();
       final hasForEmployee = monthAttendance.any((a) {
         final aid = (a['employee_id'] ?? a['employeeId'] ?? '')
             .toString()
             .trim()
             .toLowerCase();
-        return aid == targetNorm || (targetUuid.isNotEmpty && aid == targetUuid);
+        return aid == targetNorm ||
+            (targetUuid.isNotEmpty && aid == targetUuid);
       });
       if (!hasForEmployee) {
         final empAtt = await attendance(employeeId: employeeId)
@@ -1700,7 +1812,8 @@ class HrmsRepository {
           : '${l['employeeId'] ?? l['employee_id']}_${l['startDate'] ?? l['start_date']}_${l['endDate'] ?? l['end_date']}';
       final existing = mergedLeavesById[k];
       final nextSt = (l['status'] ?? '').toString().trim().toLowerCase();
-      final prevSt = (existing?['status'] ?? '').toString().trim().toLowerCase();
+      final prevSt =
+          (existing?['status'] ?? '').toString().trim().toLowerCase();
       if (existing == null || (nextSt == 'approved' && prevSt != 'approved')) {
         mergedLeavesById[k] = l;
       }
@@ -1736,13 +1849,25 @@ class HrmsRepository {
                 .map((e) => Map<String, dynamic>.from(e))
                 .toList(growable: false)
             : const <Map<String, dynamic>>[];
-    final settingsOtRequests =
-        settingsBundle['overtime_requests_data'] is List
-            ? (settingsBundle['overtime_requests_data'] as List)
-                .whereType<Map>()
-                .map((e) => Map<String, dynamic>.from(e))
-                .toList(growable: false)
-            : const <Map<String, dynamic>>[];
+    final settingsOtRequests = _extractSettingsOtRecords(settingsBundle);
+    final sandwichPolicies = settingsBundle['sandwich_policies_data'] is List
+        ? (settingsBundle['sandwich_policies_data'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final weeklySchedules = settingsBundle['weekly_schedules_data'] is List
+        ? (settingsBundle['weekly_schedules_data'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final employeeRewards = settingsBundle['employee_rewards_data'] is List
+        ? (settingsBundle['employee_rewards_data'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
 
     final dailyOtEntries = OvertimeCalculator.buildDailyEntries(
       month: targetMonth,
@@ -1757,7 +1882,8 @@ class HrmsRepository {
       shifts: shiftCtx.shifts,
       shiftAssignments: shiftCtx.shiftAssignments,
     );
-    final otTotalsByEmp = <String, ({double hours, double amount, bool eligible})>{};
+    final otTotalsByEmp =
+        <String, ({double hours, double amount, bool eligible})>{};
     for (final entry in dailyOtEntries) {
       if (!entry.showAmount) continue;
       final k = entry.employeeId.trim().toLowerCase();
@@ -1785,11 +1911,7 @@ class HrmsRepository {
 
     final allHolidays = _holidaysCache ??
         _flattenHolidays(settingsBundle['holiday_policies_data']);
-    final holidayDates = <String>{};
-    for (final h in allHolidays) {
-      final raw = (h['date'] ?? h['holiday_date'] ?? '').toString().trim();
-      if (raw.length >= 10) holidayDates.add(raw.substring(0, 10));
-    }
+    final holidayDates = _expandPaidHolidayDates(allHolidays);
 
     final empById = <String, Map<String, dynamic>>{};
     for (final emp in allEmployees) {
@@ -1941,15 +2063,29 @@ class HrmsRepository {
           final recYear = year ?? p.year;
           final useLiveMonthData =
               recMonth == targetMonth && recYear == targetYear;
+          final statusLower =
+              (rec['status'] ?? 'Processed').toString().trim().toLowerCase();
+          final isLockedPaid = statusLower == 'paid' ||
+              rec['isLocked'] == true ||
+              rec['locked'] == true;
+          final hasLiveMonthInputs = useLiveMonthData &&
+              emp != null &&
+              (monthAttendance.isNotEmpty || allLeaves.isNotEmpty);
           final hasWebBreakdown = rec['earningsBreakdown'] is List &&
               (rec['earningsBreakdown'] as List).isNotEmpty;
-          final computed = hasWebBreakdown
-              ? PayrollCalculator.reconcileWebRecord(
+          final otSummaryForCalc =
+              useLiveMonthData ? otTotalsByEmp[code] : null;
+          // Mirror Web HRMSContext.tsx:16092-16209 strictly:
+          // - Paid / Locked records preserve their finalized Web financial snapshot.
+          // - Open / Processed records recalculate LIVE from current attendance,
+          //   approved leaves, holidays, sandwich policy, shifts, late policy,
+          //   loans, and approved overtime so Mobile always matches Web 100%.
+          final computed = (!isLockedPaid && hasLiveMonthInputs)
+              ? PayrollCalculator.recalculateRecord(
                   record: rec,
                   employee: emp,
-                  monthAttendance:
-                      useLiveMonthData ? monthAttendance : const [],
-                  approvedLeaves: useLiveMonthData ? allLeaves : const [],
+                  monthAttendance: monthAttendance,
+                  approvedLeaves: allLeaves,
                   holidayDates: holidayDates,
                   month: recMonth,
                   year: recYear,
@@ -1958,22 +2094,50 @@ class HrmsRepository {
                   loanRecords: loanList,
                   shifts: shiftCtx.shifts,
                   shiftAssignments: shiftCtx.shiftAssignments,
+                  sandwichPolicies: sandwichPolicies,
+                  weeklySchedules: weeklySchedules,
+                  rewardRecords: employeeRewards,
+                  liveOvertimeHours: otSummaryForCalc?.hours,
+                  liveOvertimeAmount: otSummaryForCalc?.amount,
+                  preserveSavedLateWhenPolicyEmpty: true,
                 )
-              : PayrollCalculator.recalculateRecord(
-                  record: rec,
-                  employee: emp,
-                  monthAttendance:
-                      useLiveMonthData ? monthAttendance : const [],
-                  approvedLeaves: useLiveMonthData ? allLeaves : const [],
-                  holidayDates: holidayDates,
-                  month: recMonth,
-                  year: recYear,
-                  payrollConfig: payrollConfig,
-                  attendancePolicies: attendancePolicies,
-                  loanRecords: loanList,
-                  shifts: shiftCtx.shifts,
-                  shiftAssignments: shiftCtx.shiftAssignments,
-                );
+              : (hasWebBreakdown
+                  ? PayrollCalculator.reconcileWebRecord(
+                      record: rec,
+                      employee: emp,
+                      monthAttendance:
+                          useLiveMonthData ? monthAttendance : const [],
+                      approvedLeaves: useLiveMonthData ? allLeaves : const [],
+                      holidayDates: holidayDates,
+                      month: recMonth,
+                      year: recYear,
+                      payrollConfig: payrollConfig,
+                      attendancePolicies: attendancePolicies,
+                      loanRecords: loanList,
+                      shifts: shiftCtx.shifts,
+                      shiftAssignments: shiftCtx.shiftAssignments,
+                    )
+                  : PayrollCalculator.recalculateRecord(
+                      record: rec,
+                      employee: emp,
+                      monthAttendance:
+                          useLiveMonthData ? monthAttendance : const [],
+                      approvedLeaves: useLiveMonthData ? allLeaves : const [],
+                      holidayDates: holidayDates,
+                      month: recMonth,
+                      year: recYear,
+                      payrollConfig: payrollConfig,
+                      attendancePolicies: attendancePolicies,
+                      loanRecords: loanList,
+                      shifts: shiftCtx.shifts,
+                      shiftAssignments: shiftCtx.shiftAssignments,
+                      sandwichPolicies: sandwichPolicies,
+                      weeklySchedules: weeklySchedules,
+                      rewardRecords: employeeRewards,
+                      liveOvertimeHours: otSummaryForCalc?.hours,
+                      liveOvertimeAmount: otSummaryForCalc?.amount,
+                      preserveSavedLateWhenPolicyEmpty: true,
+                    ));
 
           final empProfile = emp?['profile_data'] is Map
               ? Map<String, dynamic>.from(emp!['profile_data'] as Map)
@@ -1999,8 +2163,7 @@ class HrmsRepository {
                   departmentOtPolicies: departmentOtPolicies,
                   employeeOtPolicies: employeeOtPolicies,
                   overtimePolicy: overtimePolicy,
-                  dateIso:
-                      '$recYear-${recMonth.toString().padLeft(2, '0')}-15',
+                  dateIso: '$recYear-${recMonth.toString().padLeft(2, '0')}-15',
                 )
               : null;
           final otSummary = useLiveMonthData ? otTotalsByEmp[code] : null;
@@ -2096,7 +2259,8 @@ class HrmsRepository {
       final basic = double.tryParse('${row['basic_salary'] ?? 0}') ?? 0;
       final da = double.tryParse('${row['da'] ?? 0}') ?? 0;
       final conv = double.tryParse('${row['conveyance'] ?? 0}') ?? 0;
-      final hra = double.tryParse('${row['hra'] ?? row['allowances'] ?? 0}') ?? 0;
+      final hra =
+          double.tryParse('${row['hra'] ?? row['allowances'] ?? 0}') ?? 0;
       final bonus = double.tryParse('${row['bonus'] ?? 0}') ?? 0;
       final otAmt = double.tryParse(
               '${row['overtime_amount'] ?? row['ot_variable_amount'] ?? 0}') ??
@@ -2105,7 +2269,9 @@ class HrmsRepository {
       final gross = double.tryParse('${row['gross_salary'] ?? ''}') ??
           (basic + da + conv + hra + bonus + otAmt);
       final pt = double.tryParse('${row['professional_tax'] ?? 0}') ?? 0;
-      final leaveDed = double.tryParse('${row['lop_amount'] ?? row['leave_deduction'] ?? 0}') ?? 0;
+      final leaveDed = double.tryParse(
+              '${row['lop_amount'] ?? row['leave_deduction'] ?? 0}') ??
+          0;
       final lateDed =
           double.tryParse('${row['late_attendance_deduction'] ?? 0}') ?? 0;
       final pf = double.tryParse('${row['pf_amount'] ?? 0}') ?? 0;
@@ -2263,25 +2429,50 @@ class HrmsRepository {
         ) ??
         0;
 
+    String pickComp(List<String> keys, [String fallback = '']) {
+      for (final k in keys) {
+        final v = (company[k] ?? '').toString().trim();
+        if (v.isNotEmpty) return v;
+      }
+      return fallback;
+    }
+
+    final resolvedCompanyName =
+        pickComp(['companyName'], 'VRM STRUCTURES INDIA PRIVATE LIMITED');
+    final resolvedLegalName = pickComp(
+      ['legalCompanyName', 'legalEntity', 'companyName'],
+      resolvedCompanyName,
+    );
+    final resolvedOwnerName = pickComp(['ownerName']);
+    final resolvedSignatoryName = pickComp(
+      ['authorizedSignatoryName', 'ownerName'],
+      'Authorized Signatory',
+    );
+    final resolvedSignatoryDesig = pickComp(
+      ['authorizedSignatoryDesignation'],
+      'Authorized Signatory',
+    );
+
     return {
       'company': {
-        'companyName': company['companyName'] ?? 'BUSINZ',
-        'legalName': company['legalCompanyName'] ??
-            company['legalEntity'] ??
-            company['companyName'] ??
-            'VRM STRUCTURES INDIA PRIVATE LIMITED',
-        'logoUrl': company['logoUrl'] ?? '',
-        'address': company['registeredAddress'] ?? company['address'] ?? '',
-        'registeredAddress':
-            company['registeredAddress'] ?? company['address'] ?? '',
-        'branchAddress': company['branchAddress'] ?? '',
-        'phone': company['officialPhone'] ?? company['contactPhone'] ?? '',
-        'email': company['officialEmail'] ?? company['contactEmail'] ?? '',
-        'website': company['website'] ?? '',
-        'gst': company['gstNumber'] ?? company['taxIdGst'] ?? '',
-        'pan': company['panNumber'] ?? '',
-        'registrationNumber':
-            company['registrationNumber'] ?? company['cinNumber'] ?? '',
+        'companyName': resolvedCompanyName,
+        'legalName': resolvedLegalName,
+        'logoUrl': pickComp(['logoUrl']),
+        'address': pickComp(['registeredAddress', 'address']),
+        'registeredAddress': pickComp(['registeredAddress', 'address']),
+        'branchAddress': pickComp(['branchAddress']),
+        'phone': pickComp(['officialPhone', 'contactPhone']),
+        'email': pickComp(['officialEmail', 'contactEmail']),
+        'website': pickComp(['website']),
+        'gst': pickComp(['gstNumber', 'taxIdGst']),
+        'cin': pickComp(['cinNumber']),
+        'pan': pickComp(['panNumber']),
+        'registrationNumber': pickComp(['registrationNumber', 'cinNumber']),
+        'ownerName': resolvedOwnerName,
+        'authorizedSignatoryName': resolvedSignatoryName,
+        'authorizedSignatoryDesignation': resolvedSignatoryDesig,
+        'signatureImageUrl': pickComp(['signatureImageUrl']),
+        'stampImageUrl': pickComp(['stampImageUrl']),
       },
       'employee': {
         'employeeId': pickEmp(['employeeId', 'employee_id'], employeeId),
@@ -2319,6 +2510,10 @@ class HrmsRepository {
             record['unpaid_leaves'] ??
             0,
         'totalPaidDays': paidDays,
+        'overtimeHours': record['overtimeHours'] ??
+            record['overtime_hours'] ??
+            record['attendanceOtHours'] ??
+            0,
         if (record['withPf'] is bool) 'withPf': record['withPf'],
         'status': record['status'] ?? 'Processed',
       },
@@ -2328,6 +2523,7 @@ class HrmsRepository {
         'da': record['da'] ?? 0,
         'conveyance': record['conveyance'] ?? 0,
         'attendanceBonus': record['attendanceBonus'] ?? 0,
+        'rewardEarnings': record['rewardEarnings'] ?? 0,
         'bonus': record['bonus'] ?? 0,
         'overtimeAmount':
             record['overtimeAmount'] ?? record['ot_variable_amount'] ?? 0,
@@ -2338,8 +2534,8 @@ class HrmsRepository {
       'deductions': {
         'pf': record['pfAmount'] ?? record['epfDeduction'] ?? 0,
         'esic': record['esicAmount'] ?? record['esiDeduction'] ?? 0,
-        'professionalTax':
-            record['professionalTax'] ?? record['tax_deduction'] ?? 0,
+        // Never fall back to `tax_deduction` (combined EPF+ESIC+PT in SQL)
+        'professionalTax': record['professionalTax'] ?? 0,
         'lopAmount': record['lopAmount'] ?? record['leave_deduction'] ?? 0,
         'lateAttendanceDeduction': record['lateAttendanceDeduction'] ?? 0,
         'advanceRecovery':
@@ -2354,6 +2550,10 @@ class HrmsRepository {
       'deductionsBreakdown': record['deductionsBreakdown'] is List
           ? record['deductionsBreakdown']
           : const [],
+      'overtimeHours': record['overtimeHours'] ??
+          record['overtime_hours'] ??
+          record['attendanceOtHours'] ??
+          0,
       'netSalary': record['netSalary'] ?? record['net_salary'] ?? 0,
     };
   }
@@ -2414,12 +2614,7 @@ class HrmsRepository {
     final apiOt = results[3] as List<Map<String, dynamic>>;
     final fallbackSelfAtt = results[4] as List<Map<String, dynamic>>;
 
-    final settingsOtRequests = settingsBundle['overtime_requests_data'] is List
-        ? (settingsBundle['overtime_requests_data'] as List)
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList(growable: false)
-        : const <Map<String, dynamic>>[];
+    final settingsOtRequests = _extractSettingsOtRecords(settingsBundle);
 
     final deptOtPolicies = settingsBundle['department_ot_policies_data'] is List
         ? (settingsBundle['department_ot_policies_data'] as List)
@@ -2547,8 +2742,9 @@ class HrmsRepository {
     } else if (lower == 'closed') {
       map['outstandingBalance'] = 0;
     } else {
-      final disbursed = _asDouble(
-          map['disbursedAmount'] ?? map['approvedAmount'] ?? map['requestedAmount']);
+      final disbursed = _asDouble(map['disbursedAmount'] ??
+          map['approvedAmount'] ??
+          map['requestedAmount']);
       final outstanding = _asDouble(map['outstandingBalance']);
       map['disbursedAmount'] = disbursed;
       map['outstandingBalance'] =
@@ -2615,7 +2811,8 @@ class HrmsRepository {
     if (rows.isNotEmpty && rows.first['setting_val'] is List) {
       return (rows.first['setting_val'] as List)
           .whereType<Map>()
-          .map((e) => _normalizeLegacyAdvanceRecord(Map<String, dynamic>.from(e)))
+          .map((e) =>
+              _normalizeLegacyAdvanceRecord(Map<String, dynamic>.from(e)))
           .toList(growable: false);
     }
     return const [];
@@ -2714,8 +2911,8 @@ class HrmsRepository {
     try {
       await _api.post('/advance-salary', body: {
         ...payload,
-        'idempotencyKey': payload['id'] ??
-            'ADV-MOB-${DateTime.now().millisecondsSinceEpoch}',
+        'idempotencyKey':
+            payload['id'] ?? 'ADV-MOB-${DateTime.now().millisecondsSinceEpoch}',
       });
       _settingsBundleCache = null;
       _settingsBundleCacheAt = null;
@@ -2839,7 +3036,8 @@ class HrmsRepository {
         'disbursedAmount': amount,
         'paymentMode': paymentMode,
         'transactionRef': transactionRef,
-        'idempotencyKey': transactionRef.isNotEmpty ? transactionRef : 'DISB-$id',
+        'idempotencyKey':
+            transactionRef.isNotEmpty ? transactionRef : 'DISB-$id',
         if (notes != null && notes.isNotEmpty) 'notes': notes,
         if (paymentProofUrl != null && paymentProofUrl.isNotEmpty)
           'paymentProofUrl': paymentProofUrl,
@@ -3243,6 +3441,34 @@ class HrmsRepository {
   Future<Map<String, dynamic>> markCrmConversationRead(String id) =>
       _api.post('/crm/conversations/$id/read');
 
+  Future<Map<String, dynamic>> crmConversationDetail(String id) async {
+    final response = await _api.get('/crm/conversations/${Uri.encodeComponent(id)}');
+    final data = response['data'];
+    return data is Map ? Map<String, dynamic>.from(data) : response;
+  }
+
+  Future<Map<String, dynamic>> updateCrmConversationStatus(
+    String id,
+    String status,
+  ) =>
+      _api.patch(
+        '/crm/conversations/${Uri.encodeComponent(id)}/status',
+        body: {'status': status},
+      );
+
+  Future<Map<String, dynamic>> crmContactDetail(String idOrPhone) async {
+    final response = await _api.get('/crm/contacts/${Uri.encodeComponent(idOrPhone)}');
+    final data = response['data'];
+    return data is Map ? Map<String, dynamic>.from(data) : response;
+  }
+
+  Future<Map<String, dynamic>> upsertCrmContact(
+      Map<String, dynamic> payload) async {
+    final response = await _api.post('/crm/contacts', body: payload);
+    final data = response['data'];
+    return data is Map ? Map<String, dynamic>.from(data) : response;
+  }
+
   Future<Map<String, dynamic>> startCrmConversation(String contactId) async {
     final response =
         await _api.post('/crm/conversations', body: {'contactId': contactId});
@@ -3592,12 +3818,12 @@ class HrmsRepository {
             appliedRaw.length >= 10 ? appliedRaw.substring(0, 10) : appliedRaw,
         'referrerName':
             (raw['referrer_name'] ?? raw['referrerName'] ?? '').toString(),
-        'referrerEmployeeId': (raw['referrer_employee_id'] ??
-                raw['referrerEmployeeId'] ??
-                '')
-            .toString(),
+        'referrerEmployeeId':
+            (raw['referrer_employee_id'] ?? raw['referrerEmployeeId'] ?? '')
+                .toString(),
         'resumeUrl': (raw['resume_url'] ?? raw['resumeUrl'] ?? '').toString(),
-        'rating': raw['rating'] is num ? (raw['rating'] as num).toDouble() : 4.0,
+        'rating':
+            raw['rating'] is num ? (raw['rating'] as num).toDouble() : 4.0,
         'notes': (raw['notes'] ?? '').toString(),
       };
 
@@ -3633,13 +3859,15 @@ class HrmsRepository {
     for (final s in savedCandidates) {
       final sid = (s['id'] ?? '').toString();
       final skey = _candidateDedupeKey(s);
-      if (sid.isNotEmpty && !seenIds.contains(sid) && !seenKeys.contains(skey)) {
+      if (sid.isNotEmpty &&
+          !seenIds.contains(sid) &&
+          !seenKeys.contains(skey)) {
         final jid = (s['jobId'] ?? s['job_id'] ?? '').toString();
         final normalized = <String, dynamic>{
           ...s,
           'jobId': jid,
-          'jobTitle': (s['jobTitle'] ?? jobTitleById[jid] ?? 'Open Role')
-              .toString(),
+          'jobTitle':
+              (s['jobTitle'] ?? jobTitleById[jid] ?? 'Open Role').toString(),
           'stage': (s['stage'] ?? 'Applied').toString(),
         };
         merged.add(normalized);
@@ -3655,7 +3883,8 @@ class HrmsRepository {
       job['applicantsCount'] = merged.where((c) {
         final cid = (c['jobId'] ?? '').toString();
         final ct = (c['jobTitle'] ?? '').toString().trim().toLowerCase();
-        return (jid.isNotEmpty && cid == jid) || (jTitle.isNotEmpty && ct == jTitle);
+        return (jid.isNotEmpty && cid == jid) ||
+            (jTitle.isNotEmpty && ct == jTitle);
       }).length;
     }
 
@@ -4025,6 +4254,8 @@ class HrmsRepository {
     if (key == 'holiday_policies_data' || key == 'weekly_schedules_data') {
       _holidaysCache = null;
       _holidaysCacheAt = null;
+      _weeklySchedulesCache = null;
+      _weeklySchedulesCacheAt = null;
     }
   }
 

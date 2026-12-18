@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:businz_hrms_mobile/app/providers.dart';
+import 'package:businz_hrms_mobile/core/models/permission_matrix.dart';
 import 'package:businz_hrms_mobile/core/network/api_client.dart';
 import 'package:businz_hrms_mobile/core/storage/secure_session_store.dart';
 import 'package:businz_hrms_mobile/features/shared/data/hrms_repository.dart';
@@ -42,8 +43,123 @@ class _FakeWhatsAppRepo extends HrmsRepository {
   final bool broadcastCreateThrows;
   final bool softFailSend;
   final List<Map<String, dynamic>> sentPayloads = [];
+  final List<String> sentChatTexts = [];
   Map<String, dynamic>? savedDraftPayload;
+  Map<String, dynamic>? updatedContactPayload;
   String? submittedTemplateId;
+  String? lastConsentStatus;
+  String? lastConversationStatus;
+
+  @override
+  Future<List<Map<String, dynamic>>> crmConversations({String? search}) async {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final rows = <Map<String, dynamic>>[
+      {
+        'id': 'conv-1',
+        'contactId': 'c-1',
+        'contactName': 'MRS. SUJTHA',
+        'contactPhone': '+916304554163',
+        'contactCategory': 'Customers',
+        'contactConsent': 'Opted In',
+        'status': 'open',
+        'lastMessageText': 'HDG mounting structure 2x5',
+        'lastMessageAt': nowIso,
+        'unreadCount': 2,
+      },
+      {
+        'id': 'conv-2',
+        'contactId': 'c-2',
+        'contactName': 'Borem Srinivas',
+        'contactPhone': '+919902228907',
+        'status': 'closed',
+        'lastMessageText': 'Dear Sir/Madam',
+        'lastMessageAt': nowIso,
+        'unreadCount': 0,
+      },
+    ];
+    if (search == null || search.trim().isEmpty) return rows;
+    final q = search.trim().toLowerCase();
+    return rows
+        .where((r) =>
+            r['contactName'].toString().toLowerCase().contains(q) ||
+            r['contactPhone'].toString().toLowerCase().contains(q))
+        .toList();
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> crmMessages(String conversationId) async {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    return [
+      {
+        'id': 'msg-out-1',
+        'senderType': 'agent',
+        'contentType': 'text',
+        'contentText': 'Hello! Welcome to VRM Structures.',
+        'status': 'read',
+        'createdAt': nowIso,
+      },
+      {
+        'id': 'msg-in-1',
+        'senderType': 'customer',
+        'contentType': 'text',
+        'contentText': 'HDG mounting structure 2x5 cost plz',
+        'status': 'delivered',
+        'createdAt': nowIso,
+      },
+    ];
+  }
+
+  @override
+  Future<Map<String, dynamic>> markCrmConversationRead(String id) async =>
+      {'success': true};
+
+  @override
+  Future<Map<String, dynamic>> sendCrmMessage(
+      String conversationId, String text) async {
+    sentChatTexts.add(text);
+    return {'success': true};
+  }
+
+  @override
+  Future<Map<String, dynamic>> crmContactDetail(String idOrPhone) async => {
+        'id': 'c-1',
+        'name': 'MRS. SUJTHA',
+        'phone': '+916304554163',
+        'email': 'sujtha@ammamarketing.in',
+        'companyName': 'AMMA MARKETING',
+        'designation': 'Procurement Lead',
+        'category': 'Customers',
+        'sourceType': 'INBOUND_CHAT',
+        'consentStatus': lastConsentStatus ?? 'Opted In',
+        'notes': 'Requested HDG solar mounting quotation',
+        'tags': [
+          {'id': 't1', 'name': 'Solar Lead', 'color': '#0E7490'},
+        ],
+      };
+
+  @override
+  Future<Map<String, dynamic>> recordCrmConsent(
+    String contactId, {
+    String consentStatus = 'Opted In',
+    String source = 'Mobile CRM Broadcast',
+  }) async {
+    lastConsentStatus = consentStatus;
+    return {'success': true};
+  }
+
+  @override
+  Future<Map<String, dynamic>> updateCrmConversationStatus(
+      String id, String status) async {
+    lastConversationStatus = status;
+    return {'success': true};
+  }
+
+  @override
+  Future<Map<String, dynamic>> upsertCrmContact(
+      Map<String, dynamic> payload) async {
+    updatedContactPayload = payload;
+    return {'success': true, ...payload};
+  }
 
   @override
   Future<List<Map<String, dynamic>>> crmTemplates() async => const [
@@ -341,6 +457,102 @@ void main() {
           startsWith('data:application/pdf;base64,'),
         );
         expect(repo.submittedTemplateId, 'tmpl-new-99');
+      },
+    );
+  });
+
+  group('WhatsApp-style Inbox, Full-screen Chat & Contact Profile', () {
+    testWidgets(
+      'Inbox filters unread/closed, opens full-screen WhatsApp chat without "| delivered" on customer bubbles, and opens Contact Info profile from header',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final repo = _FakeWhatsAppRepo();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              hrmsRepositoryProvider.overrideWithValue(repo),
+              permissionProvider.overrideWith(
+                (_) async => const PermissionMatrix(
+                  moduleActions: {'whatsapp_crm': {'*'}},
+                  specialPermissions: {},
+                  dataAccess: 'all',
+                ),
+              ),
+            ],
+            child: const MaterialApp(home: WhatsAppCrmScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Both conversations visible with unread badge "2"
+        expect(find.text('MRS. SUJTHA'), findsOneWidget);
+        expect(find.text('Borem Srinivas'), findsOneWidget);
+        expect(find.text('2'), findsOneWidget);
+
+        // Quick Unread filter hides read/closed conversation
+        await tester.tap(find.text('Unread'));
+        await tester.pumpAndSettle();
+        expect(find.text('MRS. SUJTHA'), findsOneWidget);
+        expect(find.text('Borem Srinivas'), findsNothing);
+
+        // Tap conversation -> pushes full-screen WhatsAppChatScreen
+        await tester.tap(find.text('MRS. SUJTHA'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(WhatsAppChatScreen), findsOneWidget);
+        expect(find.text('Today'), findsOneWidget); // Date separator pill
+        expect(find.text('Hello! Welcome to VRM Structures.'), findsOneWidget);
+        expect(find.text('HDG mounting structure 2x5 cost plz'), findsOneWidget);
+        // Never show raw "| delivered" or "| read" text!
+        expect(find.textContaining('| delivered'), findsNothing);
+        expect(find.textContaining('| read'), findsNothing);
+        // Real WhatsApp double-tick icon shown for outgoing read message
+        expect(find.byIcon(Icons.done_all_rounded), findsOneWidget);
+
+        // Send a reply message from the WhatsApp composer
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Message'),
+          'Sending quotation shortly!',
+        );
+        await tester.tap(find.byIcon(Icons.send_rounded));
+        await tester.pumpAndSettle();
+        expect(repo.sentChatTexts, ['Sending quotation shortly!']);
+
+        // Tap chat header -> opens full Contact Info profile screen!
+        await tester.tap(find.byKey(const Key('wa_chat_profile_header')));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(WhatsAppContactProfileScreen), findsOneWidget);
+        expect(find.text('Contact Info'), findsOneWidget);
+        expect(find.text('AMMA MARKETING'), findsAtLeastNWidgets(1));
+        expect(find.text('sujtha@ammamarketing.in'), findsOneWidget);
+
+        // Quick action tiles visible
+        expect(find.text('Message'), findsOneWidget);
+        expect(find.text('Call'), findsOneWidget);
+        expect(find.text('Template'), findsOneWidget);
+        expect(find.text('Copy'), findsOneWidget);
+
+        // Scroll to verify Tags, Notes & Toggle Opt-In consent directly from profile
+        final profileScroll = find.byType(Scrollable).last;
+        await tester.drag(profileScroll, const Offset(0, -320));
+        await tester.pumpAndSettle();
+        expect(find.text('Solar Lead'), findsOneWidget);
+        expect(
+          find.text('Requested HDG solar mounting quotation'),
+          findsOneWidget,
+        );
+
+        final optOutBtn = find.widgetWithText(TextButton, 'Opt Out');
+        await tester.tap(optOutBtn);
+        await tester.pumpAndSettle();
+        expect(repo.lastConsentStatus, 'Not Opted In');
       },
     );
   });

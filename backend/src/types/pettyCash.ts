@@ -21,6 +21,8 @@ export interface PettyCashAccount {
   current_balance: number;
   total_cash_received?: number;
   total_spent?: number;
+  pending_receipt_amount?: number;
+  pending_receipt_count?: number;
   low_balance_threshold: number;
   reconciliation_status: ReconciliationStatus;
   reconciliation_notes?: string | null;
@@ -89,6 +91,8 @@ export interface PettyCashDisbursement {
   remarks?: string | null;
   payment_proof_url?: string | null;
   status: 'DISBURSED' | 'CONFIRMED' | 'DISPUTED';
+  confirmed_at?: string | null;
+  is_credited?: boolean;
   created_at: string;
 }
 

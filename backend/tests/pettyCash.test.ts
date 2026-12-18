@@ -638,4 +638,120 @@ describe('BUSINZ HRMS - Complete Petty Cash Management Module (End-to-End)', () 
       'Toll Charge',
     ]);
   });
+
+  // ------------------------------------------------------------
+  // PHASE 9: Unconfirmed Disbursement Isolation & Exact Balance Reconciliation
+  // ------------------------------------------------------------
+  it('27. Unconfirmed disbursement stays in pending_receipt_amount and is NOT swallowed by subsequent expenses or double-credited on confirm', async () => {
+    const arunToken = createToken({
+      id: 'usr-new-cust-003',
+      email: 'arun@businz.com',
+      role: 'Finance',
+      employeeId: 'VRM-013',
+      name: 'Arun Boopathi M',
+    });
+
+    // Find the pending ₹5,000 request created in test 25
+    const listRes = await fetch(`${BASE_URL}/requests`, {
+      headers: { Authorization: `Bearer ${ceoToken}` },
+    });
+    const listBody = await listRes.json();
+    const pendingReq = (listBody.data as Array<{ id: string; status: string; requested_amount: number }>).find(
+      (r) => r.status === 'PENDING_CEO_APPROVAL' && r.requested_amount === 5000
+    );
+    expect(pendingReq).toBeDefined();
+
+    // 1. CEO approves ₹5,000
+    const approveRes = await fetch(`${BASE_URL}/requests/${pendingReq!.id}/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ceoToken}` },
+      body: JSON.stringify({ action: 'APPROVE', approvedAmount: 5000 }),
+    });
+    expect(approveRes.status).toBe(200);
+
+    // 2. Accounts disburses ₹5,000 (DISBURSED, pending receipt)
+    const disbRes = await fetch(`${BASE_URL}/disbursements`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accountsToken}` },
+      body: JSON.stringify({
+        requestId: pendingReq!.id,
+        disbursedAmount: 5000,
+        paymentMode: 'Bank Transfer',
+        paymentDate: new Date().toISOString().split('T')[0],
+        paymentReference: 'VCH-UNCONFIRMED-TEST',
+      }),
+    });
+    expect(disbRes.status).toBe(201);
+    const disbBody = await disbRes.json();
+    expect(disbBody.data.status).toBe('DISBURSED');
+    expect(disbBody.data.is_credited).toBe(false);
+    const pendingDisbId = disbBody.data.id;
+
+    // 3. Before receipt confirmation: current_balance stays ₹9,250, total_cash_received stays ₹10,000 (NOT ₹15,000!), pending_receipt_amount = ₹5,000
+    const accBeforeExpRes = await fetch(`${BASE_URL}/custodian/active`, {
+      headers: { Authorization: `Bearer ${ceoToken}` },
+    });
+    const accBeforeExp = (await accBeforeExpRes.json()).data;
+    expect(accBeforeExp.current_balance).toBe(9250);
+    expect(accBeforeExp.total_cash_received).toBe(10000);
+    expect(accBeforeExp.total_spent).toBe(750);
+    expect(accBeforeExp.pending_receipt_amount).toBe(5000);
+    expect(accBeforeExp.pending_receipt_count).toBe(1);
+
+    // 4. Custodian records ₹150 expense WHILE ₹5,000 disbursement is still unconfirmed -> balance becomes ₹9,100 (NOT ₹14,100!)
+    const expWhilePendingRes = await fetch(`${BASE_URL}/expenses`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${arunToken}` },
+      body: JSON.stringify({
+        categoryId: 'cat-004',
+        categoryName: 'Snacks',
+        amount: 150,
+        expenseDate: new Date().toISOString().split('T')[0],
+        reason: 'Evening snacks while replenishment is awaiting receipt confirmation',
+        paymentMode: 'Cash',
+      }),
+    });
+    expect(expWhilePendingRes.status).toBe(201);
+    const expWhilePending = (await expWhilePendingRes.json()).data;
+    expect(expWhilePending.newBalance).toBe(9100);
+
+    // 5. Custodian now confirms receipt of ₹5,000 -> balance credits ONCE to ₹14,100, pending_receipt clears to 0
+    const confirmRes = await fetch(`${BASE_URL}/receipts/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${arunToken}` },
+      body: JSON.stringify({
+        disbursementId: pendingDisbId,
+        action: 'CONFIRM',
+        idempotencyKey: 'IDEMP-TEST-KEY-PHASE9-001',
+      }),
+    });
+    expect(confirmRes.status).toBe(200);
+    const confirmBody = await confirmRes.json();
+    expect(confirmBody.data.newBalance).toBe(14100);
+
+    // 6. Final reconciliation check: total_cash_received (15,000) - total_spent (900) === current_balance (14,100)
+    const accAfterConfirmRes = await fetch(`${BASE_URL}/custodian/active`, {
+      headers: { Authorization: `Bearer ${ceoToken}` },
+    });
+    const accAfterConfirm = (await accAfterConfirmRes.json()).data;
+    expect(accAfterConfirm.current_balance).toBe(14100);
+    expect(accAfterConfirm.total_cash_received).toBe(15000);
+    expect(accAfterConfirm.total_spent).toBe(900);
+    expect(accAfterConfirm.pending_receipt_amount).toBe(0);
+    expect(accAfterConfirm.pending_receipt_count).toBe(0);
+    expect(accAfterConfirm.total_cash_received - accAfterConfirm.total_spent).toBe(
+      accAfterConfirm.current_balance
+    );
+
+    // 7. Disbursements API exposes is_credited & confirmed_at
+    const disbsRes = await fetch(`${BASE_URL}/disbursements`, {
+      headers: { Authorization: `Bearer ${ceoToken}` },
+    });
+    const disbsBody = await disbsRes.json();
+    const confirmedDisb = (disbsBody.data as Array<{ id: string; is_credited?: boolean; confirmed_at?: string | null }>).find(
+      (d) => d.id === pendingDisbId
+    );
+    expect(confirmedDisb?.is_credited).toBe(true);
+    expect(Boolean(confirmedDisb?.confirmed_at)).toBe(true);
+  });
 });

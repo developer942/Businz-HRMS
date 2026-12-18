@@ -30,10 +30,13 @@ import { pettyCashService } from '../../services/pettyCashService';
 interface PettyCashCeoViewProps {
   activeAccount: PettyCashAccount | null;
   requests: PettyCashRequest[];
+  allRequests?: PettyCashRequest[];
   disbursements?: PettyCashDisbursement[];
+  allDisbursements?: PettyCashDisbursement[];
   expenses: PettyCashExpense[];
   ledger: PettyCashLedgerEntry[];
   isPeriodFiltered?: boolean;
+  periodLabel?: string;
   onOpenAssignCustodian: () => void;
   onOpenReconcile: () => void;
   onSelectRequestForApproval: (request: PettyCashRequest) => void;
@@ -44,10 +47,13 @@ interface PettyCashCeoViewProps {
 export const PettyCashCeoView: React.FC<PettyCashCeoViewProps> = ({
   activeAccount,
   requests,
+  allRequests,
   disbursements = [],
+  allDisbursements,
   expenses,
   ledger,
   isPeriodFiltered = false,
+  periodLabel = 'All Time',
   onOpenAssignCustodian,
   onOpenReconcile,
   onSelectRequestForApproval,
@@ -67,12 +73,15 @@ export const PettyCashCeoView: React.FC<PettyCashCeoViewProps> = ({
   const [reversing, setReversing] = useState<boolean>(false);
   const [reversalError, setReversalError] = useState<string | null>(null);
 
-  const pendingRequests = requests.filter((r) => r.status === 'PENDING_CEO_APPROVAL');
+  const pendingRequests = (allRequests || requests).filter((r) => r.status === 'PENDING_CEO_APPROVAL');
 
-  const filteredRequests = requests.filter((r) => {
-    if (requestFilter === 'ALL') return true;
-    return r.status === requestFilter;
-  });
+  const filteredRequests =
+    requestFilter === 'PENDING_CEO_APPROVAL'
+      ? pendingRequests
+      : requests.filter((r) => {
+          if (requestFilter === 'ALL') return true;
+          return r.status === requestFilter;
+        });
 
   const filteredExpenses = expenses.filter((exp) => {
     if (!expenseSearch.trim()) return true;
@@ -115,10 +124,27 @@ export const PettyCashCeoView: React.FC<PettyCashCeoViewProps> = ({
   };
 
   const currentBalance = Number(activeAccount?.current_balance || 0);
+  const sourceDisbursements = allDisbursements || disbursements;
+  const pendingReceiptDisbursements = sourceDisbursements.filter(
+    (d) =>
+      !d.is_credited &&
+      (d.status === 'DISBURSED' || d.status === 'PENDING_RECEIPT') &&
+      (!activeAccount || d.account_id === activeAccount.id)
+  );
+  const pendingReceiptAmount =
+    pendingReceiptDisbursements.length > 0
+      ? pendingReceiptDisbursements.reduce((sum, d) => sum + Number(d.disbursed_amount || 0), 0)
+      : Number(activeAccount?.pending_receipt_amount || 0);
+  const pendingReceiptCount =
+    pendingReceiptDisbursements.length > 0
+      ? pendingReceiptDisbursements.length
+      : Number(activeAccount?.pending_receipt_count || 0);
+
+  // Only count CONFIRMED / ledger-credited disbursements so Total Allocated reconciles with Available Petty Cash
   const computedTotalReceived =
     disbursements.length > 0
       ? disbursements
-          .filter((d) => d.status === 'DISBURSED' || d.status === 'CONFIRMED')
+          .filter((d) => d.status === 'CONFIRMED' || d.is_credited === true)
           .reduce((sum, d) => sum + Number(d.disbursed_amount || 0), 0)
       : ledger
           .filter((l) => l.transaction_type === 'CASH_DISBURSEMENT_CREDIT')
@@ -126,31 +152,60 @@ export const PettyCashCeoView: React.FC<PettyCashCeoViewProps> = ({
 
   const totalReceived = isPeriodFiltered
     ? computedTotalReceived
-    : Number(activeAccount?.total_cash_received || computedTotalReceived || 0);
+    : activeAccount?.total_cash_received != null
+    ? Number(activeAccount.total_cash_received)
+    : computedTotalReceived;
 
   const computedTotalSpent = expenses
     .filter((e) => !e.is_reversed && e.status !== 'REVERSED')
     .reduce((sum, e) => sum + Number(e.amount || 0), 0);
   const totalSpent = isPeriodFiltered
     ? computedTotalSpent
-    : activeAccount?.total_spent != null && Number(activeAccount.total_spent) > 0
+    : activeAccount?.total_spent != null
     ? Number(activeAccount.total_spent)
     : computedTotalSpent;
   const isLowBalance =
     activeAccount &&
-    currentBalance > 0 &&
     currentBalance <= Number(activeAccount.low_balance_threshold || 1000);
+  const projectedBalanceAfterReceipt = currentBalance + pendingReceiptAmount;
 
   return (
     <div>
+      {/* Pending Custodian Receipt Notice */}
+      {pendingReceiptCount > 0 && pendingReceiptAmount > 0 && (
+        <div
+          className="action-prompt-card"
+          style={{ marginBottom: isLowBalance ? '12px' : '20px', padding: '12px 16px' }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1 }}>
+            <Clock size={18} color="#0E7490" style={{ flexShrink: 0 }} />
+            <span style={{ fontSize: '0.86rem', color: '#155E75', lineHeight: 1.45 }}>
+              <strong>Pending Custodian Receipt ({pendingReceiptCount}):</strong> ₹
+              {pendingReceiptAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })} has been disbursed by
+              Accounts and is awaiting receipt confirmation from{' '}
+              <strong>{activeAccount?.custodian_name || 'the assigned custodian'}</strong>. Available Petty Cash will
+              update to{' '}
+              <strong>
+                ₹{projectedBalanceAfterReceipt.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+              </strong>{' '}
+              once confirmed.
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Low Balance Warning Banner */}
       {isLowBalance && (
         <div className="low-balance-banner">
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <AlertTriangle size={18} />
             <span>
-              <strong>Low Petty Cash Alert:</strong> Current balance (₹{currentBalance.toFixed(2)}) has fallen below the
-              threshold (₹{Number(activeAccount.low_balance_threshold).toFixed(2)}). Fund replenishment may be required soon.
+              <strong>Low Petty Cash Alert:</strong> Confirmed balance (₹
+              {currentBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}) is below the threshold (₹
+              {Number(activeAccount.low_balance_threshold).toLocaleString('en-IN', { minimumFractionDigits: 2 })}).{' '}
+              {pendingReceiptAmount > 0
+                ? `₹${pendingReceiptAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })} in disbursed funds is awaiting custodian receipt confirmation.`
+                : 'Fund replenishment may be required soon.'}
             </span>
           </div>
         </div>
@@ -176,6 +231,11 @@ export const PettyCashCeoView: React.FC<PettyCashCeoViewProps> = ({
             <div className="kpi-value" style={{ color: '#0E7490' }}>
               ₹{currentBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
             </div>
+            {pendingReceiptAmount > 0 && (
+              <div style={{ fontSize: '0.74rem', fontWeight: 600, color: '#0E7490', marginTop: '4px' }}>
+                + ₹{pendingReceiptAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })} pending receipt ({pendingReceiptCount})
+              </div>
+            )}
           </div>
         </div>
 
@@ -210,16 +270,23 @@ export const PettyCashCeoView: React.FC<PettyCashCeoViewProps> = ({
             backgroundColor: '#FFFFFF',
             transition: 'all 0.2s ease',
           }}
-          title="Cumulative confirmed credits"
+          title="Confirmed & credited petty cash allocations"
         >
           <div className="kpi-card-header">
-            <span style={{ fontWeight: 700, color: '#64748B' }}>TOTAL ALLOCATED TO DATE</span>
+            <span style={{ fontWeight: 700, color: '#64748B' }}>
+              {isPeriodFiltered ? `ALLOCATED (${periodLabel.toUpperCase()})` : 'TOTAL ALLOCATED TO DATE'}
+            </span>
             <div className="kpi-icon-wrapper emerald" style={{ color: '#10B981' }}><ShieldCheck size={16} /></div>
           </div>
           <div className="kpi-card-body">
             <div className="kpi-value" style={{ color: '#059669' }}>
               ₹{totalReceived.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
             </div>
+            {pendingReceiptAmount > 0 && (
+              <div style={{ fontSize: '0.74rem', fontWeight: 600, color: '#D97706', marginTop: '4px' }}>
+                ₹{pendingReceiptAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })} awaiting receipt
+              </div>
+            )}
           </div>
         </div>
 
@@ -234,7 +301,9 @@ export const PettyCashCeoView: React.FC<PettyCashCeoViewProps> = ({
           title="Verified daily operational expenses"
         >
           <div className="kpi-card-header">
-            <span style={{ fontWeight: 700, color: '#64748B' }}>TOTAL SPENT & VOUCHERED</span>
+            <span style={{ fontWeight: 700, color: '#64748B' }}>
+              {isPeriodFiltered ? `SPENT (${periodLabel.toUpperCase()})` : 'TOTAL SPENT & VOUCHERED'}
+            </span>
             <div className="kpi-icon-wrapper rose" style={{ color: '#EF4444' }}><TrendingDown size={16} /></div>
           </div>
           <div className="kpi-card-body">
