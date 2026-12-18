@@ -1,19 +1,21 @@
 import crypto from 'crypto';
-import { hasDatabaseColumn, query } from '../config/database.js';
+import { hasDatabaseColumn, hasDatabaseTable, query } from '../config/database.js';
 import { env } from '../config/env.js';
 export const REFRESH_COOKIE_NAME = 'businz_hrms_rt';
-// Extended mobile/web session longevity to eliminate unexpected weekly logouts:
-// - 30-day sliding inactivity window (extended on every refresh)
-// - 90-day hard ceiling before requiring fresh sign-in
-// - 120-second rotation grace window so weak cellular drops or concurrent retries never falsely revoke sessions
-export const SLIDING_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-export const ABSOLUTE_MAX_TTL_MS = 90 * 24 * 60 * 60 * 1000;
-export const ROTATION_GRACE_MS = 120 * 1000;
+// Persistent employee/mobile login longevity:
+// Once signed in, employees remain authenticated until they explicitly log out,
+// change their password, are deactivated, or their company workspace is suspended.
+// - 365-day sliding inactivity window (extended by +365 days on every refresh)
+// - 10-year hard ceiling so active staff are never forcibly signed out
+// - 300-second rotation grace window for rotating cookie sessions
+export const SLIDING_TTL_MS = 365 * 24 * 60 * 60 * 1000;
+export const ABSOLUTE_MAX_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+export const ROTATION_GRACE_MS = 300 * 1000;
 const isIsolatedTestEnv = () => (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true' || env.NODE_ENV === 'test') &&
     !query?.mock;
 const hashRefreshToken = (rawToken) => crypto.createHash('sha256').update(rawToken).digest('hex');
 const generateRawRefreshToken = () => crypto.randomBytes(48).toString('base64url');
-// In-memory store strictly for isolated unit tests (and DB-unavailable fallback safety)
+// In-memory store strictly for isolated unit tests without a DB mock
 const memorySessionsByHash = new Map();
 let schemaEnsured = false;
 let schemaEnsurePromise = null;
@@ -25,6 +27,15 @@ async function ensureRefreshTable() {
     if (!schemaEnsurePromise) {
         schemaEnsurePromise = (async () => {
             try {
+                // Non-owner application roles (e.g. hrms_app_user with NOBYPASSRLS) have
+                // SELECT/INSERT/UPDATE/DELETE privileges on public.auth_refresh_tokens,
+                // NOT table ownership for CREATE INDEX. Verify table existence first so
+                // production NEVER fails DDL ownership checks and falls back to RAM!
+                const exists = await hasDatabaseTable('auth_refresh_tokens');
+                if (exists) {
+                    schemaEnsured = true;
+                    return;
+                }
                 await query(`
           CREATE TABLE IF NOT EXISTS public.auth_refresh_tokens (
             id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -61,7 +72,12 @@ async function ensureRefreshTable() {
         await schemaEnsurePromise;
         return true;
     }
-    catch {
+    catch (err) {
+        // In production, never silently fall back to an empty RAM Map — propagating
+        // the error causes /auth/refresh to return 503 (transient) instead of 401 logout.
+        if (env.NODE_ENV === 'production' && !isIsolatedTestEnv()) {
+            throw err;
+        }
         return false;
     }
 }
@@ -88,6 +104,8 @@ const mapRow = (row) => ({
 export class RefreshSessionRepository {
     resetMemoryStoreForTests() {
         memorySessionsByHash.clear();
+        schemaEnsured = false;
+        schemaEnsurePromise = null;
     }
     hashToken(token) {
         return hashRefreshToken(token);
@@ -97,8 +115,10 @@ export class RefreshSessionRepository {
         const tokenHash = hashRefreshToken(rawToken);
         const tokenFamily = crypto.randomUUID();
         const now = Date.now();
-        const expiresAt = new Date(now + SLIDING_TTL_MS);
-        const absoluteExpiresAt = new Date(now + ABSOLUTE_MAX_TTL_MS);
+        const slidingMs = Math.max(60_000, Number(params.slidingTtlMs || SLIDING_TTL_MS));
+        const absoluteMs = Math.max(slidingMs, Number(params.absoluteMaxTtlMs || ABSOLUTE_MAX_TTL_MS));
+        const expiresAt = new Date(now + slidingMs);
+        const absoluteExpiresAt = new Date(now + absoluteMs);
         const authMethod = params.authMethod || 'password';
         const useDb = await ensureRefreshTable();
         if (!useDb) {
@@ -292,6 +312,98 @@ export class RefreshSessionRepository {
             status: 'ROTATED',
             session: insertRes.rows[0] ? mapRow(insertRes.rows[0]) : existing,
             newRefreshToken: newRawToken,
+            newExpiresAt: nextExpiry,
+        };
+    }
+    /**
+     * Persistent non-rotating sliding renewal for native mobile clients.
+     * Extends `expires_at` by +SLIDING_TTL_MS in PostgreSQL without invalidating
+     * the device's stored refresh token, so dropped cellular responses or concurrent
+     * background/foreground wakes NEVER trigger false REPLAY_DETECTED logouts.
+     * Still strictly enforces explicit logout (`revoked_at`), password change revocation,
+     * account deactivation, and absolute expiry ceilings (including short Super Admin windows).
+     */
+    async renewSession(rawToken, meta) {
+        if (!rawToken || rawToken.length < 24) {
+            return { status: 'INVALID' };
+        }
+        const tokenHash = hashRefreshToken(rawToken);
+        const now = new Date();
+        const slidingMs = Math.max(60_000, Number(meta?.slidingTtlMs || SLIDING_TTL_MS));
+        const useDb = await ensureRefreshTable();
+        if (!useDb) {
+            const existing = memorySessionsByHash.get(tokenHash);
+            if (!existing)
+                return { status: 'INVALID' };
+            if (existing.revokedAt)
+                return { status: 'REVOKED' };
+            if (existing.expiresAt <= now || existing.absoluteExpiresAt <= now)
+                return { status: 'EXPIRED' };
+            // If this token belongs to a family where any token was explicitly revoked, deny renewal
+            for (const rec of memorySessionsByHash.values()) {
+                if (rec.tokenFamily === existing.tokenFamily && rec.revokedAt) {
+                    return { status: 'REVOKED' };
+                }
+            }
+            const effectiveSlidingMs = existing.activeCompanyId === 'platform'
+                ? Math.min(slidingMs, 30 * 60 * 1000)
+                : slidingMs;
+            const nextExpiry = new Date(Math.min(existing.absoluteExpiresAt.getTime(), now.getTime() + effectiveSlidingMs));
+            existing.expiresAt = nextExpiry;
+            existing.lastUsedAt = now;
+            if (meta?.userAgent)
+                existing.userAgent = meta.userAgent.slice(0, 250);
+            if (meta?.ipAddress)
+                existing.ipAddress = meta.ipAddress.slice(0, 64);
+            return {
+                status: 'RENEWED',
+                session: existing,
+                newRefreshToken: rawToken,
+                newExpiresAt: nextExpiry,
+            };
+        }
+        const foundRes = await query(`SELECT * FROM public.auth_refresh_tokens WHERE token_hash = $1 LIMIT 1`, [tokenHash]);
+        if (!foundRes.rows.length) {
+            return { status: 'INVALID' };
+        }
+        const existing = mapRow(foundRes.rows[0]);
+        if (existing.revokedAt) {
+            return { status: 'REVOKED' };
+        }
+        if (existing.expiresAt <= now || existing.absoluteExpiresAt <= now) {
+            return { status: 'EXPIRED' };
+        }
+        // Verify no token in this session family was explicitly revoked (e.g. logout/password reset)
+        const familyRevokedRes = await query(`SELECT EXISTS (
+         SELECT 1 FROM public.auth_refresh_tokens
+         WHERE token_family = $1::uuid AND revoked_at IS NOT NULL
+       ) AS revoked`, [existing.tokenFamily]);
+        if (familyRevokedRes.rows[0]?.revoked) {
+            return { status: 'REVOKED' };
+        }
+        const effectiveSlidingMs = existing.activeCompanyId === 'platform'
+            ? Math.min(slidingMs, 30 * 60 * 1000)
+            : slidingMs;
+        const nextExpiry = new Date(Math.min(existing.absoluteExpiresAt.getTime(), now.getTime() + effectiveSlidingMs));
+        const updatedRes = await query(`UPDATE public.auth_refresh_tokens
+       SET expires_at = $2,
+           last_used_at = NOW(),
+           user_agent = COALESCE($3, user_agent),
+           ip_address = COALESCE($4, ip_address)
+       WHERE id = $1::uuid AND revoked_at IS NULL
+       RETURNING *`, [
+            existing.id,
+            nextExpiry.toISOString(),
+            meta?.userAgent ? meta.userAgent.slice(0, 250) : null,
+            meta?.ipAddress ? meta.ipAddress.slice(0, 64) : null,
+        ]);
+        if (!updatedRes.rows.length) {
+            return { status: 'REVOKED' };
+        }
+        return {
+            status: 'RENEWED',
+            session: mapRow(updatedRes.rows[0]),
+            newRefreshToken: rawToken,
             newExpiresAt: nextExpiry,
         };
     }

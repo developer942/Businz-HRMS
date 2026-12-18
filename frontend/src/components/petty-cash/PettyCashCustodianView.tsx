@@ -35,6 +35,7 @@ interface PettyCashCustodianViewProps {
   disbursements: PettyCashDisbursement[];
   expenses: PettyCashExpense[];
   ledger: PettyCashLedgerEntry[];
+  isPeriodFiltered?: boolean;
   onOpenRequestModal: () => void;
   onOpenAddExpenseModal: () => void;
   onOpenConfirmReceiptModal: (disbursement: PettyCashDisbursement) => void;
@@ -48,6 +49,7 @@ export const PettyCashCustodianView: React.FC<PettyCashCustodianViewProps> = ({
   disbursements,
   expenses,
   ledger,
+  isPeriodFiltered = false,
   onOpenRequestModal,
   onOpenAddExpenseModal,
   onOpenConfirmReceiptModal,
@@ -125,14 +127,18 @@ export const PettyCashCustodianView: React.FC<PettyCashCustodianViewProps> = ({
   const computedTotalReceived = disbursements
     .filter((d) => d.status === 'DISBURSED' || d.status === 'CONFIRMED')
     .reduce((sum, d) => sum + Number(d.disbursed_amount || 0), 0);
-  const totalReceived = activeAccount?.total_cash_received != null && Number(activeAccount.total_cash_received) > 0
+  const totalReceived = isPeriodFiltered
+    ? computedTotalReceived
+    : activeAccount?.total_cash_received != null && Number(activeAccount.total_cash_received) > 0
     ? Number(activeAccount.total_cash_received)
     : computedTotalReceived;
 
   const computedTotalSpent = expenses
     .filter((e) => !e.is_reversed && e.status !== 'REVERSED')
     .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-  const totalSpent = activeAccount?.total_spent != null && Number(activeAccount.total_spent) > 0
+  const totalSpent = isPeriodFiltered
+    ? computedTotalSpent
+    : activeAccount?.total_spent != null && Number(activeAccount.total_spent) > 0
     ? Number(activeAccount.total_spent)
     : computedTotalSpent;
   const lowThreshold = Number(activeAccount?.low_balance_threshold || 1000);

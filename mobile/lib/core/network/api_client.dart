@@ -106,21 +106,25 @@ class ApiClient {
         token != null &&
         token.isNotEmpty &&
         _isJwtNearExpiry(token)) {
-      final proactive = await _singleFlightRefresh();
-      if (proactive == _RefreshOutcome.refreshed) {
-        token = await _sessionStore.readAccessToken();
-      } else if (proactive == _RefreshOutcome.transientFailure) {
-        // Offline or temporary server restart: keep session intact without logging out.
-        throw const ApiException(
-          'Unable to reach the HRMS server. Check your connection and try again.',
-          statusCode: 503,
-          code: 'REFRESH_TRANSIENT_FAILURE',
-        );
+      final hasRefresh = (await _sessionStore.readRefreshToken())?.isNotEmpty == true;
+      if (hasRefresh) {
+        final proactive = await _singleFlightRefresh();
+        if (proactive == _RefreshOutcome.refreshed) {
+          token = await _sessionStore.readAccessToken();
+        } else if (proactive == _RefreshOutcome.transientFailure) {
+          // Offline or temporary server restart: keep session intact without logging out.
+          throw const ApiException(
+            'Unable to reach the HRMS server. Check your connection and try again.',
+            statusCode: 503,
+            code: 'REFRESH_TRANSIENT_FAILURE',
+          );
+        }
       }
     }
 
     final headers = <String, String>{
       'Accept': 'application/json',
+      'X-Client-Platform': 'mobile',
       if (body != null) 'Content-Type': 'application/json',
       if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
     };
@@ -221,67 +225,80 @@ class ApiClient {
     if (refreshToken == null || refreshToken.isEmpty) {
       return _RefreshOutcome.revoked;
     }
-    try {
-      final response = await _request(
-        'POST',
-        '/auth/refresh',
-        body: {'refreshToken': refreshToken},
-        authenticated: false,
-        retryAfterRefresh: false,
-      );
-      final data = _dataMap(response);
-      final access = data['accessToken']?.toString();
-      final existingUser = await _sessionStore.readUser();
-      final freshUserRaw = data['user'];
-      final mergedUser = freshUserRaw is Map
-          ? <String, dynamic>{
-              ...?existingUser,
-              ...Map<String, dynamic>.from(freshUserRaw),
-            }
-          : existingUser;
-      if (access == null || access.isEmpty || mergedUser == null) {
+
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final response = await _request(
+          'POST',
+          '/auth/refresh',
+          body: {'refreshToken': refreshToken},
+          authenticated: false,
+          retryAfterRefresh: false,
+        );
+        final data = _dataMap(response);
+        final access = data['accessToken']?.toString();
+        final existingUser = await _sessionStore.readUser();
+        final freshUserRaw = data['user'];
+        final mergedUser = freshUserRaw is Map
+            ? <String, dynamic>{
+                ...?existingUser,
+                ...Map<String, dynamic>.from(freshUserRaw),
+              }
+            : existingUser;
+        if (access == null || access.isEmpty || mergedUser == null) {
+          return _RefreshOutcome.transientFailure;
+        }
+        final nextRefresh = data['refreshToken']?.toString();
+        await _sessionStore.save(
+          accessToken: access,
+          refreshToken:
+              (nextRefresh != null && nextRefresh.isNotEmpty)
+                  ? nextRefresh
+                  : refreshToken,
+          user: mergedUser,
+        );
+        final companyId =
+            (mergedUser['companyId'] ?? mergedUser['company_id'] ?? '')
+                .toString()
+                .trim();
+        final rawMods = mergedUser['enabledModules'];
+        if (companyId.isNotEmpty && rawMods is List) {
+          await _sessionStore.saveCompanyEntitlements(
+            companyId: companyId,
+            enabledModules: rawMods
+                .map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toList(growable: false),
+            isGrandfathered: mergedUser['isGrandfathered'] == true,
+            subscriptionStatus: mergedUser['subscriptionStatus']?.toString(),
+          );
+        }
+        return _RefreshOutcome.refreshed;
+      } on ApiException catch (error) {
+        if (error.isUnauthorized ||
+            error.code == 'ACCOUNT_DEACTIVATED' ||
+            error.code == 'COMPANY_SUSPENDED' ||
+            error.code == 'COMPANY_ARCHIVED' ||
+            error.code == 'REFRESH_TOKEN_EXPIRED' ||
+            error.code == 'REFRESH_TOKEN_INVALID' ||
+            error.code == 'REFRESH_TOKEN_MISSING' ||
+            error.code == 'HRMS_TOKEN_REVOKED') {
+          return _RefreshOutcome.revoked;
+        }
+        if (attempt == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          continue;
+        }
+        return _RefreshOutcome.transientFailure;
+      } catch (_) {
+        if (attempt == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          continue;
+        }
         return _RefreshOutcome.transientFailure;
       }
-      final nextRefresh = data['refreshToken']?.toString();
-      await _sessionStore.save(
-        accessToken: access,
-        refreshToken:
-            (nextRefresh != null && nextRefresh.isNotEmpty)
-                ? nextRefresh
-                : refreshToken,
-        user: mergedUser,
-      );
-      final companyId =
-          (mergedUser['companyId'] ?? mergedUser['company_id'] ?? '')
-              .toString()
-              .trim();
-      final rawMods = mergedUser['enabledModules'];
-      if (companyId.isNotEmpty && rawMods is List) {
-        await _sessionStore.saveCompanyEntitlements(
-          companyId: companyId,
-          enabledModules: rawMods
-              .map((e) => e.toString().trim())
-              .where((e) => e.isNotEmpty)
-              .toList(growable: false),
-          isGrandfathered: mergedUser['isGrandfathered'] == true,
-          subscriptionStatus: mergedUser['subscriptionStatus']?.toString(),
-        );
-      }
-      return _RefreshOutcome.refreshed;
-    } on ApiException catch (error) {
-      if (error.isUnauthorized ||
-          error.code == 'ACCOUNT_DEACTIVATED' ||
-          error.code == 'COMPANY_SUSPENDED' ||
-          error.code == 'COMPANY_ARCHIVED' ||
-          error.code == 'REFRESH_TOKEN_EXPIRED' ||
-          error.code == 'REFRESH_TOKEN_INVALID' ||
-          error.code == 'HRMS_TOKEN_REVOKED') {
-        return _RefreshOutcome.revoked;
-      }
-      return _RefreshOutcome.transientFailure;
-    } catch (_) {
-      return _RefreshOutcome.transientFailure;
     }
+    return _RefreshOutcome.transientFailure;
   }
 
   static Map<String, dynamic> _decode(String body) {

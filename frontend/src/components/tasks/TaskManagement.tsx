@@ -27,6 +27,11 @@ import { isCeoOrHrRole } from '../../utils/roleAccess';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { downloadCSV, downloadExcel, downloadPDF } from '../../utils/exportUtils';
 import { ExportDropdown } from '../common/ExportDropdown';
+import {
+  CalendarMonthYearFilter,
+  getCurrentCalendarMonthYear,
+  matchesCalendarMonthYearRange,
+} from '../common/CalendarMonthYearFilter';
 
 export const TaskManagement: React.FC = () => {
   const {
@@ -83,6 +88,9 @@ export const TaskManagement: React.FC = () => {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [dueFilter, setDueFilter] = useState<string>('All');
+  const initialCalendarPeriod = useMemo(() => getCurrentCalendarMonthYear(), []);
+  const [selectedMonth, setSelectedMonth] = useState<string>(initialCalendarPeriod.month);
+  const [selectedYear, setSelectedYear] = useState<string>(initialCalendarPeriod.year);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);
 
@@ -146,8 +154,21 @@ export const TaskManagement: React.FC = () => {
     return isAssignee || isResponsible || isAssigner;
   };
 
+  const monthScopedTasks = useMemo(() => {
+    if (selectedMonth === 'ALL' && selectedYear === 'ALL') return enhancedTasks;
+    return enhancedTasks.filter(t =>
+      matchesCalendarMonthYearRange(
+        t.startDate || t.createdAt,
+        t.dueDate,
+        selectedMonth,
+        selectedYear,
+        t.createdAt
+      )
+    );
+  }, [enhancedTasks, selectedMonth, selectedYear]);
+
   const kpis = useMemo(() => {
-    const relevantTasks = isManagerOrAdmin ? enhancedTasks : enhancedTasks.filter(t => isInvolvedInTask(t));
+    const relevantTasks = isManagerOrAdmin ? monthScopedTasks : monthScopedTasks.filter(t => isInvolvedInTask(t));
 
     const total = relevantTasks.length;
     const open = relevantTasks.filter(t => t.overallStatus === 'OPEN').length;
@@ -225,7 +246,7 @@ export const TaskManagement: React.FC = () => {
       teamTasksCount,
       dailyReportsCount
     };
-  }, [enhancedTasks, currentUser, currentEmpRecord, isManagerOrAdmin, myReadKey]);
+  }, [monthScopedTasks, enhancedTasks, currentUser, currentEmpRecord, isManagerOrAdmin, myReadKey]);
 
   // Clear unseen badges for the active tab whenever the user opens/views that tab
   useEffect(() => {
@@ -337,7 +358,7 @@ export const TaskManagement: React.FC = () => {
       return;
     }
 
-    const exportSource = isManagerOrAdmin ? enhancedTasks : enhancedTasks.filter(t => isInvolvedInTask(t));
+    const exportSource = isManagerOrAdmin ? monthScopedTasks : monthScopedTasks.filter(t => isInvolvedInTask(t));
 
     if (exportSource.length === 0) {
       alert('No task records available to export.');
@@ -487,6 +508,15 @@ export const TaskManagement: React.FC = () => {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+          <CalendarMonthYearFilter
+            variant="icon"
+            month={selectedMonth}
+            year={selectedYear}
+            onMonthChange={setSelectedMonth}
+            onYearChange={setSelectedYear}
+            allowAll
+          />
+
           {/* Mobile Search Icon Button (Matches Reference Image Screen 1) */}
           <button
             type="button"
@@ -779,6 +809,8 @@ export const TaskManagement: React.FC = () => {
           onViewTask={id => setSelectedTaskId(id)}
           externalStatusFilter={statusFilter}
           externalDueFilter={dueFilter}
+          selectedMonth={selectedMonth}
+          selectedYear={selectedYear}
           onClearExternalFilters={() => {
             setStatusFilter('All');
             setDueFilter('All');

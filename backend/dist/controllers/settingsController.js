@@ -144,6 +144,9 @@ export const getCompanySmtpConfig = async (req, res, next) => {
                 success: true,
                 data: {
                     configured: false,
+                    connected: false,
+                    verifiedAt: null,
+                    disconnectedAt: null,
                     companyId,
                     smtpHost: 'smtp.gmail.com',
                     smtpPort: 587,
@@ -151,14 +154,20 @@ export const getCompanySmtpConfig = async (req, res, next) => {
                     senderEmail: '',
                     senderName: '',
                     hasPassword: false,
+                    maskedPassword: '',
                 },
             });
             return;
         }
+        const hasCredentials = Boolean(config.senderEmail && config.appPasswordEncrypted);
+        const isConnected = Boolean(config.connected && hasCredentials);
         res.status(200).json({
             success: true,
             data: {
-                configured: true,
+                configured: isConnected,
+                connected: isConnected,
+                verifiedAt: config.verifiedAt || null,
+                disconnectedAt: config.disconnectedAt || null,
                 companyId: config.companyId,
                 smtpHost: config.smtpHost,
                 smtpPort: config.smtpPort,
@@ -176,7 +185,7 @@ export const getCompanySmtpConfig = async (req, res, next) => {
     }
 };
 /**
- * Saves and encrypts company-specific SMTP configuration
+ * Saves and encrypts company-specific SMTP configuration and marks it persistently connected.
  */
 export const saveCompanySmtpConfig = async (req, res, next) => {
     try {
@@ -195,19 +204,38 @@ export const saveCompanySmtpConfig = async (req, res, next) => {
             return;
         }
         const { smtpHost, smtpPort, secure, senderEmail, senderName, appPassword } = validation.data;
+        const existing = await settingsRepository.getCompanySmtpConfig(companyId);
+        const cleanIncomingPass = (appPassword || '').replace(/\s+/g, '').trim();
+        const hasNewPass = Boolean(cleanIncomingPass && !cleanIncomingPass.includes('•'));
+        if (!hasNewPass && !existing?.appPasswordEncrypted) {
+            res.status(400).json({
+                success: false,
+                error: {
+                    code: 'SMTP_CONFIG_INVALID',
+                    message: 'Google Account App Password (16 characters) is required to save SMTP configuration.',
+                    details: [],
+                },
+            });
+            return;
+        }
         const saved = await settingsRepository.saveCompanySmtpConfig(companyId, {
             smtpHost,
             smtpPort,
             secure,
             senderEmail,
             senderName,
-            appPassword,
+            appPassword: hasNewPass ? cleanIncomingPass : undefined,
+            connected: true,
+            disconnectedAt: null,
         });
         res.status(200).json({
             success: true,
-            message: 'SMTP configuration saved and encrypted successfully.',
+            message: 'SMTP configuration saved, encrypted, and connected permanently until disconnected.',
             data: {
-                configured: true,
+                configured: saved.connected,
+                connected: saved.connected,
+                verifiedAt: saved.verifiedAt || null,
+                disconnectedAt: saved.disconnectedAt || null,
                 companyId: saved.companyId,
                 smtpHost: saved.smtpHost,
                 smtpPort: saved.smtpPort,
@@ -215,6 +243,7 @@ export const saveCompanySmtpConfig = async (req, res, next) => {
                 senderEmail: saved.senderEmail,
                 senderName: saved.senderName,
                 hasPassword: Boolean(saved.appPasswordEncrypted),
+                maskedPassword: saved.appPasswordEncrypted ? '••••••••••••••••' : '',
                 updatedAt: saved.updatedAt,
             },
         });
@@ -225,6 +254,7 @@ export const saveCompanySmtpConfig = async (req, res, next) => {
 };
 /**
  * Tests live handshake with the target SMTP relay (e.g. smtp.gmail.com:587)
+ * and persists `connected: true` in PostgreSQL so it remains connected across restarts.
  */
 export const testCompanySmtpConnection = async (req, res, next) => {
     try {
@@ -243,7 +273,7 @@ export const testCompanySmtpConnection = async (req, res, next) => {
             });
             return;
         }
-        const { smtpHost, smtpPort, secure, senderEmail, appPassword, testRecipientEmail } = validation.data;
+        const { smtpHost, smtpPort, secure, senderEmail, senderName, appPassword, testRecipientEmail } = validation.data;
         const result = await verifySmtpConnection({
             companyId,
             smtpHost,
@@ -253,19 +283,41 @@ export const testCompanySmtpConnection = async (req, res, next) => {
             appPassword,
             testRecipientEmail,
         });
-        // Automatically persist verified SMTP configuration in PostgreSQL company_settings
+        // Durably persist verified SMTP configuration and connected=true in PostgreSQL
+        let saved = null;
         if (result.success) {
-            await settingsRepository.saveCompanySmtpConfig(companyId, {
+            saved = await settingsRepository.saveCompanySmtpConfig(companyId, {
                 smtpHost,
                 smtpPort,
                 secure,
                 senderEmail,
+                senderName,
                 appPassword,
-            }).catch(() => { });
+                connected: true,
+                verifiedAt: new Date().toISOString(),
+                disconnectedAt: null,
+            });
         }
         res.status(200).json({
             success: true,
             message: result.message,
+            data: saved
+                ? {
+                    configured: saved.connected,
+                    connected: saved.connected,
+                    verifiedAt: saved.verifiedAt || null,
+                    disconnectedAt: null,
+                    companyId: saved.companyId,
+                    smtpHost: saved.smtpHost,
+                    smtpPort: saved.smtpPort,
+                    secure: saved.secure,
+                    senderEmail: saved.senderEmail,
+                    senderName: saved.senderName,
+                    hasPassword: Boolean(saved.appPasswordEncrypted),
+                    maskedPassword: saved.appPasswordEncrypted ? '••••••••••••••••' : '',
+                    updatedAt: saved.updatedAt,
+                }
+                : undefined,
         });
     }
     catch (err) {
@@ -276,6 +328,38 @@ export const testCompanySmtpConnection = async (req, res, next) => {
                 message: err.message || 'SMTP Authentication failed. Please check host, port, email, and 16-digit App Password.',
             },
         });
+    }
+};
+/**
+ * Explicitly disconnects the company's Google Workspace / Gmail SMTP integration in PostgreSQL.
+ * SMTP remains permanently connected until an authorized administrator triggers this endpoint.
+ */
+export const disconnectCompanySmtpConfig = async (req, res, next) => {
+    try {
+        const companyId = resolveSettingsCompanyId(req);
+        const disconnected = await settingsRepository.disconnectCompanySmtpConfig(companyId);
+        res.status(200).json({
+            success: true,
+            message: 'Google Workspace / Gmail SMTP disconnected. Outgoing emails will pause until reconnected.',
+            data: {
+                configured: false,
+                connected: false,
+                verifiedAt: disconnected.verifiedAt || null,
+                disconnectedAt: disconnected.disconnectedAt || null,
+                companyId: disconnected.companyId,
+                smtpHost: disconnected.smtpHost,
+                smtpPort: disconnected.smtpPort,
+                secure: disconnected.secure,
+                senderEmail: disconnected.senderEmail,
+                senderName: disconnected.senderName,
+                hasPassword: Boolean(disconnected.appPasswordEncrypted),
+                maskedPassword: disconnected.appPasswordEncrypted ? '••••••••••••••••' : '',
+                updatedAt: disconnected.updatedAt,
+            },
+        });
+    }
+    catch (err) {
+        next(err);
     }
 };
 // ============================================================================

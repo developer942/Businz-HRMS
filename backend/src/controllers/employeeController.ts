@@ -1090,6 +1090,7 @@ export const sendEmployeeCredentials = async (
       employeeCode: emp.employeeId,
       setupUrl,
       loginUrl: baseLoginUrl,
+      companyId,
     });
 
     // Record comprehensive audit log

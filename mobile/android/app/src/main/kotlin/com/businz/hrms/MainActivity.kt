@@ -75,19 +75,19 @@ class MainActivity : FlutterActivity() {
                     if (key.isNullOrEmpty() || value == null) {
                         result.success(null)
                     } else {
-                        prefs.edit().putString(key, value).apply()
+                        prefs.edit().putString(key, value).commit()
                         result.success(null)
                     }
                 }
                 "delete" -> {
                     val key = call.argument<String>("key")
                     if (!key.isNullOrEmpty()) {
-                        prefs.edit().remove(key).apply()
+                        prefs.edit().remove(key).commit()
                     }
                     result.success(null)
                 }
                 "deleteAll" -> {
-                    prefs.edit().clear().apply()
+                    prefs.edit().clear().commit()
                     result.success(null)
                 }
                 else -> result.notImplemented()

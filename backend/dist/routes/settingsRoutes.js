@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getCompanySettings, updateCompanySettings, getGeofenceSettings, updateGeofenceSettings, getAttendanceSettings, updateAttendanceSettings, getCompanySmtpConfig, saveCompanySmtpConfig, testCompanySmtpConnection, getMetaAdsConfig, saveMetaAdsConfig, testMetaAdsConnection, getBiometricsConfig, saveBiometricsConfig, testBiometricsConnection, getAccountingConfig, saveAccountingConfig, testAccountingConnection, getSmsOtpConfig, saveSmsOtpConfig, testSmsOtpConnection, } from '../controllers/settingsController.js';
+import { getCompanySettings, updateCompanySettings, getGeofenceSettings, updateGeofenceSettings, getAttendanceSettings, updateAttendanceSettings, getCompanySmtpConfig, saveCompanySmtpConfig, testCompanySmtpConnection, disconnectCompanySmtpConfig, getMetaAdsConfig, saveMetaAdsConfig, testMetaAdsConnection, getBiometricsConfig, saveBiometricsConfig, testBiometricsConnection, getAccountingConfig, saveAccountingConfig, testAccountingConnection, getSmsOtpConfig, saveSmsOtpConfig, testSmsOtpConnection, } from '../controllers/settingsController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import { requireRoles } from '../middleware/rbacMiddleware.js';
 import { parseGoogleMapsLink } from '../utils/googleMapsParser.js';
@@ -152,9 +152,10 @@ settingsRouter.put('/company', requireRoles(['Super Admin', 'CEO', 'HR Manager',
 // Geofence Attendance Settings (Write restricted strictly to authorized HR / CEO / Admin roles)
 settingsRouter.put('/geofence', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'HR', 'Admin', 'ERP Administrator']), updateGeofenceSettings);
 // Company SMTP Relay Configuration (Google Workspace / Gmail / Custom SMTP)
-settingsRouter.get('/smtp/config', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin']), getCompanySmtpConfig);
-settingsRouter.post('/smtp/config', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin']), saveCompanySmtpConfig);
-settingsRouter.post('/smtp/test-connection', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin']), testCompanySmtpConnection);
+settingsRouter.get('/smtp/config', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'HR', 'Admin']), getCompanySmtpConfig);
+settingsRouter.post('/smtp/config', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'HR', 'Admin']), saveCompanySmtpConfig);
+settingsRouter.post('/smtp/test-connection', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'HR', 'Admin']), testCompanySmtpConnection);
+settingsRouter.post('/smtp/disconnect', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'HR', 'Admin']), disconnectCompanySmtpConfig);
 // Meta Ads (Facebook & Instagram Lead Sync)
 settingsRouter.get('/meta-ads/config', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin']), getMetaAdsConfig);
 settingsRouter.post('/meta-ads/config', requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin']), saveMetaAdsConfig);

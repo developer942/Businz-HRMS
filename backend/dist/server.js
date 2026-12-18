@@ -5,6 +5,7 @@ import { purgePreviousMonthAttendancePhotos } from './services/attendancePhotoRe
 import { migrateUnknownContactsToOptedIn } from './services/consentDefaultMigrationService.js';
 import { ensureGpsAlertSchemaAndConsolidate } from './services/gpsAlertEngine.js';
 import { saasSystemJobsService } from './services/saasSystemJobsService.js';
+import { settingsRepository } from './repositories/settingsRepository.js';
 const server = app.listen(env.PORT, () => {
     console.log(`=======================================================`);
     console.log(`🚀 Businz Enterprise HRMS Production Backend`);
@@ -20,6 +21,15 @@ const server = app.listen(env.PORT, () => {
     migrateUnknownContactsToOptedIn().catch(() => { });
     // Idempotent migration 048: deduplicate GPS alerts, enforce unique open alert index & preserve event history
     ensureGpsAlertSchemaAndConsolidate().catch(() => { });
+    // Hydrate and log persisted company SMTP status on boot (non-secret) so restarts never rely on manual re-testing
+    settingsRepository
+        .getCompanySmtpConfig('company-a')
+        .then((cfg) => {
+        if (cfg && cfg.senderEmail) {
+            console.log(`[SMTP CONFIG] Loaded persistent company SMTP for company-a: ${cfg.smtpHost}:${cfg.smtpPort} (${cfg.senderEmail}) [connected=${cfg.connected}]`);
+        }
+    })
+        .catch(() => { });
 });
 // Background Attendance Day Cycle Expiry Sweep (every 5 minutes):
 // Marks overdue unclosed previous-day sessions as Miss Punch Out (Missing Punch, check_out = NULL)

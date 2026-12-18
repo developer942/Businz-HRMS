@@ -56,6 +56,10 @@ class SecureSessionStore {
       );
       if (fallbackValue != null && fallbackValue.isNotEmpty) {
         _memoryMirror[cKey] = fallbackValue;
+        // Self-heal FlutterSecureStorage if Android Keystore reset after OS update
+        try {
+          await _storage.write(key: key, value: fallbackValue);
+        } catch (_) {}
         return fallbackValue;
       }
     } catch (_) {

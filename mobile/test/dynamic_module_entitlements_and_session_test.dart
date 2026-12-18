@@ -1084,5 +1084,74 @@ void main() {
       // Let HomeShell's 250ms post-frame boot timer settle cleanly before teardown
       await tester.pump(const Duration(milliseconds: 300));
     });
+
+    test('Persistent Mobile Login: sends X-Client-Platform header and recovers automatically from a transient 503 blip during /auth/refresh', () async {
+      final store = _MemorySessionStore()
+        ..accessToken = _makeJwt(expSeconds: 1000) // expired access JWT
+        ..refreshToken = 'persistent-mobile-rt-1234567890'
+        ..user = const {
+          'id': 'u-mob-1',
+          'employeeId': 'VRM-027',
+          'name': 'Ahilesh',
+          'email': 'emp@vrm.local',
+          'role': 'Employee',
+          'companyId': 'company-a',
+          'isGrandfathered': true,
+        };
+
+      var refreshAttempts = 0;
+      String? capturedPlatformHeader;
+      final freshJwt = _makeJwt(
+        expSeconds:
+            DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000 + 7 * 86400,
+      );
+
+      final client = ApiClient(
+        sessionStore: store,
+        httpClient: MockClient((req) async {
+          capturedPlatformHeader = req.headers['X-Client-Platform'];
+          if (req.url.path.endsWith('/auth/refresh')) {
+            refreshAttempts++;
+            if (refreshAttempts == 1) {
+              // First attempt hits transient server restart 503
+              return http.Response(
+                jsonEncode({'success': false, 'error': {'message': 'Restarting'}}),
+                503,
+              );
+            }
+            // Retry succeeds and keeps same persistent refresh token
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'data': {
+                  'accessToken': freshJwt,
+                  'refreshToken': 'persistent-mobile-rt-1234567890',
+                  'user': store.user,
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (req.url.path.endsWith('/auth/me')) {
+            return http.Response(
+              jsonEncode({'success': true, 'data': store.user}),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          return http.Response(jsonEncode({'success': true, 'data': {}}), 200);
+        }),
+      );
+
+      final repo = AuthRepository(client, store);
+      final silent = await repo.verifySessionSilently();
+      expect(silent.sessionRevoked, isFalse);
+      expect(silent.user?.employeeId, 'VRM-027');
+      expect(refreshAttempts, 2);
+      expect(capturedPlatformHeader, 'mobile');
+      expect(await store.readAccessToken(), freshJwt);
+      expect(await store.readRefreshToken(), 'persistent-mobile-rt-1234567890');
+    });
   });
 }

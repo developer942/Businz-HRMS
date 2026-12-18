@@ -24,6 +24,7 @@ import {
   MapPin
 } from 'lucide-react';
 import { API_BASE_URL } from '../../config/api';
+import { authService } from '../../services/authService';
 import { customerService } from '../../services/customerService';
 import { validateIntegrationField, getIntegrationErrors } from '../../utils/integrationValidators';
 import {
@@ -113,6 +114,10 @@ export const IntegrationsSettings: React.FC = () => {
             changed = true;
           }
         }
+        if (parsed.google_workspace?.appPassword) {
+          parsed.google_workspace.appPassword = '';
+          changed = true;
+        }
         if (changed) {
           localStorage.setItem('vrm_enterprise_integrations_v6', JSON.stringify(parsed));
           setIntegrationFormValues(prev => ({
@@ -127,8 +132,8 @@ export const IntegrationsSettings: React.FC = () => {
       }
     } catch (e) {}
 
-    const token = sessionStorage.getItem('vrm_auth_token') || localStorage.getItem('vrm_auth_token') || localStorage.getItem('token');
-    const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+    const authedJsonFetch = (url: string) =>
+      authService.authFetch(url).then(r => (r.ok ? r.json() : null));
 
     // 1. Synchronize WhatsApp Meta Cloud API real status from backend
     customerService.getWhatsAppConfig()
@@ -151,13 +156,19 @@ export const IntegrationsSettings: React.FC = () => {
       })
       .catch(() => {});
 
-    // 2. Synchronize Google Workspace SMTP config from backend
-    fetch(`${API_BASE_URL}/settings/smtp/config`, { headers: authHeaders })
-      .then(r => r.json())
+    // 2. Synchronize Google Workspace SMTP persistent connection state from PostgreSQL
+    authedJsonFetch(`${API_BASE_URL}/settings/smtp/config`)
       .then(res => {
         if (res?.success && res.data) {
-          const isLive = Boolean(res.data.configured);
-          setConnectionStatuses(prev => ({ ...prev, google_workspace: isLive ? ('connected' as const) : ('disconnected' as const) }));
+          const isLive = Boolean(res.data.connected ?? res.data.configured);
+          const hasPw = Boolean(res.data.hasPassword);
+          setConnectionStatuses(prev => {
+            const next = { ...prev, google_workspace: isLive ? ('connected' as const) : ('disconnected' as const) };
+            try {
+              localStorage.setItem('vrm_integration_statuses_v3', JSON.stringify(next));
+            } catch {}
+            return next;
+          });
           setIntegrationFormValues(prev => ({
             ...prev,
             google_workspace: {
@@ -165,7 +176,9 @@ export const IntegrationsSettings: React.FC = () => {
               smtpHost: res.data.smtpHost || 'smtp.gmail.com',
               smtpPort: String(res.data.smtpPort || 587),
               senderEmail: res.data.senderEmail || '',
-              appPassword: prev.google_workspace?.appPassword || '',
+              hasSavedPassword: hasPw,
+              verifiedAt: res.data.verifiedAt || null,
+              appPassword: hasPw ? (res.data.maskedPassword || '••••••••••••••••') : '',
             }
           }));
         }
@@ -173,8 +186,7 @@ export const IntegrationsSettings: React.FC = () => {
       .catch(() => {});
 
     // 3. Synchronize Meta Ads config from backend
-    fetch(`${API_BASE_URL}/settings/meta-ads/config`, { headers: authHeaders })
-      .then(r => r.json())
+    authedJsonFetch(`${API_BASE_URL}/settings/meta-ads/config`)
       .then(res => {
         if (res?.success && res.data) {
           const isLive = Boolean(res.data.isConfigured);
@@ -197,8 +209,7 @@ export const IntegrationsSettings: React.FC = () => {
       .catch(() => {});
 
     // 4. Synchronize Biometrics config from backend
-    fetch(`${API_BASE_URL}/settings/biometrics/config`, { headers: authHeaders })
-      .then(r => r.json())
+    authedJsonFetch(`${API_BASE_URL}/settings/biometrics/config`)
       .then(res => {
         if (res?.success && res.data) {
           const isLive = Boolean(res.data.isConfigured);
@@ -221,8 +232,7 @@ export const IntegrationsSettings: React.FC = () => {
       .catch(() => {});
 
     // 5. Synchronize Accounting config from backend
-    fetch(`${API_BASE_URL}/settings/accounting/config`, { headers: authHeaders })
-      .then(r => r.json())
+    authedJsonFetch(`${API_BASE_URL}/settings/accounting/config`)
       .then(res => {
         if (res?.success && res.data) {
           const isLive = Boolean(res.data.isConfigured);
@@ -329,6 +339,11 @@ export const IntegrationsSettings: React.FC = () => {
           }
           if (!parsed.google_workspace.smtpPort) {
             parsed.google_workspace.smtpPort = '587';
+          }
+          // Never keep plaintext SMTP App Password in browser localStorage
+          if (parsed.google_workspace.appPassword && !String(parsed.google_workspace.appPassword).includes('•')) {
+            parsed.google_workspace.appPassword = '';
+            localStorage.setItem('vrm_enterprise_integrations_v6', JSON.stringify(parsed));
           }
         }
         if (parsed.biometrics) {
@@ -437,9 +452,117 @@ export const IntegrationsSettings: React.FC = () => {
     return connectionStatuses[integrationId] === 'connected';
   };
 
-  const handleToggleConnection = (integrationId: string) => {
+  const persistFormValuesWithoutSecrets = (values: Record<string, Record<string, any>>) => {
+    try {
+      const sanitized: Record<string, Record<string, any>> = { ...values };
+      if (sanitized.google_workspace) {
+        sanitized.google_workspace = {
+          ...sanitized.google_workspace,
+          appPassword: '',
+        };
+      }
+      if (sanitized.gemini_ai) {
+        sanitized.gemini_ai = {
+          ...sanitized.gemini_ai,
+          apiKey: '',
+        };
+      }
+      localStorage.setItem('vrm_enterprise_integrations_v6', JSON.stringify(sanitized));
+    } catch {}
+  };
+
+  const handleDisconnectGoogleWorkspace = async () => {
+    const confirmed = window.confirm(
+      'Disconnect Google Workspace / Gmail SMTP? Outgoing emails will pause until you reconnect.'
+    );
+    if (!confirmed) return;
+
+    try {
+      const res = await authService.authFetch(`${API_BASE_URL}/settings/smtp/disconnect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.success === false) {
+        throw new Error(data.error?.message || data.message || 'Failed to disconnect Google Workspace SMTP.');
+      }
+
+      setConnectionStatuses(prev => {
+        const next = { ...prev, google_workspace: 'disconnected' as const };
+        try {
+          localStorage.setItem('vrm_integration_statuses_v3', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+      recordAuditLog(
+        'Google Workspace / Gmail SMTP',
+        '#EA4335',
+        'Disconnected by Admin',
+        'SMTP relay explicitly disconnected in PostgreSQL. Click Connect or Test Connection to reconnect.',
+        'Disconnected'
+      );
+      setTestResult({
+        success: false,
+        message: 'Google Workspace / Gmail SMTP disconnected. Click Test Connection or Save Configuration to reconnect.',
+      });
+      triggerToast('Google Workspace / Gmail SMTP disconnected', 'info');
+    } catch (err: any) {
+      triggerToast(err.message || 'Failed to disconnect Google Workspace SMTP', 'error');
+    }
+  };
+
+  const handleToggleConnection = async (integrationId: string) => {
     const current = connectionStatuses[integrationId];
     const newStatus: 'connected' | 'disconnected' = current === 'connected' ? 'disconnected' : 'connected';
+
+    // Google Workspace SMTP connection state is durably persisted in PostgreSQL
+    if (integrationId === 'google_workspace') {
+      if (newStatus === 'disconnected') {
+        await handleDisconnectGoogleWorkspace();
+        return;
+      }
+      const gVals = integrationFormValues.google_workspace || {};
+      if (gVals.hasSavedPassword && gVals.senderEmail) {
+        try {
+          const res = await authService.authFetch(`${API_BASE_URL}/settings/smtp/test-connection`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              smtpHost: String(gVals.smtpHost || 'smtp.gmail.com').trim(),
+              smtpPort: Number(gVals.smtpPort) || 587,
+              senderEmail: String(gVals.senderEmail || '').trim(),
+              appPassword: '',
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || data.success === false) {
+            throw new Error(data.error?.message || data.message || 'Could not reconnect SMTP');
+          }
+          setConnectionStatuses(prev => {
+            const next = { ...prev, google_workspace: 'connected' as const };
+            try {
+              localStorage.setItem('vrm_integration_statuses_v3', JSON.stringify(next));
+            } catch {}
+            return next;
+          });
+          triggerToast('Google Workspace / Gmail SMTP reconnected permanently', 'success');
+          return;
+        } catch (err: any) {
+          const item = getIntegrationById('google_workspace');
+          if (item) {
+            handleOpenConfig(item);
+            triggerToast(err.message || 'Please verify your Google Workspace SMTP credentials to connect', 'info');
+          }
+          return;
+        }
+      }
+      const item = getIntegrationById('google_workspace');
+      if (item) {
+        handleOpenConfig(item);
+        triggerToast(`Please enter your ${item.name} credentials to connect`, 'info');
+      }
+      return;
+    }
 
     if (newStatus === 'connected') {
       const vals = integrationFormValues[integrationId] || {};
@@ -681,7 +804,7 @@ export const IntegrationsSettings: React.FC = () => {
       tagline: 'Corporate Email Relays & Google Calendar Interview Sync',
       description: 'Send professional company emails (Offer Letters, Payslip notifications, Leave approvals) and synchronize candidate interview slots onto Google Calendar.',
       status: connectionStatuses['google_workspace'] || 'disconnected',
-      lastSynced: connectionStatuses['google_workspace'] === 'connected' ? 'Active' : 'Not configured',
+      lastSynced: connectionStatuses['google_workspace'] === 'connected' ? 'Connected & Verified (PostgreSQL)' : 'Not configured',
       features: [
         'High-deliverability Gmail SMTP relay server',
         'Automatic Google Calendar invite generation for interviews',
@@ -725,8 +848,10 @@ export const IntegrationsSettings: React.FC = () => {
           key: 'appPassword',
           label: 'Google Account App Password (16-digits)',
           type: 'password',
-          required: true,
-          placeholder: 'Enter 16-digit Google App Password',
+          required: !Boolean(integrationFormValues['google_workspace']?.hasSavedPassword),
+          placeholder: integrationFormValues['google_workspace']?.hasSavedPassword
+            ? '•••••••••••••••• (Saved in PostgreSQL — enter new password to replace)'
+            : 'Enter 16-digit Google App Password',
           helperText: 'Generate from myaccount.google.com > Security > 2-Step Verification > App Passwords. Formatting spaces are removed automatically.',
           defaultValue: ''
         },
@@ -1042,28 +1167,36 @@ export const IntegrationsSettings: React.FC = () => {
             smtpHost: gw.smtpHost || 'smtp.gmail.com',
             smtpPort: gw.smtpPort || '587',
             senderEmail: gw.senderEmail || '',
-            appPassword: gw.appPassword || '',
+            appPassword: gw.appPassword || (gw.hasSavedPassword ? '••••••••••••••••' : ''),
           }
         };
       });
 
-      const token = sessionStorage.getItem('vrm_auth_token') || localStorage.getItem('vrm_auth_token') || localStorage.getItem('token');
-      const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-
-      fetch(`${API_BASE_URL}/settings/smtp/config`, {
-        headers: authHeaders
-      })
-        .then(r => r.json())
+      authService.authFetch(`${API_BASE_URL}/settings/smtp/config`)
+        .then(r => (r.ok ? r.json() : null))
         .then(res => {
           if (res?.success && res.data) {
+            const isLive = Boolean(res.data.connected ?? res.data.configured);
+            const hasPw = Boolean(res.data.hasPassword);
+            setConnectionStatuses(prev => {
+              const next = { ...prev, google_workspace: isLive ? ('connected' as const) : ('disconnected' as const) };
+              try {
+                localStorage.setItem('vrm_integration_statuses_v3', JSON.stringify(next));
+              } catch {}
+              return next;
+            });
             setIntegrationFormValues(prev => ({
               ...prev,
               google_workspace: {
                 ...prev.google_workspace,
                 smtpHost: res.data.smtpHost || prev.google_workspace?.smtpHost || 'smtp.gmail.com',
-                smtpPort: res.data.smtpPort || prev.google_workspace?.smtpPort || '587',
+                smtpPort: String(res.data.smtpPort || prev.google_workspace?.smtpPort || '587'),
                 senderEmail: res.data.senderEmail || prev.google_workspace?.senderEmail || '',
-                appPassword: prev.google_workspace?.appPassword || '',
+                hasSavedPassword: hasPw,
+                verifiedAt: res.data.verifiedAt || null,
+                appPassword: hasPw
+                  ? (res.data.maskedPassword || '••••••••••••••••')
+                  : (prev.google_workspace?.appPassword || ''),
               }
             }));
           }
@@ -1404,12 +1537,13 @@ export const IntegrationsSettings: React.FC = () => {
       const host = String(gVals.smtpHost || '').trim() || 'smtp.gmail.com';
       const port = Number(gVals.smtpPort) || 587;
       const senderEmail = String(gVals.senderEmail || '').trim();
-      const cleanPass = String(gVals.appPassword || '').replace(/\s+/g, '').trim();
+      const rawPass = String(gVals.appPassword || '').replace(/\s+/g, '').trim();
+      const cleanPass = rawPass.includes('•') ? '' : rawPass;
 
       try {
-        const res = await fetch(`${API_BASE_URL}/settings/smtp/config`, {
+        const res = await authService.authFetch(`${API_BASE_URL}/settings/smtp/config`, {
           method: 'POST',
-          headers: authHeaders,
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             smtpHost: host,
             smtpPort: port,
@@ -1422,26 +1556,38 @@ export const IntegrationsSettings: React.FC = () => {
           throw new Error(data.error?.message || data.message || 'Failed to persist SMTP configuration in PostgreSQL');
         }
 
+        const isLive = Boolean(data.data?.connected ?? data.data?.configured ?? true);
         const nextFormValues = {
           ...integrationFormValues,
           google_workspace: {
             ...gVals,
             smtpHost: host,
             smtpPort: String(port),
-            senderEmail
+            senderEmail,
+            hasSavedPassword: Boolean(data.data?.hasPassword ?? true),
+            verifiedAt: data.data?.verifiedAt || gVals.verifiedAt || new Date().toISOString(),
+            appPassword: data.data?.maskedPassword || '••••••••••••••••',
           }
         };
         setIntegrationFormValues(nextFormValues);
-        localStorage.setItem('vrm_enterprise_integrations_v6', JSON.stringify(nextFormValues));
+        persistFormValuesWithoutSecrets(nextFormValues);
+
+        setConnectionStatuses(prev => {
+          const next = { ...prev, google_workspace: isLive ? ('connected' as const) : ('disconnected' as const) };
+          try {
+            localStorage.setItem('vrm_integration_statuses_v3', JSON.stringify(next));
+          } catch {}
+          return next;
+        });
 
         recordAuditLog(
           'Google Workspace / Gmail SMTP',
           '#EA4335',
-          'Configuration Saved',
-          `SMTP relay ${host}:${port} for ${senderEmail} safely saved to PostgreSQL.`
+          'Configuration Saved & Connected',
+          `SMTP relay ${host}:${port} for ${senderEmail} saved permanently in PostgreSQL.`
         );
 
-        triggerToast('Google Workspace SMTP configuration saved & safely persisted in PostgreSQL', 'success');
+        triggerToast('Google Workspace SMTP saved & connected permanently', 'success');
         setActiveModalIntegration(null);
       } catch (err: any) {
         setTestResult({ success: false, message: err.message || 'Failed to save SMTP configuration' });
@@ -1755,28 +1901,20 @@ export const IntegrationsSettings: React.FC = () => {
       }
     }
 
-    // 2. Google Workspace SMTP Live Verification
+    // 2. Google Workspace SMTP Live Verification (persists connected=true in PostgreSQL)
     if (activeModalIntegration.id === 'google_workspace') {
       const gVals = integrationFormValues['google_workspace'] || {};
       const host = String(gVals.smtpHost || '').trim() || 'smtp.gmail.com';
       const email = String(gVals.senderEmail || '').trim();
-      const pass = String(gVals.appPassword || '').replace(/\s+/g, '').trim();
+      const rawPass = String(gVals.appPassword || '').replace(/\s+/g, '').trim();
+      const pass = rawPass.includes('•') ? '' : rawPass;
       const port = Number(gVals.smtpPort) || 587;
       const testRecipient = String(gVals.testRecipientEmail || '').trim();
 
-      if (!token) {
-        setIsTestingConnection(false);
-        setTestResult({
-          success: false,
-          message: 'HRMS Authentication Required: Please sign in to an authorized HRMS Administrator account before testing integrations.'
-        });
-        return;
-      }
-
       try {
-        const res = await fetch(`${API_BASE_URL}/settings/smtp/test-connection`, {
+        const res = await authService.authFetch(`${API_BASE_URL}/settings/smtp/test-connection`, {
           method: 'POST',
-          headers: authHeaders,
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             smtpHost: host,
             smtpPort: port,
@@ -1792,20 +1930,39 @@ export const IntegrationsSettings: React.FC = () => {
         }
 
         setIsTestingConnection(false);
-        const nextStatuses = { ...connectionStatuses, google_workspace: 'connected' as const };
-        setConnectionStatuses(nextStatuses);
-        localStorage.setItem('vrm_integration_statuses_v3', JSON.stringify(nextStatuses));
+        setConnectionStatuses(prev => {
+          const next = { ...prev, google_workspace: 'connected' as const };
+          try {
+            localStorage.setItem('vrm_integration_statuses_v3', JSON.stringify(next));
+          } catch {}
+          return next;
+        });
+
+        const nextFormValues = {
+          ...integrationFormValues,
+          google_workspace: {
+            ...gVals,
+            smtpHost: host,
+            smtpPort: String(port),
+            senderEmail: email,
+            hasSavedPassword: true,
+            verifiedAt: data.data?.verifiedAt || new Date().toISOString(),
+            appPassword: data.data?.maskedPassword || '••••••••••••••••',
+          }
+        };
+        setIntegrationFormValues(nextFormValues);
+        persistFormValuesWithoutSecrets(nextFormValues);
 
         recordAuditLog(
           'Google Workspace / Gmail SMTP',
           '#EA4335',
-          'SMTP Handshake Verified',
-          data.message || `Authenticated with ${host}:${port} for sender ${email}. Email dispatch relay active.`,
+          'SMTP Handshake Verified & Connected',
+          data.message || `Authenticated with ${host}:${port} for sender ${email}. Connection persisted permanently until disconnected.`,
           'Active (200 OK)'
         );
         setTestResult({
           success: true,
-          message: data.message || 'Connection successful! SMTP relay verified and Google Workspace connected.'
+          message: data.message || 'Connection successful! SMTP relay verified and permanently connected until disconnected.'
         });
         return;
       } catch (err: any) {
@@ -2099,10 +2256,8 @@ export const IntegrationsSettings: React.FC = () => {
           [fieldKey]: finalValue
         }
       };
-      // Auto-save form values into localStorage on every edit/paste
-      try {
-        localStorage.setItem('vrm_enterprise_integrations_v6', JSON.stringify(updated));
-      } catch (e) {}
+      // Auto-save form values into localStorage (without secrets) on every edit/paste
+      persistFormValuesWithoutSecrets(updated);
       return updated;
     });
 
@@ -2140,8 +2295,8 @@ export const IntegrationsSettings: React.FC = () => {
 
     // 3. Dynamic real-time auto-evaluation of connection status
     setTimeout(() => {
-      // WhatsApp connection is strictly verified by Meta Graph API handshake on backend
-      if (integrationId === 'whatsapp') {
+      // WhatsApp & Google Workspace SMTP connections are strictly persisted & verified on backend
+      if (integrationId === 'whatsapp' || integrationId === 'google_workspace') {
         return;
       }
       const currentVals = {
@@ -2497,6 +2652,24 @@ export const IntegrationsSettings: React.FC = () => {
                             Use smtp.gmail.com
                           </button>
                         )}
+                        {activeModalIntegration.id === 'google_workspace' && field.key === 'appPassword' && (connectionStatuses['google_workspace'] === 'connected' || Boolean(integrationFormValues['google_workspace']?.hasSavedPassword)) && (
+                          <span style={{
+                            fontSize: '0.72rem',
+                            color: connectionStatuses['google_workspace'] === 'connected' ? '#15803D' : '#0E7490',
+                            backgroundColor: connectionStatuses['google_workspace'] === 'connected' ? '#DCFCE7' : '#ECFEFF',
+                            border: `1px solid ${connectionStatuses['google_workspace'] === 'connected' ? '#BBF7D0' : '#CFFAFE'}`,
+                            borderRadius: '6px',
+                            padding: '2px 8px',
+                            fontWeight: 650,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px'
+                          }}>
+                            {connectionStatuses['google_workspace'] === 'connected'
+                              ? '✓ Connected & Persisted in PostgreSQL'
+                              : '✓ Saved in PostgreSQL (Disconnected)'}
+                          </span>
+                        )}
                         {activeModalIntegration.id === 'google_workspace' && field.key === 'smtpPort' && (
                           <button
                             type="button"
@@ -2692,7 +2865,8 @@ export const IntegrationsSettings: React.FC = () => {
                 flexWrap: 'wrap',
                 gap: '10px'
               }}>
-                {/* Test Connection Button */}
+                {/* Test Connection & Persistent Disconnect Buttons */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 {(() => {
                   const formErrors = getFormErrors(activeModalIntegration.id);
                   const isFormInvalid = Object.keys(formErrors).length > 0;
@@ -2723,6 +2897,29 @@ export const IntegrationsSettings: React.FC = () => {
                     </button>
                   );
                 })()}
+                {activeModalIntegration.id === 'google_workspace' && connectionStatuses['google_workspace'] === 'connected' && (
+                  <button
+                    type="button"
+                    onClick={handleDisconnectGoogleWorkspace}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '8px 14px',
+                      borderRadius: '10px',
+                      border: '1px solid #FECACA',
+                      backgroundColor: '#FEF2F2',
+                      color: '#DC2626',
+                      fontSize: '0.82rem',
+                      fontWeight: 650,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <XCircle size={13} />
+                    <span>Disconnect</span>
+                  </button>
+                )}
+                </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <button

@@ -9,6 +9,7 @@ import {
   getCompanySmtpConfig,
   saveCompanySmtpConfig,
   testCompanySmtpConnection,
+  disconnectCompanySmtpConfig,
   getMetaAdsConfig,
   saveMetaAdsConfig,
   testMetaAdsConnection,
@@ -205,18 +206,23 @@ settingsRouter.put(
 // Company SMTP Relay Configuration (Google Workspace / Gmail / Custom SMTP)
 settingsRouter.get(
   '/smtp/config',
-  requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin']),
+  requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'HR', 'Admin']),
   getCompanySmtpConfig
 );
 settingsRouter.post(
   '/smtp/config',
-  requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin']),
+  requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'HR', 'Admin']),
   saveCompanySmtpConfig
 );
 settingsRouter.post(
   '/smtp/test-connection',
-  requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'Admin']),
+  requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'HR', 'Admin']),
   testCompanySmtpConnection
+);
+settingsRouter.post(
+  '/smtp/disconnect',
+  requireRoles(['Super Admin', 'CEO', 'HR Manager', 'HR Admin', 'HR', 'Admin']),
+  disconnectCompanySmtpConfig
 );
 
 // Meta Ads (Facebook & Instagram Lead Sync)

@@ -18,6 +18,7 @@ import {
 import type {
   PettyCashAccount,
   PettyCashRequest,
+  PettyCashDisbursement,
   PettyCashExpense,
   PettyCashLedgerEntry,
 } from '../../types/pettyCash';
@@ -29,8 +30,10 @@ import { pettyCashService } from '../../services/pettyCashService';
 interface PettyCashCeoViewProps {
   activeAccount: PettyCashAccount | null;
   requests: PettyCashRequest[];
+  disbursements?: PettyCashDisbursement[];
   expenses: PettyCashExpense[];
   ledger: PettyCashLedgerEntry[];
+  isPeriodFiltered?: boolean;
   onOpenAssignCustodian: () => void;
   onOpenReconcile: () => void;
   onSelectRequestForApproval: (request: PettyCashRequest) => void;
@@ -41,8 +44,10 @@ interface PettyCashCeoViewProps {
 export const PettyCashCeoView: React.FC<PettyCashCeoViewProps> = ({
   activeAccount,
   requests,
+  disbursements = [],
   expenses,
   ledger,
+  isPeriodFiltered = false,
   onOpenAssignCustodian,
   onOpenReconcile,
   onSelectRequestForApproval,
@@ -110,12 +115,25 @@ export const PettyCashCeoView: React.FC<PettyCashCeoViewProps> = ({
   };
 
   const currentBalance = Number(activeAccount?.current_balance || 0);
-  const totalReceived = Number(activeAccount?.total_cash_received || 0);
+  const computedTotalReceived =
+    disbursements.length > 0
+      ? disbursements
+          .filter((d) => d.status === 'DISBURSED' || d.status === 'CONFIRMED')
+          .reduce((sum, d) => sum + Number(d.disbursed_amount || 0), 0)
+      : ledger
+          .filter((l) => l.transaction_type === 'CASH_DISBURSEMENT_CREDIT')
+          .reduce((sum, l) => sum + Number(l.credit_amount || 0), 0);
+
+  const totalReceived = isPeriodFiltered
+    ? computedTotalReceived
+    : Number(activeAccount?.total_cash_received || computedTotalReceived || 0);
 
   const computedTotalSpent = expenses
     .filter((e) => !e.is_reversed && e.status !== 'REVERSED')
     .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-  const totalSpent = activeAccount?.total_spent != null && Number(activeAccount.total_spent) > 0
+  const totalSpent = isPeriodFiltered
+    ? computedTotalSpent
+    : activeAccount?.total_spent != null && Number(activeAccount.total_spent) > 0
     ? Number(activeAccount.total_spent)
     : computedTotalSpent;
   const isLowBalance =

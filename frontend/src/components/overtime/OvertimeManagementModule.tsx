@@ -28,6 +28,11 @@ import {
 import { EmployeeOtRequestModal } from '../attendance/EmployeeOtRequestModal';
 import { ManualOtEntryModal } from '../attendance/ManualOtEntryModal';
 import { ExportDropdown } from '../common/ExportDropdown';
+import {
+  CalendarMonthYearFilter,
+  getCurrentCalendarMonthYear,
+  matchesCalendarMonthYear,
+} from '../common/CalendarMonthYearFilter';
 import { downloadCSV, downloadExcel, downloadPDF } from '../../utils/exportUtils';
 import { formatCurrency } from '../../utils/numbers';
 import { isOwnerOrCEO } from '../../data/hrmsInitialData';
@@ -126,6 +131,9 @@ export const OvertimeManagementModule: React.FC<OvertimeManagementModuleProps> =
   const currentEmpId = currentUser.employeeId || currentUser.id;
 
   // Filter & Search states
+  const initialCalendarPeriod = useMemo(() => getCurrentCalendarMonthYear(), []);
+  const [selectedMonth, setSelectedMonth] = useState<string>(initialCalendarPeriod.month);
+  const [selectedYear, setSelectedYear] = useState<string>(initialCalendarPeriod.year);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const deferredSearchTerm = useDeferredValue(searchTerm);
   const [selectedDept, setSelectedDept] = useState<string>('All');
@@ -188,10 +196,17 @@ export const OvertimeManagementModule: React.FC<OvertimeManagementModuleProps> =
     });
   }, [overtimeRequests, isEmployee, isDepartmentManager, currentEmpId, currentUser.department]);
 
+  // Period-scoped list (defaults to Current Month)
+  const monthScopedList = useMemo(() => {
+    return roleFilteredList.filter(req =>
+      matchesCalendarMonthYear(req.date || (req as any).createdAt, selectedMonth, selectedYear)
+    );
+  }, [roleFilteredList, selectedMonth, selectedYear]);
+
   // Filtered list based on Search, Department, and Status Tab (uses deferredSearchTerm)
   const filteredList = useMemo(() => {
     const q = deferredSearchTerm.trim().toLowerCase();
-    return roleFilteredList.filter(req => {
+    return monthScopedList.filter(req => {
       // Search
       if (q) {
         const matchName = req.employeeName.toLowerCase().includes(q);
@@ -226,15 +241,15 @@ export const OvertimeManagementModule: React.FC<OvertimeManagementModuleProps> =
 
       return true;
     });
-  }, [roleFilteredList, deferredSearchTerm, selectedDept, statusTab]);
+  }, [monthScopedList, deferredSearchTerm, selectedDept, statusTab]);
 
-  // Metrics calculation (single-pass memoized)
+  // Metrics calculation (single-pass memoized for selected Month & Year)
   const { totalCount, pendingCount, approvedCount, rejectedCount, manualCount } = useMemo(() => {
     let pending = 0;
     let approved = 0;
     let rejected = 0;
     let manual = 0;
-    for (const r of roleFilteredList) {
+    for (const r of monthScopedList) {
       const s = String(r.status || '');
       if (s === 'Pending' || s === 'Pending Approval') pending++;
       else if (s === 'Approved' || s === 'Partially Approved' || s === 'Paid') approved++;
@@ -242,29 +257,29 @@ export const OvertimeManagementModule: React.FC<OvertimeManagementModuleProps> =
       if ((r.source as string) === 'Manual OT' || r.source === 'Manual Request') manual++;
     }
     return {
-      totalCount: roleFilteredList.length,
+      totalCount: monthScopedList.length,
       pendingCount: pending,
       approvedCount: approved,
       rejectedCount: rejected,
       manualCount: manual
     };
-  }, [roleFilteredList]);
+  }, [monthScopedList]);
 
   const totalApprovedHours = useMemo(() => {
     return Math.round(
-      roleFilteredList
+      monthScopedList
         .filter(r => r.status === 'Approved' || (r.status as string) === 'Partially Approved' || r.status === 'Paid')
         .reduce((sum, r) => sum + (r.approvedOtHours || 0), 0) * 10
     ) / 10;
-  }, [roleFilteredList]);
+  }, [monthScopedList]);
 
   const totalEstimatedPayout = useMemo(() => {
     return Math.round(
-      roleFilteredList
+      monthScopedList
         .filter(r => r.status === 'Approved' || (r.status as string) === 'Partially Approved' || r.status === 'Paid')
         .reduce((sum, r) => sum + getRequestCalculatedOt(r).overtimeAmount, 0)
     );
-  }, [roleFilteredList, employees, overtimePolicy, departmentOtPolicies, employeeOtPolicies, payrollSettingsConfig]);
+  }, [monthScopedList, employees, overtimePolicy, departmentOtPolicies, employeeOtPolicies, payrollSettingsConfig]);
 
   // Pagination calculation
   const totalPages = Math.max(1, Math.ceil(filteredList.length / pageSize));
@@ -612,6 +627,21 @@ export const OvertimeManagementModule: React.FC<OvertimeManagementModuleProps> =
 
         {/* Action buttons matching Dashboard button hierarchy */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <CalendarMonthYearFilter
+            variant="icon"
+            month={selectedMonth}
+            year={selectedYear}
+            onMonthChange={(m) => {
+              setSelectedMonth(m);
+              setCurrentPage(1);
+            }}
+            onYearChange={(y) => {
+              setSelectedYear(y);
+              setCurrentPage(1);
+            }}
+            allowAll
+          />
+
           {canApprove && !isEmployee && (
             <button
               type="button"

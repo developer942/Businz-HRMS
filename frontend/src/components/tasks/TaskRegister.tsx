@@ -24,11 +24,14 @@ import {
 } from '../../utils/dateUtils';
 import { preventSpaceEnterPropagation } from '../../utils/keyboardUtils';
 import { isTaskAssignedByUser } from '../../utils/taskPermissions';
+import { matchesCalendarMonthYearRange } from '../common/CalendarMonthYearFilter';
 
 interface Props {
   onViewTask: (taskId: string) => void;
   externalStatusFilter?: string;
   externalDueFilter?: string;
+  selectedMonth?: string;
+  selectedYear?: string;
   onClearExternalFilters?: () => void;
 }
 
@@ -47,6 +50,8 @@ export const TaskRegister: React.FC<Props> = ({
   onViewTask,
   externalStatusFilter = 'All',
   externalDueFilter = 'All',
+  selectedMonth = 'ALL',
+  selectedYear = 'ALL',
   onClearExternalFilters
 }) => {
   const { enhancedTasks, departments, employees, deleteEnhancedTask, currentUser } = useHRMS();
@@ -181,6 +186,19 @@ export const TaskRegister: React.FC<Props> = ({
 
   const filteredTasks = useMemo(() => {
     return enhancedTasks.filter(task => {
+      if (
+        (selectedMonth !== 'ALL' || selectedYear !== 'ALL') &&
+        !matchesCalendarMonthYearRange(
+          task.startDate || task.createdAt,
+          task.dueDate,
+          selectedMonth,
+          selectedYear,
+          task.createdAt
+        )
+      ) {
+        return false;
+      }
+
       if (searchQuery.trim() !== '') {
         const q = searchQuery.toLowerCase();
         const matchesId = task.taskNumber.toLowerCase().includes(q);
@@ -229,6 +247,8 @@ export const TaskRegister: React.FC<Props> = ({
     });
   }, [
     enhancedTasks,
+    selectedMonth,
+    selectedYear,
     searchQuery,
     selectedDepartment,
     selectedAssignee,

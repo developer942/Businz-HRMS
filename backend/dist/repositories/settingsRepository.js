@@ -1,5 +1,5 @@
 import { isRealSupabaseConfigured } from '../config/supabase.js';
-import { query } from '../config/database.js';
+import { query, runWithTenantContext } from '../config/database.js';
 import { DEFAULT_ATTENDANCE_DAY_START_TIME, DEFAULT_ATTENDANCE_TIMEZONE, normalizeAttendanceDayStartTime, } from '../services/attendanceDayEngine.js';
 import { memoryCache } from '../services/cacheService.js';
 import { encryptCredential } from '../utils/crypto.js';
@@ -603,6 +603,16 @@ export class SettingsRepository {
         }
         return merged;
     }
+    clearSmtpMemoryCacheForTests(companyId) {
+        if (companyId) {
+            delete inMemorySmtpConfigs[this.resolveCompanyId(companyId)];
+        }
+        else {
+            for (const k of Object.keys(inMemorySmtpConfigs)) {
+                delete inMemorySmtpConfigs[k];
+            }
+        }
+    }
     async getCompanySmtpConfig(companyId) {
         const cId = this.resolveCompanyId(companyId);
         const candidateKeys = ['smtp_config', `smtp_config_${cId}`];
@@ -610,32 +620,44 @@ export class SettingsRepository {
         if (isTestEnv && !query?.mock) {
             return inMemorySmtpConfigs[cId] || null;
         }
-        // 1. Direct Hostinger VPS PostgreSQL query scoped by company_id
+        // 1. Direct authoritative PostgreSQL query inside tenant RLS context so
+        // unauthenticated flows (Forgot Password, Email OTP) and background jobs
+        // ALWAYS hydrate saved SMTP config under FORCE ROW LEVEL SECURITY.
         try {
-            const res = await query(`SELECT setting_key, setting_val
-           FROM public.company_settings
-          WHERE company_id = $1
-            AND setting_key = ANY($2::text[])`, [cId, candidateKeys]);
+            const res = await runWithTenantContext(cId, false, () => query(`SELECT setting_key, setting_val
+             FROM public.company_settings
+            WHERE company_id = $1
+              AND setting_key = ANY($2::text[])`, [cId, candidateKeys]));
             const byKey = new Map();
             for (const row of res.rows || [])
                 byKey.set(row.setting_key, row.setting_val);
             for (const k of candidateKeys) {
                 const val = byKey.get(k);
                 if (val) {
+                    const hasCreds = Boolean(val.senderEmail && val.appPasswordEncrypted);
+                    // Backward compatibility: pre-existing saved DB rows without `connected` flag
+                    // default to connected=true whenever valid credentials are stored.
+                    const isConnected = val.connected !== undefined ? Boolean(val.connected) : hasCreds;
                     const config = {
                         companyId: cId,
                         smtpHost: val.smtpHost || 'smtp.gmail.com',
                         smtpPort: Number(val.smtpPort) || 587,
                         secure: val.secure ?? (Number(val.smtpPort) === 465),
                         senderEmail: val.senderEmail || '',
-                        senderName: val.senderName || '',
+                        senderName: val.senderName || 'Businz HRMS',
                         appPasswordEncrypted: val.appPasswordEncrypted || '',
+                        connected: isConnected,
+                        verifiedAt: val.verifiedAt ?? (isConnected ? (val.updatedAt || null) : null),
+                        disconnectedAt: val.disconnectedAt ?? null,
                         updatedAt: val.updatedAt || new Date().toISOString(),
                     };
                     inMemorySmtpConfigs[cId] = config;
                     return config;
                 }
             }
+            // DB query succeeded with 0 rows for this tenant — clear any stale RAM entry
+            delete inMemorySmtpConfigs[cId];
+            return null;
         }
         catch (err) {
             console.warn('PostgreSQL query error in getCompanySmtpConfig:', err.message);
@@ -655,32 +677,66 @@ export class SettingsRepository {
             const normalizedPassword = updates.appPassword.replace(/\s+/g, '').trim();
             encryptedPassword = encryptCredential(normalizedPassword);
         }
+        const nowIso = new Date().toISOString();
+        const isConnected = updates.connected !== undefined ? Boolean(updates.connected) : Boolean(cleanEmail && encryptedPassword);
+        const verifiedAt = updates.verifiedAt !== undefined
+            ? updates.verifiedAt
+            : existing?.verifiedAt || (isConnected ? nowIso : null);
+        const disconnectedAt = isConnected ? null : (updates.disconnectedAt || nowIso);
         const newConfig = {
             companyId: cId,
             smtpHost: cleanHost,
             smtpPort: cleanPort,
             secure: isSecure,
             senderEmail: cleanEmail,
-            senderName: updates.senderName || 'Businz HRMS',
+            senderName: updates.senderName || existing?.senderName || 'Businz HRMS',
             appPasswordEncrypted: encryptedPassword,
-            updatedAt: new Date().toISOString(),
+            connected: isConnected,
+            verifiedAt,
+            disconnectedAt,
+            updatedAt: nowIso,
         };
-        inMemorySmtpConfigs[cId] = newConfig;
         const isTestEnv = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
         if (isTestEnv && !query?.mock) {
+            inMemorySmtpConfigs[cId] = newConfig;
             return newConfig;
         }
-        // 1. Direct Hostinger VPS PostgreSQL upsert scoped by (company_id, setting_key)
-        try {
-            await query(`INSERT INTO public.company_settings (company_id, setting_key, setting_val, created_at, updated_at)
+        // Persist durably in PostgreSQL public.company_settings inside tenant RLS context
+        await runWithTenantContext(cId, false, () => query(`INSERT INTO public.company_settings (company_id, setting_key, setting_val, created_at, updated_at)
          VALUES ($1, 'smtp_config', $2::jsonb, NOW(), NOW())
          ON CONFLICT (company_id, setting_key)
-         DO UPDATE SET setting_val = EXCLUDED.setting_val, updated_at = NOW()`, [cId, JSON.stringify(newConfig)]);
-        }
-        catch (err) {
-            console.warn('PostgreSQL save error in saveCompanySmtpConfig:', err.message);
-        }
+         DO UPDATE SET setting_val = EXCLUDED.setting_val, updated_at = NOW()`, [cId, JSON.stringify(newConfig)]));
+        inMemorySmtpConfigs[cId] = newConfig;
         return newConfig;
+    }
+    async disconnectCompanySmtpConfig(companyId) {
+        const cId = this.resolveCompanyId(companyId);
+        const existing = await this.getCompanySmtpConfig(cId);
+        const nowIso = new Date().toISOString();
+        const disconnectedConfig = {
+            companyId: cId,
+            smtpHost: existing?.smtpHost || 'smtp.gmail.com',
+            smtpPort: existing?.smtpPort || 587,
+            secure: existing?.secure ?? false,
+            senderEmail: existing?.senderEmail || '',
+            senderName: existing?.senderName || 'Businz HRMS',
+            appPasswordEncrypted: existing?.appPasswordEncrypted || '',
+            connected: false,
+            verifiedAt: existing?.verifiedAt || null,
+            disconnectedAt: nowIso,
+            updatedAt: nowIso,
+        };
+        const isTestEnv = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
+        if (isTestEnv && !query?.mock) {
+            inMemorySmtpConfigs[cId] = disconnectedConfig;
+            return disconnectedConfig;
+        }
+        await runWithTenantContext(cId, false, () => query(`INSERT INTO public.company_settings (company_id, setting_key, setting_val, created_at, updated_at)
+         VALUES ($1, 'smtp_config', $2::jsonb, NOW(), NOW())
+         ON CONFLICT (company_id, setting_key)
+         DO UPDATE SET setting_val = EXCLUDED.setting_val, updated_at = NOW()`, [cId, JSON.stringify(disconnectedConfig)]));
+        inMemorySmtpConfigs[cId] = disconnectedConfig;
+        return disconnectedConfig;
     }
     attendanceConfigCache = new Map();
     clearAttendanceConfigCache(companyId) {

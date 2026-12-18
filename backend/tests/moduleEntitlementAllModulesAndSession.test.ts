@@ -554,10 +554,10 @@ describe('All-Module Backend & Data Gateway Enforcement + Edit Plan Safeguard + 
     expect(afterVrm.body.data.enabledModules).toContain('whatsapp_crm');
   });
 
-  it('Weekly Logout Fix: refresh sessions use 30-day sliding TTL, 90-day ceiling, and 120s rotation grace window', async () => {
-    expect(SLIDING_TTL_MS).toBe(30 * 24 * 60 * 60 * 1000);
-    expect(ABSOLUTE_MAX_TTL_MS).toBe(90 * 24 * 60 * 60 * 1000);
-    expect(ROTATION_GRACE_MS).toBe(120 * 1000);
+  it('Persistent Mobile Login Fix: refresh sessions use 365-day sliding TTL, 10-year ceiling, and 300s rotation grace window', async () => {
+    expect(SLIDING_TTL_MS).toBe(365 * 24 * 60 * 60 * 1000);
+    expect(ABSOLUTE_MAX_TTL_MS).toBe(10 * 365 * 24 * 60 * 60 * 1000);
+    expect(ROTATION_GRACE_MS).toBe(300 * 1000);
 
     const created = await refreshSessionRepository.createSession({
       userId: '22222222-2222-4222-8222-000000000001',
@@ -567,15 +567,15 @@ describe('All-Module Backend & Data Gateway Enforcement + Edit Plan Safeguard + 
     });
 
     const daysUntilExpiry = Math.round((created.expiresAt.getTime() - Date.now()) / (24 * 60 * 60 * 1000));
-    expect(daysUntilExpiry).toBeGreaterThanOrEqual(29);
-    expect(daysUntilExpiry).toBeLessThanOrEqual(30);
+    expect(daysUntilExpiry).toBeGreaterThanOrEqual(364);
+    expect(daysUntilExpiry).toBeLessThanOrEqual(365);
 
     // First rotation succeeds
     const firstRot = await refreshSessionRepository.rotateSession(created.refreshToken);
     expect(firstRot.status).toBe('ROTATED');
     expect(firstRot.newRefreshToken).toBeTruthy();
 
-    // Concurrent retry of old token within 120s grace window does NOT revoke session family
+    // Concurrent retry of old token within 300s grace window does NOT revoke session family
     const graceRetry = await refreshSessionRepository.rotateSession(created.refreshToken);
     expect(graceRetry.status).toBe('GRACE_REUSED');
 

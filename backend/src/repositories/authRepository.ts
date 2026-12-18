@@ -896,6 +896,7 @@ export class AuthRepository {
       employeeName: user.name,
       employeeCode: user.employeeId,
       temporaryPassword: newTempPassword,
+      companyId: targetCompanyId,
     });
 
     user.credentialEmailStatus = emailResult.status;

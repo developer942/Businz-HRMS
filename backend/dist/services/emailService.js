@@ -74,8 +74,44 @@ export function getMailTransporter() {
     }
     return mailTransporter;
 }
+function buildSmtpDetailsFromConfig(config) {
+    if (!config.senderEmail || !config.appPasswordEncrypted)
+        return null;
+    const decryptedPass = decryptCredential(config.appPasswordEncrypted).replace(/\s+/g, '').trim();
+    if (!decryptedPass || decryptedPass.includes('•'))
+        return null;
+    const host = config.smtpHost || 'smtp.gmail.com';
+    const port = Number(config.smtpPort) || (host.includes('gmail') ? 587 : 465);
+    const secure = config.secure ?? (port === 465);
+    const transporter = nodemailer.createTransport({
+        host,
+        port,
+        secure,
+        auth: {
+            user: config.senderEmail,
+            pass: decryptedPass,
+        },
+        requireTLS: port === 587 || !secure,
+        connectionTimeout: 15_000,
+        greetingTimeout: 15_000,
+        socketTimeout: 20_000,
+        tls: {
+            rejectUnauthorized: false,
+        },
+    });
+    return {
+        transporter,
+        senderEmail: config.senderEmail,
+        senderName: config.senderName || 'Businz HRMS',
+        host,
+        port,
+        source: 'company',
+    };
+}
 /**
- * Resolves company-specific verified SMTP configuration from database, with fallback to .env
+ * Resolves company-specific persistent SMTP configuration from PostgreSQL (under tenant RLS context).
+ * - Stays permanently connected across idle periods and backend restarts once verified/saved.
+ * - Strictly respects explicit Disconnect (`connected === false`) without silently falling back.
  */
 export async function getCompanySmtpTransporter(companyId) {
     // Block real outbound SMTP construction outside unit tests when outbound is disabled.
@@ -83,41 +119,34 @@ export async function getCompanySmtpTransporter(companyId) {
     if (isOutboundDisabled() && process.env.NODE_ENV !== 'test') {
         return null;
     }
+    const targetCompanyId = (companyId || '').trim() || 'company-a';
     try {
-        const config = (await settingsRepository.getCompanySmtpConfig(companyId)) ||
-            (companyId && companyId !== 'company-a' ? await settingsRepository.getCompanySmtpConfig('company-a') : null);
-        if (config && config.senderEmail && config.appPasswordEncrypted) {
-            const decryptedPass = decryptCredential(config.appPasswordEncrypted).replace(/\s+/g, '').trim();
-            if (decryptedPass && !decryptedPass.includes('•')) {
-                const port = Number(config.smtpPort) || (config.smtpHost.includes('gmail') ? 587 : 465);
-                const secure = config.secure ?? (port === 465);
-                const transporter = nodemailer.createTransport({
-                    host: config.smtpHost || 'smtp.gmail.com',
-                    port,
-                    secure,
-                    auth: {
-                        user: config.senderEmail,
-                        pass: decryptedPass,
-                    },
-                    requireTLS: port === 587 || !secure,
-                    tls: {
-                        rejectUnauthorized: false
-                    }
-                });
-                return {
-                    transporter,
-                    senderEmail: config.senderEmail,
-                    senderName: config.senderName || 'Businz HRMS',
-                    host: config.smtpHost,
-                    port
-                };
+        const ownConfig = await settingsRepository.getCompanySmtpConfig(targetCompanyId);
+        if (ownConfig) {
+            // Explicit Disconnect: honor admin decision and do not silently send until reconnected
+            if (ownConfig.connected === false) {
+                return null;
+            }
+            const ownDetails = buildSmtpDetailsFromConfig(ownConfig);
+            if (ownDetails) {
+                return ownDetails;
+            }
+        }
+        // If a tenant has no own SMTP row configured yet, allow fallback to connected platform default (company-a)
+        if (targetCompanyId !== 'company-a') {
+            const defaultConfig = await settingsRepository.getCompanySmtpConfig('company-a');
+            if (defaultConfig && defaultConfig.connected !== false) {
+                const defaultDetails = buildSmtpDetailsFromConfig(defaultConfig);
+                if (defaultDetails) {
+                    return defaultDetails;
+                }
             }
         }
     }
     catch (err) {
-        console.warn(`[SMTP CONFIG] Could not load company SMTP config for ${companyId}: ${err.message}`);
+        console.warn(`[SMTP CONFIG] Could not load company SMTP config for ${targetCompanyId}: ${err.message}`);
     }
-    // Fallback to environment variables
+    // Fallback to environment variables only when no persistent company SMTP config exists
     const fallbackTransporter = getMailTransporter();
     if (fallbackTransporter) {
         return {
@@ -125,7 +154,8 @@ export async function getCompanySmtpTransporter(companyId) {
             senderEmail: process.env.SMTP_USER || 'developer@businz.com',
             senderName: 'Businz HRMS',
             host: process.env.SMTP_HOST || 'smtp.hostinger.com',
-            port: process.env.SMTP_PORT ? parseInt(process.env.SMTP_PORT, 10) : 465
+            port: process.env.SMTP_PORT ? parseInt(process.env.SMTP_PORT, 10) : 465,
+            source: 'env',
         };
     }
     return null;
@@ -333,10 +363,12 @@ export async function sendCredentialEmail(payload) {
     }
     // Attempt real SMTP dispatch via company-configured SMTP (Settings -> Integrations) or .env fallback
     const smtpDetails = await getCompanySmtpTransporter(payload.companyId);
-    const transporter = smtpDetails?.transporter || getMailTransporter();
+    const transporter = smtpDetails?.transporter || null;
     const senderAddress = smtpDetails?.senderEmail || process.env.SMTP_USER || 'developer@businz.com';
     const senderDisplay = smtpDetails?.senderName || 'Businz HRMS';
-    const mailFrom = process.env.SMTP_FROM || `"${senderDisplay}" <${senderAddress}>`;
+    const mailFrom = smtpDetails?.source === 'company'
+        ? `"${senderDisplay}" <${senderAddress}>`
+        : process.env.SMTP_FROM || `"${senderDisplay}" <${senderAddress}>`;
     const bodyText = formatCredentialEmailBody(payload);
     const subject = payload.setupUrl
         ? 'Welcome to Businz HRMS – Set Up Your Account'
@@ -520,10 +552,12 @@ Businz HRMS Security Team`;
     }
     // Resolve existing configured company SMTP transporter with fallback to environment SMTP transporter
     const smtpDetails = await getCompanySmtpTransporter(payload.companyId);
-    const transporter = smtpDetails?.transporter || getMailTransporter();
+    const transporter = smtpDetails?.transporter || null;
     const senderAddress = smtpDetails?.senderEmail || process.env.SMTP_USER || 'developer@businz.com';
     const senderDisplay = smtpDetails?.senderName || 'Businz HRMS';
-    const mailFrom = process.env.SMTP_FROM || `"${senderDisplay}" <${senderAddress}>`;
+    const mailFrom = smtpDetails?.source === 'company'
+        ? `"${senderDisplay}" <${senderAddress}>`
+        : process.env.SMTP_FROM || `"${senderDisplay}" <${senderAddress}>`;
     if (isLocalEmailCaptureEnabled() && !transporter) {
         recordLocalCapturedEmail({
             to: payload.to.trim().toLowerCase(),
@@ -639,10 +673,12 @@ export async function sendPasswordChangedNotificationEmail(payload) {
         };
     }
     const smtpDetails = await getCompanySmtpTransporter(payload.companyId);
-    const transporter = smtpDetails?.transporter || getMailTransporter();
+    const transporter = smtpDetails?.transporter || null;
     const senderAddress = smtpDetails?.senderEmail || process.env.SMTP_USER || 'developer@businz.com';
     const senderDisplay = smtpDetails?.senderName || 'Businz HRMS';
-    const mailFrom = process.env.SMTP_FROM || `"${senderDisplay}" <${senderAddress}>`;
+    const mailFrom = smtpDetails?.source === 'company'
+        ? `"${senderDisplay}" <${senderAddress}>`
+        : process.env.SMTP_FROM || `"${senderDisplay}" <${senderAddress}>`;
     if (isLocalEmailCaptureEnabled() && !transporter) {
         recordLocalCapturedEmail({
             to: payload.to.trim().toLowerCase(),

@@ -29,6 +29,7 @@ interface PettyCashAccountsViewProps {
   requests: PettyCashRequest[];
   disbursements: PettyCashDisbursement[];
   expenses: PettyCashExpense[];
+  isPeriodFiltered?: boolean;
   onOpenDisburseModal: (request: PettyCashRequest) => void;
   onViewProof: (url: string, title: string) => void;
   onRefresh: () => void;
@@ -39,6 +40,7 @@ export const PettyCashAccountsView: React.FC<PettyCashAccountsViewProps> = ({
   requests,
   disbursements,
   expenses,
+  isPeriodFiltered = false,
   onOpenDisburseModal,
   onViewProof,
   onRefresh,
@@ -86,14 +88,18 @@ export const PettyCashAccountsView: React.FC<PettyCashAccountsViewProps> = ({
   const computedTotalAllocated = disbursements
     .filter((d) => d.status === 'DISBURSED' || d.status === 'CONFIRMED')
     .reduce((sum, d) => sum + Number(d.disbursed_amount || 0), 0);
-  const totalAllocated = activeAccount?.total_cash_received != null && Number(activeAccount.total_cash_received) > 0
+  const totalAllocated = isPeriodFiltered
+    ? computedTotalAllocated
+    : activeAccount?.total_cash_received != null && Number(activeAccount.total_cash_received) > 0
     ? Number(activeAccount.total_cash_received)
     : computedTotalAllocated;
 
   const computedTotalExpenses = expenses
     .filter((e) => !e.is_reversed && e.status !== 'REVERSED')
     .reduce((sum, e) => sum + Number(e.amount || 0), 0);
-  const totalExpenses = activeAccount?.total_spent != null && Number(activeAccount.total_spent) > 0
+  const totalExpenses = isPeriodFiltered
+    ? computedTotalExpenses
+    : activeAccount?.total_spent != null && Number(activeAccount.total_spent) > 0
     ? Number(activeAccount.total_spent)
     : computedTotalExpenses;
 

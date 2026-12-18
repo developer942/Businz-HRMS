@@ -32,7 +32,12 @@ import type {
 } from '../../types/fieldAllowance';
 import { StandardTablePagination } from '../common/StandardTablePagination';
 import { ExportDropdown } from '../common/ExportDropdown';
-import { CalendarMonthYearFilter, matchesCalendarMonthYear } from '../common/CalendarMonthYearFilter';
+import {
+  CalendarMonthYearFilter,
+  getCurrentCalendarMonthYear,
+  matchesCalendarMonthYear,
+  matchesCalendarMonthYearRange,
+} from '../common/CalendarMonthYearFilter';
 import { downloadCSV, downloadExcel, downloadPDF, ExportColumn } from '../../utils/exportUtils';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { ProofViewerModal } from '../petty-cash/ProofViewerModal';
@@ -77,10 +82,11 @@ export const FieldAllowanceModule: React.FC = () => {
   const [busy, setBusy] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  const initialCalendarPeriod = useMemo(() => getCurrentCalendarMonthYear(), []);
   const [search, setSearch] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
-  const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
-  const [selectedYear, setSelectedYear] = useState<string>('ALL');
+  const [selectedMonth, setSelectedMonth] = useState<string>(initialCalendarPeriod.month);
+  const [selectedYear, setSelectedYear] = useState<string>(initialCalendarPeriod.year);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(10);
   const [selectedTripIds, setSelectedTripIds] = useState<Set<string>>(new Set());
@@ -154,20 +160,36 @@ export const FieldAllowanceModule: React.FC = () => {
     }
   };
 
+  const isAllPeriodSelected = selectedMonth === 'ALL' && selectedYear === 'ALL';
+
+  const monthScopedRows = useMemo(() => {
+    if (isAllPeriodSelected) return rows;
+    return rows.filter((row) =>
+      matchesCalendarMonthYearRange(row.start_date, row.end_date, selectedMonth, selectedYear, row.created_at)
+    );
+  }, [rows, selectedMonth, selectedYear, isAllPeriodSelected]);
+
+  const monthScopedDistributions = useMemo(() => {
+    if (isAllPeriodSelected) return distributions;
+    return distributions.filter((d) =>
+      matchesCalendarMonthYear(d.distribution_date || d.created_at, selectedMonth, selectedYear)
+    );
+  }, [distributions, selectedMonth, selectedYear, isAllPeriodSelected]);
+
   const kpiMetrics = useMemo(() => {
-    const useSummary = viewScope === 'ALL' && summary !== null;
+    const useSummary = viewScope === 'ALL' && summary !== null && isAllPeriodSelected;
     const totalAllocated = useSummary
       ? Number(summary.total_distributed_amount || 0)
-      : rows.reduce((sum, r) => sum + Number(r.allocated_amount || 0), 0);
+      : monthScopedRows.reduce((sum, r) => sum + Number(r.allocated_amount || 0), 0);
     const totalSpent = useSummary
       ? Number(summary.total_spent_amount || 0)
-      : rows.reduce((sum, r) => sum + Number(r.total_spent || 0), 0);
+      : monthScopedRows.reduce((sum, r) => sum + Number(r.total_spent || 0), 0);
     const pendingApproval = useSummary
       ? Number(summary.pending_approval || 0)
-      : rows.filter((r) => isPendingReviewStatus(r.status)).length;
+      : monthScopedRows.filter((r) => isPendingReviewStatus(r.status)).length;
     const allocatedMembers = useSummary
       ? Number(summary.total_allocated_members || 0)
-      : new Set(rows.filter((r) => Number(r.allocated_amount || 0) > 0).map((r) => r.employee_id)).size;
+      : new Set(monthScopedRows.filter((r) => Number(r.allocated_amount || 0) > 0).map((r) => r.employee_id)).size;
 
     // Exact signed balance: Allocated Amount - Spent Amount (never clamped to 0!)
     const netBalance = Math.round((totalAllocated - totalSpent) * 100) / 100;
@@ -179,13 +201,10 @@ export const FieldAllowanceModule: React.FC = () => {
       netBalance,
       pendingApproval,
     };
-  }, [rows, summary, viewScope]);
+  }, [monthScopedRows, summary, viewScope, isAllPeriodSelected]);
 
   const filteredRows = useMemo(() => {
-    return rows.filter((row) => {
-      if (!matchesCalendarMonthYear(row.start_date || row.created_at, selectedMonth, selectedYear)) {
-        return false;
-      }
+    return monthScopedRows.filter((row) => {
       const term = search.trim().toLowerCase();
       const matchesSearch =
         !term ||
@@ -201,7 +220,7 @@ export const FieldAllowanceModule: React.FC = () => {
       if (statusFilter === 'CLOSED') return isClosedStatus(row.status);
       return row.status === statusFilter;
     });
-  }, [rows, search, statusFilter, selectedMonth, selectedYear]);
+  }, [monthScopedRows, search, statusFilter]);
 
   const paginatedRows = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
@@ -345,6 +364,21 @@ export const FieldAllowanceModule: React.FC = () => {
             </div>
           )}
 
+          <CalendarMonthYearFilter
+            variant="icon"
+            month={selectedMonth}
+            year={selectedYear}
+            onMonthChange={(m) => {
+              setSelectedMonth(m);
+              setCurrentPage(1);
+            }}
+            onYearChange={(y) => {
+              setSelectedYear(y);
+              setCurrentPage(1);
+            }}
+            allowAll
+          />
+
           {canCreateNewRequest && (
             <button
               type="button"
@@ -372,8 +406,8 @@ export const FieldAllowanceModule: React.FC = () => {
       {/* ACCOUNTS WORKSPACE */}
       {viewScope === 'ACCOUNTS' ? (
         <FieldAllowanceAccountsDesk
-          requests={rows}
-          distributions={distributions}
+          requests={monthScopedRows}
+          distributions={monthScopedDistributions}
           busy={busy}
           onRefresh={refresh}
           onOpenDetail={openDetailModal}
@@ -565,22 +599,22 @@ export const FieldAllowanceModule: React.FC = () => {
 
                 <div className="fa-filter-pills">
                   {[
-                    { key: 'ALL', label: `All (${rows.length})` },
+                    { key: 'ALL', label: `All (${monthScopedRows.length})` },
                     {
                       key: 'ACTIVE_VISITS',
-                      label: `Active Visits (${rows.filter((r) => isActiveVisitStatus(r.status)).length})`,
+                      label: `Active Visits (${monthScopedRows.filter((r) => isActiveVisitStatus(r.status)).length})`,
                     },
                     {
                       key: 'PENDING_REVIEW',
-                      label: `Pending Approval (${rows.filter((r) => isPendingReviewStatus(r.status)).length})`,
+                      label: `Pending Approval (${monthScopedRows.filter((r) => isPendingReviewStatus(r.status)).length})`,
                     },
                     {
                       key: 'PENDING_SETTLEMENT',
-                      label: `Pending Settlement (${rows.filter((r) => isPendingSettlementStatus(r.status)).length})`,
+                      label: `Pending Settlement (${monthScopedRows.filter((r) => isPendingSettlementStatus(r.status)).length})`,
                     },
                     {
                       key: 'CLOSED',
-                      label: `Settled / Closed (${rows.filter((r) => isClosedStatus(r.status)).length})`,
+                      label: `Settled / Closed (${monthScopedRows.filter((r) => isClosedStatus(r.status)).length})`,
                     },
                   ].map((pill) => (
                     <button
@@ -599,20 +633,6 @@ export const FieldAllowanceModule: React.FC = () => {
               </div>
 
               <div className="fa-search-controls">
-                <CalendarMonthYearFilter
-                  month={selectedMonth}
-                  year={selectedYear}
-                  onMonthChange={(m) => {
-                    setSelectedMonth(m);
-                    setCurrentPage(1);
-                  }}
-                  onYearChange={(y) => {
-                    setSelectedYear(y);
-                    setCurrentPage(1);
-                  }}
-                  allowAll
-                />
-
                 <div className="fa-search-box">
                   <Search
                     size={16}

@@ -991,6 +991,7 @@ export const sendEmployeeCredentials = async (req, res, next) => {
             employeeCode: emp.employeeId,
             setupUrl,
             loginUrl: baseLoginUrl,
+            companyId,
         });
         // Record comprehensive audit log
         await auditRepository.recordLog('CREDENTIAL_SETUP_LINK_SENT', emp.employeeId, performer, {

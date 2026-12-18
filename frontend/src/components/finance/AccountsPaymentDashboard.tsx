@@ -10,7 +10,11 @@ import type { FieldAllowanceDistribution, FieldAllowanceRequest } from '../../ty
 import { Expense, LoanRecord, PayrollRecord, Employee } from '../../types/hrms';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { ExportDropdown } from '../common/ExportDropdown';
-import { CalendarMonthYearFilter, matchesCalendarMonthYear } from '../common/CalendarMonthYearFilter';
+import {
+  CalendarMonthYearFilter,
+  getCurrentCalendarMonthYear,
+  matchesCalendarMonthYear,
+} from '../common/CalendarMonthYearFilter';
 import { ProofViewerModal } from '../petty-cash/ProofViewerModal';
 import { StandardFloatingActionBar } from '../common/StandardFloatingActionBar';
 import { downloadCSV, downloadExcel, downloadPDF, ExportColumn } from '../../utils/exportUtils';
@@ -138,8 +142,9 @@ export const AccountsPaymentDashboard: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<PaymentTab>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
-  const [selectedYear, setSelectedYear] = useState<string>('ALL');
+  const initialCalendarPeriod = useMemo(() => getCurrentCalendarMonthYear(), []);
+  const [selectedMonth, setSelectedMonth] = useState<string>(initialCalendarPeriod.month);
+  const [selectedYear, setSelectedYear] = useState<string>(initialCalendarPeriod.year);
   const [selectedPaymentIds, setSelectedPaymentIds] = useState<Set<string>>(new Set());
 
   const [pettyCashRequests, setPettyCashRequests] = useState<PettyCashRequest[]>([]);
@@ -1080,6 +1085,7 @@ export const AccountsPaymentDashboard: React.FC = () => {
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
             <CalendarMonthYearFilter
+              variant="icon"
               month={selectedMonth}
               year={selectedYear}
               onMonthChange={setSelectedMonth}

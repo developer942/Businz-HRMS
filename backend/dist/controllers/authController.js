@@ -38,13 +38,24 @@ function parseCookies(cookieHeader) {
     }
     return cookies;
 }
-function getIncomingRefreshToken(req) {
+function getIncomingRefreshTokenDetails(req) {
     const cookies = parseCookies(req.headers.cookie);
     const fromCookie = cookies[REFRESH_COOKIE_NAME];
     if (fromCookie && fromCookie.trim())
-        return fromCookie.trim();
+        return { token: fromCookie.trim(), source: 'cookie' };
     const fromBody = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken.trim() : '';
-    return fromBody || null;
+    return fromBody ? { token: fromBody, source: 'body' } : { token: null, source: null };
+}
+function getIncomingRefreshToken(req) {
+    return getIncomingRefreshTokenDetails(req).token;
+}
+function isMobileClientRequest(req) {
+    const clientPlatform = String(req.headers['x-client-platform'] || '').trim().toLowerCase();
+    if (clientPlatform === 'mobile' || clientPlatform === 'android' || clientPlatform === 'ios') {
+        return true;
+    }
+    const ua = String(req.headers['user-agent'] || '');
+    return /\bDart\/|Flutter/i.test(ua);
 }
 function setRefreshCookie(res, refreshToken, expiresAt) {
     const isProd = env.NODE_ENV === 'production';
@@ -291,13 +302,19 @@ async function issueAuthenticatedSessionResponse(params) {
             ipAddress,
         });
     }
+    const isMobileClient = isMobileClientRequest(req);
     const token = authRepository.generateToken(sessionUser, authMethod, sessionUser.isPlatformSuperAdmin
         ? {
             expiresInOverride: `${superAdminTimeoutMinutes || 30}m`,
             sessionTimeoutMinutes: superAdminTimeoutMinutes || 30,
             mfaVerified: Boolean(mfaVerified || !superAdminTotpEnabled),
         }
-        : undefined);
+        : isMobileClient
+            ? { expiresInOverride: '7d' }
+            : undefined);
+    const superAdminRefreshTtlMs = sessionUser.isPlatformSuperAdmin
+        ? Math.max(30, superAdminTimeoutMinutes || 30) * 60 * 1000
+        : undefined;
     const refreshSession = await refreshSessionRepository.createSession({
         userId: sessionUser.id,
         platformUserId: sessionUser.platformUserId,
@@ -307,6 +324,12 @@ async function issueAuthenticatedSessionResponse(params) {
         authMethod,
         userAgent: req.headers['user-agent'],
         ipAddress: req.ip,
+        ...(superAdminRefreshTtlMs
+            ? {
+                slidingTtlMs: superAdminRefreshTtlMs,
+                absoluteMaxTtlMs: 24 * 60 * 60 * 1000,
+            }
+            : {}),
     });
     setRefreshCookie(res, refreshSession.refreshToken, refreshSession.expiresAt);
     res.status(200).json({
@@ -668,7 +691,7 @@ export const changePassword = async (req, res, next) => {
                 companyId: updatedUser.company_id,
             }).catch(() => { });
         }
-        const accessToken = authRepository.generateToken(updatedUser, 'password');
+        const accessToken = authRepository.generateToken(updatedUser, 'password', !updatedUser.isPlatformSuperAdmin && isMobileClientRequest(req) ? { expiresInOverride: '7d' } : undefined);
         const refreshSession = await refreshSessionRepository.createSession({
             userId: updatedUser.id,
             platformUserId: updatedUser.platformUserId,
@@ -835,7 +858,8 @@ export const updateMyAvatar = async (req, res, next) => {
  */
 export const refreshSession = async (req, res, next) => {
     try {
-        const incomingToken = getIncomingRefreshToken(req);
+        const incoming = getIncomingRefreshTokenDetails(req);
+        const incomingToken = incoming.token;
         if (!incomingToken) {
             res.status(401).json({
                 success: false,
@@ -847,12 +871,19 @@ export const refreshSession = async (req, res, next) => {
             });
             return;
         }
+        const isMobile = isMobileClientRequest(req);
+        const usePersistentRenewal = isMobile || incoming.source === 'body';
         let rotated;
         try {
-            rotated = await refreshSessionRepository.rotateSession(incomingToken, {
-                userAgent: req.headers['user-agent'],
-                ipAddress: req.ip,
-            });
+            rotated = usePersistentRenewal
+                ? await refreshSessionRepository.renewSession(incomingToken, {
+                    userAgent: req.headers['user-agent'],
+                    ipAddress: req.ip,
+                })
+                : await refreshSessionRepository.rotateSession(incomingToken, {
+                    userAgent: req.headers['user-agent'],
+                    ipAddress: req.ip,
+                });
         }
         catch (dbErr) {
             console.error('[authController.refreshSession] Transient DB error:', dbErr instanceof Error ? dbErr.message : dbErr);
@@ -866,11 +897,14 @@ export const refreshSession = async (req, res, next) => {
             });
             return;
         }
-        if (rotated.status !== 'ROTATED' && rotated.status !== 'GRACE_REUSED' || !rotated.session) {
+        if ((rotated.status !== 'ROTATED' &&
+            rotated.status !== 'RENEWED' &&
+            rotated.status !== 'GRACE_REUSED') ||
+            !rotated.session) {
             clearRefreshCookie(res);
             const code = rotated.status === 'EXPIRED'
                 ? 'REFRESH_TOKEN_EXPIRED'
-                : rotated.status === 'REPLAY_DETECTED'
+                : rotated.status === 'REPLAY_DETECTED' || rotated.status === 'REVOKED'
                     ? 'HRMS_TOKEN_REVOKED'
                     : 'REFRESH_TOKEN_INVALID';
             res.status(401).json({
@@ -887,7 +921,15 @@ export const refreshSession = async (req, res, next) => {
         try {
             const targetCompanyId = rotated.session.activeCompanyId || undefined;
             const lookupId = rotated.session.platformUserId || rotated.session.employeeCode;
-            user = await runWithTenantContext(targetCompanyId && targetCompanyId !== 'platform' ? targetCompanyId : 'company-a', targetCompanyId === 'platform' || !targetCompanyId, () => authRepository.findByIdentifier(lookupId, targetCompanyId));
+            user = await runWithTenantContext(targetCompanyId && targetCompanyId !== 'platform' ? targetCompanyId : 'company-a', targetCompanyId === 'platform' || !targetCompanyId, async () => {
+                const primary = await authRepository.findByIdentifier(lookupId, targetCompanyId);
+                if (primary)
+                    return primary;
+                if (rotated.session?.platformUserId && rotated.session?.employeeCode) {
+                    return authRepository.findByIdentifier(rotated.session.employeeCode, targetCompanyId);
+                }
+                return null;
+            });
         }
         catch (dbErr) {
             console.error('[authController.refreshSession] Transient user lookup error:', dbErr instanceof Error ? dbErr.message : dbErr);
@@ -926,6 +968,24 @@ export const refreshSession = async (req, res, next) => {
         const subscriptionAccess = entitlementSnapshot
             ? tenantRepository.evaluateSubscriptionAccess(entitlementSnapshot)
             : null;
+        if (!user.isPlatformSuperAdmin &&
+            subscriptionAccess &&
+            (subscriptionAccess.code === 'COMPANY_ARCHIVED' ||
+                subscriptionAccess.code === 'COMPANY_SUSPENDED' ||
+                subscriptionAccess.effectiveStatus === 'SUSPENDED')) {
+            const isArchived = subscriptionAccess.code === 'COMPANY_ARCHIVED';
+            res.status(403).json({
+                success: false,
+                error: {
+                    code: isArchived ? 'COMPANY_ARCHIVED' : 'COMPANY_SUSPENDED',
+                    message: isArchived
+                        ? subscriptionAccess.message || 'This company workspace has been archived.'
+                        : 'This company account is suspended. Please contact your BUSINZ administrator.',
+                    details: [],
+                },
+            });
+            return;
+        }
         let superAdminTimeoutMinutes;
         if (user.isPlatformSuperAdmin) {
             const secRow = await superAdminSecurityService.resolveSuperAdminUserRow(user.email, user.platformUserId).catch(() => null);
@@ -936,15 +996,19 @@ export const refreshSession = async (req, res, next) => {
                 expiresInOverride: `${superAdminTimeoutMinutes || 30}m`,
                 sessionTimeoutMinutes: superAdminTimeoutMinutes || 30,
             }
-            : undefined);
-        if (rotated.status === 'ROTATED' && rotated.newRefreshToken && rotated.newExpiresAt) {
+            : isMobile
+                ? { expiresInOverride: '7d' }
+                : undefined);
+        if ((rotated.status === 'ROTATED' || rotated.status === 'RENEWED') && rotated.newRefreshToken && rotated.newExpiresAt) {
             setRefreshCookie(res, rotated.newRefreshToken, rotated.newExpiresAt);
         }
         res.status(200).json({
             success: true,
             data: {
                 accessToken,
-                ...(rotated.status === 'ROTATED' && rotated.newRefreshToken ? { refreshToken: rotated.newRefreshToken } : {}),
+                ...((rotated.status === 'ROTATED' || rotated.status === 'RENEWED') && rotated.newRefreshToken
+                    ? { refreshToken: rotated.newRefreshToken }
+                    : {}),
                 user: {
                     ...buildSessionUserPayload(user, entitlementSnapshot, subscriptionAccess, user.memberships),
                     ...(user.isPlatformSuperAdmin ? { sessionTimeoutMinutes: superAdminTimeoutMinutes || 30 } : {}),

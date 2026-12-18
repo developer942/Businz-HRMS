@@ -188,6 +188,10 @@ export function validateIntegrationField(
     if (fieldKey === 'appPassword') {
       // Clean password removing any formatting spaces
       const cleanPass = trimmed.replace(/\s+/g, '');
+      // Allow masked placeholder or blank when an encrypted App Password is already saved in PostgreSQL
+      if (cleanPass.includes('•') || (!cleanPass && Boolean(allVals?.hasSavedPassword))) {
+        return '';
+      }
       if (!cleanPass) return 'Google Account App Password (16-digits) is required.';
       return '';
     }

@@ -30,7 +30,11 @@ import { toNum, formatCurrency } from '../../utils/numbers';
 import { formatDateDDMMYYYY, isValidISODate } from '../../utils/dateUtils';
 import { downloadPDF, downloadCSV, downloadExcel, ExportColumn } from '../../utils/exportUtils';
 import { ExportDropdown } from '../common/ExportDropdown';
-import { CalendarMonthYearFilter, matchesCalendarMonthYear } from '../common/CalendarMonthYearFilter';
+import {
+  CalendarMonthYearFilter,
+  getCurrentCalendarMonthYear,
+  matchesCalendarMonthYear,
+} from '../common/CalendarMonthYearFilter';
 import { Expense } from '../../types/hrms';
 import {
   getTodayKolkata,
@@ -92,11 +96,12 @@ export const ExpenseManagement: React.FC<ExpenseManagementProps> = ({ openAddMod
   const isAccountsOnly = isAccountsUser && !isApprovalAuthority;
 
   // Filters & Search
+  const initialCalendarPeriod = useMemo(() => getCurrentCalendarMonthYear(), []);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
-  const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
-  const [selectedYear, setSelectedYear] = useState<string>('ALL');
+  const [selectedMonth, setSelectedMonth] = useState<string>(initialCalendarPeriod.month);
+  const [selectedYear, setSelectedYear] = useState<string>(initialCalendarPeriod.year);
   const [scopeTab, setScopeTab] = useState<'all' | 'my' | 'approved'>(isEmployeeRole ? 'my' : (isAccountsOnly ? 'approved' : 'all'));
 
   // Multi-row selection
@@ -494,9 +499,11 @@ export const ExpenseManagement: React.FC<ExpenseManagementProps> = ({ openAddMod
   const selectedPendingCount = expenses.filter(e => selectedRowIds.includes(e.id) && isPendingStatus(e.status)).length;
   const selectedApprovedCount = expenses.filter(e => selectedRowIds.includes(e.id) && e.status === 'Approved').length;
 
-  // Metric cards calculations: Scoped to employee's own claims for Employee role; company-wide for HR/CEO
+  // Metric cards calculations: Scoped to employee's own claims for Employee role; company-wide for HR/CEO, filtered by selected Month & Year
   // Exclude rejected claims from active claimed amount per standard finance audit rules
-  const scopedExpenses = isEmployeeRole ? expenses.filter(isUserExpense) : expenses;
+  const scopedExpenses = (isEmployeeRole ? expenses.filter(isUserExpense) : expenses).filter(e =>
+    matchesCalendarMonthYear(e.date, selectedMonth, selectedYear)
+  );
   const activeValidExpenses = scopedExpenses.filter(e => e.status !== 'Rejected');
   const rejectedCount = scopedExpenses.filter(e => e.status === 'Rejected').length;
   const totalClaimed = activeValidExpenses.reduce((acc, curr) => acc + toNum(curr.amount), 0);
@@ -512,7 +519,14 @@ export const ExpenseManagement: React.FC<ExpenseManagementProps> = ({ openAddMod
         </div>
 
         <div className="header-actions" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-
+          <CalendarMonthYearFilter
+            variant="icon"
+            month={selectedMonth}
+            year={selectedYear}
+            onMonthChange={(m) => { setSelectedMonth(m); setCurrentPage(1); }}
+            onYearChange={(y) => { setSelectedYear(y); setCurrentPage(1); }}
+            allowAll
+          />
 
           {/* Export Dropdown for Accounts and HR/CEO */}
           {!isEmployeeRole && (
@@ -725,16 +739,8 @@ export const ExpenseManagement: React.FC<ExpenseManagementProps> = ({ openAddMod
             </button>
           </div>
 
-          {/* Calendar Month/Year Filter, Search & Category Filter */}
+          {/* Search & Category Filter */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <CalendarMonthYearFilter
-              month={selectedMonth}
-              year={selectedYear}
-              onMonthChange={(m) => { setSelectedMonth(m); setCurrentPage(1); }}
-              onYearChange={(y) => { setSelectedYear(y); setCurrentPage(1); }}
-              allowAll
-            />
-
             <div style={{ position: 'relative', minWidth: '220px' }}>
               <Search size={15} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#94A3B8' }} />
               <input

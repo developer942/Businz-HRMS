@@ -1,5 +1,5 @@
 import { query, withTransaction } from '../config/database.js';
-import { getMailTransporter } from './emailService.js';
+import { getCompanySmtpTransporter } from './emailService.js';
 
 export interface AlertRuleConfig {
   milestoneDays: number;
@@ -101,8 +101,6 @@ export class RenewalAlertService {
          AND cs.status NOT IN ('CANCELLED', 'SUSPENDED')`
     );
 
-    const transporter = getMailTransporter();
-
     for (const sub of subsRes.rows) {
       checkedSubscriptions++;
       const targetIso = sub.status.startsWith('TRIAL_')
@@ -195,7 +193,8 @@ export class RenewalAlertService {
               failedCount++;
             }
           } else if (channel === 'EMAIL') {
-            if (!transporter) {
+            const smtpDetails = await getCompanySmtpTransporter(String(sub.company_id));
+            if (!smtpDetails?.transporter) {
               await query(
                 `UPDATE public.subscription_renewal_notifications
                  SET delivery_status = 'SKIPPED', last_error = 'SMTP transporter not configured'
@@ -205,8 +204,12 @@ export class RenewalAlertService {
               skippedCount++;
             } else {
               try {
-                await transporter.sendMail({
-                  from: process.env.SMTP_FROM || 'no-reply@businz.com',
+                const mailFrom =
+                  smtpDetails.source === 'company'
+                    ? `"${smtpDetails.senderName || 'Businz HRMS'}" <${smtpDetails.senderEmail}>`
+                    : process.env.SMTP_FROM || `"${smtpDetails.senderName || 'Businz HRMS'}" <${smtpDetails.senderEmail}>`;
+                await smtpDetails.transporter.sendMail({
+                  from: mailFrom,
                   to: String(rec.email),
                   subject: `BUSINZ HRMS Renewal Reminder — ${sub.company_name}`,
                   text: `Your subscription expires in ${matchingRule.milestoneDays} day(s) (${targetIso}). Please submit renewal verification in Billing.`,

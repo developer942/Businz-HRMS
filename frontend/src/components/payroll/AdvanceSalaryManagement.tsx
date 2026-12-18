@@ -44,6 +44,11 @@ import { toNum, formatCurrency } from '../../utils/numbers';
 import { downloadElementAsPDF, downloadCSV, downloadExcel, downloadPDF, ExportColumn } from '../../utils/exportUtils';
 import { ExportDropdown } from '../common/ExportDropdown';
 import { StandardTablePagination } from '../common/StandardTablePagination';
+import {
+  CalendarMonthYearFilter,
+  getCurrentCalendarMonthYear,
+  matchesCalendarMonthYear,
+} from '../common/CalendarMonthYearFilter';
 import { 
   getTodayKolkata, 
   validateRequestDate, 
@@ -147,6 +152,34 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
     return calculateEmployeeLoanEligibility(targetEmployee?.employeeId || targetEmployeeId);
   }, [targetEmployee, targetEmployeeId, calculateEmployeeLoanEligibility, activeLoanPolicy, loanRecords]);
 
+  // Month & Year Filter (defaults to Current Month)
+  const initialCalendarPeriod = useMemo(() => getCurrentCalendarMonthYear(), []);
+  const [selectedMonth, setSelectedMonth] = useState<string>(initialCalendarPeriod.month);
+  const [selectedYear, setSelectedYear] = useState<string>(initialCalendarPeriod.year);
+  const isAllPeriodSelected = selectedMonth === 'ALL' && selectedYear === 'ALL';
+
+  const matchesLoanMonthYear = (record: LoanRecord, month: string, year: string): boolean => {
+    if (month === 'ALL' && year === 'ALL') return true;
+    if (matchesCalendarMonthYear(record.requestedDate, month, year)) return true;
+    if (matchesCalendarMonthYear(record.disbursementDetails?.disbursedAt, month, year)) return true;
+    if (matchesCalendarMonthYear(record.deductionStartMonth, month, year)) return true;
+    if (
+      (record.repaymentSchedule || []).some(
+        (inst) =>
+          matchesCalendarMonthYear(inst.periodMonth, month, year) ||
+          matchesCalendarMonthYear(inst.deductedAt, month, year)
+      )
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const monthScopedLoanRecords = useMemo(() => {
+    if (isAllPeriodSelected) return loanRecords;
+    return loanRecords.filter((r) => matchesLoanMonthYear(r, selectedMonth, selectedYear));
+  }, [loanRecords, selectedMonth, selectedYear, isAllPeriodSelected]);
+
   // Employee's own loans (case-insensitive matching across employee code, UUID, and email)
   const myLoans = useMemo(() => {
     const identityKeys = new Set(
@@ -161,12 +194,12 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
         .map(v => String(v || '').trim().toLowerCase())
         .filter(Boolean)
     );
-    return loanRecords.filter(r => {
+    return monthScopedLoanRecords.filter(r => {
       const recEmpId = String(r.employeeId || '').trim().toLowerCase();
       const recUuid = String((r as any).employeeUuid || '').trim().toLowerCase();
       return (recEmpId && identityKeys.has(recEmpId)) || (recUuid && identityKeys.has(recUuid));
     });
-  }, [loanRecords, targetEmployeeId, targetEmployee, currentUser.employeeId, currentUser.id, currentUser.email]);
+  }, [monthScopedLoanRecords, targetEmployeeId, targetEmployee, currentUser.employeeId, currentUser.id, currentUser.email]);
 
   const myActiveLoans = useMemo(() => {
     return myLoans.filter(r => (r.status === 'Active' || r.status === 'Disbursed') && toNum(r.outstandingBalance) > 0);
@@ -192,7 +225,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
   // Reset page when filters or tab change
   useEffect(() => {
     setCurrentPage(1);
-  }, [adminTab, departmentFilter, typeFilter, searchQuery]);
+  }, [adminTab, departmentFilter, typeFilter, searchQuery, selectedMonth, selectedYear]);
 
 
   // Modals & Drawers
@@ -342,7 +375,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
 
   // Filtered Records for Admin Table
   const filteredRecords = useMemo(() => {
-    return loanRecords.filter(record => {
+    return monthScopedLoanRecords.filter(record => {
       // Tab filter
       if (adminTab === 'pending' && record.status !== 'Pending' && record.status !== 'Under Review') return false;
       if (adminTab === 'approved' && record.status !== 'Approved') return false;
@@ -375,11 +408,11 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
 
       return true;
     });
-  }, [loanRecords, adminTab, departmentFilter, typeFilter, searchQuery]);
+  }, [monthScopedLoanRecords, adminTab, departmentFilter, typeFilter, searchQuery]);
 
-  // Admin KPI metrics (prefer authoritative backend summary when available)
+  // Admin KPI metrics (scoped to selected Month & Year; uses backend summary when viewing All Time)
   const adminKPIs = useMemo(() => {
-    if (loanSummary) {
+    if (isAllPeriodSelected && loanSummary) {
       return {
         totalPending: toNum(loanSummary.pendingReviewsCount),
         totalActiveCount: toNum(loanSummary.activeLoanAccountsCount),
@@ -389,12 +422,22 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
       };
     }
 
-    const totalPending = loanRecords.filter(r => r.status === 'Pending' || r.status === 'Under Review').length;
-    const activeList = loanRecords.filter(r => (r.status === 'Active' || r.status === 'Disbursed') && toNum(r.outstandingBalance) > 0);
+    const totalPending = monthScopedLoanRecords.filter(r => r.status === 'Pending' || r.status === 'Under Review').length;
+    const activeList = monthScopedLoanRecords.filter(r => (r.status === 'Active' || r.status === 'Disbursed') && toNum(r.outstandingBalance) > 0);
     const totalActiveCount = activeList.length;
     const totalOutstanding = activeList.reduce((sum, r) => sum + toNum(r.outstandingBalance), 0);
-    const thisMonthDeductions = activeList.reduce((sum, r) => sum + toNum(r.monthlyDeduction), 0);
-    const closedCount = loanRecords.filter(r => r.status === 'Closed').length;
+    const thisMonthDeductions = activeList.reduce((sum, r) => {
+      if (!isAllPeriodSelected && Array.isArray(r.repaymentSchedule) && r.repaymentSchedule.length > 0) {
+        const matchingInst = r.repaymentSchedule.find(inst =>
+          matchesCalendarMonthYear(inst.periodMonth, selectedMonth, selectedYear)
+        );
+        if (matchingInst) {
+          return sum + toNum(matchingInst.scheduledAmount);
+        }
+      }
+      return sum + toNum(r.monthlyDeduction);
+    }, 0);
+    const closedCount = monthScopedLoanRecords.filter(r => r.status === 'Closed').length;
 
     return {
       totalPending,
@@ -403,7 +446,7 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
       thisMonthDeductions,
       closedCount
     };
-  }, [loanRecords, loanSummary]);
+  }, [monthScopedLoanRecords, loanSummary, isAllPeriodSelected, selectedMonth, selectedYear]);
 
   // Paginated records for desktop table (adheres strictly to [5, 10] StandardTablePagination)
   const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
@@ -917,6 +960,15 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
         </div>
 
         <div className="adv-header-actions">
+          <CalendarMonthYearFilter
+            variant="icon"
+            month={selectedMonth}
+            year={selectedYear}
+            onMonthChange={setSelectedMonth}
+            onYearChange={setSelectedYear}
+            allowAll
+          />
+
           {/* Refresh authoritative Advance Salary data */}
           <button
             type="button"
@@ -1514,12 +1566,12 @@ export const AdvanceSalaryManagement: React.FC<AdvanceSalaryManagementProps> = (
                 aria-label="Filter records by status"
                 style={{ minWidth: '190px' }}
               >
-                <option value="all">All Records ({loanRecords.length})</option>
+                <option value="all">All Records ({monthScopedLoanRecords.length})</option>
                 <option value="pending">Pending Reviews ({adminKPIs.totalPending})</option>
-                <option value="approved">Approved (Ready to Disburse) ({loanRecords.filter(r => r.status === 'Approved').length})</option>
+                <option value="approved">Approved (Ready to Disburse) ({monthScopedLoanRecords.filter(r => r.status === 'Approved').length})</option>
                 <option value="active">Active Loans ({adminKPIs.totalActiveCount})</option>
                 <option value="closed">Closed / Repaid ({adminKPIs.closedCount})</option>
-                <option value="rejected">Rejected ({loanRecords.filter(r => r.status === 'Rejected').length})</option>
+                <option value="rejected">Rejected ({monthScopedLoanRecords.filter(r => r.status === 'Rejected').length})</option>
               </select>
 
               {/* Department Dropdown */}

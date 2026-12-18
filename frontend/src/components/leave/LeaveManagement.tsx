@@ -45,6 +45,11 @@ import { StandardFloatingActionBar } from '../common/StandardFloatingActionBar';
 import { DateInput } from '../common/DateInput';
 import { StandardTablePagination } from '../common/StandardTablePagination';
 import { ExportDropdown } from '../common/ExportDropdown';
+import {
+  CalendarMonthYearFilter,
+  getCurrentCalendarMonthYear,
+  matchesCalendarMonthYearRange,
+} from '../common/CalendarMonthYearFilter';
 import { downloadCSV, downloadExcel, downloadPDF } from '../../utils/exportUtils';
 import { handleFormKeyDown, preventSpaceEnterPropagation } from '../../utils/keyboardUtils';
 import { isCeoRole, isHrRole, isAccountsRole, isCeoOrHrRole } from '../../utils/roleAccess';
@@ -186,10 +191,10 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
   };
 
   const handleToggleSelectAll = () => {
-    if (roleScopedLeaves.length > 0 && roleScopedLeaves.every(l => selectedLeaveIds.includes(l.id))) {
-      setSelectedLeaveIds(prev => prev.filter(id => !roleScopedLeaves.some(l => l.id === id)));
+    if (paginatedLeaves.length > 0 && paginatedLeaves.every(l => selectedLeaveIds.includes(l.id))) {
+      setSelectedLeaveIds(prev => prev.filter(id => !paginatedLeaves.some(l => l.id === id)));
     } else {
-      const pageIds = roleScopedLeaves.map(l => l.id);
+      const pageIds = paginatedLeaves.map(l => l.id);
       setSelectedLeaveIds(prev => Array.from(new Set([...prev, ...pageIds])));
     }
   };
@@ -299,13 +304,26 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
     }
   };
 
+  // Month & Year Filter (defaults to Current Month)
+  const initialCalendarPeriod = useMemo(() => getCurrentCalendarMonthYear(), []);
+  const [selectedMonth, setSelectedMonth] = useState<string>(initialCalendarPeriod.month);
+  const [selectedYear, setSelectedYear] = useState<string>(initialCalendarPeriod.year);
+
+  const monthScopedLeaves = useMemo(
+    () =>
+      roleScopedLeaves.filter(l =>
+        matchesCalendarMonthYearRange(l.startDate, l.endDate, selectedMonth, selectedYear, l.appliedDate)
+      ),
+    [roleScopedLeaves, selectedMonth, selectedYear]
+  );
+
   const wfhTotalCount = useMemo(() => {
-    return roleScopedLeaves.filter(l => {
+    return monthScopedLeaves.filter(l => {
       return l.leaveType === 'Work From Home' || 
         (l.leaveType && l.leaveType.toLowerCase().includes('work from home')) ||
         (l.leaveType && l.leaveType.toLowerCase() === 'wfh');
     }).length;
-  }, [roleScopedLeaves]);
+  }, [monthScopedLeaves]);
 
   // Status Filter Tab & Search State
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'Pending' | 'Approved' | 'Rejected' | 'WFH'>('ALL');
@@ -361,7 +379,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
     let approved = 0;
     let rejected = 0;
     let wfh = 0;
-    roleScopedLeaves.forEach(l => {
+    monthScopedLeaves.forEach(l => {
       if (l.status === 'Pending') pending++;
       else if (l.status === 'Approved') approved++;
       else if (l.status === 'Rejected') rejected++;
@@ -370,11 +388,11 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
         (l.leaveType && l.leaveType.toLowerCase() === 'wfh');
       if (isWfh) wfh++;
     });
-    return { all: roleScopedLeaves.length, pending, approved, rejected, wfh };
-  }, [roleScopedLeaves]);
+    return { all: monthScopedLeaves.length, pending, approved, rejected, wfh };
+  }, [monthScopedLeaves]);
 
   const filteredLeaves = useMemo(() => {
-    return roleScopedLeaves.filter(l => {
+    return monthScopedLeaves.filter(l => {
       if (statusFilter === 'Pending' && l.status !== 'Pending') return false;
       if (statusFilter === 'Approved' && l.status !== 'Approved') return false;
       if (statusFilter === 'Rejected' && l.status !== 'Rejected') return false;
@@ -397,7 +415,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
 
       return true;
     });
-  }, [roleScopedLeaves, statusFilter, deferredSearchQuery]);
+  }, [monthScopedLeaves, statusFilter, deferredSearchQuery]);
 
   const displayedLeaves = filteredLeaves;
 
@@ -407,7 +425,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [statusFilter, deferredSearchQuery]);
+  }, [statusFilter, deferredSearchQuery, selectedMonth, selectedYear]);
 
   const paginatedLeaves = useMemo(() => {
     if (isEmployeeRole || isMobileViewport) {
@@ -764,7 +782,7 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
       { key: 'reason', label: 'Reason' }
     ];
 
-    const data = roleScopedLeaves.map(l => ({
+    const data = filteredLeaves.map(l => ({
       id: l.id,
       employeeId: l.employeeId,
       employeeName: l.employeeName,
@@ -837,43 +855,53 @@ export const LeaveManagement: React.FC<LeaveManagementProps> = ({ openApplyModal
           <h1>{isEmployeeRole ? 'Leave Request' : 'Leave Management System'}</h1>
           
         </div>
-        {isEmployeeRole && (
-          <div className="header-actions" style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-            <button 
-              type="button"
-              className="btn btn-outline-primary btn-sm" 
-              onClick={openWfhRequestModal}
-              title="Request WFH"
-              aria-label="Request WFH"
-              style={{ 
-                borderColor: '#0E7490', 
-                color: '#0E7490', 
-                backgroundColor: '#ECFEFF',
-                display: 'inline-flex', 
-                alignItems: 'center', 
-                justifyContent: 'center',
-                fontWeight: 700,
-                width: '38px',
-                height: '38px',
-                padding: 0,
-                borderRadius: '10px',
-                fontSize: '0.8rem'
-              }}
-            >
-              <Home size={16} />
-            </button>
-            <button 
-              type="button"
-              className="btn btn-primary btn-sm" 
-              onClick={openLeaveModal}
-              title="Apply Leave"
-              aria-label="Apply Leave"
-              style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: '10px', width: '38px', height: '38px', padding: 0, fontSize: '0.8rem', fontWeight: 700 }}
-            >
-              <Plus size={18} strokeWidth={2.5} />
-            </button>
-          </div>
-        )}
+        <div className="header-actions" style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <CalendarMonthYearFilter
+            variant="icon"
+            month={selectedMonth}
+            year={selectedYear}
+            onMonthChange={setSelectedMonth}
+            onYearChange={setSelectedYear}
+            allowAll
+          />
+          {isEmployeeRole && (
+            <>
+              <button 
+                type="button"
+                className="btn btn-outline-primary btn-sm" 
+                onClick={openWfhRequestModal}
+                title="Request WFH"
+                aria-label="Request WFH"
+                style={{ 
+                  borderColor: '#0E7490', 
+                  color: '#0E7490', 
+                  backgroundColor: '#ECFEFF',
+                  display: 'inline-flex', 
+                  alignItems: 'center', 
+                  justifyContent: 'center',
+                  fontWeight: 700,
+                  width: '38px',
+                  height: '38px',
+                  padding: 0,
+                  borderRadius: '10px',
+                  fontSize: '0.8rem'
+                }}
+              >
+                <Home size={16} />
+              </button>
+              <button 
+                type="button"
+                className="btn btn-primary btn-sm" 
+                onClick={openLeaveModal}
+                title="Apply Leave"
+                aria-label="Apply Leave"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', borderRadius: '10px', width: '38px', height: '38px', padding: 0, fontSize: '0.8rem', fontWeight: 700 }}
+              >
+                <Plus size={18} strokeWidth={2.5} />
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Employee Personal Leave Balance Overview Strip */}
