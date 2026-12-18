@@ -1679,13 +1679,14 @@ export class EmployeeRepository {
       try {
         await client.query('SAVEPOINT sp_update_saas_membership');
         const membershipStatus = isActiveEmployeeRecord(updatedRow.status, updatedRow.account_status) ? 'ACTIVE' : 'SUSPENDED';
+        const isMembershipActive = membershipStatus === 'ACTIVE';
         await client.query(
           `UPDATE public.company_memberships
               SET role_key = COALESCE($3, role_key),
                   role_label = COALESCE($4, role_label),
                   department_access = COALESCE($5, department_access),
                   status = $6,
-                  revoked_at = CASE WHEN $6 = 'ACTIVE' THEN NULL ELSE COALESCE(revoked_at, NOW()) END,
+                  revoked_at = CASE WHEN $8::boolean THEN NULL ELSE COALESCE(revoked_at, NOW()) END,
                   is_billing_admin = CASE WHEN $3 = 'ceo' THEN TRUE WHEN $3 IS NOT NULL THEN FALSE ELSE is_billing_admin END,
                   updated_at = NOW()
             WHERE company_id = $1
@@ -1698,6 +1699,7 @@ export class EmployeeRepository {
             resolvedUpdatedDeptName || null,
             membershipStatus,
             updatedRow.employee_id || '',
+            isMembershipActive,
           ]
         );
         if (membershipStatus === 'ACTIVE' && updatedRow.email) {

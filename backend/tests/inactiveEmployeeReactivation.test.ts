@@ -70,6 +70,8 @@ describe('Inactive Employee Reactivation — AuthRepository & SaaS Memberships',
     passwordHash = await bcrypt.hash('ExistingPass@2026', 10);
 
     await pgliteDb.exec(`
+      CREATE TYPE hr_employee_status AS ENUM ('Active', 'Inactive', 'On Leave', 'Terminated');
+
       CREATE TABLE public.companies (
         id TEXT PRIMARY KEY,
         company_code TEXT NOT NULL,
@@ -145,7 +147,7 @@ describe('Inactive Employee Reactivation — AuthRepository & SaaS Memberships',
         designation TEXT DEFAULT 'Staff',
         department_id UUID,
         role_id UUID,
-        status TEXT NOT NULL DEFAULT 'Active',
+        status hr_employee_status NOT NULL DEFAULT 'Active',
         account_status TEXT NOT NULL DEFAULT 'ACTIVE',
         payroll_eligible BOOLEAN NOT NULL DEFAULT TRUE,
         is_archived BOOLEAN NOT NULL DEFAULT FALSE,

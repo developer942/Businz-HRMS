@@ -1210,7 +1210,7 @@ export class AuthRepository {
         `UPDATE employees
          SET account_status = $1,
              status = $2,
-             payroll_eligible = CASE WHEN $1 = 'ACTIVE' THEN TRUE ELSE FALSE END,
+             payroll_eligible = $9,
              profile_data = jsonb_set(
                jsonb_set(
                  jsonb_set(
@@ -1220,10 +1220,10 @@ export class AuthRepository {
                      to_jsonb($6::int)
                    ),
                    '{accountStatus}',
-                   to_jsonb($1::text)
+                   to_jsonb($10::text)
                  ),
                  '{status}',
-                 to_jsonb($2::text)
+                 to_jsonb($11::text)
                ),
                '{isArchived}',
                to_jsonb($8::boolean)
@@ -1240,6 +1240,9 @@ export class AuthRepository {
           nextTokenVersion,
           targetCompanyId,
           !isActivating,
+          isActivating,
+          status,
+          nextEmploymentStatus,
         ]
       )
     );
@@ -1279,11 +1282,11 @@ export class AuthRepository {
           const memRes = await query(
             `UPDATE public.company_memberships
                 SET status = $1,
-                    revoked_at = CASE WHEN $1 = 'ACTIVE' THEN NULL ELSE NOW() END,
+                    revoked_at = CASE WHEN $5::boolean THEN NULL ELSE NOW() END,
                     updated_at = NOW()
               WHERE company_id = $2
                 AND (employee_record_id::text = $3 OR LOWER(COALESCE(employee_code, '')) = LOWER($4))`,
-            [isActivating ? 'ACTIVE' : 'SUSPENDED', targetCompanyId, empRecordUuid, empCode]
+            [isActivating ? 'ACTIVE' : 'SUSPENDED', targetCompanyId, empRecordUuid, empCode, isActivating]
           );
           membershipUpdated = memRes.rowCount || 0;
         }
