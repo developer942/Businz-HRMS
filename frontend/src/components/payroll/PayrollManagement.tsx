@@ -1154,6 +1154,23 @@ export const PayrollManagement: React.FC = () => {
         </div>
 
         <div className="payroll-header-actions">
+          <CalendarMonthYearFilter
+            variant="icon"
+            month={selectedMonth}
+            year={selectedYear}
+            onMonthChange={(m) => {
+              setSelectedMonth(m);
+              setCurrentPage(1);
+              setSelectedPayslipIds([]);
+            }}
+            onYearChange={(y) => {
+              setSelectedYear(Number(y));
+              setCurrentPage(1);
+              setSelectedPayslipIds([]);
+            }}
+            allowAll={false}
+            years={availableYears}
+          />
           {canProcessPayroll && (
             <button
               type="button"
@@ -1278,22 +1295,6 @@ export const PayrollManagement: React.FC = () => {
               </h3>
               <span className="payroll-count-badge">{visibleRecords.length}</span>
             </div>
-            <CalendarMonthYearFilter
-              month={selectedMonth}
-              year={selectedYear}
-              onMonthChange={(m) => {
-                setSelectedMonth(m);
-                setCurrentPage(1);
-                setSelectedPayslipIds([]);
-              }}
-              onYearChange={(y) => {
-                setSelectedYear(Number(y));
-                setCurrentPage(1);
-                setSelectedPayslipIds([]);
-              }}
-              allowAll={false}
-              years={availableYears}
-            />
           </div>
 
           <div className="payroll-toolbar-right">
