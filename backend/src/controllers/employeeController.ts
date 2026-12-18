@@ -919,11 +919,10 @@ export const updateEmployeeLoginStatus = async (req: Request, res: Response, nex
       return;
     }
 
-    // If reactivating an ARCHIVED login whose employment status is active, enforce plan employee limit
+    // If reactivating an Inactive/DEACTIVATED employee to Active, enforce plan employee limit
     if (
       validated.status === 'ACTIVE' &&
-      !isActiveEmployeeRecord(emp.status, emp.accountStatus) &&
-      isActiveEmployeeRecord(emp.status, 'ACTIVE')
+      !isActiveEmployeeRecord(emp.status, emp.accountStatus)
     ) {
       await withTransaction(async (client) => {
         await employeeLimitService.assertCanAddActiveEmployees(client, companyId, 1);
@@ -984,7 +983,7 @@ export const getEmployeeLoginAccount = async (req: Request, res: Response, next:
       return;
     }
 
-    const authUser = await authRepository.findByIdentifier(emp.employeeId, companyId);
+    const authUser = await authRepository.findByIdentifier(emp.employeeId, companyId, { includeInactiveMembership: true });
     const auditLogs = await auditRepository.getLogs({ employeeId: emp.employeeId, limit: 15 });
 
     const passwordStatus = authUser?.mustChangePassword

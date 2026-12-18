@@ -3519,6 +3519,29 @@ class HrmsRepository {
         timeout: const Duration(seconds: 90),
       );
 
+  Future<Map<String, dynamic>> updateCrmTemplateHeaderMedia(
+    String id,
+    Map<String, dynamic> payload,
+  ) =>
+      _api.patch(
+        '/crm/templates/${Uri.encodeComponent(id)}/header-media',
+        body: payload,
+        timeout: const Duration(seconds: 90),
+      );
+
+  Future<Map<String, dynamic>> duplicateCrmTemplate(String id) => _api.post(
+        '/crm/templates/${Uri.encodeComponent(id)}/duplicate',
+      );
+
+  Future<Map<String, dynamic>> deleteCrmTemplate(
+    String id, {
+    bool localOnly = false,
+  }) =>
+      _api.delete(
+        '/crm/templates/${Uri.encodeComponent(id)}',
+        query: localOnly ? const {'localOnly': 'true'} : null,
+      );
+
   Future<List<Map<String, dynamic>>> crmBroadcasts() =>
       _list('/crm/broadcasts');
 

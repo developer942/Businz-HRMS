@@ -1502,7 +1502,8 @@ export class EmployeeRepository {
       const nextAcctVal = safeUpdates.accountStatus !== undefined
         ? safeUpdates.accountStatus
         : (safeUpdates.account_status !== undefined ? safeUpdates.account_status : oldRow.account_status);
-      if (!wasActive && isActiveEmployeeRecord(nextStatusVal, nextAcctVal)) {
+      const isReactivating = !wasActive && isActiveEmployeeRecord(nextStatusVal, nextAcctVal);
+      if (isReactivating) {
         await employeeLimitService.assertCanAddActiveEmployees(client, oldRow.company_id || 'company-a', 1);
       }
 
@@ -1541,6 +1542,9 @@ export class EmployeeRepository {
       }
       if (safeUpdates.gpsAllowed !== undefined) pushCol('gps_allowed', Boolean(safeUpdates.gpsAllowed), 'gpsAllowed');
       if (safeUpdates.accountStatus !== undefined) pushCol('account_status', safeUpdates.accountStatus, 'accountStatus');
+      if (isReactivating && safeUpdates.payrollEligible === undefined && safeUpdates.payroll_eligible === undefined) {
+        pushCol('payroll_eligible', true, 'payrollEligible');
+      }
       if (safeUpdates.employmentType !== undefined || safeUpdates.employment_type !== undefined) {
         pushCol('employment_type', mapToCanonicalEmploymentType(safeUpdates.employmentType || safeUpdates.employment_type), 'employmentType');
       }
@@ -1632,6 +1636,7 @@ export class EmployeeRepository {
           : (normalizedAttendanceMethod === 'Flexible' || normalizedAttendanceMethod === 'Tracking Field')
             ? { gpsAllowed: true }
             : {}),
+        ...(isReactivating ? { isArchived: false, status: 'Active', accountStatus: 'ACTIVE' } : {}),
         rowVersion: Number(oldRow.row_version || 1) + 1,
       });
 
@@ -1654,6 +1659,22 @@ export class EmployeeRepository {
       const updatedRow = updateRes.rows[0];
       updatedRow.department_name = resolvedUpdatedDeptName || oldRow.department_name;
 
+      // Clear optional soft-archive columns (migration 041) when reactivating an inactive employee
+      if (isReactivating) {
+        try {
+          await client.query('SAVEPOINT sp_reactivate_clear_archive');
+          await client.query(
+            `UPDATE public.employees
+                SET is_archived = FALSE, deactivated_at = NULL, deactivated_by = NULL
+              WHERE id = $1::uuid`,
+            [updatedRow.id]
+          );
+          await client.query('RELEASE SAVEPOINT sp_reactivate_clear_archive');
+        } catch {
+          try { await client.query('ROLLBACK TO SAVEPOINT sp_reactivate_clear_archive'); } catch { /* ignore */ }
+        }
+      }
+
       // Sync role, department, and status changes to company_memberships for this company only
       try {
         await client.query('SAVEPOINT sp_update_saas_membership');
@@ -1664,9 +1685,11 @@ export class EmployeeRepository {
                   role_label = COALESCE($4, role_label),
                   department_access = COALESCE($5, department_access),
                   status = $6,
+                  revoked_at = CASE WHEN $6 = 'ACTIVE' THEN NULL ELSE COALESCE(revoked_at, NOW()) END,
                   is_billing_admin = CASE WHEN $3 = 'ceo' THEN TRUE WHEN $3 IS NOT NULL THEN FALSE ELSE is_billing_admin END,
                   updated_at = NOW()
-            WHERE company_id = $1 AND employee_record_id = $2::uuid`,
+            WHERE company_id = $1
+              AND (employee_record_id = $2::uuid OR LOWER(COALESCE(employee_code, '')) = LOWER($7))`,
           [
             updatedRow.company_id || 'company-a',
             updatedRow.id,
@@ -1674,8 +1697,18 @@ export class EmployeeRepository {
             updatedMembershipRoleLabel,
             resolvedUpdatedDeptName || null,
             membershipStatus,
+            updatedRow.employee_id || '',
           ]
         );
+        if (membershipStatus === 'ACTIVE' && updatedRow.email) {
+          await client.query(
+            `UPDATE public.users
+                SET account_status = 'ACTIVE',
+                    updated_at = NOW()
+              WHERE LOWER(TRIM(email)) = LOWER(TRIM($1))`,
+            [updatedRow.email]
+          );
+        }
         await client.query('RELEASE SAVEPOINT sp_update_saas_membership');
       } catch {
         try { await client.query('ROLLBACK TO SAVEPOINT sp_update_saas_membership'); } catch { /* ignore */ }

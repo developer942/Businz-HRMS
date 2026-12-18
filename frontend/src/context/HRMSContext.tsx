@@ -8205,6 +8205,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           ...e,
           accountStatus: normStatus,
           status: nextStatus,
+          isArchived: !isActivating,
+          payrollEligible: isActivating ? true : false,
         };
       }
       return e;

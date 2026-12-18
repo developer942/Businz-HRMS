@@ -175,6 +175,22 @@ class _FakeWhatsAppRepo extends HrmsRepository {
           'bodyText': 'Hello {{1}}, please review our brochure.',
           'bodyExampleValues': ['Velmurugan'],
         },
+        {
+          'id': 'tmpl-2',
+          'name': 'expo_vrmstructures1',
+          'category': 'MARKETING',
+          'language': 'en',
+          'status': 'DRAFT',
+          'headerType': 'IMAGE',
+          'headerContent':
+              'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+          'bodyText': 'Hi {{1}}, visit our solar mounting stall!',
+          'bodyExampleValues': ['Karthik'],
+          'footerText': 'VRM Structures India',
+          'buttons': [
+            {'type': 'URL', 'text': 'Visit Website'},
+          ],
+        },
       ];
 
   @override
@@ -555,5 +571,183 @@ void main() {
         expect(repo.lastConsentStatus, 'Not Opted In');
       },
     );
+
+    test(
+      'normalizeCrmMediaUrl and resolveMessageHeaderImageUrl handle http://, relative /api/v1/crm/public-media, data URIs, and template lookup fallback',
+      () {
+        const tinyPng =
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+        // Upgrades legacy http://hrms.businz.com/... URLs to https:// (Android blocks cleartext HTTP)
+        expect(
+          normalizeCrmMediaUrl(
+            'http://hrms.businz.com/api/v1/crm/public-media/83ba362f-2d29-4ef6-ae75-ba337be774bc',
+          ),
+          'https://hrms.businz.com/api/v1/crm/public-media/83ba362f-2d29-4ef6-ae75-ba337be774bc',
+        );
+
+        // Resolves relative public-media paths against API origin
+        expect(
+          normalizeCrmMediaUrl(
+            '/api/v1/crm/public-media/abc-123',
+            apiOrigin: 'https://hrms.businz.com',
+          ),
+          'https://hrms.businz.com/api/v1/crm/public-media/abc-123',
+        );
+
+        // Keeps valid data:image base64 URIs
+        expect(normalizeCrmMediaUrl(tinyPng), tinyPng);
+
+        // Rejects Meta CDN 403 URLs
+        expect(
+          normalizeCrmMediaUrl(
+            'https://scontent.whatsapp.net/v/t61.29466-34/sample.jpg',
+          ),
+          '',
+        );
+
+        // Resolves http:// template message header image to https://
+        expect(
+          resolveMessageHeaderImageUrl({
+            'contentType': 'template',
+            'templateName': 'expo_vrmstructures1',
+            'mediaUrl':
+                'http://hrms.businz.com/api/v1/crm/public-media/83ba362f-2d29-4ef6-ae75-ba337be774bc',
+          }),
+          'https://hrms.businz.com/api/v1/crm/public-media/83ba362f-2d29-4ef6-ae75-ba337be774bc',
+        );
+
+        // Falls back to matched template header image when historical message has no mediaUrl
+        expect(
+          resolveMessageHeaderImageUrl(
+            {
+              'contentType': 'template',
+              'templateName': 'expo_vrmstructures1',
+              'mediaUrl': '',
+            },
+            templatesByName: {
+              'expo_vrmstructures1': {
+                'name': 'expo_vrmstructures1',
+                'headerType': 'IMAGE',
+                'headerContent': '/api/v1/crm/public-media/from-template',
+              },
+            },
+            apiOrigin: 'https://hrms.businz.com',
+          ),
+          'https://hrms.businz.com/api/v1/crm/public-media/from-template',
+        );
+      },
+    );
+
+    testWidgets(
+      'WhatsAppChatScreen renders template header image in chat bubble',
+      (tester) async {
+        tester.view.physicalSize = const Size(412, 915);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        const tinyPng =
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+        final chatRepo = _TemplateImageChatRepo(tinyPng);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              hrmsRepositoryProvider.overrideWithValue(chatRepo),
+            ],
+            child: const MaterialApp(
+              home: WhatsAppChatScreen(
+                conversation: {
+                  'id': 'conv-tmpl',
+                  'contactId': 'c-1',
+                  'contactName': 'MRS. SUJTHA',
+                  'contactPhone': '+916304554163',
+                  'status': 'open',
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('wa_message_header_image')), findsOneWidget);
+        expect(find.text('expo vrmstructures1'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Templates tab shows status filters, summary KPIs, header image preview, and actions',
+      (tester) async {
+        tester.view.physicalSize = const Size(412, 915);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final repo = _FakeWhatsAppRepo();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              hrmsRepositoryProvider.overrideWithValue(repo),
+              permissionProvider.overrideWith(
+                (_) async => const PermissionMatrix(
+                  moduleActions: {'whatsapp_crm': {'*'}},
+                  specialPermissions: {},
+                  dataAccess: 'all',
+                ),
+              ),
+            ],
+            child: const MaterialApp(home: WhatsAppCrmScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final templatesTab = find.text('Templates');
+        await tester.ensureVisible(templatesTab);
+        await tester.pumpAndSettle();
+        await tester.tap(templatesTab);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Total'), findsOneWidget);
+        expect(find.text('Approved'), findsWidgets);
+        expect(find.text('Draft'), findsOneWidget);
+        expect(find.text('expo_vrmstructures1'), findsOneWidget);
+        expect(find.text('Header Image'), findsOneWidget);
+        expect(find.text('Preview'), findsWidgets);
+
+        // Filter by Draft shows only expo_vrmstructures1
+        final draftFilter = find.text('Draft');
+        await tester.ensureVisible(draftFilter);
+        await tester.pumpAndSettle();
+        await tester.tap(draftFilter);
+        await tester.pumpAndSettle();
+        expect(find.text('expo_vrmstructures1'), findsOneWidget);
+        expect(find.text('vrm_promo_doc'), findsNothing);
+      },
+    );
   });
+}
+
+class _TemplateImageChatRepo extends _FakeWhatsAppRepo {
+  _TemplateImageChatRepo(this.dataUri);
+  final String dataUri;
+
+  @override
+  Future<List<Map<String, dynamic>>> crmMessages(String conversationId) async =>
+      [
+        {
+          'id': 'msg-tmpl-1',
+          'senderType': 'agent',
+          'contentType': 'template',
+          'templateName': 'expo_vrmstructures1',
+          'mediaUrl': dataUri,
+          'contentText': 'Hi MRS. SUJTHA, visit our solar mounting stall!',
+          'status': 'read',
+          'createdAt': DateTime.now().toUtc().toIso8601String(),
+        },
+      ];
 }

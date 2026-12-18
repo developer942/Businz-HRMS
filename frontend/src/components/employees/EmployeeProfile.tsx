@@ -1813,6 +1813,8 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     if (actionLockRef.current || isProcessingAction) return;
     actionLockRef.current = true;
     setIsProcessingAction(true);
+    setValidationError(null);
+    setSaveNotice(null);
     try {
       const isDeactivating = statusToSet === 'DEACTIVATED' || statusToSet === 'DISABLED';
       const normStatus: 'ACTIVE' | 'DEACTIVATED' = isDeactivating ? 'DEACTIVATED' : 'ACTIVE';
@@ -1827,15 +1829,19 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
         setCurrentEmp(prev => ({
           ...prev,
           accountStatus: normStatus,
-          status: nextStatus
+          status: nextStatus,
+          isArchived: isDeactivating,
         }));
         setSaveNotice(`Employee portal login access has been successfully ${isDeactivating ? 'deactivated' : 'activated'}.`);
+        if (showAuditHistory) {
+          loadAuditHistory(currentEmp.id || currentEmp.employeeId);
+        }
       } else if (res && !res.success) {
-        setSaveNotice(res.message || 'Failed to update account status.');
+        setValidationError(res.message || 'Failed to update account status.');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      setSaveNotice('Failed to update account status.');
+      setValidationError(err?.message || 'Failed to update account status.');
     } finally {
       actionLockRef.current = false;
       setIsProcessingAction(false);

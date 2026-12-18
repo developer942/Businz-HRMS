@@ -47,11 +47,21 @@ class ApiClient {
   Future<Map<String, dynamic>> put(String path, {Object? body}) =>
       _request('PUT', path, body: body);
 
-  Future<Map<String, dynamic>> patch(String path, {Object? body}) =>
-      _request('PATCH', path, body: body);
+  Future<Map<String, dynamic>> patch(
+    String path, {
+    Object? body,
+    Map<String, dynamic>? query,
+    Duration? timeout,
+  }) =>
+      _request('PATCH', path, body: body, query: query, timeout: timeout);
 
-  Future<Map<String, dynamic>> delete(String path, {Object? body}) =>
-      _request('DELETE', path, body: body);
+  Future<Map<String, dynamic>> delete(
+    String path, {
+    Object? body,
+    Map<String, dynamic>? query,
+    Duration? timeout,
+  }) =>
+      _request('DELETE', path, body: body, query: query, timeout: timeout);
 
   /// Safely decodes a JWT payload and checks whether `exp` is already expired
   /// or within [leeway] of expiring, so we proactively rotate before a burst of

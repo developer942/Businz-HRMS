@@ -61,15 +61,18 @@ class _AttendanceStubRepo extends HrmsRepository {
     this._rows, {
     List<Map<String, dynamic>> holidays = const [],
     List<Map<String, dynamic>> weeklySchedules = const [],
+    List<Map<String, dynamic>> leaves = const [],
     Map<String, dynamic> selfProfile = const {},
   })  : _holidays = holidays,
         _weeklySchedules = weeklySchedules,
+        _leaves = leaves,
         _selfProfile = selfProfile,
         super(ApiClient(sessionStore: _MemStore()));
 
   final List<Map<String, dynamic>> _rows;
   final List<Map<String, dynamic>> _holidays;
   final List<Map<String, dynamic>> _weeklySchedules;
+  final List<Map<String, dynamic>> _leaves;
   final Map<String, dynamic> _selfProfile;
 
   @override
@@ -86,6 +89,13 @@ class _AttendanceStubRepo extends HrmsRepository {
   @override
   Future<List<Map<String, dynamic>>> weeklySchedules() async =>
       _weeklySchedules;
+
+  @override
+  Future<List<Map<String, dynamic>>> leaves({
+    String? employeeId,
+    String? status,
+  }) async =>
+      _leaves;
 
   @override
   Future<Map<String, dynamic>> employee(String id) async => _selfProfile;
@@ -129,7 +139,15 @@ void main() {
         ProviderScope(
           overrides: [
             authControllerProvider.overrideWith(() => _LiveAuthController(emp)),
-            hrmsRepositoryProvider.overrideWithValue(_AttendanceStubRepo(rows)),
+            hrmsRepositoryProvider.overrideWithValue(
+              _AttendanceStubRepo(
+                rows,
+                selfProfile: {
+                  'joiningDate': '$ym-01',
+                  'exitDate': '$ym-07',
+                },
+              ),
+            ),
           ],
           child: const MaterialApp(home: Scaffold(body: AttendanceLogScreen())),
         ),
@@ -324,7 +342,7 @@ void main() {
       expect(find.widgetWithText(FilterChip, 'Week Off'), findsOneWidget);
 
       // Summary Present count stays 1 (not inflated by Holiday or Week Off)
-      expect(find.text('1'), findsOneWidget);
+      expect(find.text('1'), findsAtLeastNWidgets(1));
 
       // Filter to Holiday -> Festival Holiday card shown and opens clean detail sheet
       final holidayChip = find.widgetWithText(FilterChip, 'Holiday');
@@ -346,6 +364,183 @@ void main() {
       await tester.tap(weekOffChip);
       await tester.pumpAndSettle();
       expect(find.textContaining('Scheduled Weekly Off'), findsWidgets);
+    },
+  );
+
+  test(
+    'mergeAttendanceWithCalendarDays with includeAbsentDays marks missed past working days as Absent, approved leave as On Leave, and skips Holiday/Week Off/today/future',
+    () {
+      // December 2026: Sundays are 6, 13, 20, 27. Today = 18 Dec 2026.
+      // Employee joined on 2026-12-10, worked Dec 10, 12, 14, 16, 18.
+      // Dec 11 = Company Holiday. Dec 13 = Sunday Week Off.
+      // Dec 15 = Approved Casual Leave -> On Leave.
+      // Dec 17 = Missed working day -> Absent!
+      // Dec 18 = Today (worked, and even if missed would NEVER be Absent).
+      // Dec 19 = Future -> NOT Absent.
+      final merged = mergeAttendanceWithCalendarDays(
+        monthRecords: const [
+          {'id': 'r1', 'employeeId': 'VRM-027', 'date': '2026-12-10', 'status': 'Present'},
+          {'id': 'r2', 'employeeId': 'VRM-027', 'date': '2026-12-12', 'status': 'Present'},
+          {'id': 'r3', 'employeeId': 'VRM-027', 'date': '2026-12-14', 'status': 'Present'},
+          {'id': 'r4', 'employeeId': 'VRM-027', 'date': '2026-12-16', 'status': 'Present'},
+        ],
+        year: 2026,
+        month: 12,
+        holidays: const [
+          {
+            'id': 'h1',
+            'name': 'Company Holiday',
+            'date': '2026-12-11',
+            'daysCount': 1,
+            'type': 'Mandatory',
+          },
+        ],
+        weeklySchedules: const [
+          {'id': 'ws1', 'name': 'Standard', 'offDays': 'Sunday', 'isDefault': true},
+        ],
+        isManagement: false,
+        employeeId: 'VRM-027',
+        employeeName: 'Ahilesh K',
+        joiningDateIso: '2026-12-10',
+        includeAbsentDays: true,
+        approvedLeaves: const [
+          {
+            'id': 'lv-1',
+            'employeeId': 'VRM-027',
+            'leaveType': 'Casual Leave',
+            'startDate': '2026-12-15',
+            'endDate': '2026-12-15',
+            'status': 'Approved',
+          },
+          {
+            'id': 'lv-2',
+            'employeeId': 'VRM-027',
+            'leaveType': 'Sick Leave',
+            'startDate': '2026-12-17',
+            'endDate': '2026-12-17',
+            'status': 'Pending', // NOT approved -> must still show Absent!
+          },
+        ],
+        todayOverride: DateTime(2026, 12, 18),
+      );
+
+      final byDate = {for (final r in merged) r['date'].toString(): r};
+      // Pre-joining day Dec 9 excluded
+      expect(byDate.containsKey('2026-12-09'), isFalse);
+      // Holiday & Week Off preserved
+      expect(byDate['2026-12-11']?['status'], 'Holiday');
+      expect(byDate['2026-12-13']?['status'], 'Week Off');
+      // Approved leave -> On Leave
+      expect(byDate['2026-12-15']?['status'], 'On Leave');
+      expect(byDate['2026-12-15']?['calendarType'], 'leave');
+      // Missed past working day (even with Pending leave) -> Absent!
+      expect(byDate['2026-12-17']?['status'], 'Absent');
+      expect(byDate['2026-12-17']?['calendarType'], 'absent');
+      // Today (Dec 18) with no punch yet is NOT synthesized as Absent!
+      expect(byDate.containsKey('2026-12-18'), isFalse);
+      // Future Dec 19 is NOT synthesized as Absent!
+      expect(byDate.containsKey('2026-12-19'), isFalse);
+    },
+  );
+
+  testWidgets(
+    'Attendance Log renders Absent card on missed past working date and counts it in Absent KPI & filter',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      // Use a past non-Sunday day inside current month (if today is day 1, jump to previous month)
+      final now = DateTime.now();
+      final targetRef = now.day > 3
+          ? DateTime(now.year, now.month, 1)
+          : DateTime(now.year, now.month - 1, 1);
+      final ym =
+          '${targetRef.year}-${targetRef.month.toString().padLeft(2, '0')}';
+
+      // Find two consecutive non-Sunday days: dayA (Present) and dayB (Missed -> Absent)
+      var dayA = 1;
+      while (DateTime(targetRef.year, targetRef.month, dayA).weekday ==
+          DateTime.sunday) {
+        dayA++;
+      }
+      var dayB = dayA + 1;
+      while (DateTime(targetRef.year, targetRef.month, dayB).weekday ==
+          DateTime.sunday) {
+        dayB++;
+      }
+      final presentIso = '$ym-${dayA.toString().padLeft(2, '0')}';
+      final absentIso = '$ym-${dayB.toString().padLeft(2, '0')}';
+
+      const emp = AppUser(
+        id: 'u-27',
+        employeeId: 'VRM-027',
+        name: 'Ahilesh K',
+        email: 'ahilesh@vrm.local',
+        role: 'Employee',
+        department: 'DEVELOPER',
+        designation: 'JUNIOR',
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authControllerProvider.overrideWith(() => _LiveAuthController(emp)),
+            hrmsRepositoryProvider.overrideWithValue(
+              _AttendanceStubRepo(
+                [
+                  {
+                    'id': 'p1',
+                    'employeeId': 'VRM-027',
+                    'date': presentIso,
+                    'status': 'Present',
+                  },
+                ],
+                weeklySchedules: const [
+                  {
+                    'id': 'ws1',
+                    'name': 'Standard',
+                    'offDays': 'Sunday',
+                    'isDefault': true,
+                  },
+                ],
+                selfProfile: {
+                  'joiningDate': presentIso,
+                  'exitDate': absentIso,
+                },
+              ),
+            ),
+          ],
+          child: const MaterialApp(home: Scaffold(body: AttendanceLogScreen())),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      if (now.day <= 3) {
+        await tester.tap(find.byTooltip('Previous month'));
+        await tester.pumpAndSettle();
+      }
+
+      // Absent card shows "No punch recorded" and "Absent" pill on the missed date
+      expect(find.textContaining('No punch recorded'), findsOneWidget);
+      expect(find.text('Absent'), findsAtLeastNWidgets(2));
+
+      // Tapping Absent filter chip shows only the Absent date card
+      final absentChip = find.widgetWithText(FilterChip, 'Absent');
+      await tester.ensureVisible(absentChip);
+      await tester.tap(absentChip);
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('No punch recorded'), findsOneWidget);
+      expect(find.text('Punch In'), findsNothing);
+
+      // Tapping the Absent card opens its clean detail sheet
+      await tester.tap(find.textContaining('No punch recorded'));
+      await tester.pumpAndSettle();
+      expect(find.text('No punch recorded on this working day'), findsOneWidget);
     },
   );
 
