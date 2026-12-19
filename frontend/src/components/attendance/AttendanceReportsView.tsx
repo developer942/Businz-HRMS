@@ -38,7 +38,8 @@ import {
   formatRecordWorkingAndOtDurations,
   resolveEmployeeOtEligibility,
   calculateDailyOvertimeFromWorkedMinutes,
-  resolveOvernightAttendanceSession
+  resolveOvernightAttendanceSession,
+  isEffectiveLateAttendanceRecord
 } from '../../services/attendanceCalculationEngine';
 
 export type ReportTypeKey =
@@ -79,7 +80,8 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
     departmentOtPolicies,
     employeeOtPolicies,
     payrollSettingsConfig,
-    attendancePolicies
+    attendancePolicies,
+    masterAttendancePolicies
   } = useHRMS();
 
   const isHrOrCeo =
@@ -632,6 +634,14 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
   };
 
   // O(1) pre-indexed employee shift lookup (eliminates repeated employees.find + shifts.find per report row)
+  const activeMasterGraceMins = useMemo(() => {
+    const active = (masterAttendancePolicies || []).find(p => p.status === 'Active');
+    if (active && Number.isFinite(Number(active.graceTimeMinutes)) && Number(active.graceTimeMinutes) >= 0) {
+      return Number(active.graceTimeMinutes);
+    }
+    return null;
+  }, [masterAttendancePolicies]);
+
   const employeeShiftCache = useMemo(() => {
     const map = new Map<string, { name: string; startTime: string; endTime: string; gracePeriodMins: number; totalHours: number }>();
     const shiftByAssignedEmp = new Map<string, (typeof shifts)[number]>();
@@ -672,16 +682,16 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
         name: matchedShift?.shiftName || rawShiftName || 'General Shift',
         startTime: matchedShift?.startTime || '09:00 AM',
         endTime: matchedShift?.endTime || '06:00 PM',
-        gracePeriodMins: matchedShift?.gracePeriodMins ?? 15,
+        gracePeriodMins: activeMasterGraceMins ?? matchedShift?.gracePeriodMins ?? 40,
         totalHours: resolvedHours,
       };
       if (empCode) map.set(empCode, info);
       if (empUid) map.set(empUid, info);
     }
     return map;
-  }, [employees, shifts]);
+  }, [employees, shifts, activeMasterGraceMins]);
 
-  const DEFAULT_SHIFT_INFO = { name: 'General Shift', startTime: '09:00 AM', endTime: '06:00 PM', gracePeriodMins: 15, totalHours: 9 };
+  const DEFAULT_SHIFT_INFO = { name: 'General Shift', startTime: '09:00 AM', endTime: '06:00 PM', gracePeriodMins: activeMasterGraceMins ?? 40, totalHours: 9 };
 
   // Helper to get employee shift details (O(1) lookup)
   const getEmployeeShift = (empId?: string) => {
@@ -694,6 +704,8 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
 
   const isLateArrivalRecord = (record: AttendanceRecord): boolean => {
     if (record.status === 'Absent' || record.status === 'Holiday' || record.status === 'Week Off' || record.status === 'On Leave') return false;
+    const empMethodLow = String(record.attendanceMethod || record.canonicalAttendanceMethod || '').toLowerCase();
+    if (empMethodLow.includes('flexible') || empMethodLow.includes('tracking')) return false;
     if (record.checkIn && record.checkIn !== '--:--') {
       const shift = getEmployeeShift(record.employeeId);
       const inM = parseTimeToMinutes(record.checkIn);
@@ -702,7 +714,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
         return inM > (startM + shift.gracePeriodMins);
       }
     }
-    return record.status === 'Late' || (record.lateStatus ? record.lateStatus !== 'On Time' && record.lateStatus !== 'N/A' : false);
+    return isEffectiveLateAttendanceRecord(record);
   };
 
   const isEarlyDepartureRecord = (record: AttendanceRecord): boolean => {

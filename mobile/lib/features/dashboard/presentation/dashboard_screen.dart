@@ -454,76 +454,88 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       }
 
       // 2. Employee / Manager / Accounts Overtime hydration (only when overtime is enabled).
+      // Wait for BOTH raw attendance AND full Web OT policy context in parallel before
+      // updating/persisting Home OT so Production/Dispatch employees never flash 0.0h
+      // and FLOOR employees never flash unrounded 540m-threshold hours!
       final needsEmployeeOt =
           !user.isCeo && !user.isHr && user.hasModule('overtime');
       if (needsEmployeeOt) {
-        // Kick off policy context in parallel, but never block basic OT rows on it.
-        final otPolicyContextFuture = () async {
-          try {
-            return await repo.overtimePolicyContext();
-          } catch (_) {
-            return null;
-          }
-        }();
-
         tasks.add(() async {
           try {
-            final basic = await Future.wait<List<Map<String, dynamic>>>([
+            final results = await Future.wait<dynamic>([
               (repo.attendanceRecordsForOvertime()
-                  as Future<List<Map<String, dynamic>>>)
+                      as Future<List<Map<String, dynamic>>>)
                   .catchError((_) => <Map<String, dynamic>>[]),
               (repo.overtimeRecords() as Future<List<Map<String, dynamic>>>)
                   .catchError((_) => <Map<String, dynamic>>[]),
+              () async {
+                try {
+                  return await repo.overtimePolicyContext();
+                } catch (_) {
+                  return null;
+                }
+              }(),
             ]);
             if (!mounted || epoch != _loadEpoch) return;
-            final myRaw = basic[0];
-            final otRows = basic[1];
-            final step1 = (_cachedData ?? baseData).copyWith(
-              myAttendanceRaw: myRaw,
-              overtimeRecords: otRows,
-            );
-            _cachedData = step1;
-            _lastLoadedAt = DateTime.now();
-            _sessionCache[_memoryKey(repo, user)] = (
-              data: step1,
-              loadedAt: _lastLoadedAt!,
-            );
-            _persistSnapshot(user, step1);
-            if (mounted) setState(() {});
+            final myRaw = results[0] as List<Map<String, dynamic>>;
+            final otRows = results[1] as List<Map<String, dynamic>>;
+            final otCtx = results[2];
 
-            // Refine with full OT policy context once ready (non-blocking).
-            final otCtx = await otPolicyContextFuture;
-            if (otCtx == null || !mounted || epoch != _loadEpoch) return;
-            final typed = otCtx as ({
-              List<Map<String, dynamic>> employees,
-              List<Map<String, dynamic>> shifts,
-              List<Map<String, dynamic>> shiftAssignments,
-              List<Map<String, dynamic>> departmentOtPolicies,
-              List<Map<String, dynamic>> employeeOtPolicies,
-              Map<String, dynamic>? overtimePolicy,
-              Map<String, dynamic>? payrollConfig,
-              List<Map<String, dynamic>> settingsOtRequests,
-            });
-            final step2 = (_cachedData ?? step1).copyWith(
-              overtimeRecords: <Map<String, dynamic>>[
-                ...otRows,
-                ...typed.settingsOtRequests,
-              ],
-              otEmployees: typed.employees,
-              otShifts: typed.shifts,
-              otShiftAssignments: typed.shiftAssignments,
-              departmentOtPolicies: typed.departmentOtPolicies,
-              employeeOtPolicies: typed.employeeOtPolicies,
-              overtimePolicy: typed.overtimePolicy,
-              payrollConfig: typed.payrollConfig,
-            );
-            _cachedData = step2;
+            List<Map<String, dynamic>> dedupeOt(
+              Iterable<Map<String, dynamic>> list,
+            ) {
+              final out = <Map<String, dynamic>>[];
+              final seen = <String>{};
+              for (final m in list) {
+                final id = (m['id'] ?? '').toString().trim();
+                final k = id.isNotEmpty
+                    ? id
+                    : '${m['employeeId'] ?? m['employee_id']}_${m['date']}_${m['status']}';
+                if (seen.add(k)) out.add(m);
+              }
+              return out;
+            }
+
+            _DashboardData nextData;
+            if (otCtx != null) {
+              final typed = otCtx as ({
+                List<Map<String, dynamic>> employees,
+                List<Map<String, dynamic>> shifts,
+                List<Map<String, dynamic>> shiftAssignments,
+                List<Map<String, dynamic>> departmentOtPolicies,
+                List<Map<String, dynamic>> employeeOtPolicies,
+                Map<String, dynamic>? overtimePolicy,
+                Map<String, dynamic>? payrollConfig,
+                List<Map<String, dynamic>> settingsOtRequests,
+              });
+              nextData = (_cachedData ?? baseData).copyWith(
+                myAttendanceRaw: myRaw,
+                overtimeRecords: dedupeOt(<Map<String, dynamic>>[
+                  ...otRows,
+                  ...typed.settingsOtRequests,
+                ]),
+                otEmployees: typed.employees,
+                otShifts: typed.shifts,
+                otShiftAssignments: typed.shiftAssignments,
+                departmentOtPolicies: typed.departmentOtPolicies,
+                employeeOtPolicies: typed.employeeOtPolicies,
+                overtimePolicy: typed.overtimePolicy,
+                payrollConfig: typed.payrollConfig,
+              );
+            } else {
+              nextData = (_cachedData ?? baseData).copyWith(
+                myAttendanceRaw: myRaw,
+                overtimeRecords: dedupeOt(otRows),
+              );
+            }
+
+            _cachedData = nextData;
             _lastLoadedAt = DateTime.now();
             _sessionCache[_memoryKey(repo, user)] = (
-              data: step2,
+              data: nextData,
               loadedAt: _lastLoadedAt!,
             );
-            _persistSnapshot(user, step2);
+            _persistSnapshot(user, nextData);
             if (mounted) setState(() {});
           } catch (_) {
             // Secondary OT hydration failure never disturbs the Home UI.
@@ -800,6 +812,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           label: 'Overtime Hrs',
           value: OvertimeCalculator.formatKpiHours(data.myOvertimeHours),
           unitOrSecondary: 'h',
+          subtitle: data.myOvertimeAmount > 0
+              ? formatInr(data.myOvertimeAmount)
+              : null,
           icon: Icons.access_time_rounded,
           pastelColor: AppTokens.pastelBlue,
           accentColor: AppTokens.brandPrimary,
@@ -1139,6 +1154,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           label: 'Overtime Hrs',
           value: OvertimeCalculator.formatKpiHours(data.myOvertimeHours),
           unitOrSecondary: 'h',
+          subtitle: data.myOvertimeAmount > 0
+              ? formatInr(data.myOvertimeAmount)
+              : null,
           icon: Icons.access_time_rounded,
           pastelColor: AppTokens.pastelBlue,
           accentColor: AppTokens.brandPrimary,
@@ -2301,18 +2319,49 @@ class _DashboardData {
       );
 
   /// Compact local snapshot for instant stale-while-revalidate Home paint on cold open.
-  Map<String, dynamic> toSnapshotJson() => {
-        'summary': summary,
-        'shiftStatus': shiftStatus,
-        'leaveBalance': leaveBalance,
-        'tasks': tasks.take(25).toList(growable: false),
-        'leaves': leaves.take(25).toList(growable: false),
-        'claims': claims.take(25).toList(growable: false),
-        'pettyCash': pettyCash.take(25).toList(growable: false),
-        'loans': loans.take(25).toList(growable: false),
-        'shiftRequests': shiftRequests.take(25).toList(growable: false),
-        'myAttendance': myAttendance.take(45).toList(growable: false),
-      };
+  /// Preserves self OT policy context so cold-boot OT matches Web immediately with zero wrong-policy flash.
+  Map<String, dynamic> toSnapshotJson() {
+    final codeLow = currentEmployeeId.trim().toLowerCase();
+    final idLow = currentUserId.trim().toLowerCase();
+    final selfOtEmps = otEmployees.where((e) {
+      final c = (e['employeeId'] ?? e['employee_id'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final u = (e['id'] ?? '').toString().trim().toLowerCase();
+      return (codeLow.isNotEmpty && c == codeLow) ||
+          (idLow.isNotEmpty && u == idLow);
+    }).take(2).toList(growable: false);
+    final selfAttRaw = myAttendanceRaw.where((r) {
+      final rEmp = (r['employee_id'] ?? r['employeeId'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      return rEmp.isEmpty ||
+          (codeLow.isNotEmpty && rEmp == codeLow) ||
+          (idLow.isNotEmpty && rEmp == idLow);
+    }).take(45).toList(growable: false);
+    return {
+      'summary': summary,
+      'shiftStatus': shiftStatus,
+      'leaveBalance': leaveBalance,
+      'tasks': tasks.take(25).toList(growable: false),
+      'leaves': leaves.take(25).toList(growable: false),
+      'claims': claims.take(25).toList(growable: false),
+      'pettyCash': pettyCash.take(25).toList(growable: false),
+      'loans': loans.take(25).toList(growable: false),
+      'shiftRequests': shiftRequests.take(25).toList(growable: false),
+      'myAttendance': myAttendance.take(45).toList(growable: false),
+      'myAttendanceRaw': selfAttRaw,
+      'overtimeRecords': overtimeRecords.take(45).toList(growable: false),
+      'otEmployees': selfOtEmps,
+      'otShifts': otShifts.take(15).toList(growable: false),
+      'departmentOtPolicies': departmentOtPolicies.take(40).toList(growable: false),
+      'employeeOtPolicies': employeeOtPolicies.take(40).toList(growable: false),
+      if (overtimePolicy != null) 'overtimePolicy': overtimePolicy,
+      if (payrollConfig != null) 'payrollConfig': payrollConfig,
+    };
+  }
 
   static List<Map<String, dynamic>> _mapList(dynamic raw) => raw is List
       ? raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
@@ -2341,6 +2390,18 @@ class _DashboardData {
         shiftRequests: _mapList(json['shiftRequests']),
         trend: const [],
         myAttendance: _mapList(json['myAttendance']),
+        myAttendanceRaw: _mapList(json['myAttendanceRaw']),
+        overtimeRecords: _mapList(json['overtimeRecords']),
+        otEmployees: _mapList(json['otEmployees']),
+        otShifts: _mapList(json['otShifts']),
+        departmentOtPolicies: _mapList(json['departmentOtPolicies']),
+        employeeOtPolicies: _mapList(json['employeeOtPolicies']),
+        overtimePolicy: json['overtimePolicy'] is Map
+            ? Map<String, dynamic>.from(json['overtimePolicy'] as Map)
+            : null,
+        payrollConfig: json['payrollConfig'] is Map
+            ? Map<String, dynamic>.from(json['payrollConfig'] as Map)
+            : null,
         currentEmployeeId: user.employeeId,
         currentUserId: user.id,
         currentUserName: user.name,
@@ -2380,8 +2441,8 @@ class _DashboardData {
     return count < myPresentDays ? myPresentDays : (count == 0 ? 1 : count);
   }();
 
-  late final double myOvertimeHours = () {
-    final now = DateTime.now();
+  late final List<DailyOvertimeEntry> _myOvertimeEntries = () {
+    final now = OvertimeCalculator.istNow();
     final fallbackSelf = <String, dynamic>{
       'id': currentUserId,
       'employeeId': currentEmployeeId,
@@ -2403,7 +2464,7 @@ class _DashboardData {
       ...myAttendance,
     ];
 
-    final entries = OvertimeCalculator.buildDailyEntries(
+    return OvertimeCalculator.buildDailyEntries(
       month: now.month,
       year: now.year,
       employees: otEmployees,
@@ -2419,7 +2480,18 @@ class _DashboardData {
           currentEmployeeId.isNotEmpty ? currentEmployeeId : currentUserId,
       fallbackCurrentEmployee: fallbackSelf,
     );
-    final total = entries.fold<double>(0, (sum, e) => sum + e.otHours);
+  }();
+
+  late final double myOvertimeHours = () {
+    final total = _myOvertimeEntries.fold<double>(0, (sum, e) => sum + e.otHours);
+    return (total * 100).roundToDouble() / 100;
+  }();
+
+  late final double myOvertimeAmount = () {
+    final total = _myOvertimeEntries.fold<double>(
+      0,
+      (sum, e) => sum + (e.showAmount ? (e.amount ?? 0) : 0),
+    );
     return (total * 100).roundToDouble() / 100;
   }();
 

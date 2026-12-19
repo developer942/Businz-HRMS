@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 import '../../../app/providers.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/employee_filters.dart';
+import '../../../core/utils/overtime_calculator.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../shared/presentation/async_content.dart';
 import 'ceo_settings_widgets.dart';
@@ -40,6 +41,9 @@ class _CeoOtManagementScreenState extends ConsumerState<CeoOtManagementScreen> {
         'overtime_policy_data',
         'department_ot_policies_data',
         'employee_ot_policies_data',
+        'overtime_records_data',
+        'overtime_requests_data',
+        'payroll_settings_config',
       ]),
       repo.departments(forceRefresh: forceRefresh).catchError((_) => <Map<String, dynamic>>[]),
       repo.employees(activeOnly: true, forceRefresh: forceRefresh).catchError((_) => <Map<String, dynamic>>[]),
@@ -75,7 +79,26 @@ class _CeoOtManagementScreenState extends ConsumerState<CeoOtManagementScreen> {
       ..sort();
 
     final staff = excludeCeoEmployees(results[2] as List<Map<String, dynamic>>);
-    final requests = results[3] as List<Map<String, dynamic>>;
+    final seenReqIds = <String>{};
+    final requests = <Map<String, dynamic>>[];
+    void addReqs(dynamic raw) {
+      if (raw is! List) return;
+      for (final item in raw.whereType<Map>()) {
+        final m = Map<String, dynamic>.from(item);
+        if (isCeoEmployeeRecord(m)) continue;
+        final id = (m['id'] ?? '').toString().trim();
+        final k = id.isNotEmpty
+            ? id
+            : '${m['employeeId'] ?? m['employee_id']}_${m['date']}_${m['status']}';
+        if (seenReqIds.add(k)) requests.add(m);
+      }
+    }
+    addReqs(results[3]);
+    addReqs(settings['overtime_records_data']);
+    addReqs(settings['overtime_requests_data']);
+    final payrollConfig = settings['payroll_settings_config'] is Map
+        ? Map<String, dynamic>.from(settings['payroll_settings_config'] as Map)
+        : null;
 
     return _OtManagementBundle(
       policy: policy,
@@ -84,6 +107,7 @@ class _CeoOtManagementScreenState extends ConsumerState<CeoOtManagementScreen> {
       departments: departments,
       employees: staff,
       requests: requests,
+      payrollConfig: payrollConfig,
     );
   }
 
@@ -272,9 +296,7 @@ class _CeoOtManagementScreenState extends ConsumerState<CeoOtManagementScreen> {
           }
           final bundle = snapshot.data!;
           final pendingCount = bundle.requests
-              .where((r) =>
-                  (r['status'] ?? 'Pending').toString().toLowerCase() ==
-                  'pending')
+              .where((r) => _isPendingStatus('${r['status'] ?? 'Pending'}'))
               .length;
 
           return Column(
@@ -583,11 +605,105 @@ class _CeoOtManagementScreenState extends ConsumerState<CeoOtManagementScreen> {
     );
   }
 
+  static bool _isPendingStatus(String status) {
+    final low = status.trim().toLowerCase();
+    return low == 'pending' || low == 'pending approval';
+  }
+
+  static bool _isApprovedStatus(String status) {
+    final low = status.trim().toLowerCase();
+    return low == 'approved' || low == 'partially approved' || low == 'paid';
+  }
+
+  static double _requestHours(Map<String, dynamic> rec) {
+    final status = (rec['status'] ?? '').toString();
+    final isApproved = _isApprovedStatus(status);
+    final candidates = isApproved
+        ? [
+            rec['approvedOtHours'],
+            rec['approved_ot_hours'],
+            rec['approvedHours'],
+            rec['otHours'],
+            rec['ot_hours'],
+            rec['hours'],
+            rec['requestedOtHours'],
+          ]
+        : [
+            rec['requestedOtHours'],
+            rec['requestedHours'],
+            rec['otHours'],
+            rec['ot_hours'],
+            rec['hours'],
+            rec['approvedOtHours'],
+          ];
+    for (final c in candidates) {
+      final v = double.tryParse('${c ?? ''}');
+      if (v != null && v > 0) return v;
+    }
+    return 0;
+  }
+
+  static double _requestAmount(
+    Map<String, dynamic> rec,
+    _OtManagementBundle bundle,
+    double hrs,
+  ) {
+    for (final key in const [
+      'calculatedAmount',
+      'otAmount',
+      'ot_amount',
+      'amount',
+      'total_amount',
+    ]) {
+      final v = double.tryParse('${rec[key] ?? ''}');
+      if (v != null && v > 0) return v;
+    }
+    if (hrs <= 0) return 0;
+    final rawEmpId =
+        (rec['employeeId'] ?? rec['employee_id'] ?? '').toString().trim().toLowerCase();
+    Map<String, dynamic> empObj = {
+      'employeeId': rec['employeeId'] ?? rec['employee_id'] ?? '',
+      'department': rec['department'] ?? '',
+    };
+    for (final e in bundle.employees) {
+      final ec = (e['employeeId'] ?? e['employee_id'] ?? '').toString().trim().toLowerCase();
+      final eu = (e['id'] ?? '').toString().trim().toLowerCase();
+      if (rawEmpId.isNotEmpty && (ec == rawEmpId || eu == rawEmpId)) {
+        empObj = e;
+        break;
+      }
+    }
+    final dateStr = (rec['date'] ?? '').toString().trim();
+    final now = OvertimeCalculator.istNow();
+    final m = dateStr.length >= 7 ? (int.tryParse(dateStr.substring(5, 7)) ?? now.month) : now.month;
+    final y = dateStr.length >= 4 ? (int.tryParse(dateStr.substring(0, 4)) ?? now.year) : now.year;
+    final elig = OvertimeCalculator.resolveEligibility(
+      employee: empObj,
+      departmentOtPolicies: bundle.departmentPolicies,
+      employeeOtPolicies: bundle.employeePolicies,
+      overtimePolicy: bundle.policy,
+      dateIso: dateStr.length >= 10 ? dateStr.substring(0, 10) : null,
+    );
+    final calc = OvertimeCalculator.calculateAmount(
+      employee: empObj,
+      eligibility: elig,
+      otHours: hrs,
+      month: m,
+      year: y,
+      payrollConfig: bundle.payrollConfig,
+      overtimePolicy: bundle.policy,
+      rateTypeOverride: (rec['multiplier'] ?? rec['rateType'])?.toString(),
+    );
+    return calc.overtimeAmount;
+  }
+
   Widget _buildRequestsTab(BuildContext context, _OtManagementBundle bundle) {
     final filtered = bundle.requests.where((r) {
       if (_requestFilter == 'All') return true;
-      return (r['status'] ?? 'Pending').toString().toLowerCase() ==
-          _requestFilter.toLowerCase();
+      final st = (r['status'] ?? 'Pending').toString();
+      if (_requestFilter == 'Pending') return _isPendingStatus(st);
+      if (_requestFilter == 'Approved') return _isApprovedStatus(st);
+      return st.trim().toLowerCase() == _requestFilter.toLowerCase();
     }).toList();
 
     return ListView(
@@ -598,7 +714,7 @@ class _CeoOtManagementScreenState extends ConsumerState<CeoOtManagementScreen> {
             Expanded(
               child: Wrap(
                 spacing: 6,
-                children: ['All', 'Pending', 'Approved'].map((f) {
+                children: ['All', 'Pending', 'Approved', 'Rejected'].map((f) {
                   final active = _requestFilter == f;
                   return ChoiceChip(
                     label: Text(f),
@@ -629,9 +745,11 @@ class _CeoOtManagementScreenState extends ConsumerState<CeoOtManagementScreen> {
             Builder(builder: (context) {
               final id = (rec['id'] ?? '').toString();
               final status = (rec['status'] ?? 'Pending').toString();
-              final isPending = status.toLowerCase() == 'pending';
-              final hrs = (rec['hours'] as num?)?.toDouble() ?? 0;
-              final amount = (rec['amount'] ?? rec['total_amount'] ?? 0);
+              final isPending = _isPendingStatus(status);
+              final isApproved = _isApprovedStatus(status);
+              final isRejected = status.trim().toLowerCase() == 'rejected';
+              final hrs = _requestHours(rec);
+              final amount = _requestAmount(rec, bundle, hrs);
               return CeoGlassPanel(
                 margin: const EdgeInsets.only(bottom: 10),
                 padding: const EdgeInsets.all(14),
@@ -645,6 +763,7 @@ class _CeoOtManagementScreenState extends ConsumerState<CeoOtManagementScreen> {
                             (rec['employee_name'] ??
                                     rec['employeeName'] ??
                                     rec['employee_id'] ??
+                                    rec['employeeId'] ??
                                     'Employee')
                                 .toString(),
                             style: const TextStyle(
@@ -657,16 +776,18 @@ class _CeoOtManagementScreenState extends ConsumerState<CeoOtManagementScreen> {
                           label: status,
                           tone: isPending
                               ? 'warning'
-                              : status.toLowerCase() == 'approved'
+                              : isApproved
                                   ? 'success'
-                                  : 'muted',
+                                  : isRejected
+                                      ? 'danger'
+                                      : 'muted',
                         ),
                       ],
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${rec['date'] ?? '—'} · ${hrs.toStringAsFixed(2)} hrs'
-                      '${(amount is num && amount > 0) ? ' · ₹${amount.toStringAsFixed(0)}' : ''}',
+                      '${rec['date'] ?? '—'} · ${OvertimeCalculator.formatHoursAndMinutes(hrs)} (${OvertimeCalculator.formatKpiHours(hrs)}h)'
+                      '${amount > 0 ? ' · ${formatInr(amount)}' : ''}',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                     if ((rec['reason'] ?? '').toString().trim().isNotEmpty) ...[
@@ -713,6 +834,7 @@ class _OtManagementBundle {
     required this.departments,
     required this.employees,
     required this.requests,
+    this.payrollConfig,
   });
 
   final Map<String, dynamic> policy;
@@ -721,6 +843,7 @@ class _OtManagementBundle {
   final List<String> departments;
   final List<Map<String, dynamic>> employees;
   final List<Map<String, dynamic>> requests;
+  final Map<String, dynamic>? payrollConfig;
 }
 
 class _OtPolicyEditorSheet extends StatefulWidget {
@@ -857,10 +980,12 @@ class _OtPolicyEditorSheetState extends State<_OtPolicyEditorSheet> {
     final sal = double.tryParse(_previewSalaryCtrl.text) ?? 0;
     final paidHrs =
         (double.tryParse(_paidHrsCtrl.text) ?? 9).clamp(1.0, 24.0);
+    final nowIst = OvertimeCalculator.istNow();
+    final calDays = DateTime(nowIst.year, nowIst.month + 1, 0).day.toDouble();
     final divisor = switch (_divisorMode) {
       'FIXED_26' || 'WORKING_DAYS' => 26.0,
       'FIXED_30' => 30.0,
-      _ => 30.0,
+      _ => calDays,
     };
     final hourlyRate = (sal / divisor) / paidHrs;
     return hourlyRate * _numericMultiplier * otHrs;
@@ -909,11 +1034,13 @@ class _OtPolicyEditorSheetState extends State<_OtPolicyEditorSheet> {
       ..['version'] =
           math.max(2, ((widget.bundle.policy['version'] as num?)?.toInt() ?? 1) + 1)
       ..['payslipVisibility'] = {
+        ...(widget.bundle.policy['payslipVisibility'] is Map
+            ? Map<String, dynamic>.from(
+                widget.bundle.policy['payslipVisibility'] as Map)
+            : const <String, dynamic>{}),
         'showOtHoursOnPayslip': _showHours,
         'showOtAmountOnPayslip': _showAmount,
         'showOtRateOnPayslip': _showRate,
-        'showOtCalculationDetailsOnPayslip': false,
-        'showEmployerContributionOnPayslip': false,
       };
 
     final allDepts = <String>{

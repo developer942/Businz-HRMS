@@ -251,11 +251,11 @@ class PayrollCalculator {
         .toString()
         .trim()
         .toLowerCase();
-    final empUuid =
-        (employee?['id'] ?? record['employeeDbId'] ?? '').toString().trim().toLowerCase();
-    final empName = (record['employeeName'] ??
-            employee?['name'] ??
-            '')
+    final empUuid = (employee?['id'] ?? record['employeeDbId'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final empName = (record['employeeName'] ?? employee?['name'] ?? '')
         .toString()
         .trim()
         .toLowerCase();
@@ -278,8 +278,8 @@ class PayrollCalculator {
     String maxMonthAttDate = '';
     final empAttByDate = <String, Map<String, dynamic>>{};
     for (final rec in monthAttendance) {
-      final dIso =
-          _normalizeIsoDate(rec['date'] ?? rec['shift_date'] ?? rec['shiftDate']);
+      final dIso = _normalizeIsoDate(
+          rec['date'] ?? rec['shift_date'] ?? rec['shiftDate']);
       if (dIso == null ||
           dIso.compareTo(monthStartStr) < 0 ||
           dIso.compareTo(monthEndStr) > 0) {
@@ -288,8 +288,8 @@ class PayrollCalculator {
       if (dIso.compareTo(maxMonthAttDate) > 0) {
         maxMonthAttDate = dIso;
       }
-      if (!matchesEmp(
-          rec['employee_id'] ?? rec['employeeId'], rec['employee_name'] ?? rec['employeeName'])) {
+      if (!matchesEmp(rec['employee_id'] ?? rec['employeeId'],
+          rec['employee_name'] ?? rec['employeeName'])) {
         continue;
       }
       final existing = empAttByDate[dIso];
@@ -299,17 +299,22 @@ class PayrollCalculator {
         int scoreRec(Map<String, dynamic> r) {
           var s = 0;
           if (r['is_corrected'] == true || r['isCorrected'] == true) s += 1000;
-          s += (_num(r['correction_version'] ?? r['correctionVersion']).toInt()) * 100;
+          s += (_num(r['correction_version'] ?? r['correctionVersion'])
+                  .toInt()) *
+              100;
           final m = '${r['method'] ?? ''} ${r['notes'] ?? ''}'.toLowerCase();
           if (m.contains('manual') || m.contains('correction')) s += 50;
           if (_hasCompletedOut(r['check_out'] ?? r['checkOut'])) s += 10;
-          if (_num(r['late_duration_minutes'] ?? r['lateDurationMinutes']) == 0) s += 5;
+          if (_num(r['late_duration_minutes'] ?? r['lateDurationMinutes']) == 0)
+            s += 5;
           return s;
         }
+
         final sNew = scoreRec(rec);
         final sOld = scoreRec(existing);
         final updNew = (rec['updated_at'] ?? rec['updatedAt'] ?? '').toString();
-        final updOld = (existing['updated_at'] ?? existing['updatedAt'] ?? '').toString();
+        final updOld =
+            (existing['updated_at'] ?? existing['updatedAt'] ?? '').toString();
         if (sNew > sOld || (sNew == sOld && updNew.compareTo(updOld) > 0)) {
           empAttByDate[dIso] = rec;
         }
@@ -353,11 +358,10 @@ class PayrollCalculator {
     final shiftByName = <String, Map<String, dynamic>>{};
     for (final s in shifts ?? const <Map<String, dynamic>>[]) {
       final sid = (s['id'] ?? '').toString().trim().toLowerCase();
-      final sName =
-          (s['shiftName'] ?? s['shift_name'] ?? s['name'] ?? '')
-              .toString()
-              .trim()
-              .toLowerCase();
+      final sName = (s['shiftName'] ?? s['shift_name'] ?? s['name'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
       if (sid.isNotEmpty) shiftById[sid] = s;
       if (sName.isNotEmpty) shiftByName[sName] = s;
     }
@@ -397,7 +401,8 @@ class PayrollCalculator {
     }
 
     double resolveShiftHoursForAtt(Map<String, dynamic> att) {
-      final explicit = _firstPositive([att['shiftWorkingHours'], att['shiftHours']]);
+      final explicit =
+          _firstPositive([att['shiftWorkingHours'], att['shiftHours']]);
       if (explicit > 0) return explicit;
       Map<String, dynamic>? matched;
       final recShiftId = (att['shift_id'] ?? att['shiftId'] ?? '')
@@ -414,10 +419,14 @@ class PayrollCalculator {
       }
       matched ??= assignedShift;
       if (matched != null) {
-        final wh = _firstPositive([matched['workingHours'], matched['working_hours']]);
+        final wh =
+            _firstPositive([matched['workingHours'], matched['working_hours']]);
         if (wh > 0) return wh;
-        final st = (matched['startTime'] ?? matched['start_time'] ?? '').toString().trim();
-        final et = (matched['endTime'] ?? matched['end_time'] ?? '').toString().trim();
+        final st = (matched['startTime'] ?? matched['start_time'] ?? '')
+            .toString()
+            .trim();
+        final et =
+            (matched['endTime'] ?? matched['end_time'] ?? '').toString().trim();
         final sM = st.isNotEmpty ? _parseTimeMinutes(st) : null;
         final eM = et.isNotEmpty ? _parseTimeMinutes(et) : null;
         if (sM != null && eM != null) {
@@ -434,15 +443,15 @@ class PayrollCalculator {
     for (final lr in approvedLeaves) {
       final st = (lr['status'] ?? '').toString().trim().toLowerCase();
       if (st != 'approved') continue;
-      if (!matchesEmp(
-          lr['employeeId'] ?? lr['employee_id'], lr['employeeName'] ?? lr['employee_name'])) {
+      if (!matchesEmp(lr['employeeId'] ?? lr['employee_id'],
+          lr['employeeName'] ?? lr['employee_name'])) {
         continue;
       }
       final sIso = _normalizeIsoDate(lr['startDate'] ?? lr['start_date']);
-      final eIso =
-          _normalizeIsoDate(lr['endDate'] ?? lr['end_date'] ?? sIso);
+      final eIso = _normalizeIsoDate(lr['endDate'] ?? lr['end_date'] ?? sIso);
       if (sIso == null || eIso == null) continue;
-      if (eIso.compareTo(monthStartStr) < 0 || sIso.compareTo(monthEndStr) > 0) {
+      if (eIso.compareTo(monthStartStr) < 0 ||
+          sIso.compareTo(monthEndStr) > 0) {
         continue;
       }
       final sandwichDetails = lr['sandwichDetails'];
@@ -458,7 +467,8 @@ class PayrollCalculator {
       final isUnpaid = _isUnpaidLeave(lType);
       final isWfh = _isWfhOrOnDuty(lType);
       final daysCount = _num(lr['daysCount'] ?? lr['days_count']);
-      final isHalf = lr['isHalfDay'] == true || (sIso == eIso && daysCount == 0.5);
+      final isHalf =
+          lr['isHalfDay'] == true || (sIso == eIso && daysCount == 0.5);
 
       final startDt = DateTime.tryParse(sIso);
       final endDt = DateTime.tryParse(eIso);
@@ -590,7 +600,8 @@ class PayrollCalculator {
           slot.present = 1;
         } else if (st == 'on leave' || st == 'leave') {
           slot.hasLeaveOrAbsence = true;
-          if (_isUnpaidLeave((att['leaveType'] ?? att['reason'] ?? '').toString())) {
+          if (_isUnpaidLeave(
+              (att['leaveType'] ?? att['reason'] ?? '').toString())) {
             slot.lop = 1;
             slot.isUnpaidLeaveOrAbsence = true;
           } else {
@@ -657,10 +668,10 @@ class PayrollCalculator {
       if (slot.isExplicitSandwichUnpaid) {
         convertToLop = true;
       } else if (activeSandwich != null) {
-        final applies =
-            (slot.isWeeklyOff && activeSandwich['countWeeklyOffAsLeave'] != false) ||
-                (slot.isEffectiveHoliday &&
-                    activeSandwich['countPublicHolidayAsLeave'] != false);
+        final applies = (slot.isWeeklyOff &&
+                activeSandwich['countWeeklyOffAsLeave'] != false) ||
+            (slot.isEffectiveHoliday &&
+                activeSandwich['countPublicHolidayAsLeave'] != false);
         if (applies) {
           final prevWork = findAdjacentWorking(i, -1);
           final nextWork = findAdjacentWorking(i, 1);
@@ -726,7 +737,8 @@ class PayrollCalculator {
 
     // Resolve configured CTC component percentages from Payroll Settings (defaults 40/35/20/5)
     final pctConfig = _resolveEarningPercentages(payrollConfig);
-    final fullBasic = (monthlyCtc * (pctConfig.basicPct / 100.0)).roundToDouble();
+    final fullBasic =
+        (monthlyCtc * (pctConfig.basicPct / 100.0)).roundToDouble();
     final fullHra = (monthlyCtc * (pctConfig.hraPct / 100.0)).roundToDouble();
     final fullDa = (monthlyCtc * (pctConfig.daPct / 100.0)).roundToDouble();
     final fullConv = (monthlyCtc * (pctConfig.convPct / 100.0)).roundToDouble();
@@ -765,7 +777,8 @@ class PayrollCalculator {
     if (rewardRecords != null && rewardRecords.isNotEmpty) {
       double liveRewards = 0;
       for (final rw in rewardRecords) {
-        if (!matchesEmp(rw['employeeId'] ?? rw['employee_id'], rw['employeeName'])) {
+        if (!matchesEmp(
+            rw['employeeId'] ?? rw['employee_id'], rw['employeeName'])) {
           continue;
         }
         final st = (rw['status'] ?? '').toString().trim().toLowerCase();
@@ -776,13 +789,13 @@ class PayrollCalculator {
       if (liveRewards > 0) rewardEarnings = _round2(liveRewards);
     }
     final otHours = _round2(
-      (liveOvertimeHours != null && liveOvertimeHours > 0)
-          ? liveOvertimeHours
+      liveOvertimeHours != null
+          ? (liveOvertimeHours > 0 ? liveOvertimeHours : 0.0)
           : _num(record['overtimeHours'] ?? record['overtime_hours']),
     );
     final otAmount = _round2(
-      (liveOvertimeAmount != null && liveOvertimeAmount > 0)
-          ? liveOvertimeAmount
+      liveOvertimeAmount != null
+          ? (liveOvertimeAmount > 0 ? liveOvertimeAmount : 0.0)
           : _num(record['overtimeAmount'] ?? record['otVariableAmount']),
     );
     final grossSalary = _round2(
@@ -859,15 +872,15 @@ class PayrollCalculator {
         preserveSavedLateWhenPolicyEmpty &&
         (attendancePolicies == null || attendancePolicies.isEmpty)) {
       final savedLateVal = _num(record['lateAttendanceDeduction']);
-      final hasExplicitSavedPaid = record['_hasExplicitCalendarSummary'] == true;
+      final hasExplicitSavedPaid =
+          record['_hasExplicitCalendarSummary'] == true;
       final savedPaid = _num(record['totalPaidDays'] ?? record['paidDays']);
       if (savedLateVal > 0 &&
           (!hasExplicitSavedPaid ||
               savedPaid <= 0 ||
               (savedPaid - totalPaidDays).abs() < 0.01)) {
         lateDed = savedLateVal;
-        lateRuleText =
-            (record['latePolicyDetails'] ?? '').toString().trim();
+        lateRuleText = (record['latePolicyDetails'] ?? '').toString().trim();
         if (lateRuleText.isEmpty && record['deductionsBreakdown'] is List) {
           for (final item in (record['deductionsBreakdown'] as List)) {
             if (item is Map &&
@@ -890,8 +903,10 @@ class PayrollCalculator {
     if (loanRecords != null) {
       double scheduledLoan = 0;
       for (final adv in loanRecords) {
-        final advEmp =
-            (adv['employeeId'] ?? adv['employee_id'] ?? '').toString().trim().toLowerCase();
+        final advEmp = (adv['employeeId'] ?? adv['employee_id'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
         if (advEmp.isEmpty || (advEmp != empCode && advEmp != empUuid)) {
           continue;
         }
@@ -941,13 +956,15 @@ class PayrollCalculator {
       if (payableBasic > 0)
         {
           'name': pctConfig.basicName,
-          'description': '$basicPctStr% of CTC | Paid $paidStr/$calendarDays days',
+          'description':
+              '$basicPctStr% of CTC | Paid $paidStr/$calendarDays days',
           'amount': payableBasic,
         },
       if (payableHra > 0)
         {
           'name': pctConfig.hraName,
-          'description': '$hraPctStr% of CTC | Paid $paidStr/$calendarDays days',
+          'description':
+              '$hraPctStr% of CTC | Paid $paidStr/$calendarDays days',
           'amount': payableHra,
         },
       if (payableDa > 0)
@@ -959,7 +976,8 @@ class PayrollCalculator {
       if (payableConv > 0)
         {
           'name': pctConfig.convName,
-          'description': '$convPctStr% of CTC | Paid $paidStr/$calendarDays days',
+          'description':
+              '$convPctStr% of CTC | Paid $paidStr/$calendarDays days',
           'amount': payableConv,
         },
       if (attendanceBonus > 0)
@@ -1016,8 +1034,7 @@ class PayrollCalculator {
           'amount': 0.0,
         },
       ],
-      if (pt > 0)
-        {'name': 'Professional Tax', 'description': '', 'amount': pt},
+      if (pt > 0) {'name': 'Professional Tax', 'description': '', 'amount': pt},
       if (lateDed > 0)
         {
           'name': 'Late Attendance Deduction',
@@ -1094,66 +1111,66 @@ class PayrollCalculator {
     final esi = _num(record['esicAmount'] ?? record['esiDeduction']);
     final gross = _num(record['grossSalary'] ?? record['gross_salary']);
 
-    final otAmt = _num(record['overtimeAmount'] ?? record['otVariableAmount'] ?? record['overtime_amount']);
+    final otAmt = _num(record['overtimeAmount'] ??
+        record['otVariableAmount'] ??
+        record['overtime_amount']);
     final otHrs = _num(record['overtimeHours'] ?? record['overtime_hours']);
     final bonus = _num(record['bonus']);
-    final attBonus = _num(record['attendanceBonus'] ?? record['attendance_bonus']);
-    final lateDed = _num(record['lateAttendanceDeduction'] ?? record['late_attendance_deduction']);
+    final attBonus =
+        _num(record['attendanceBonus'] ?? record['attendance_bonus']);
+    final lateDed = _num(record['lateAttendanceDeduction'] ??
+        record['late_attendance_deduction']);
 
     final existingEarnings = record['earningsBreakdown'];
-    final earningsBreakdown =
-        (existingEarnings is List && existingEarnings.isNotEmpty)
-            ? existingEarnings
-            : <Map<String, dynamic>>[
-                if (basic > 0)
-                  {
-                    'name': 'BASIC SALARY',
-                    'description':
-                        '40% of CTC | Paid $paidStr/$effectiveCal days',
-                    'amount': basic,
-                  },
-                if (hra > 0)
-                  {
-                    'name': 'House Rent Allowance',
-                    'description':
-                        '35% of CTC | Paid $paidStr/$effectiveCal days',
-                    'amount': hra,
-                  },
-                if (da > 0)
-                  {
-                    'name': 'Dearness Allowance',
-                    'description':
-                        '20% of CTC | Paid $paidStr/$effectiveCal days',
-                    'amount': da,
-                  },
-                if (conv > 0)
-                  {
-                    'name': 'Conveyance',
-                    'description':
-                        '5% of CTC | Paid $paidStr/$effectiveCal days',
-                    'amount': conv,
-                  },
-                if (attBonus > 0)
-                  {
-                    'name': 'Attendance Bonus',
-                    'description': 'Full attendance incentive',
-                    'amount': attBonus,
-                  },
-                if (otAmt > 0)
-                  {
-                    'name': otHrs > 0
-                        ? 'Overtime (OT) - ${otHrs.toStringAsFixed(otHrs == otHrs.roundToDouble() ? 0 : 2)} hrs'
-                        : 'Overtime (OT)',
-                    'description': 'Approved overtime earnings',
-                    'amount': otAmt,
-                  },
-                if (bonus > 0)
-                  {
-                    'name': 'Bonus',
-                    'description': 'Bonus payout',
-                    'amount': bonus,
-                  },
-              ];
+    final earningsBreakdown = (existingEarnings is List &&
+            existingEarnings.isNotEmpty)
+        ? existingEarnings
+        : <Map<String, dynamic>>[
+            if (basic > 0)
+              {
+                'name': 'BASIC SALARY',
+                'description': '40% of CTC | Paid $paidStr/$effectiveCal days',
+                'amount': basic,
+              },
+            if (hra > 0)
+              {
+                'name': 'House Rent Allowance',
+                'description': '35% of CTC | Paid $paidStr/$effectiveCal days',
+                'amount': hra,
+              },
+            if (da > 0)
+              {
+                'name': 'Dearness Allowance',
+                'description': '20% of CTC | Paid $paidStr/$effectiveCal days',
+                'amount': da,
+              },
+            if (conv > 0)
+              {
+                'name': 'Conveyance',
+                'description': '5% of CTC | Paid $paidStr/$effectiveCal days',
+                'amount': conv,
+              },
+            if (attBonus > 0)
+              {
+                'name': 'Attendance Bonus',
+                'description': 'Full attendance incentive',
+                'amount': attBonus,
+              },
+            if (otAmt > 0)
+              {
+                'name': otHrs > 0
+                    ? 'Overtime (OT) - ${otHrs.toStringAsFixed(otHrs == otHrs.roundToDouble() ? 0 : 2)} hrs'
+                    : 'Overtime (OT)',
+                'description': 'Approved overtime earnings',
+                'amount': otAmt,
+              },
+            if (bonus > 0)
+              {
+                'name': 'Bonus',
+                'description': 'Bonus payout',
+                'amount': bonus,
+              },
+          ];
 
     final existingDeds = record['deductionsBreakdown'];
     final deductionsBreakdown =
@@ -1181,8 +1198,8 @@ class PayrollCalculator {
                 if (lateDed > 0)
                   {
                     'name': 'Late Attendance Deduction',
-                    'description':
-                        record['latePolicyDetails']?.toString() ?? 'Late attendance penalty',
+                    'description': record['latePolicyDetails']?.toString() ??
+                        'Late attendance penalty',
                     'amount': lateDed,
                   },
               ];
@@ -1257,7 +1274,8 @@ class PayrollCalculator {
 
   static bool _isManualOverride(Map<String, dynamic> att) {
     final method = (att['method'] ?? '').toString().trim().toLowerCase();
-    final reason = (att['reason'] ?? att['notes'] ?? '').toString().toLowerCase();
+    final reason =
+        (att['reason'] ?? att['notes'] ?? '').toString().toLowerCase();
     return method == 'manual punch' ||
         method == 'manual' ||
         reason.contains('manual attendance') ||
@@ -1441,7 +1459,9 @@ class PayrollCalculator {
 
   static bool _isUnpaidLeave(String type) {
     final l = type.toLowerCase();
-    return l.contains('unpaid') || l.contains('lop') || l.contains('loss of pay');
+    return l.contains('unpaid') ||
+        l.contains('lop') ||
+        l.contains('loss of pay');
   }
 
   static bool _isWfhOrOnDuty(String type) {
@@ -1463,7 +1483,8 @@ class PayrollCalculator {
 
   static double _computeWorkedHours(Map<String, dynamic> att) {
     final rawIn = (att['check_in'] ?? att['checkIn'] ?? '').toString().trim();
-    final rawOut = (att['check_out'] ?? att['checkOut'] ?? '').toString().trim();
+    final rawOut =
+        (att['check_out'] ?? att['checkOut'] ?? '').toString().trim();
     if (rawIn.isNotEmpty && _hasCompletedOut(rawOut)) {
       final inMins = _parseTimeMinutes(rawIn);
       final outMins = _parseTimeMinutes(rawOut);
@@ -1683,7 +1704,8 @@ class PayrollCalculator {
 
         final isStatutoryFlag = esicComp['isStatutory'] == true;
         if (isStatutoryFlag) {
-          final limit = _firstPositive([esicComp['eligibilityLimit'], esicLimit]);
+          final limit =
+              _firstPositive([esicComp['eligibilityLimit'], esicLimit]);
           return regularGrossExclOt <= limit || grossSalary <= limit;
         }
 
@@ -1767,33 +1789,29 @@ class PayrollCalculator {
         .trim()
         .toLowerCase();
     final empUuid = (employee?['id'] ?? '').toString().trim().toLowerCase();
-    final empDept =
-        (employee?['department'] ?? empProfile['department'] ?? '')
-            .toString()
-            .trim()
-            .toLowerCase();
+    final empDept = (employee?['department'] ?? empProfile['department'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
 
     bool policyMatches(Map<String, dynamic> policy) {
-      final scope =
-          (policy['applicableTo'] ?? policy['applicability'] ?? 'ALL')
-              .toString()
-              .trim()
-              .toUpperCase();
+      final scope = (policy['applicableTo'] ?? policy['applicability'] ?? 'ALL')
+          .toString()
+          .trim()
+          .toUpperCase();
       if (scope == 'ALL' || scope == 'ALL_EMPLOYEES' || scope.isEmpty) {
         return true;
       }
       if (scope == 'DEPARTMENT' || scope == 'DEPARTMENTS') {
         final depts = policy['targetDepartments'] ?? policy['departments'];
         if (depts is List && depts.isNotEmpty) {
-          return depts
-              .any((d) => d.toString().trim().toLowerCase() == empDept);
+          return depts.any((d) => d.toString().trim().toLowerCase() == empDept);
         }
       }
       if (scope == 'EMPLOYEE' || scope == 'EMPLOYEES' || scope == 'SPECIFIC') {
         final emps = policy['targetEmployees'] ?? policy['employeeIds'];
         if (emps is List && emps.isNotEmpty) {
-          return emps
-              .any((e) => e.toString().trim().toLowerCase() == empCode);
+          return emps.any((e) => e.toString().trim().toLowerCase() == empCode);
         }
       }
       return true;
@@ -1812,11 +1830,10 @@ class PayrollCalculator {
     final shiftByName = <String, Map<String, dynamic>>{};
     for (final s in shifts ?? const <Map<String, dynamic>>[]) {
       final sid = (s['id'] ?? '').toString().trim().toLowerCase();
-      final sName =
-          (s['shiftName'] ?? s['shift_name'] ?? s['name'] ?? '')
-              .toString()
-              .trim()
-              .toLowerCase();
+      final sName = (s['shiftName'] ?? s['shift_name'] ?? s['name'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
       if (sid.isNotEmpty) shiftById[sid] = s;
       if (sName.isNotEmpty) shiftByName[sName] = s;
     }
@@ -1825,10 +1842,15 @@ class PayrollCalculator {
     for (final sa in shiftAssignments ?? const <Map<String, dynamic>>[]) {
       final st = (sa['status'] ?? 'ACTIVE').toString().trim().toUpperCase();
       if (st.isNotEmpty && st != 'ACTIVE') continue;
-      final saEmp =
-          (sa['employee_id'] ?? sa['employeeId'] ?? '').toString().trim().toLowerCase();
+      final saEmp = (sa['employee_id'] ?? sa['employeeId'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
       if (saEmp.isNotEmpty && (saEmp == empCode || saEmp == empUuid)) {
-        final sid = (sa['shift_id'] ?? sa['shiftId'] ?? '').toString().trim().toLowerCase();
+        final sid = (sa['shift_id'] ?? sa['shiftId'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
         if (sid.isNotEmpty && shiftById.containsKey(sid)) {
           empShift = shiftById[sid];
           break;
@@ -1876,14 +1898,19 @@ class PayrollCalculator {
     final policyStart = (policy['startTime'] ?? '09:30').toString();
     final defaultStartMins = _parseTimeMinutes(policyStart) ?? (9 * 60 + 30);
 
-    ({int startMins, double shiftHrs}) resolveRecordShift(Map<String, dynamic> rec) {
+    ({int startMins, double shiftHrs}) resolveRecordShift(
+        Map<String, dynamic> rec) {
       Map<String, dynamic>? matched;
-      final recShiftId =
-          (rec['shift_id'] ?? rec['shiftId'] ?? '').toString().trim().toLowerCase();
+      final recShiftId = (rec['shift_id'] ?? rec['shiftId'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
       if (recShiftId.isNotEmpty) matched = shiftById[recShiftId];
       if (matched == null) {
-        final recShiftName =
-            (rec['shiftName'] ?? rec['shift_name'] ?? '').toString().trim().toLowerCase();
+        final recShiftName = (rec['shiftName'] ?? rec['shift_name'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
         if (recShiftName.isNotEmpty) matched = shiftByName[recShiftName];
       }
       matched ??= empShift;
@@ -1891,10 +1918,14 @@ class PayrollCalculator {
       int startMins = defaultStartMins;
       double shiftHrs = 9.0;
       if (matched != null) {
-        final wh = _firstPositive([matched['workingHours'], matched['working_hours']]);
+        final wh =
+            _firstPositive([matched['workingHours'], matched['working_hours']]);
         if (wh > 0) shiftHrs = wh;
-        final st = (matched['startTime'] ?? matched['start_time'] ?? '').toString().trim();
-        final et = (matched['endTime'] ?? matched['end_time'] ?? '').toString().trim();
+        final st = (matched['startTime'] ?? matched['start_time'] ?? '')
+            .toString()
+            .trim();
+        final et =
+            (matched['endTime'] ?? matched['end_time'] ?? '').toString().trim();
         final parsedStart = st.isNotEmpty ? _parseTimeMinutes(st) : null;
         if (parsedStart != null) startMins = parsedStart;
         final parsedEnd = et.isNotEmpty ? _parseTimeMinutes(et) : null;
@@ -1942,10 +1973,15 @@ class PayrollCalculator {
           isLate = inMins > (shiftInfo.startMins + graceMins);
         }
       } else {
-        final lateSt =
-            (rec['late_status'] ?? rec['lateStatus'] ?? '').toString().trim().toLowerCase();
+        final lateSt = (rec['late_status'] ?? rec['lateStatus'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
         isLate = st == 'late' ||
-            (lateSt.isNotEmpty && lateSt != 'on time' && lateSt != 'within grace' && lateSt != 'n/a');
+            (lateSt.isNotEmpty &&
+                lateSt != 'on time' &&
+                lateSt != 'within grace' &&
+                lateSt != 'n/a');
       }
       if (isLate) lateCount++;
     }
@@ -1991,8 +2027,8 @@ class PayrollCalculator {
     final dailySalary =
         calendarDays > 0 ? fullBasic / calendarDays : fullBasic / 30.0;
     // Match Web policyEngine.ts:854 (`Math.max(0, Math.round(deductionAmount))`)
-    final ded = (lopDays * dailySalary + halfDays * dailySalary * 0.5)
-        .roundToDouble();
+    final ded =
+        (lopDays * dailySalary + halfDays * dailySalary * 0.5).roundToDouble();
     final parts = <String>['$allowedCount Free'];
     if (halfDays > 0) parts.add('$halfDays Half-Day penalty');
     if (lopDays > 0) parts.add('$lopDays Loss of Pay (LOP) penalty');
@@ -2093,7 +2129,8 @@ class PayrollCalculator {
         : const <Map<String, dynamic>>[];
     double? descPaidDays;
     double? descCalDays;
-    final paidRegex = RegExp(r'Paid\s+([\d.]+)/([\d.]+)\s+days', caseSensitive: false);
+    final paidRegex =
+        RegExp(r'Paid\s+([\d.]+)/([\d.]+)\s+days', caseSensitive: false);
     for (final line in rawEarnings) {
       final m = paidRegex.firstMatch('${line['description'] ?? ''}');
       if (m != null) {
@@ -2113,9 +2150,11 @@ class PayrollCalculator {
     double totalPaidDays;
 
     if (hasExplicitCal) {
-      calendarDays = _num(record['calendarDays'] ?? record['calendarDaysInMonth']);
+      calendarDays =
+          _num(record['calendarDays'] ?? record['calendarDaysInMonth']);
       if (calendarDays <= 0) calendarDays = defaultCalDays.toDouble();
-      workingDays = _num(record['workingDays'] ?? record['scheduledWorkingDays']);
+      workingDays =
+          _num(record['workingDays'] ?? record['scheduledWorkingDays']);
       presentDays = _num(record['presentDays']);
       paidWeekOffDays = _num(record['paidWeekOffDays']);
       paidHolidayDays = _num(record['paidHolidayDays']);
@@ -2146,7 +2185,8 @@ class PayrollCalculator {
               : calendarDays);
       lopDays = _num(record['lopDays'] ?? record['unpaidLeaves']);
       if (lopDays == 0 && totalPaidDays < calendarDays) {
-        lopDays = _round2((calendarDays - totalPaidDays).clamp(0.0, calendarDays));
+        lopDays =
+            _round2((calendarDays - totalPaidDays).clamp(0.0, calendarDays));
       }
       paidWeekOffDays = _num(record['paidWeekOffDays']);
       paidHolidayDays = _num(record['paidHolidayDays']);
@@ -2161,7 +2201,8 @@ class PayrollCalculator {
     final calStr = _fmtDays(calendarDays);
     final normalizedEarnings = <Map<String, dynamic>>[];
     for (final line in rawEarnings) {
-      final name = (line['name'] ?? line['label'] ?? 'Earning').toString().trim();
+      final name =
+          (line['name'] ?? line['label'] ?? 'Earning').toString().trim();
       final rawDesc = (line['description'] ?? '').toString().trim();
       final desc = rawDesc.isNotEmpty
           ? rawDesc.replaceAll(paidRegex, 'Paid $paidStr/$calStr days')
@@ -2179,7 +2220,8 @@ class PayrollCalculator {
     // Reconcile Gross Earnings strictly from earningsBreakdown sum (matches
     // Web PayrollManagement.tsx:715: `earnings.reduce(...) || toNum(p.grossSalary)`).
     final earningsSum = _round2(
-      normalizedEarnings.fold<double>(0.0, (s, item) => s + _num(item['amount'])),
+      normalizedEarnings.fold<double>(
+          0.0, (s, item) => s + _num(item['amount'])),
     );
     final savedGross = _num(record['grossSalary'] ?? record['gross_salary']);
     final grossSalary = earningsSum > 0 ? earningsSum : _round2(savedGross);
@@ -2290,8 +2332,7 @@ class PayrollCalculator {
         deds.add({
           'name': 'Late Attendance Deduction',
           'label': 'Late Attendance Deduction',
-          'description':
-              (record['latePolicyDetails'] ?? '').toString().trim(),
+          'description': (record['latePolicyDetails'] ?? '').toString().trim(),
           'amount': savedLate,
         });
       }
@@ -2305,7 +2346,8 @@ class PayrollCalculator {
       }
     }
 
-    final pfRegex = RegExp(r'provident|epf|\berf\b|\bpf\b', caseSensitive: false);
+    final pfRegex =
+        RegExp(r'provident|epf|\berf\b|\bpf\b', caseSensitive: false);
     final esiRegex = RegExp(r'insurance|esic|\besi\b', caseSensitive: false);
     final hasPf = deds.any((row) => pfRegex.hasMatch('${row['name']}'));
     final hasEsi = deds.any((row) => esiRegex.hasMatch('${row['name']}'));
@@ -2419,8 +2461,8 @@ class PayrollCalculator {
       'epfDeduction': dedMatching(pfRegex, savedPf),
       'esicAmount': dedMatching(esiRegex, savedEsi),
       'esiDeduction': dedMatching(esiRegex, savedEsi),
-      'professionalTax':
-          dedMatching(RegExp(r'professional\s*tax|\bpt\b', caseSensitive: false), savedPt),
+      'professionalTax': dedMatching(
+          RegExp(r'professional\s*tax|\bpt\b', caseSensitive: false), savedPt),
       'lateAttendanceDeduction':
           dedMatching(RegExp(r'late', caseSensitive: false), savedLate),
       'totalDeductions': totalDeductions,

@@ -1544,6 +1544,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const pendingCloudSyncRef = useRef(false);
   const fullAttendanceLoadedRef = useRef(false);
   const fullAttendanceLoadingRef = useRef(false);
+  const employeesRef = useRef<Employee[]>([]);
+  const leaveRequestsRef = useRef<LeaveRequest[]>([]);
   const secondarySyncInFlightRef = useRef(false);
   const heavySettingsUpdatedAtRef = useRef<Record<string, string>>({});
   const heavySettingsCacheRef = useRef<Record<string, any>>({});
@@ -14368,8 +14370,13 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   ] as const;
 
   const getRecentAttendanceSinceDate = (daysBack = 45): string => {
-    const d = new Date();
-    d.setDate(d.getDate() - daysBack);
+    const now = new Date();
+    const byDays = new Date(now.getTime());
+    byDays.setDate(byDays.getDate() - daysBack);
+    // Always include the full previous calendar month (starting on day 1) so days 1–5 of the
+    // previous month are never cut off on initial load after mid-month.
+    const prevMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const d = prevMonthStart.getTime() < byDays.getTime() ? prevMonthStart : byDays;
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
@@ -15753,7 +15760,19 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         status: approvedWfh ? 'Work From Home' : (a.status || 'Present'),
         wfhSource: approvedWfh ? 'Approved WFH Request' : undefined,
         wfhReason: approvedWfh ? (approvedWfh.reason || 'Work From Home Approved') : undefined,
-        lateStatus: a.late_status || 'On Time',
+        lateStatus: (() => {
+          const rawLate = String(a.late_status || '').trim();
+          const low = rawLate.toLowerCase();
+          if (!rawLate || low === 'on-time' || low === 'ontime' || low === 'within grace') {
+            return 'On Time';
+          }
+          return rawLate as AttendanceRecord['lateStatus'];
+        })(),
+        lateDurationMinutes:
+          a.late_duration_minutes !== undefined && a.late_duration_minutes !== null
+            ? Number(a.late_duration_minutes)
+            : (parsedNotes?.lateDurationMinutes !== undefined ? Number(parsedNotes.lateDurationMinutes) : undefined),
+        isCorrected: Boolean(a.is_corrected ?? parsedNotes?.isCorrected),
         method: a.method || 'Face Scan',
         attendanceMethod: a.attendance_method_used || a.attendanceMethod || parsedNotes?.attendanceMethod || emp?.attendanceMethod || 'Face Attendance',
         canonicalAttendanceMethod: a.canonicalAttendanceMethod || parsedNotes?.canonicalAttendanceMethod,
@@ -15903,9 +15922,13 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     });
   };
 
+  // Keep refs synchronized with latest React slices so async historical hydration never uses stale closures
+  employeesRef.current = employees;
+  leaveRequestsRef.current = leaveRequests;
+
   /**
-   * Lazily hydrates full historical attendance records (beyond the fast 45-day Dashboard window)
-   * once when entering Attendance Log, Attendance Reports, Payroll, or Overtime modules.
+   * Lazily hydrates full historical attendance records (beyond the fast initial window)
+   * once when entering Attendance Log, Face Attendance, Attendance Reports, Payroll, or Overtime modules.
    * Directly hydrates the fetched attendance slice without firing a redundant full 18-endpoint sync.
    */
   const ensureFullAttendanceHistory = async () => {
@@ -15914,10 +15937,14 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
     fullAttendanceLoadingRef.current = true;
     try {
-      const allRaw = await supabaseDirect.getAttendanceRecords();
+      const result = await supabaseDirect.getAttendanceRecordsWithStatus();
+      if (!result.ok) {
+        return;
+      }
       fullAttendanceLoadedRef.current = true;
+      const allRaw = result.rows;
       if (Array.isArray(allRaw) && allRaw.length > 0) {
-        const mapped = mapRawAttendanceRows(allRaw, employees, leaveRequests);
+        const mapped = mapRawAttendanceRows(allRaw, employeesRef.current, leaveRequestsRef.current);
         const nextFp = computeLightweightFingerprint(mapped);
         if (lastSyncFingerprintRef.current['attendance'] !== nextFp) {
           lastSyncFingerprintRef.current['attendance'] = nextFp;
@@ -15936,13 +15963,14 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (
       activeModule === 'attendance' ||
       activeModule === 'attendance_log' ||
+      activeModule === 'face_attendance' ||
       activeModule === 'payroll' ||
       activeModule === 'reports' ||
       activeModule === 'overtime'
     ) {
       void ensureFullAttendanceHistory();
     }
-  }, [activeModule]);
+  }, [activeModule, currentUser.id]);
 
   useEffect(() => {
     let isCancelled = false;

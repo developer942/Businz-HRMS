@@ -21,6 +21,75 @@ import { PayrollSettingsConfig } from '../types/settings';
 import { isShiftEnded, resolveEmployeeAssignedShift } from './shiftAttendanceEngine';
 
 /**
+ * Returns true when `lateStatus` represents an on-time, within-grace, early, or non-applicable punch
+ * (never Late). Recognizes legacy hyphenated `'On-Time'` rows saved by Flexible/Tracking Field punches
+ * as well as `'Within Grace'` rows saved by attendance corrections.
+ */
+export function isNonLateAttendanceStatus(lateStatus?: string | null): boolean {
+  const norm = String(lateStatus || '').trim().toLowerCase();
+  if (!norm) return true;
+  return (
+    norm === 'on time' ||
+    norm === 'on-time' ||
+    norm === 'ontime' ||
+    norm === 'within grace' ||
+    norm === 'early' ||
+    norm === 'n/a' ||
+    norm === 'none'
+  );
+}
+
+/**
+ * Authoritative late-status classifier shared by Attendance Log, Monthly Calendar, and Reports.
+ * Prevents on-time / within-grace / flexible `'On-Time'` punches and explicitly `Present` records
+ * with zero late minutes from being falsely rendered as `Late`.
+ */
+export function isEffectiveLateAttendanceRecord(
+  rec: any,
+  options?: { isManualOverride?: boolean }
+): boolean {
+  if (!rec) return false;
+  const statusNorm = String(rec.effectiveStatus || rec.status || '').toLowerCase().trim();
+  if (
+    statusNorm === 'absent' ||
+    statusNorm === 'on leave' ||
+    statusNorm === 'paid leave' ||
+    statusNorm === 'unpaid leave' ||
+    statusNorm === 'pending leave' ||
+    statusNorm === 'holiday' ||
+    statusNorm === 'week off' ||
+    statusNorm === 'weekoff' ||
+    statusNorm === 'wo' ||
+    statusNorm === 'half day' ||
+    statusNorm === 'half-day' ||
+    statusNorm === 'hd' ||
+    statusNorm === 'mu' ||
+    statusNorm === 'missed punch-out' ||
+    statusNorm === 'missing punch'
+  ) {
+    return false;
+  }
+  if (statusNorm === 'late') {
+    return true;
+  }
+  const lateMinsRaw = rec.lateDurationMinutes ?? rec.late_duration_minutes;
+  const hasExplicitZeroLateMins =
+    lateMinsRaw !== undefined && lateMinsRaw !== null && Number.isFinite(Number(lateMinsRaw)) && Number(lateMinsRaw) <= 0;
+  const hasPositiveLateMins =
+    lateMinsRaw !== undefined && lateMinsRaw !== null && Number.isFinite(Number(lateMinsRaw)) && Number(lateMinsRaw) > 0;
+  if (hasPositiveLateMins) {
+    return true;
+  }
+  if (
+    statusNorm === 'present' &&
+    (options?.isManualOverride || Boolean(rec.isCorrected ?? rec.is_corrected) || hasExplicitZeroLateMins)
+  ) {
+    return false;
+  }
+  return Boolean(rec.lateStatus && !isNonLateAttendanceStatus(rec.lateStatus));
+}
+
+/**
  * Parses time string (e.g. "09:00 AM", "07:15 PM", "09:30", "18:45") into total minutes from midnight.
  */
 export function parseTimeToMinutes(timeStr?: string | null): number | null {
@@ -1935,9 +2004,7 @@ export function buildEmployeeMonthlyAttendanceCalendar(
 
       const isLateArrival =
         !isHalfDay &&
-        (attStatusNorm === 'late' ||
-          (att.lateStatus && att.lateStatus !== 'On Time' && att.lateStatus !== 'N/A') ||
-          Number(att.lateDurationMinutes || 0) > 0);
+        isEffectiveLateAttendanceRecord(att, { isManualOverride: isManualOverrideLog });
 
       if (isHoliday) {
         // Worked on a Holiday: holiday is already counted in holidaysCount (paidDays += 1), preserve punch & OT hours
@@ -3747,7 +3814,7 @@ export function aggregateMonthlyAttendanceSummary(
         if (rec.checkIn && rec.checkOut) presentDays++;
     }
 
-    if (rec.lateStatus && rec.lateStatus !== 'On Time' && rec.lateStatus !== 'N/A') {
+    if (isEffectiveLateAttendanceRecord(rec)) {
       lateDays++;
     }
 

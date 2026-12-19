@@ -1328,10 +1328,18 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       Map<String, dynamic>? payrollConfig,
       List<Map<String, dynamic>> settingsOtRequests,
     });
-    final otRecords = <Map<String, dynamic>>[
+    final seenOtKeys = <String>{};
+    final otRecords = <Map<String, dynamic>>[];
+    for (final rec in <Map<String, dynamic>>[
       ...(results[4] as List<Map<String, dynamic>>),
       ...otCtx.settingsOtRequests,
-    ];
+    ]) {
+      final id = (rec['id'] ?? '').toString().trim();
+      final k = id.isNotEmpty
+          ? id
+          : '${rec['employeeId'] ?? rec['employee_id']}_${rec['date']}_${rec['status']}';
+      if (seenOtKeys.add(k)) otRecords.add(rec);
+    }
 
     // Build holiday ISO set
     final holidayDates = <String>{};
@@ -1424,13 +1432,16 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     for (final day in dates) {
       coveredMonths.add((day.year, day.month));
     }
+    final otEmployees = excludeCeoEmployees(
+      otCtx.employees.isNotEmpty ? otCtx.employees : employees,
+    );
     final otEntries = <DailyOvertimeEntry>[];
     for (final (yr, mo) in coveredMonths) {
       otEntries.addAll(
         OvertimeCalculator.buildDailyEntries(
           month: mo,
           year: yr,
-          employees: employees,
+          employees: otEmployees,
           attendanceRecords: rawAttendance,
           overtimeRecords: otRecords,
           departmentOtPolicies: otCtx.departmentOtPolicies,
@@ -1457,7 +1468,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           designation: entry.designation,
         ),
       );
-      acc.totalHours = ((acc.totalHours + entry.otHours) * 100).roundToDouble() / 100;
+      acc.totalHours =
+          ((acc.totalHours + entry.otHours) * 100).roundToDouble() / 100;
+      if (entry.showAmount && entry.amount != null) {
+        acc.totalAmount =
+            ((acc.totalAmount + entry.amount!) * 100).roundToDouble() / 100;
+      }
       acc.days += 1;
       final dt = DateTime.tryParse(entry.dateIso);
       acc.lastDateLabel =
@@ -1622,7 +1638,16 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       }
     }
 
-    final otRows = otPerEmployee.values.map((acc) {
+    final sortedOtAccs = otPerEmployee.values.toList()
+      ..sort((a, b) {
+        final cmp = b.totalHours.compareTo(a.totalHours);
+        if (cmp != 0) return cmp;
+        return a.employeeId.compareTo(b.employeeId);
+      });
+    final otRows = sortedOtAccs.map((acc) {
+      final durationStr = OvertimeCalculator.formatHoursAndMinutes(acc.totalHours);
+      final kpiHrs = OvertimeCalculator.formatKpiHours(acc.totalHours);
+      final amtSuffix = acc.totalAmount > 0 ? ' · ${formatInr(acc.totalAmount)}' : '';
       return _ReportRow(
         employeeId: acc.employeeId,
         employeeName: acc.employeeName,
@@ -1632,12 +1657,11 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         checkIn: '-',
         checkOut: '-',
         workingHours: '-',
-        otHours: '${acc.totalHours.toStringAsFixed(1)}h',
-        statusLabel: 'OT ${acc.totalHours.toStringAsFixed(1)} hrs',
-        remarks: '${acc.days} day(s) with overtime',
+        otHours: durationStr,
+        statusLabel: 'OT $kpiHrs hrs',
+        remarks: '${acc.days} day(s) with overtime$amtSuffix',
       );
-    }).toList()
-      ..sort((a, b) => b.otHours.compareTo(a.otHours));
+    }).toList(growable: false);
 
     return _ReportBundle(
       employees: employees,
@@ -2438,23 +2462,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     return raw;
   }
 
-  static double _computeWorkHours(Map<String, dynamic> att) {
-    final direct =
-        double.tryParse('${att['working_hours'] ?? att['workingHours'] ?? 0}') ??
-            0;
-    if (direct > 0) return direct;
-    final inRaw = (att['check_in'] ?? att['checkIn'] ?? '').toString().trim();
-    final outRaw =
-        (att['check_out'] ?? att['checkOut'] ?? '').toString().trim();
-    if (!_hasText(inRaw) || !_hasText(outRaw)) return 0;
-    final inDt = DateTime.tryParse(inRaw);
-    final outDt = DateTime.tryParse(outRaw);
-    if (inDt != null && outDt != null) {
-      final mins = outDt.difference(inDt).inMinutes;
-      return mins > 0 ? mins / 60.0 : 0;
-    }
-    return 0;
-  }
+  static double _computeWorkHours(Map<String, dynamic> att) =>
+      OvertimeCalculator.resolveWorkingHours(att);
 }
 
 class _OtAccumulator {
@@ -2470,6 +2479,7 @@ class _OtAccumulator {
   final String department;
   final String designation;
   double totalHours = 0;
+  double totalAmount = 0;
   int days = 0;
   String lastDateLabel = '';
 }

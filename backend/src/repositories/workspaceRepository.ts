@@ -1,8 +1,9 @@
 import crypto from 'crypto';
 import bcrypt from 'bcrypt';
-import { query, withTransaction } from '../config/database.js';
+import { query, withTransaction, hasDatabaseColumn } from '../config/database.js';
 import { employeeLimitService, isActiveEmployeeRecord } from '../services/employeeLimitService.js';
 import { compressFaceAttendancePhoto } from '../services/attendancePhotoService.js';
+import { reconcileAttendanceAfterShiftReassignment } from '../services/latePolicyService.js';
 
 const IS_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -839,11 +840,15 @@ export class WorkspaceRepository {
     if (!shiftId || !IS_UUID_RE.test(shiftId)) return false;
     const emp = await this.resolveEmployeeUuid(companyId, employeeIdOrCode);
     if (!emp) return false;
-    const shiftCheck = await query<{ id: string }>(
-      `SELECT id FROM public.shifts WHERE id = $1::uuid AND company_id = $2 LIMIT 1`,
+    const shiftCheck = await query<{ id: string; shift_name: string; start_time: string; end_time: string; grace_period_mins: number | null }>(
+      `SELECT id, shift_name, start_time::text, end_time::text, grace_period_mins
+         FROM public.shifts
+        WHERE id = $1::uuid AND company_id = $2
+        LIMIT 1`,
       [shiftId, companyId]
     );
-    if (!shiftCheck.rows[0]?.id) return false;
+    const shiftRow = shiftCheck.rows[0];
+    if (!shiftRow?.id) return false;
 
     const effective = effectiveFrom.slice(0, 10);
     const previousDay = new Date(`${effective}T12:00:00`);
@@ -869,6 +874,19 @@ export class WorkspaceRepository {
          updated_at = NOW()`,
       [emp.id, shiftId, companyId, effective]
     );
+
+    await reconcileAttendanceAfterShiftReassignment({
+      companyId,
+      employeeUuid: emp.id,
+      shift: {
+        id: shiftRow.id,
+        shiftName: shiftRow.shift_name,
+        startTime: String(shiftRow.start_time || '').slice(0, 5),
+        endTime: String(shiftRow.end_time || '').slice(0, 5),
+        gracePeriodMins: shiftRow.grace_period_mins ?? 40,
+      },
+      effectiveFrom: effective,
+    });
     return true;
   }
 
@@ -1003,11 +1021,21 @@ export class WorkspaceRepository {
       params.push(ownEmployeeCode.toLowerCase());
       clauses.push(`LOWER(e.employee_id) = $${params.length}`);
     }
+    const [hasLateMinsCol, hasCalcOtCol, hasIsCorrectedCol] = await Promise.all([
+      hasDatabaseColumn('attendance_records', 'late_duration_minutes').catch(() => false),
+      hasDatabaseColumn('attendance_records', 'calculated_ot_hours').catch(() => false),
+      hasDatabaseColumn('attendance_records', 'is_corrected').catch(() => false),
+    ]);
+    const extraCols = [
+      hasLateMinsCol ? 'ar.late_duration_minutes' : 'NULL::integer AS late_duration_minutes',
+      hasCalcOtCol ? 'ar.calculated_ot_hours' : 'NULL::numeric AS calculated_ot_hours',
+      hasIsCorrectedCol ? 'ar.is_corrected' : 'FALSE AS is_corrected',
+    ].join(', ');
     const res = await query<any>(
       `SELECT ar.id, ar.company_id, ar.employee_id, ar.date, ar.shift_id, ar.shift_date,
               ar.check_in, ar.check_out, ar.working_hours, ar.status, ar.late_status, ar.method,
               ar.in_geofence, ar.face_verified, ar.location_lat, ar.location_lng, ar.location_address,
-              ar.notes, ar.created_at, ar.updated_at,
+              ar.notes, ar.created_at, ar.updated_at, ${extraCols},
               e.employee_id AS emp_code, e.first_name, e.last_name
          FROM public.attendance_records ar
          JOIN public.employees e ON e.id = ar.employee_id
@@ -1104,13 +1132,31 @@ export class WorkspaceRepository {
 
   async updateAttendanceRecord(companyId: string, id: string, updates: Record<string, any>): Promise<boolean> {
     const allowed = new Set([
-      'check_in', 'check_out', 'working_hours', 'status', 'late_status', 'method',
+      'check_in', 'check_out', 'working_hours', 'status', 'late_status', 'late_duration_minutes', 'method',
       'in_geofence', 'location_lat', 'location_lng', 'location_address', 'notes',
       'check_in_photo', 'check_out_photo', 'shift_id', 'shift_date',
     ]);
+    const effectiveUpdates: Record<string, any> = { ...(updates || {}) };
+    if (effectiveUpdates.status !== undefined) {
+      const normalizedStatus = normalizeAttendanceStatus(String(effectiveUpdates.status));
+      effectiveUpdates.status = normalizedStatus;
+      // When explicitly updating status to Present without specifying a late_status,
+      // clear any stale 'Late (Warning ...)' value so the record is never displayed as Late.
+      if (normalizedStatus === 'Present' && effectiveUpdates.late_status === undefined) {
+        if (await hasDatabaseColumn('attendance_records', 'late_status').catch(() => false)) {
+          effectiveUpdates.late_status = 'On Time';
+        }
+        if (
+          effectiveUpdates.late_duration_minutes === undefined &&
+          (await hasDatabaseColumn('attendance_records', 'late_duration_minutes').catch(() => false))
+        ) {
+          effectiveUpdates.late_duration_minutes = 0;
+        }
+      }
+    }
     const sets: string[] = ['updated_at = NOW()'];
     const vals: any[] = [id, companyId];
-    for (const [k, v] of Object.entries(updates || {})) {
+    for (const [k, v] of Object.entries(effectiveUpdates)) {
       if (!allowed.has(k) || v === undefined) continue;
       if ((k === 'check_in_photo' || k === 'check_out_photo') && typeof v === 'string' && v.trim()) {
         vals.push((await compressFaceAttendancePhoto(v)) ?? null);

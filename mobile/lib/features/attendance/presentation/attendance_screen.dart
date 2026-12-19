@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/theme/app_tokens.dart';
+import '../../../core/utils/overtime_calculator.dart';
 import '../../../core/widgets/businz_design_system.dart';
 import '../../auth/application/auth_controller.dart';
 import '../../tracking/application/duty_tracking_controller.dart';
@@ -35,11 +36,90 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     final user = ref.read(authControllerProvider).value ??
         await ref.read(authControllerProvider.future);
     if (user == null) return const <String, dynamic>{};
-    final response =
-        await ref.read(hrmsRepositoryProvider).shiftStatus(user.employeeId);
+    final repo = ref.read(hrmsRepositoryProvider);
+    final results = await Future.wait<dynamic>([
+      repo.shiftStatus(user.employeeId),
+      () async {
+        try {
+          return await repo.overtimePolicyContext();
+        } catch (_) {
+          return null;
+        }
+      }(),
+    ]);
+    final response = results[0] as Map<String, dynamic>;
     final data = response['data'];
     final statusMap =
-        data is Map ? Map<String, dynamic>.from(data) : response;
+        data is Map ? Map<String, dynamic>.from(data) : Map<String, dynamic>.from(response);
+
+    // Compute policy-accurate Today's Overtime using canonical Web OT rules
+    final otCtx = results[1];
+    final todayRec = statusMap['todayRecord'] is Map
+        ? Map<String, dynamic>.from(statusMap['todayRecord'] as Map)
+        : statusMap['activeAttendance'] is Map
+            ? Map<String, dynamic>.from(statusMap['activeAttendance'] as Map)
+            : <String, dynamic>{};
+    if (todayRec.isNotEmpty) {
+      final fallbackSelf = <String, dynamic>{
+        'id': user.id,
+        'employeeId': user.employeeId,
+        'employee_id': user.employeeId,
+        'name': user.name,
+        'department': user.department,
+        'designation': user.designation,
+        'role': user.role,
+      };
+      Map<String, dynamic> empObj = fallbackSelf;
+      List<Map<String, dynamic>> deptPolicies = const [];
+      List<Map<String, dynamic>> empPolicies = const [];
+      Map<String, dynamic>? otPolicy;
+      Map<String, dynamic>? payrollCfg;
+      List<Map<String, dynamic>> otRequests = const [];
+      if (otCtx != null) {
+        final typed = otCtx as ({
+          List<Map<String, dynamic>> employees,
+          List<Map<String, dynamic>> shifts,
+          List<Map<String, dynamic>> shiftAssignments,
+          List<Map<String, dynamic>> departmentOtPolicies,
+          List<Map<String, dynamic>> employeeOtPolicies,
+          Map<String, dynamic>? overtimePolicy,
+          Map<String, dynamic>? payrollConfig,
+          List<Map<String, dynamic>> settingsOtRequests,
+        });
+        deptPolicies = typed.departmentOtPolicies;
+        empPolicies = typed.employeeOtPolicies;
+        otPolicy = typed.overtimePolicy;
+        payrollCfg = typed.payrollConfig;
+        otRequests = typed.settingsOtRequests;
+        final codeLow = user.employeeId.trim().toLowerCase();
+        final idLow = user.id.trim().toLowerCase();
+        for (final e in typed.employees) {
+          final ec = (e['employeeId'] ?? e['employee_id'] ?? '')
+              .toString()
+              .trim()
+              .toLowerCase();
+          final eu = (e['id'] ?? '').toString().trim().toLowerCase();
+          if ((codeLow.isNotEmpty && ec == codeLow) ||
+              (idLow.isNotEmpty && eu == idLow)) {
+            empObj = e;
+            break;
+          }
+        }
+      }
+      final shiftHrs = double.tryParse(
+        '${(statusMap['assignedShift'] is Map ? (statusMap['assignedShift'] as Map)['workingHours'] : null) ?? ''}',
+      );
+      statusMap['_computedOtResult'] = OvertimeCalculator.calculateSingleRecordOt(
+        record: todayRec,
+        employee: empObj,
+        departmentOtPolicies: deptPolicies,
+        employeeOtPolicies: empPolicies,
+        overtimePolicy: otPolicy,
+        payrollConfig: payrollCfg,
+        overtimeRecords: otRequests,
+        fallbackShiftHours: (shiftHrs != null && shiftHrs > 0) ? shiftHrs : null,
+      );
+    }
 
     // Auto-resume active Tracking Field session if already checked in today
     if (statusMap['trackingRequired'] == true &&
@@ -300,8 +380,16 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
             ((checkIn != null && checkOut != null) ||
                 stateCode == 'WAITING_FOR_NEXT_SHIFT');
 
-        final workingHoursDisplay = _computeWorkingHours(record, checkInRaw);
-        final overtimeDisplay = _computeOvertime(record);
+        final computedOt = status['_computedOtResult'] is SingleRecordOtResult
+            ? status['_computedOtResult'] as SingleRecordOtResult
+            : null;
+        final workingHoursDisplay =
+            _computeWorkingHours(record, checkInRaw, computedOt: computedOt);
+        final overtimeDisplay =
+            _computeOvertime(record, computedOt: computedOt, hasCheckOut: checkOut != null);
+        final overtimeFootnote = computedOt != null && !computedOt.isEligible
+            ? 'Not eligible'
+            : (checkOut != null ? 'Out: $checkOut' : 'Pending out');
         final backendMessage = status['message']?.toString().trim() ?? '';
 
         final statusLabel = canOut
@@ -650,8 +738,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                       iconColor: AppTokens.cobaltAccent,
                       label: 'Overtime',
                       value: overtimeDisplay,
-                      footnote:
-                          checkOut != null ? 'Out: $checkOut' : 'Pending out',
+                      footnote: overtimeFootnote,
                     ),
                   ),
                 ],
@@ -774,13 +861,16 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
   }
 
   static String _computeWorkingHours(
-      Map<String, dynamic> record, dynamic checkInRaw) {
-    final direct = record['workingHours'] ?? record['working_hours'];
-    if (direct != null) {
-      final parsed = double.tryParse(direct.toString());
-      if (parsed != null && parsed > 0) {
-        return '${parsed.toStringAsFixed(1)} h';
-      }
+    Map<String, dynamic> record,
+    dynamic checkInRaw, {
+    SingleRecordOtResult? computedOt,
+  }) {
+    if (computedOt != null && computedOt.workedMinutes > 0) {
+      return computedOt.workingDurationLabel;
+    }
+    final resolvedMins = OvertimeCalculator.resolveWorkedMinutes(record);
+    if (resolvedMins > 0) {
+      return OvertimeCalculator.formatMinutesToHoursAndMinutes(resolvedMins);
     }
     if (checkInRaw != null) {
       final parsed = DateTime.tryParse(checkInRaw.toString());
@@ -796,12 +886,24 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     return '--';
   }
 
-  static String _computeOvertime(Map<String, dynamic> record) {
-    final raw = record['overtimeHours'] ?? record['overtime_hours'];
+  static String _computeOvertime(
+    Map<String, dynamic> record, {
+    SingleRecordOtResult? computedOt,
+    bool hasCheckOut = false,
+  }) {
+    if (computedOt != null) {
+      if (!computedOt.isEligible) return '--';
+      if (computedOt.otMinutes > 0) return computedOt.otDurationLabel;
+      return hasCheckOut ? '0h 00m' : '--';
+    }
+    final raw = record['approvedOtHours'] ??
+        record['approved_ot_hours'] ??
+        record['overtimeHours'] ??
+        record['overtime_hours'];
     if (raw != null) {
       final parsed = double.tryParse(raw.toString());
       if (parsed != null && parsed > 0) {
-        return '${parsed.toStringAsFixed(1)} h';
+        return OvertimeCalculator.formatHoursAndMinutes(parsed);
       }
     }
     return '--';

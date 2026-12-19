@@ -58,6 +58,7 @@ import {
   resolveOvernightAttendanceSession,
   resolveEmployeeOtEligibility,
   calculateDailyOvertimeFromWorkedMinutes,
+  isEffectiveLateAttendanceRecord,
   formatDurationHoursAndMinutes,
   formatHoursAndMinutes,
   formatRecordWorkingAndOtDurations
@@ -284,6 +285,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     getEmployeeShiftAttendanceState,
     submitMissedPunchRequest,
     syncAllWithCloud,
+    ensureFullAttendanceHistory,
     overtimeRequests,
     overtimePolicy,
     departmentOtPolicies,
@@ -370,7 +372,14 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     const y = prevDate.getFullYear();
     const m = String(prevDate.getMonth() + 1).padStart(2, '0');
     setSelectedMonth(`${y}-${m}`);
+    void ensureFullAttendanceHistory();
   };
+
+  useEffect(() => {
+    if (mode === 'log') {
+      void ensureFullAttendanceHistory();
+    }
+  }, [mode, selectedMonth]);
 
   const handleNextMonth = () => {
     const [year, month] = selectedMonth.split('-').map(Number);
@@ -3145,7 +3154,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     if (!isManualOverride && hasOut && hrs > 0 && hrs < 9 * 0.7 && (statusNorm === 'present' || statusNorm === 'late')) {
       return 'Half Day';
     }
-    if (statusNorm === 'late' || (rec?.lateStatus && rec.lateStatus !== 'On Time' && rec.lateStatus !== 'N/A')) {
+    if (isEffectiveLateAttendanceRecord(rec, { isManualOverride })) {
       return 'Late';
     }
     return rawStatus || 'Present';
@@ -3218,6 +3227,20 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     if (!empMatch || isOwnerOrCEO(empMatch)) return { otHrs: 0, otAmount: 0 };
     if (rec?.otApprovalStatus === 'Rejected' || rec?.otStatus === 'Rejected') return { otHrs: 0, otAmount: 0 };
 
+    const recStatusNorm = String(rec?.effectiveStatus || rec?.status || '').toLowerCase().trim();
+    if (
+      recStatusNorm === 'absent' ||
+      recStatusNorm === 'on leave' ||
+      recStatusNorm === 'paid leave' ||
+      recStatusNorm === 'unpaid leave' ||
+      recStatusNorm === 'pending leave' ||
+      recStatusNorm === 'mu' ||
+      recStatusNorm === 'missed punch-out' ||
+      recStatusNorm === 'missing punch'
+    ) {
+      return { otHrs: 0, otAmount: 0 };
+    }
+
     const recDate = normalizeToYYYYMMDD(rec?.date || rec?.shiftDate);
     const empCodeKey = String((empMatch as any).employeeId || '').trim().toLowerCase();
     const matchedOtReq =
@@ -3251,6 +3274,8 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         paidWorkingMinutes: elig.paidWorkingMinutes,
         eligibilityMinutes: elig.otEligibleAfterMinutes,
         roundToNearest30Minutes: elig.roundOtToNearest30Mins,
+        enforceDailyOtCap: Boolean((overtimePolicy as any)?.enforceDailyOtCap),
+        maxDailyOtHours: elig.maxDailyOt || overtimePolicy?.maximumDailyOtHours,
       })
       : { otMinutes: 0, otHours: 0 };
 
@@ -3258,7 +3283,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     const otHrs = Math.round(((otMinutes / 60) + Number.EPSILON) * 100) / 100;
     if (otMinutes <= 0) return { otHrs: 0, otAmount: 0 };
 
-    const [yStr, mStr] = (selectedMonth || '').split('-');
+    const [yStr, mStr] = (recDate || selectedMonth || '').split('-');
     const calc = calculateEnterpriseOvertimeRateAndAmount({
       employee: empMatch as any,
       approvedOtHours: otHrs,
@@ -3309,7 +3334,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       } else if (effStatus === 'Present' || effStatus === 'Late') {
         presentDays += 1;
       }
-      if (effStatus === 'Late' || (r.lateStatus && r.lateStatus !== 'On Time' && r.lateStatus !== 'N/A') || (r.lateDurationMinutes && r.lateDurationMinutes > 0)) {
+      if (effStatus === 'Late' || isEffectiveLateAttendanceRecord(r)) {
         lateDays++;
       }
       totalWorkedHours += getRecordResolvedWorkingHours(r);
@@ -3478,11 +3503,13 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
   useEffect(() => {
     if (mode !== 'log' || activeLogRecords.length === 0) return;
     const totalEntries = activeLogRecords.length;
-    const safePage = Math.min(logCurrentPage, Math.max(1, Math.ceil(totalEntries / logPageSize)));
-    const pageStart = (safePage - 1) * logPageSize;
+    const isSingleEmployeeMonthView = !showAllEmployeesView || selectedEmpFilter !== 'all';
+    const effectivePageSize = isSingleEmployeeMonthView ? Math.max(logPageSize, 35) : logPageSize;
+    const safePage = Math.min(logCurrentPage, Math.max(1, Math.ceil(totalEntries / effectivePageSize)));
+    const pageStart = (safePage - 1) * effectivePageSize;
     const visibleSlice =
-      totalEntries > logPageSize
-        ? activeLogRecords.slice(pageStart, pageStart + logPageSize)
+      totalEntries > effectivePageSize
+        ? activeLogRecords.slice(pageStart, pageStart + effectivePageSize)
         : activeLogRecords;
 
     const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -3826,13 +3853,16 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       );
     }
 
-    // Paginate large log lists cleanly so thousands of DOM rows never block typing/clearing
+    // Paginate large multi-employee log lists cleanly so thousands of DOM rows never block typing/clearing.
+    // For single-employee monthly logs (<=31 days), always display the full month so days 1–5 are never cut off.
     const totalLogEntries = records.length;
-    const safePage = Math.min(logCurrentPage, Math.max(1, Math.ceil(totalLogEntries / logPageSize)));
-    const pageStart = (safePage - 1) * logPageSize;
+    const isSingleEmployeeMonthView = !showEmployeeCol || selectedEmpFilter !== 'all';
+    const effectivePageSize = isSingleEmployeeMonthView ? Math.max(logPageSize, 35) : logPageSize;
+    const safePage = Math.min(logCurrentPage, Math.max(1, Math.ceil(totalLogEntries / effectivePageSize)));
+    const pageStart = (safePage - 1) * effectivePageSize;
     const visibleRecords =
-      totalLogEntries > logPageSize
-        ? records.slice(pageStart, pageStart + logPageSize)
+      totalLogEntries > effectivePageSize
+        ? records.slice(pageStart, pageStart + effectivePageSize)
         : records;
 
     // Single-pass daily OT calculation (reused for both totals and visible rows — eliminates 3× redundant calls)
@@ -4181,6 +4211,16 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
               </div>
             );
           })}
+          {totalLogEntries > effectivePageSize && (
+            <StandardTablePagination
+              currentPage={safePage}
+              totalEntries={totalLogEntries}
+              pageSize={logPageSize}
+              onPageChange={setLogCurrentPage}
+              onPageSizeChange={setLogPageSize}
+              pageSizeOptions={[10, 25, 50]}
+            />
+          )}
         </div>
       );
     }
@@ -4373,7 +4413,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
             </tfoot>
           </table>
         </div>
-        {totalLogEntries > 25 && (
+        {totalLogEntries > effectivePageSize && (
           <StandardTablePagination
             currentPage={safePage}
             totalEntries={totalLogEntries}

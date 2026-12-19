@@ -978,7 +978,7 @@ export const correctAttendance = async (req: Request, res: Response, next: NextF
             if (!punctuality.isLate) {
               // Corrected punch-in is ON TIME / within grace: automatically clear Late status & minutes!
               lateDurationMinutes = 0;
-              lateStatus = punctuality.isWithinGrace ? 'Within Grace' : 'On Time';
+              lateStatus = 'On Time';
               if (dbStatus === 'Late') {
                 dbStatus = 'Present';
               }
@@ -1016,6 +1016,9 @@ export const correctAttendance = async (req: Request, res: Response, next: NextF
       lateDurationMinutes = Number(existingRec?.late_duration_minutes ?? 1);
     } else {
       lateDurationMinutes = 0;
+      if (dbStatus === 'Present') {
+        lateStatus = 'On Time';
+      }
     }
 
     const oldValues = existingRec

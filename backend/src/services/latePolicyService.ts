@@ -328,7 +328,7 @@ export async function countEmployeeMonthlyLateOccurrences(
         OR COALESCE(late_duration_minutes, 0) > 0
         OR (
           late_status IS NOT NULL
-          AND late_status NOT IN ('On Time', 'Within Grace', 'Early', 'N/A', '')
+          AND late_status NOT IN ('On Time', 'On-Time', 'Within Grace', 'Early', 'N/A', '')
           AND late_status ILIKE '%late%'
         )
       )
@@ -377,12 +377,10 @@ export function evaluateCheckInPunctualityAndPenalty(params: {
       : 3;
 
   const diffMs = checkInTime.getTime() - shiftStartDateTime.getTime();
-  // Use whole-minute elapsed comparison so e.g. 09:40:00 (and 09:40:xx) is 40 mins (<= 40 grace -> Present)
-  // and 09:41:00 is 41 mins (> 40 grace -> Late), while 09:40:01 with seconds-precision test > graceEnd is also handled:
-  // Specifically, if diffMs <= gracePeriodMins * 60_000, it is within grace.
-  // What if seconds are 09:40:30? Floor to minutes gives 40 minutes unless exact seconds past grace cutoff are tested.
-  const graceCutoffMs = shiftStartDateTime.getTime() + gracePeriodMins * 60_000;
-  const isLate = checkInTime.getTime() > graceCutoffMs;
+  // Whole-minute elapsed comparison so e.g. 09:40:00 through 09:40:59 is 40 mins (<= 40 grace -> Present)
+  // and 09:41:00 is 41 mins (> 40 grace -> Late), matching the HH:MM clock displayed in Attendance Log.
+  const elapsedWholeMinutes = Math.floor(diffMs / 60_000);
+  const isLate = elapsedWholeMinutes > gracePeriodMins;
   const isWithinGrace = !isLate && diffMs > 0;
 
   if (!isLate) {
@@ -406,7 +404,7 @@ export function evaluateCheckInPunctualityAndPenalty(params: {
     };
   }
 
-  const lateDurationMinutes = Math.max(1, Math.ceil(diffMs / 60_000));
+  const lateDurationMinutes = Math.max(1, elapsedWholeMinutes);
   const monthlyLateCount = previousMonthlyLateCount + 1;
 
   let penaltyType: 'NONE' | 'WARNING' | 'HALF_DAY' | 'LOP' = 'NONE';
@@ -737,10 +735,10 @@ export function evaluateMonthlyLatePolicyForPayroll(params: {
           checkInMs += 24 * 60 * 60_000;
         }
         const diffMs = checkInMs - shiftStartMs;
-        const graceCutoffMs = shiftStartMs + graceMins * 60_000;
-        if (checkInMs > graceCutoffMs) {
+        const elapsedWholeMinutes = Math.floor(diffMs / 60_000);
+        if (elapsedWholeMinutes > graceMins) {
           qualifiesAsLate = true;
-          lateMinutes = Math.max(1, Math.ceil(diffMs / 60_000));
+          lateMinutes = Math.max(1, elapsedWholeMinutes);
           evalReason = `Effective check-in ${lateMinutes}m after ${shiftStart} (grace ${graceMins}m)`;
         } else {
           qualifiesAsLate = false;
@@ -936,4 +934,124 @@ export async function rerankEmployeeMonthlyLateRecords(params: {
     remainingLateCount: evaluation.lateCount,
     updatedIds,
   };
+}
+
+/**
+ * Re-evaluates existing non-corrected attendance records on `date >= effectiveFrom`
+ * after HR/CEO reassigns an employee's shift (e.g., same-day shift change from 09:00 to 10:00).
+ * Ensures already-punched records that are On Time under the newly assigned shift are cleared
+ * from premature Late status and stamped with the new `shift_id`.
+ */
+export async function reconcileAttendanceAfterShiftReassignment(params: {
+  companyId: string;
+  employeeUuid: string;
+  shift: {
+    id: string;
+    shiftName: string;
+    startTime: string;
+    endTime?: string;
+    gracePeriodMins?: number;
+  };
+  effectiveFrom: string;
+  client?: PoolClient;
+}): Promise<{ updatedCount: number }> {
+  const { companyId, employeeUuid, shift, effectiveFrom, client } = params;
+  const runQ = client
+    ? <T extends Record<string, any> = any>(sql: string, values?: any[]) => client.query<T>(sql, values)
+    : <T extends Record<string, any> = any>(sql: string, values?: any[]) => query<T>(sql, values);
+
+  try {
+    const cleanDate = String(effectiveFrom || '').slice(0, 10);
+    if (!cleanDate || !shift?.id || !shift?.startTime) {
+      return { updatedCount: 0 };
+    }
+
+    const empRes = await runQ<any>(
+      `SELECT id::text, employee_id, department_id, designation, work_shift, attendance_method, profile_data
+         FROM public.employees
+        WHERE id = $1::uuid AND company_id = $2
+        LIMIT 1`,
+      [employeeUuid, companyId]
+    );
+    const empRow = empRes.rows[0];
+    if (!empRow) return { updatedCount: 0 };
+
+    const activePolicies = await loadActiveLatePoliciesFromDb(client, companyId).catch(() => []);
+    const effectivePolicy = resolveEffectiveLatePolicyForEmployee(
+      activePolicies,
+      {
+        id: empRow.id,
+        employeeId: empRow.employee_id,
+        designation: empRow.designation,
+        workShift: shift.shiftName,
+      },
+      shift as ShiftRecord
+    );
+
+    const attRes = await runQ<any>(
+      `SELECT id, date, shift_date, check_in, status::text AS status, late_status, late_duration_minutes, method
+         FROM public.attendance_records
+        WHERE company_id = $1
+          AND employee_id = $2::uuid
+          AND COALESCE(shift_date, date) >= $3::date
+          AND check_in IS NOT NULL
+          AND status::text IN ('Present', 'Late')
+        ORDER BY COALESCE(shift_date, date) ASC`,
+      [companyId, employeeUuid, cleanDate]
+    );
+
+    if (!attRes.rows.length) {
+      return { updatedCount: 0 };
+    }
+
+    const shiftStartStr = String(shift.startTime).slice(0, 5);
+    let updatedCount = 0;
+
+    for (const row of attRes.rows) {
+      const methodLow = String(row.method || '').toLowerCase();
+      if (methodLow === 'manual correction' || methodLow === 'manual punch' || methodLow === 'manual') {
+        continue;
+      }
+
+      const workDate =
+        row.shift_date instanceof Date
+          ? row.shift_date.toISOString().slice(0, 10)
+          : String(row.shift_date || row.date || '').slice(0, 10);
+      if (!workDate) continue;
+
+      const parsedShiftStart = parseTimeOrIsoInTimezone(shiftStartStr, workDate);
+      const checkInInstant = row.check_in instanceof Date ? row.check_in : new Date(row.check_in);
+      if (!parsedShiftStart || Number.isNaN(checkInInstant.getTime())) continue;
+
+      const priorLateCount = await countEmployeeMonthlyLateOccurrences(employeeUuid, workDate, client).catch(() => 0);
+      const punctuality = evaluateCheckInPunctualityAndPenalty({
+        checkInTime: checkInInstant,
+        shiftStartDateTime: parsedShiftStart.instant,
+        policy: effectivePolicy,
+        previousMonthlyLateCount: priorLateCount,
+      });
+
+      const nextStatus = punctuality.isLate ? 'Late' : 'Present';
+      const nextLateStatus = punctuality.isLate ? punctuality.lateStatus : 'On Time';
+      const nextLateMins = punctuality.isLate ? punctuality.lateDurationMinutes : 0;
+
+      await runQ(
+        `UPDATE public.attendance_records
+            SET shift_id = $1::uuid,
+                status = $2,
+                late_status = $3,
+                late_duration_minutes = $4,
+                updated_at = NOW()
+          WHERE id = $5::uuid
+            AND company_id = $6`,
+        [shift.id, nextStatus, nextLateStatus, nextLateMins, row.id, companyId]
+      );
+      updatedCount++;
+    }
+
+    return { updatedCount };
+  } catch (err) {
+    console.warn('[LatePolicyService] reconcileAttendanceAfterShiftReassignment notice:', err);
+    return { updatedCount: 0 };
+  }
 }

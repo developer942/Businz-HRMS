@@ -1326,7 +1326,7 @@ export class AttendanceRepository {
         });
 
         const finalStatus = (isFlexibleWorker || isTrackingFieldWorker) ? 'Present' : lateEval.status;
-        const finalLateStatus = (isFlexibleWorker || isTrackingFieldWorker) ? 'On-Time' : lateEval.lateStatus;
+        const finalLateStatus = (isFlexibleWorker || isTrackingFieldWorker) ? 'On Time' : lateEval.lateStatus;
         const finalLateMins = (isFlexibleWorker || isTrackingFieldWorker) ? 0 : lateEval.lateDurationMinutes;
         const cleanClientInAddr = !isGenericPlaceholderLocation(params.locationAddress)
           ? String(params.locationAddress).trim()

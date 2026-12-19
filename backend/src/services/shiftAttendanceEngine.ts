@@ -424,8 +424,9 @@ export function evaluateBackendShiftAttendance(params: {
   // B) Within the active shift attendance window (from 3h before shiftStart up to shiftEnd + 2h buffer)
   const postShiftCheckInCutoff = new Date(times.shiftEndDateTime.getTime() + 2 * 60 * 60 * 1000);
   if (now.getTime() <= postShiftCheckInCutoff.getTime()) {
-    const isWithinGrace = now.getTime() <= times.graceEndDateTime.getTime();
-    const isLateCheckIn = now.getTime() > times.graceEndDateTime.getTime();
+    const elapsedWholeMins = Math.floor((now.getTime() - times.shiftStartDateTime.getTime()) / 60_000);
+    const isLateCheckIn = elapsedWholeMins > times.effectiveGraceMins;
+    const isWithinGrace = !isLateCheckIn;
     const expectedStatus = isLateCheckIn ? 'Late' : 'Present';
 
     let statusMsg = `Check-in open for ${assignedShift.shiftName}.`;

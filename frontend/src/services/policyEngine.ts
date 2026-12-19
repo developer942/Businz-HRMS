@@ -46,6 +46,7 @@ import {
   resolvePolicyDailyOtConfig,
   calculateDailyOvertimeFromWorkedMinutes,
   calculateEnterpriseOvertimeRateAndAmount,
+  isEffectiveLateAttendanceRecord,
   identifyEligibleOvertimeFromAttendance,
   buildEmployeeMonthlyAttendanceOtReport,
   normalizeDateToISO,
@@ -74,6 +75,7 @@ export {
   resolvePolicyDailyOtConfig,
   calculateDailyOvertimeFromWorkedMinutes,
   calculateEnterpriseOvertimeRateAndAmount,
+  isEffectiveLateAttendanceRecord,
   identifyEligibleOvertimeFromAttendance,
   buildEmployeeMonthlyAttendanceOtReport,
   normalizeDateToISO,
@@ -703,7 +705,7 @@ export const evaluateAttendanceLateDeduction = (
       // - Manual correction to a time STILL after grace keeps late status (no auto-waiver).
       isLate = isCheckInLate(rec.checkIn, shiftStartTime, graceMins);
     } else {
-      isLate = statusStr === 'Late' || (lateStatusStr ? lateStatusStr !== 'On Time' && lateStatusStr !== 'Within Grace' && lateStatusStr !== 'N/A' : false);
+      isLate = isEffectiveLateAttendanceRecord(rec);
     }
     if (isLate) {
       lateCount++;

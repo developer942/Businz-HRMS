@@ -20,7 +20,8 @@ const loadXlsx = async () => await import('xlsx');
 import {
   calculateEnterpriseOvertimeRateAndAmount,
   resolveEmployeeOtEligibility,
-  calculateDailyOvertimeFromWorkedMinutes
+  calculateDailyOvertimeFromWorkedMinutes,
+  isEffectiveLateAttendanceRecord
 } from '../services/attendanceCalculationEngine';
 import { resolveEffectiveLatePolicy, isCheckInLate } from '../services/policyEngine';
 import { isOpenSessionExpiredAtInstant } from '../services/attendanceDayEngine';
@@ -602,8 +603,7 @@ export async function buildPagarBookMusterRollExcelData(
           }
           const graceMins = effectiveLatePolicy?.graceTimeMinutes ?? (assignedShift as any)?.graceTimeMinutes ?? (assignedShift as any)?.gracePeriod ?? 10;
           const isLateDay =
-            rec.status === 'Late' ||
-            (rec.lateStatus ? rec.lateStatus !== 'On Time' && rec.lateStatus !== 'N/A' : false) ||
+            isEffectiveLateAttendanceRecord(rec) ||
             (rec.checkIn && rec.checkIn !== '--:--' ? isCheckInLate(rec.checkIn, shiftStartTime, graceMins) : false);
 
           if (isLateDay) {

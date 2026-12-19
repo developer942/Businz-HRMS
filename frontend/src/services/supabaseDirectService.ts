@@ -614,17 +614,22 @@ export const supabaseDirect = {
   // --------------------------------------------------------------------------
   // ATTENDANCE RECORDS
   // --------------------------------------------------------------------------
-  async getAttendanceRecords(options?: { sinceDate?: string }): Promise<any[]> {
+  async getAttendanceRecordsWithStatus(options?: { sinceDate?: string }): Promise<{ ok: boolean; rows: any[] }> {
     try {
       const qs = options?.sinceDate ? `?sinceDate=${encodeURIComponent(options.sinceDate)}` : '';
       const res = await workspaceFetch(`/attendance${qs}`);
-      if (!res.ok) return [];
+      if (!res.ok) return { ok: false, rows: [] };
       const rows = await readJsonData<any[]>(res, []);
-      return Array.isArray(rows) ? rows : [];
+      return { ok: true, rows: Array.isArray(rows) ? rows : [] };
     } catch (err) {
       console.warn('[WorkspaceAPI] getAttendanceRecords error:', err);
-      return [];
+      return { ok: false, rows: [] };
     }
+  },
+
+  async getAttendanceRecords(options?: { sinceDate?: string }): Promise<any[]> {
+    const result = await this.getAttendanceRecordsWithStatus(options);
+    return result.rows;
   },
 
   async getAttendancePhotosByIds(ids: string[]): Promise<Array<{ id: string; check_in_photo?: string | null; check_out_photo?: string | null }>> {

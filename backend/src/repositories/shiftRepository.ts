@@ -2,6 +2,7 @@ import { getSupabaseAdmin, isRealSupabaseConfigured } from '../config/supabase.j
 import { query, withTransaction } from '../config/database.js';
 import { memoryCache } from '../services/cacheService.js';
 import { ShiftRecord } from '../types/hrms.js';
+import { reconcileAttendanceAfterShiftReassignment } from '../services/latePolicyService.js';
 import { REQUEST_REASON_ERROR_MESSAGE, validateRequestReason } from '../utils/requestValidation.js';
 
 export interface ShiftChangeRequestRecord {
@@ -668,6 +669,20 @@ export class ShiftRepository {
             WHERE id = $1::uuid`,
           [employeeId, shift.shiftName]
         );
+
+        await reconcileAttendanceAfterShiftReassignment({
+          companyId,
+          employeeUuid: employeeId,
+          shift: {
+            id: shiftId,
+            shiftName: shift.shiftName,
+            startTime: shift.startTime,
+            endTime: shift.endTime,
+            gracePeriodMins: shift.gracePeriodMins,
+          },
+          effectiveFrom,
+          client,
+        });
       }
     });
 

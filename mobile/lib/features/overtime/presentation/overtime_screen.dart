@@ -28,7 +28,7 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
+    final now = OvertimeCalculator.istNow();
     _month = now.month;
     _year = now.year;
     _future = _load();
@@ -45,7 +45,9 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
       );
     }
 
-    final isMgmt = user.isCeo || user.isHr;
+    final isCompanyWide = user.isCeo || user.isHr;
+    final isDeptManager = user.isManager && (user.department ?? '').trim().isNotEmpty;
+    final isMgmt = isCompanyWide || isDeptManager;
     final repo = ref.read(hrmsRepositoryProvider);
     final fetched = await Future.wait<dynamic>([
       repo.overtimeBundle(
@@ -88,7 +90,7 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
       'role': user.role,
     };
 
-    final entries = OvertimeCalculator.buildDailyEntries(
+    var entries = OvertimeCalculator.buildDailyEntries(
       month: _month,
       year: _year,
       employees: bundle.employees,
@@ -103,7 +105,14 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
       filterEmployeeId: isMgmt ? null : user.employeeId,
       fallbackCurrentEmployee: fallbackSelf,
     );
+    if (isDeptManager) {
+      final mgrDept = (user.department ?? '').trim().toLowerCase();
+      entries = entries
+          .where((e) => e.department.trim().toLowerCase() == mgrDept)
+          .toList(growable: false);
+    }
 
+    final refDateIso = '$_year-${_month.toString().padLeft(2, '0')}-15';
     OvertimeEligibility? selfElig;
     if (!isMgmt) {
       final matchedSelf = bundle.employees.firstWhere(
@@ -124,6 +133,7 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
         departmentOtPolicies: bundle.departmentOtPolicies,
         employeeOtPolicies: bundle.employeeOtPolicies,
         overtimePolicy: bundle.overtimePolicy,
+        dateIso: refDateIso,
       );
     }
 

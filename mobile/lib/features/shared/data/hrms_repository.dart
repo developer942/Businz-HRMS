@@ -52,7 +52,7 @@ class HrmsRepository {
 
   // Tier-1 photo-free columns (includes optional OT/late/notes/correction columns).
   static const _attendancePayrollColumnsRich =
-      'id,employee_id,date,shift_id,shift_date,check_in,check_out,working_hours,calculated_ot_hours,status,late_status,late_duration_minutes,method,notes,is_corrected';
+      'id,employee_id,date,shift_id,shift_date,check_in,check_out,working_hours,calculated_ot_hours,approved_ot_hours,ot_status,status,late_status,late_duration_minutes,method,notes,is_corrected';
   // Tier-2 Web-verified columns (`frontend/src/services/supabaseDirectService.ts:1314`).
   static const _attendancePayrollColumnsWeb =
       'id,employee_id,date,shift_id,shift_date,check_in,check_out,working_hours,status,late_status,method';
@@ -227,7 +227,7 @@ class HrmsRepository {
   /// `check_in`, `check_out`, and `method` are always available on the mobile
   /// dashboard (matching Web `buildEmployeeMonthlyAttendanceOtReport`).
   Future<List<Map<String, dynamic>>> attendanceRecordsForOvertime() {
-    final now = DateTime.now();
+    final now = OvertimeCalculator.istNow();
     final calDays = DateTime(now.year, now.month + 1, 0).day;
     final mPad = now.month.toString().padLeft(2, '0');
     return fetchAttendanceRange(
@@ -881,11 +881,25 @@ class HrmsRepository {
     return const [];
   }
 
-  static List<Map<String, dynamic>> _extractSettingsOtRecords(
-    Map<String, dynamic> settingsBundle,
+  static List<Map<String, dynamic>> _dedupeOvertimeRecords(
+    Iterable<Map<String, dynamic>> records,
   ) {
     final merged = <Map<String, dynamic>>[];
     final seen = <String>{};
+    for (final m in records) {
+      final id = (m['id'] ?? '').toString().trim();
+      final dedupKey = id.isNotEmpty
+          ? id
+          : '${m['employeeId'] ?? m['employee_id']}_${m['date']}_${m['status']}';
+      if (seen.add(dedupKey)) merged.add(m);
+    }
+    return merged;
+  }
+
+  static List<Map<String, dynamic>> _extractSettingsOtRecords(
+    Map<String, dynamic> settingsBundle,
+  ) {
+    final items = <Map<String, dynamic>>[];
     for (final key in const [
       'overtime_records_data',
       'overtime_requests_data'
@@ -893,16 +907,10 @@ class HrmsRepository {
       final raw = settingsBundle[key];
       if (raw is! List) continue;
       for (final item in raw) {
-        if (item is! Map) continue;
-        final m = Map<String, dynamic>.from(item);
-        final id = (m['id'] ?? '').toString().trim();
-        final dedupKey = id.isNotEmpty
-            ? id
-            : '${m['employeeId'] ?? m['employee_id']}_${m['date']}_${m['status']}';
-        if (seen.add(dedupKey)) merged.add(m);
+        if (item is Map) items.add(Map<String, dynamic>.from(item));
       }
     }
-    return merged;
+    return _dedupeOvertimeRecords(items);
   }
 
   static Set<String> _expandPaidHolidayDates(
@@ -1869,6 +1877,25 @@ class HrmsRepository {
             .toList(growable: false)
         : const <Map<String, dynamic>>[];
 
+    // 1. Strictly APPROVED OT totals for Payroll Gross/ESIC/Net calculation
+    //    (mirrors Web `policyEngine.ts:1993-2146` — unapproved raw attendance
+    //    OT is NEVER injected into Payroll Gross/Net Salary).
+    final approvedPayrollOtByEmp =
+        OvertimeCalculator.calculateApprovedPayrollOtTotals(
+      month: targetMonth,
+      year: targetYear,
+      employees: allEmployees,
+      attendanceRecords: monthAttendance,
+      overtimeRecords: settingsOtRequests,
+      departmentOtPolicies: departmentOtPolicies,
+      employeeOtPolicies: employeeOtPolicies,
+      overtimePolicy: overtimePolicy,
+      payrollConfig: payrollConfig,
+      includePaidRequests: true,
+    );
+
+    // 2. Informational attendance-based OT totals for Payroll Register export
+    //    (mirrors Web `PayrollManagement.tsx:964-998` without altering Gross/Net).
     final dailyOtEntries = OvertimeCalculator.buildDailyEntries(
       month: targetMonth,
       year: targetYear,
@@ -2073,13 +2100,13 @@ class HrmsRepository {
               (monthAttendance.isNotEmpty || allLeaves.isNotEmpty);
           final hasWebBreakdown = rec['earningsBreakdown'] is List &&
               (rec['earningsBreakdown'] as List).isNotEmpty;
-          final otSummaryForCalc =
-              useLiveMonthData ? otTotalsByEmp[code] : null;
+          final approvedOtForCalc =
+              useLiveMonthData ? approvedPayrollOtByEmp[code] : null;
           // Mirror Web HRMSContext.tsx:16092-16209 strictly:
           // - Paid / Locked records preserve their finalized Web financial snapshot.
           // - Open / Processed records recalculate LIVE from current attendance,
           //   approved leaves, holidays, sandwich policy, shifts, late policy,
-          //   loans, and approved overtime so Mobile always matches Web 100%.
+          //   loans, and STRICTLY APPROVED overtime so Mobile always matches Web 100%.
           final computed = (!isLockedPaid && hasLiveMonthInputs)
               ? PayrollCalculator.recalculateRecord(
                   record: rec,
@@ -2097,8 +2124,10 @@ class HrmsRepository {
                   sandwichPolicies: sandwichPolicies,
                   weeklySchedules: weeklySchedules,
                   rewardRecords: employeeRewards,
-                  liveOvertimeHours: otSummaryForCalc?.hours,
-                  liveOvertimeAmount: otSummaryForCalc?.amount,
+                  liveOvertimeHours:
+                      useLiveMonthData ? (approvedOtForCalc?.hours ?? 0.0) : null,
+                  liveOvertimeAmount:
+                      useLiveMonthData ? (approvedOtForCalc?.amount ?? 0.0) : null,
                   preserveSavedLateWhenPolicyEmpty: true,
                 )
               : (hasWebBreakdown
@@ -2134,8 +2163,12 @@ class HrmsRepository {
                       sandwichPolicies: sandwichPolicies,
                       weeklySchedules: weeklySchedules,
                       rewardRecords: employeeRewards,
-                      liveOvertimeHours: otSummaryForCalc?.hours,
-                      liveOvertimeAmount: otSummaryForCalc?.amount,
+                      liveOvertimeHours: useLiveMonthData
+                          ? (approvedOtForCalc?.hours ?? 0.0)
+                          : null,
+                      liveOvertimeAmount: useLiveMonthData
+                          ? (approvedOtForCalc?.amount ?? 0.0)
+                          : null,
                       preserveSavedLateWhenPolicyEmpty: true,
                     ));
 
@@ -2641,11 +2674,13 @@ class HrmsRepository {
 
     return (
       employees: allEmployees,
-      attendanceRecords: gatewayAtt.isNotEmpty ? gatewayAtt : fallbackSelfAtt,
-      overtimeRecords: <Map<String, dynamic>>[
+      attendanceRecords: gatewayAtt.isNotEmpty
+          ? <Map<String, dynamic>>[...gatewayAtt, ...fallbackSelfAtt]
+          : fallbackSelfAtt,
+      overtimeRecords: _dedupeOvertimeRecords(<Map<String, dynamic>>[
         ...apiOt,
         ...settingsOtRequests,
-      ],
+      ]),
       departmentOtPolicies: deptOtPolicies,
       employeeOtPolicies: empOtPolicies,
       overtimePolicy: otPolicy,

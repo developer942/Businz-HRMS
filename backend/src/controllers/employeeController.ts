@@ -139,19 +139,22 @@ export const getEmployees = async (req: Request, res: Response, next: NextFuncti
       const { level, employeeId, department: userDept } = req.dataAccessScope;
       const callerUuid = String(req.user?.id || '').trim().toLowerCase();
       const callerCode = String(employeeId || req.user?.employeeId || '').trim().toLowerCase();
+      const callerEmail = String(req.user?.email || '').trim().toLowerCase();
       if (level === 'own') {
         list = list.filter(emp =>
           (callerUuid && emp.id.toLowerCase() === callerUuid) ||
-          (callerCode && (emp.id.toLowerCase() === callerCode || emp.employeeId.toLowerCase() === callerCode))
+          (callerCode && (emp.id.toLowerCase() === callerCode || emp.employeeId.toLowerCase() === callerCode)) ||
+          (callerEmail && String(emp.email || '').trim().toLowerCase() === callerEmail)
         );
       } else if (level === 'department' && userDept) {
         list = list.filter(emp => String(emp.department || '').trim().toLowerCase() === userDept.trim().toLowerCase());
-      } else if (level === 'team' && (callerCode || callerUuid)) {
+      } else if (level === 'team' && (callerCode || callerUuid || callerEmail)) {
         list = list.filter(emp => {
           const mgrId = String((emp as any).reportingManagerId || (emp as any).reporting_manager_id || '').trim().toLowerCase();
           return (
             (callerUuid && (emp.id.toLowerCase() === callerUuid || mgrId === callerUuid)) ||
-            (callerCode && (emp.id.toLowerCase() === callerCode || emp.employeeId.toLowerCase() === callerCode || mgrId === callerCode))
+            (callerCode && (emp.id.toLowerCase() === callerCode || emp.employeeId.toLowerCase() === callerCode || mgrId === callerCode)) ||
+            (callerEmail && String(emp.email || '').trim().toLowerCase() === callerEmail)
           );
         });
       }
@@ -161,10 +164,12 @@ export const getEmployees = async (req: Request, res: Response, next: NextFuncti
     if (!canViewColleagueSensitive) {
       const callerUuid = String(req.user?.id || '').trim().toLowerCase();
       const callerCode = String(req.user?.employeeId || '').trim().toLowerCase();
+      const callerEmail = String(req.user?.email || '').trim().toLowerCase();
       list = list.map((emp) => {
         const isSelf =
           (callerUuid && emp.id.toLowerCase() === callerUuid) ||
-          (callerCode && (emp.id.toLowerCase() === callerCode || emp.employeeId.toLowerCase() === callerCode));
+          (callerCode && (emp.id.toLowerCase() === callerCode || emp.employeeId.toLowerCase() === callerCode)) ||
+          (callerEmail && String(emp.email || '').trim().toLowerCase() === callerEmail);
         return isSelf ? emp : redactColleagueSensitiveFields(emp);
       });
     }
@@ -259,9 +264,11 @@ export const getEmployeeById = async (req: Request, res: Response, next: NextFun
       const { level, employeeId, department: userDept } = req.dataAccessScope;
       const callerUuid = String(req.user?.id || '').trim().toLowerCase();
       const callerCode = String(employeeId || req.user?.employeeId || '').trim().toLowerCase();
+      const callerEmail = String(req.user?.email || '').trim().toLowerCase();
       const isSelf =
         (callerUuid && emp.id.toLowerCase() === callerUuid) ||
-        (callerCode && (emp.id.toLowerCase() === callerCode || emp.employeeId.toLowerCase() === callerCode));
+        (callerCode && (emp.id.toLowerCase() === callerCode || emp.employeeId.toLowerCase() === callerCode)) ||
+        (callerEmail && String(emp.email || '').trim().toLowerCase() === callerEmail);
       if (level === 'own' && !isSelf) {
         res.status(403).json({
           success: false,

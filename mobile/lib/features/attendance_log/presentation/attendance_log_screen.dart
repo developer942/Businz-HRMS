@@ -10,6 +10,7 @@ import 'package:latlong2/latlong.dart';
 import '../../../app/providers.dart';
 import '../../../core/config/app_config.dart';
 import '../../../core/theme/app_tokens.dart';
+import '../../../core/utils/overtime_calculator.dart';
 import '../../../core/utils/payroll_calculator.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../auth/application/auth_controller.dart';
@@ -33,7 +34,7 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
+    final now = OvertimeCalculator.istNow();
     _month = now.month;
     _year = now.year;
     _future = _load();
@@ -72,12 +73,45 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
       repo
           .leaves(employeeId: user.isManagement ? null : user.employeeId)
           .catchError((_) => <Map<String, dynamic>>[]),
+      () async {
+        try {
+          return await repo.overtimePolicyContext();
+        } catch (_) {
+          return null;
+        }
+      }(),
     ]);
+
+    final otCtx = results[6];
+    List<Map<String, dynamic>> otEmployees = const [];
+    List<Map<String, dynamic>> deptOtPolicies = const [];
+    List<Map<String, dynamic>> empOtPolicies = const [];
+    Map<String, dynamic>? otPolicy;
+    Map<String, dynamic>? payrollConfig;
+    List<Map<String, dynamic>> otRequests = const [];
+    if (otCtx != null) {
+      final typed = otCtx as ({
+        List<Map<String, dynamic>> employees,
+        List<Map<String, dynamic>> shifts,
+        List<Map<String, dynamic>> shiftAssignments,
+        List<Map<String, dynamic>> departmentOtPolicies,
+        List<Map<String, dynamic>> employeeOtPolicies,
+        Map<String, dynamic>? overtimePolicy,
+        Map<String, dynamic>? payrollConfig,
+        List<Map<String, dynamic>> settingsOtRequests,
+      });
+      otEmployees = typed.employees;
+      deptOtPolicies = typed.departmentOtPolicies;
+      empOtPolicies = typed.employeeOtPolicies;
+      otPolicy = typed.overtimePolicy;
+      payrollConfig = typed.payrollConfig;
+      otRequests = typed.settingsOtRequests;
+    }
 
     final names = <String, String>{};
     final codes = <String, String>{};
     final employeesByKey = <String, Map<String, dynamic>>{};
-    for (final emp in results[1] as List<Map<String, dynamic>>) {
+    void indexEmp(Map<String, dynamic> emp) {
       final name = (emp['name'] ??
               '${emp['firstName'] ?? emp['first_name'] ?? ''} ${emp['lastName'] ?? emp['last_name'] ?? ''}')
           .toString()
@@ -88,13 +122,22 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
       if (id.isNotEmpty) {
         employeesByKey[id.toLowerCase()] = emp;
         if (name.isNotEmpty) names[id.toLowerCase()] = name;
-        codes[id.toLowerCase()] = code;
+        if (code.isNotEmpty) codes[id.toLowerCase()] = code;
       }
       if (code.isNotEmpty) {
         employeesByKey[code.toLowerCase()] = emp;
         if (name.isNotEmpty) names[code.toLowerCase()] = name;
         codes[code.toLowerCase()] = code;
       }
+    }
+
+    for (final emp in results[1] as List<Map<String, dynamic>>) {
+      indexEmp(emp);
+    }
+    // Overlay full payroll-enriched employee records (department, salaryDetails, basic_salary)
+    // so policy-accurate OT evaluation matches Web 100% for every employee.
+    for (final emp in otEmployees) {
+      indexEmp(emp);
     }
 
     final rawSelf = results[4] as Map<String, dynamic>;
@@ -107,6 +150,11 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
       weeklySchedules: results[3] as List<Map<String, dynamic>>,
       leaves: results[5] as List<Map<String, dynamic>>,
       selfProfile: rawSelf.isEmpty ? null : rawSelf,
+      departmentOtPolicies: deptOtPolicies,
+      employeeOtPolicies: empOtPolicies,
+      overtimePolicy: otPolicy,
+      payrollConfig: payrollConfig,
+      overtimeRecords: otRequests,
     );
   }
 
@@ -203,11 +251,43 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
         _text(record, ['employeeId', 'employee_id'], 'Employee');
   }
 
+  SingleRecordOtResult _evaluateRecordOt(
+    Map<String, dynamic> record,
+    _AttendanceLogData data, {
+    required String fallbackEmpId,
+    required String fallbackUserId,
+    required String fallbackDept,
+    required String fallbackRole,
+  }) {
+    final recEmpKey =
+        _text(record, ['employeeId', 'employee_id'], '').toLowerCase();
+    final matchedEmp = (recEmpKey.isNotEmpty ? data.employeesByKey[recEmpKey] : null) ??
+        data.employeesByKey[fallbackEmpId.toLowerCase()] ??
+        data.employeesByKey[fallbackUserId.toLowerCase()] ??
+        data.selfProfile ??
+        <String, dynamic>{
+          'id': fallbackUserId,
+          'employeeId': recEmpKey.isNotEmpty ? recEmpKey : fallbackEmpId,
+          'department': _text(record, ['department'], fallbackDept),
+          'role': fallbackRole,
+        };
+    return OvertimeCalculator.calculateSingleRecordOt(
+      record: record,
+      employee: matchedEmp,
+      departmentOtPolicies: data.departmentOtPolicies,
+      employeeOtPolicies: data.employeeOtPolicies,
+      overtimePolicy: data.overtimePolicy,
+      payrollConfig: data.payrollConfig,
+      overtimeRecords: data.overtimeRecords,
+    );
+  }
+
   Future<void> _open(
     Map<String, dynamic> record,
     String empName,
-    bool canCorrect,
-  ) async {
+    bool canCorrect, {
+    SingleRecordOtResult? otResult,
+  }) async {
     final updated = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -217,6 +297,7 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
         record: record,
         employeeName: empName,
         canCorrect: canCorrect,
+        otResult: otResult,
       ),
     );
     if (updated == true) _reload();
@@ -632,6 +713,14 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
                               .toLowerCase()] ??
                       _text(record, ['employeeId', 'employee_id'], '');
                   final method = _text(record, ['method'], '');
+                  final recordOt = _evaluateRecordOt(
+                    record,
+                    data,
+                    fallbackEmpId: user.employeeId,
+                    fallbackUserId: user.id,
+                    fallbackDept: user.department ?? '',
+                    fallbackRole: user.role,
+                  );
                   final hasFaceHint = method.toLowerCase().contains('face') ||
                       record['faceVerified'] == true ||
                       record['face_verified'] == true ||
@@ -644,8 +733,12 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
                     margin: const EdgeInsets.only(bottom: 10),
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
-                      onTap: () =>
-                          _open(record, empName, user.canCorrectAttendance),
+                      onTap: () => _open(
+                        record,
+                        empName,
+                        user.canCorrectAttendance,
+                        otResult: recordOt,
+                      ),
                       child: Padding(
                         padding: const EdgeInsets.all(14),
                         child: Column(
@@ -786,7 +879,9 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
                                         .contains('tracking') ||
                                     travelKmRaw is num ||
                                     trackStatus.isNotEmpty;
-                                if (attMethod.isEmpty && !isTrack) {
+                                if (attMethod.isEmpty &&
+                                    !isTrack &&
+                                    !(recordOt.isEligible && recordOt.otMinutes > 0)) {
                                   return const SizedBox.shrink();
                                 }
                                 return Padding(
@@ -795,6 +890,28 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
                                     spacing: 6,
                                     runSpacing: 4,
                                     children: [
+                                      if (recordOt.isEligible &&
+                                          recordOt.otMinutes > 0)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 3,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: AppTokens.pastelFor(
+                                                context, AppTokens.pastelLavender),
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            'OT ${recordOt.otDurationLabel}',
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                              color: AppTokens.violet,
+                                            ),
+                                          ),
+                                        ),
                                       if (attMethod.isNotEmpty)
                                         Container(
                                           padding: const EdgeInsets.symmetric(
@@ -930,6 +1047,11 @@ class _AttendanceLogData {
     required this.weeklySchedules,
     required this.leaves,
     this.selfProfile,
+    this.departmentOtPolicies = const [],
+    this.employeeOtPolicies = const [],
+    this.overtimePolicy,
+    this.payrollConfig,
+    this.overtimeRecords = const [],
   });
   final List<Map<String, dynamic>> records;
   final Map<String, String> names;
@@ -939,6 +1061,11 @@ class _AttendanceLogData {
   final List<Map<String, dynamic>> weeklySchedules;
   final List<Map<String, dynamic>> leaves;
   final Map<String, dynamic>? selfProfile;
+  final List<Map<String, dynamic>> departmentOtPolicies;
+  final List<Map<String, dynamic>> employeeOtPolicies;
+  final Map<String, dynamic>? overtimePolicy;
+  final Map<String, dynamic>? payrollConfig;
+  final List<Map<String, dynamic>> overtimeRecords;
 }
 
 class _AttendanceDetail extends ConsumerStatefulWidget {
@@ -946,11 +1073,13 @@ class _AttendanceDetail extends ConsumerStatefulWidget {
     required this.record,
     required this.employeeName,
     required this.canCorrect,
+    this.otResult,
   });
 
   final Map<String, dynamic> record;
   final String employeeName;
   final bool canCorrect;
+  final SingleRecordOtResult? otResult;
 
   @override
   ConsumerState<_AttendanceDetail> createState() => _AttendanceDetailState();
@@ -1434,11 +1563,15 @@ class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
                   DetailKeyValueRow(label: 'Punch In', value: checkInStr),
                   DetailKeyValueRow(label: 'Punch Out', value: checkOutStr),
                   DetailKeyValueRow(
-                      label: 'Working Hours',
-                      value: '${_text(record, [
-                            'workingHours',
-                            'working_hours'
-                          ], '0')} hrs'),
+                    label: 'Working Hours',
+                    value: () {
+                      final mins = widget.otResult?.workedMinutes ??
+                          OvertimeCalculator.resolveWorkedMinutes(record);
+                      return mins > 0
+                          ? OvertimeCalculator.formatMinutesToHoursAndMinutes(mins)
+                          : '0h 00m';
+                    }(),
+                  ),
                   DetailKeyValueRow(
                     label: 'Attendance Method',
                     value: _text(
@@ -1495,11 +1628,22 @@ class _AttendanceDetailState extends ConsumerState<_AttendanceDetail> {
                       label: 'Late Status',
                       value: _text(record, ['lateStatus', 'late_status'], '')),
                   DetailKeyValueRow(
-                      label: 'Overtime',
-                      value: '${_text(record, [
-                            'calculatedOtHours',
-                            'calculated_ot_hours'
-                          ], '0')} hrs'),
+                    label: 'Overtime',
+                    value: () {
+                      final ot = widget.otResult;
+                      if (ot == null) return '0h 00m';
+                      if (ot.isCeo || !ot.isEligible) return 'Not Eligible';
+                      if (ot.otMinutes <= 0) return '0h 00m';
+                      return '${ot.otDurationLabel} (${OvertimeCalculator.formatKpiHours(ot.otHours)} hrs)';
+                    }(),
+                  ),
+                  if (widget.otResult != null &&
+                      widget.otResult!.isEligible &&
+                      widget.otResult!.otAmount > 0)
+                    DetailKeyValueRow(
+                      label: 'Overtime Pay',
+                      value: formatInr(widget.otResult!.otAmount),
+                    ),
                 ],
               ),
             ),

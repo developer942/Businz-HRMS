@@ -56,7 +56,7 @@ import { ExportDropdown } from '../common/ExportDropdown';
 import { downloadCSV, downloadExcel, downloadPDF } from '../../utils/exportUtils';
 import { formatCurrency } from '../../utils/numbers';
 import { buildAttendanceReport } from '../../services/attendanceReportService';
-import { calculateEnterpriseOvertimeRateAndAmount } from '../../services/attendanceCalculationEngine';
+import { calculateEnterpriseOvertimeRateAndAmount, isEffectiveLateAttendanceRecord, isNonLateAttendanceStatus } from '../../services/attendanceCalculationEngine';
 import { getLocalDateStr } from '../../utils/monthUtils';
 
 export const AttendanceManagementModule: React.FC = () => {
@@ -181,7 +181,7 @@ export const AttendanceManagementModule: React.FC = () => {
     for (const r of attendanceRecords) {
       if (r.status === 'Present') {
         presentCount++;
-        if (!r.lateStatus || r.lateStatus === 'On Time') onTimeCount++;
+        if (isNonLateAttendanceStatus(r.lateStatus)) onTimeCount++;
         if (r.checkIn && !r.checkOut && !exemptEmpKeySet.has(r.employeeId)) missingCheckOutCount++;
       } else if (r.status === 'Half Day') {
         halfDayCount++;
@@ -190,7 +190,7 @@ export const AttendanceManagementModule: React.FC = () => {
       } else if (r.status === 'Work From Home') {
         wfhCount++;
       }
-      if (r.lateStatus && r.lateStatus !== 'On Time' && r.lateStatus !== 'N/A') lateCount++;
+      if (isEffectiveLateAttendanceRecord(r)) lateCount++;
       totalOtHours += r.approvedOtHours || r.otHours || 0;
     }
 

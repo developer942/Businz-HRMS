@@ -126,8 +126,70 @@ class DailyOvertimeEntry {
   final String? formulaDescription;
 }
 
+/// Single-record policy-accurate OT evaluation mirroring Web
+/// `FaceAttendance.tsx` (`getRecordDailyOt` + `formatRecordWorkingAndOtDurations`).
+class SingleRecordOtResult {
+  const SingleRecordOtResult({
+    required this.isEligible,
+    required this.isCeo,
+    required this.eligibilityReason,
+    required this.workedMinutes,
+    required this.workingHours,
+    required this.otMinutes,
+    required this.otHours,
+    required this.otAmount,
+    required this.hourlyRate,
+    required this.status,
+  });
+
+  final bool isEligible;
+  final bool isCeo;
+  final String eligibilityReason;
+  final int workedMinutes;
+  final double workingHours;
+  final int otMinutes;
+  final double otHours;
+  final double otAmount;
+  final double hourlyRate;
+  final String status;
+
+  String get workingDurationLabel =>
+      OvertimeCalculator.formatMinutesToHoursAndMinutes(workedMinutes);
+  String get otDurationLabel =>
+      OvertimeCalculator.formatMinutesToHoursAndMinutes(otMinutes);
+}
+
+/// Approved-only monthly Payroll OT summary mirroring Web `policyEngine.ts:1993-2146`.
+class ApprovedPayrollOtSummary {
+  const ApprovedPayrollOtSummary({
+    required this.hours,
+    required this.minutes,
+    required this.amount,
+    required this.rate,
+    required this.isEligible,
+  });
+
+  final double hours;
+  final int minutes;
+  final double amount;
+  final double rate;
+  final bool isEligible;
+}
+
 class OvertimeCalculator {
   const OvertimeCalculator._();
+
+  /// Returns current wall-clock DateTime in Asia/Kolkata (+05:30).
+  static DateTime istNow([DateTime? ref]) =>
+      (ref ?? DateTime.now()).toUtc().add(const Duration(hours: 5, minutes: 30));
+
+  /// Formats integer minutes into canonical `Xh YYm` format.
+  static String formatMinutesToHoursAndMinutes(int totalMinutes) {
+    if (totalMinutes <= 0) return '0h 00m';
+    final h = totalMinutes ~/ 60;
+    final m = totalMinutes % 60;
+    return '${h}h ${m.toString().padLeft(2, '0')}m';
+  }
 
   /// Mirrors Web/Backend `roundOtMinutesToNearest30MidpointDown`:
   /// Rounds to nearest 30 minutes with exact midpoint (15m) rounded DOWN.
@@ -149,6 +211,8 @@ class OvertimeCalculator {
     int? eligibilityMinutes,
     bool roundToNearest30Minutes = false,
     bool otEligible = true,
+    bool enforceDailyOtCap = false,
+    double? maxDailyOtHours,
   }) {
     final safeWorked = workedMinutes < 0 ? 0 : workedMinutes;
     final safePaid = paidWorkingMinutes > 0 ? paidWorkingMinutes : 540;
@@ -158,9 +222,16 @@ class OvertimeCalculator {
 
     final qualifies = otEligible && safeWorked > safeElig;
     final rawOt = qualifies ? (safeWorked - safePaid) : 0;
-    final finalOt = (qualifies && rawOt > 0 && roundToNearest30Minutes)
+    var finalOt = (qualifies && rawOt > 0 && roundToNearest30Minutes)
         ? roundOtMinutesToNearest30MidpointDown(rawOt)
         : rawOt;
+    if (finalOt > 0 &&
+        enforceDailyOtCap &&
+        maxDailyOtHours != null &&
+        maxDailyOtHours > 0) {
+      final capMins = (maxDailyOtHours * 60).round();
+      if (finalOt > capMins) finalOt = capMins;
+    }
     final exactHrs = finalOt / 60.0;
     return DailyOtCalculationResult(
       workedMinutes: safeWorked,
@@ -200,6 +271,7 @@ class OvertimeCalculator {
     List<Map<String, dynamic>> employeeOtPolicies = const [],
     Map<String, dynamic>? overtimePolicy,
     String? dateIso,
+    double? fallbackShiftHours,
   }) {
     final empCode = (employee['employeeId'] ??
             employee['employee_id'] ??
@@ -215,10 +287,21 @@ class OvertimeCalculator {
     final deptRaw = (employee['department'] ??
             profile['department'] ??
             employee['departmentName'] ??
+            employee['department_name'] ??
+            (employee['departments'] is Map
+                ? (employee['departments'] as Map)['name']
+                : null) ??
             'General')
         .toString()
         .trim();
     final resolvedDept = deptRaw.isEmpty ? 'General' : deptRaw;
+    final deptIdNorm = (employee['department_id'] ??
+            employee['departmentId'] ??
+            profile['departmentId'] ??
+            '')
+        .toString()
+        .trim()
+        .toLowerCase();
 
     final companyId =
         (employee['company_id'] ?? employee['companyId'] ?? '').toString().trim();
@@ -251,10 +334,17 @@ class OvertimeCalculator {
     // Matching department OT policy (latest effectiveFrom wins)
     final matchedDeptPolicies = departmentOtPolicies.where((p) {
       final dName =
-          (p['department'] ?? p['departmentName'] ?? '').toString().trim();
-      if (dName.isEmpty) return false;
-      return dName.toLowerCase() == resolvedDept.toLowerCase() &&
-          matchesScope(p);
+          (p['department'] ?? p['departmentName'] ?? p['department_name'] ?? '')
+              .toString()
+              .trim();
+      final dId = (p['departmentId'] ?? p['department_id'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final matchesName =
+          dName.isNotEmpty && dName.toLowerCase() == resolvedDept.toLowerCase();
+      final matchesId = deptIdNorm.isNotEmpty && dId.isNotEmpty && dId == deptIdNorm;
+      return (matchesName || matchesId) && matchesScope(p);
     }).toList()
       ..sort((a, b) => '${b['effectiveFrom'] ?? ''}'
           .compareTo('${a['effectiveFrom'] ?? ''}'));
@@ -277,6 +367,7 @@ class OvertimeCalculator {
       empPolicy?['customShiftHours'],
       overtimePolicy?['defaultDailyPaidHours'],
       deptPolicy?['standardShiftHours'],
+      fallbackShiftHours,
       9.0,
     ]);
     final paidWorkingMinutes = (baseShiftHours * 60).round().clamp(1, 1440);
@@ -356,6 +447,7 @@ class OvertimeCalculator {
     final effectiveException = _firstNonEmpty([
       empPolicy?['individualException'],
       empPolicy?['individualOtException'],
+      empPolicy?['exceptionRule'],
     ]);
 
     // 1. Explicit Individual Block
@@ -448,6 +540,35 @@ class OvertimeCalculator {
       );
     }
 
+    // 4b. Global policy applicableDepartments / applicableDepartmentIds list (when configured)
+    if (overtimePolicy != null) {
+      final idsList = overtimePolicy['applicableDepartmentIds'] is List
+          ? (overtimePolicy['applicableDepartmentIds'] as List)
+              .map((v) => '${v ?? ''}'.trim().toLowerCase())
+              .where((v) => v.isNotEmpty)
+              .toList(growable: false)
+          : const <String>[];
+      final namesList = overtimePolicy['applicableDepartments'] is List
+          ? (overtimePolicy['applicableDepartments'] as List)
+              .map((v) => '${v ?? ''}'.trim().toLowerCase())
+              .where((v) => v.isNotEmpty)
+              .toList(growable: false)
+          : const <String>[];
+      if (idsList.isNotEmpty || namesList.isNotEmpty) {
+        final matched = (deptIdNorm.isNotEmpty && idsList.contains(deptIdNorm)) ||
+            namesList.contains(resolvedDept.toLowerCase());
+        return out(
+          matched,
+          'Department Policy',
+          matched
+              ? 'Eligible under Company OT Policy ($resolvedDept)'
+              : 'Department ($resolvedDept) is not in applicable OT departments',
+          maxD: matched ? _firstPositive([overtimePolicy['maximumDailyOtHours'], 4.0]) : 0,
+          maxM: matched ? _firstPositive([overtimePolicy['maximumMonthlyOtHours'], 60.0]) : 0,
+        );
+      }
+    }
+
     // 5. Fallback Default
     if (isDefaultOtEligibleDepartment(resolvedDept)) {
       return out(
@@ -516,10 +637,12 @@ class OvertimeCalculator {
     final profile = employee['profile_data'] is Map
         ? Map<String, dynamic>.from(employee['profile_data'] as Map)
         : const <String, dynamic>{};
-    final salRaw = profile['salaryDetails'] ?? profile['salary_details'];
-    final sal = salRaw is Map
-        ? Map<String, dynamic>.from(salRaw)
-        : const <String, dynamic>{};
+    final topSalRaw = employee['salaryDetails'] ?? employee['salary_details'];
+    final profSalRaw = profile['salaryDetails'] ?? profile['salary_details'];
+    final sal = <String, dynamic>{
+      if (profSalRaw is Map) ...Map<String, dynamic>.from(profSalRaw),
+      if (topSalRaw is Map) ...Map<String, dynamic>.from(topSalRaw),
+    };
 
     final empBasic = _firstPositive([
       sal['basicSalary'],
@@ -535,7 +658,10 @@ class OvertimeCalculator {
       profile['monthly_ctc'],
       employee['monthlyCtc'],
       employee['monthly_ctc'],
+      sal['grossSalary'],
+      sal['gross_salary'],
       employee['gross_salary'],
+      employee['grossSalary'],
       profile['grossSalary'],
     ]);
     final empCtc = empCtcExplicit > 0
@@ -544,6 +670,8 @@ class OvertimeCalculator {
     final empGross = _firstPositive([
       employee['grossSalary'],
       employee['gross_salary'],
+      sal['grossSalary'],
+      sal['gross_salary'],
       empCtc,
     ]);
     final resolvedBasic =
@@ -634,33 +762,45 @@ class OvertimeCalculator {
     return rounded.toStringAsFixed(2);
   }
 
-  /// Resolves worked hours for an attendance record mirroring Web
-  /// `buildEmployeeMonthlyAttendanceOtReport` & `resolveOvernightAttendanceSession`.
-  static double resolveWorkingHours(Map<String, dynamic> rec) {
-    final stored = _num(
-      rec['workingHours'] ?? rec['working_hours'] ?? rec['workHours'],
-    );
-    if (stored > 0) return _round2(stored);
-
+  /// Resolves exact worked integer minutes for an attendance record strictly
+  /// mirroring Web `buildEmployeeMonthlyAttendanceOtReport` (`attendanceCalculationEngine.ts:4004-4029`)
+  /// & `resolveOvernightAttendanceSession`:
+  /// - ALWAYS prefers exact `checkIn` → `checkOut` timestamp elapsed minutes FIRST
+  ///   (matching Web so Manual Punches whose stored `working_hours` had 45m deducted
+  ///   or drifted by rounding still compute exact Web OT minutes!).
+  /// - Deducts break minutes ONLY when `breakDurationMinutes`/`breakMinutes` > 0 on record.
+  /// - Falls back to stored `working_hours` ONLY when checkIn/checkOut are missing/invalid.
+  static int resolveWorkedMinutes(Map<String, dynamic> rec) {
     final checkInRaw = (rec['checkIn'] ?? rec['check_in'] ?? '').toString().trim();
     final checkOutRaw =
         (rec['checkOut'] ?? rec['check_out'] ?? '').toString().trim();
-    if (!_hasPunchTime(checkInRaw) || !_hasPunchTime(checkOutRaw)) return 0.0;
-
-    final elapsedMins = _computeElapsedMinutes(checkInRaw, checkOutRaw);
-    if (elapsedMins == null || elapsedMins <= 0 || elapsedMins > 18 * 60) {
-      return 0.0;
+    if (_hasPunchTime(checkInRaw) && _hasPunchTime(checkOutRaw)) {
+      final elapsedMins = _computeElapsedMinutes(checkInRaw, checkOutRaw);
+      if (elapsedMins != null && elapsedMins > 0 && elapsedMins <= 18 * 60) {
+        final breakMins = _num(
+          rec['breakDurationMinutes'] ??
+              rec['break_duration_minutes'] ??
+              rec['breakMinutes'] ??
+              rec['break_minutes'],
+        ).round();
+        final deductedBreak =
+            breakMins > 0 ? (breakMins < elapsedMins ? breakMins : elapsedMins) : 0;
+        return (elapsedMins - deductedBreak).clamp(0, 18 * 60);
+      }
     }
-    final breakMins = _num(
-      rec['breakDurationMinutes'] ??
-          rec['break_duration_minutes'] ??
-          rec['breakMinutes'] ??
-          rec['break_minutes'],
-    ).round();
-    final deductedBreak =
-        breakMins > 0 && elapsedMins > breakMins ? breakMins : 0;
-    final netMins = (elapsedMins - deductedBreak).clamp(0, 18 * 60);
-    return _round2(netMins / 60.0);
+
+    final stored = _num(
+      rec['workingHours'] ?? rec['working_hours'] ?? rec['workHours'],
+    );
+    if (stored > 0) return (stored * 60 + 1e-9).round();
+    return 0;
+  }
+
+  /// Resolves worked hours for an attendance record mirroring Web
+  /// `buildEmployeeMonthlyAttendanceOtReport` & `resolveOvernightAttendanceSession`.
+  static double resolveWorkingHours(Map<String, dynamic> rec) {
+    final mins = resolveWorkedMinutes(rec);
+    return mins > 0 ? _round2(mins / 60.0) : 0.0;
   }
 
   /// Builds daily OT entries for a given `(month, year)` strictly matching Web
@@ -795,9 +935,8 @@ class OvertimeCalculator {
       }
     }
 
-    double resolveShiftHours({
+    double? resolveAssignedShiftHours({
       required Map<String, dynamic> emp,
-      required OvertimeEligibility dateEligibility,
       Map<String, dynamic>? att,
     }) {
       final recShiftId = (att?['shiftId'] ?? att?['shift_id'] ?? '')
@@ -821,23 +960,28 @@ class OvertimeCalculator {
             assigned?['working_hours'] ??
             assigned?['requiredWorkingHours'],
       );
-      if (assignedHrs > 0) return assignedHrs;
-      if (dateEligibility.standardShiftHours > 0) {
-        return dateEligibility.standardShiftHours;
-      }
-      return 9.0;
+      return assignedHrs > 0 ? assignedHrs : null;
     }
 
     // 1. Deduplicate attendance records per (employee, date) mirroring Web
-    //    (Manual Override / Manual Punch > record with checkOut > first).
+    //    (isCorrected > correctionVersion > Manual Override/Punch > checkOut > updatedAt).
     final attByKey = <String, Map<String, dynamic>>{};
     final empMetaByKey = <String, Map<String, dynamic>>{};
     final canonicalCodeByKey = <String, String>{};
     final dateIsoByKey = <String, String>{};
 
-    bool isManualMethod(Map<String, dynamic> r) {
+    int scoreAttRecord(Map<String, dynamic> r) {
+      var score = 0;
+      if (r['is_corrected'] == true || r['isCorrected'] == true) score += 1000;
+      score += (_num(r['correction_version'] ?? r['correctionVersion']).round()) * 100;
       final m = (r['method'] ?? '').toString().trim().toLowerCase();
-      return m == 'manual override' || m == 'manual punch';
+      if (m == 'manual override' || m == 'manual punch' || m.contains('correction')) {
+        score += 50;
+      }
+      if (_hasPunchTime((r['checkOut'] ?? r['check_out'] ?? '').toString())) {
+        score += 10;
+      }
+      return score;
     }
 
     for (final att in attendanceRecords) {
@@ -866,15 +1010,11 @@ class OvertimeCalculator {
       if (existing == null) {
         attByKey[key] = att;
       } else {
-        final curManual = isManualMethod(att);
-        final prevManual = isManualMethod(existing);
-        final curHasOut = _hasPunchTime(
-            (att['checkOut'] ?? att['check_out'] ?? '').toString());
-        final prevHasOut = _hasPunchTime(
-            (existing['checkOut'] ?? existing['check_out'] ?? '').toString());
-        if (curManual && !prevManual) {
-          attByKey[key] = att;
-        } else if (curHasOut && !prevHasOut) {
+        final sNew = scoreAttRecord(att);
+        final sOld = scoreAttRecord(existing);
+        final updNew = (att['updated_at'] ?? att['updatedAt'] ?? '').toString();
+        final updOld = (existing['updated_at'] ?? existing['updatedAt'] ?? '').toString();
+        if (sNew > sOld || (sNew == sOld && updNew.compareTo(updOld) > 0)) {
           attByKey[key] = att;
         }
       }
@@ -892,16 +1032,18 @@ class OvertimeCalculator {
           };
     }
 
-    // 2. Index ONLY Approved / Partially Approved / Paid overtime requests
-    //    per (employee, date) — exact mirror of Web lines 3633–3660.
+    // 2. Index Approved / Partially Approved / Paid overtime requests AND track
+    //    explicitly Rejected request keys so rejected OT never resurrects via attendance.
     final approvedOtReqByKey = <String, Map<String, dynamic>>{};
+    final rejectedOtReqKeys = <String>{};
     for (final ot in overtimeRecords) {
       final st = (ot['status'] ?? '').toString().trim();
       final stLow = st.toLowerCase();
       final isApproved = stLow == 'approved' ||
           stLow == 'partially approved' ||
           stLow == 'paid';
-      if (!isApproved) continue;
+      final isRejected = stLow == 'rejected';
+      if (!isApproved && !isRejected) continue;
 
       final dIso =
           _normalizeIsoDate(ot['date'] ?? ot['overtimeDate'] ?? ot['ot_date']);
@@ -931,6 +1073,11 @@ class OvertimeCalculator {
           .trim();
       if (canonicalCode.isEmpty) continue;
       final key = '${canonicalCode.toLowerCase()}|$dIso';
+
+      if (isRejected) {
+        rejectedOtReqKeys.add(key);
+        continue;
+      }
 
       if (!approvedOtReqByKey.containsKey(key)) {
         approvedOtReqByKey[key] = ot;
@@ -963,27 +1110,23 @@ class OvertimeCalculator {
       final rec = attByKey[key];
       final otReq = approvedOtReqByKey[key];
 
+      final fallbackShiftHrs = resolveAssignedShiftHours(emp: emp, att: rec);
       final dateEligibility = resolveEligibility(
         employee: emp,
         departmentOtPolicies: departmentOtPolicies,
         employeeOtPolicies: employeeOtPolicies,
         overtimePolicy: overtimePolicy,
         dateIso: dIso,
+        fallbackShiftHours: fallbackShiftHrs,
       );
       final isDateEligible = dateEligibility.isEligible && masterOtEnabled;
       if (!isDateEligible) continue;
 
       final paidWorkingMins = dateEligibility.paidWorkingMinutes > 0
           ? dateEligibility.paidWorkingMinutes
-          : (resolveShiftHours(
-                emp: emp,
-                dateEligibility: dateEligibility,
-                att: rec,
-              ) *
-              60)
-              .round();
-      final workHrs = rec != null ? resolveWorkingHours(rec) : 0.0;
-      final workedMinutes = (workHrs * 60).round();
+          : ((fallbackShiftHrs ?? 9.0) * 60).round();
+      final workedMinutes = rec != null ? resolveWorkedMinutes(rec) : 0;
+      final workHrs = workedMinutes > 0 ? _round2(workedMinutes / 60.0) : 0.0;
 
       double otHrs = 0.0;
       int? otMinutes;
@@ -1029,7 +1172,12 @@ class OvertimeCalculator {
               otReq['amount'],
         );
         if (ea > 0) explicitOtAmount = ea;
-      } else if (rec != null) {
+      } else if (rec != null && !rejectedOtReqKeys.contains(key)) {
+        final attStatusLow =
+            (rec['status'] ?? '').toString().trim().toLowerCase();
+        if (attStatusLow == 'absent' || attStatusLow == 'on leave') {
+          continue;
+        }
         final recOtApprovalStatus =
             (rec['otApprovalStatus'] ?? rec['ot_approval_status'] ?? '')
                 .toString()
@@ -1041,24 +1189,53 @@ class OvertimeCalculator {
         if (!isRejected) {
           final approvedExplicit =
               _num(rec['approvedOtHours'] ?? rec['approved_ot_hours']);
-          final dailyOt = calculateDailyOvertimeFromWorkedMinutes(
-            workedMinutes: workedMinutes,
-            paidWorkingMinutes: paidWorkingMins,
-            eligibilityMinutes: dateEligibility.otEligibleAfterMinutes,
-            roundToNearest30Minutes: dateEligibility.roundOtToNearest30Mins,
-            otEligible: true,
-          );
+          final enforceCap = overtimePolicy?['enforceDailyOtCap'] == true;
+          final maxCap = dateEligibility.maxDailyOt > 0
+              ? dateEligibility.maxDailyOt
+              : _num(overtimePolicy?['maximumDailyOtHours']);
+          final isHolidayOrWeekOff = attStatusLow == 'holiday' ||
+              attStatusLow == 'week off' ||
+              rec['isHoliday'] == true ||
+              rec['isWeeklyOff'] == true;
           if (approvedExplicit > 0) {
             otHrs = approvedExplicit;
             otMinutes = (approvedExplicit * 60).round();
+          } else if (isHolidayOrWeekOff && workedMinutes > 0) {
+            var rawMins = workedMinutes;
+            if (dateEligibility.roundOtToNearest30Mins) {
+              rawMins = roundOtMinutesToNearest30MidpointDown(rawMins);
+            }
+            if (enforceCap && maxCap > 0) {
+              final capMins = (maxCap * 60).round();
+              if (rawMins > capMins) rawMins = capMins;
+            }
+            otMinutes = rawMins;
+            otHrs = _round2(rawMins / 60.0);
           } else {
+            final dailyOt = calculateDailyOvertimeFromWorkedMinutes(
+              workedMinutes: workedMinutes,
+              paidWorkingMinutes: paidWorkingMins,
+              eligibilityMinutes: dateEligibility.otEligibleAfterMinutes,
+              roundToNearest30Minutes: dateEligibility.roundOtToNearest30Mins,
+              otEligible: true,
+              enforceDailyOtCap: enforceCap,
+              maxDailyOtHours: maxCap > 0 ? maxCap : null,
+            );
             otHrs = dailyOt.otHours;
             otMinutes = dailyOt.otMinutes;
           }
-          status = recOtStatus.isNotEmpty
-              ? recOtStatus
-              : (recOtApprovalStatus.isNotEmpty
-                  ? recOtApprovalStatus
+          final cleanOtStatus =
+              recOtStatus.isNotEmpty && recOtStatus.toLowerCase() != 'none'
+                  ? recOtStatus
+                  : '';
+          final cleanApprovalStatus = recOtApprovalStatus.isNotEmpty &&
+                  recOtApprovalStatus.toLowerCase() != 'none'
+              ? recOtApprovalStatus
+              : '';
+          status = cleanOtStatus.isNotEmpty
+              ? cleanOtStatus
+              : (cleanApprovalStatus.isNotEmpty
+                  ? cleanApprovalStatus
                   : 'Logged');
         }
       }
@@ -1135,6 +1312,533 @@ class OvertimeCalculator {
       return a.employeeId.compareTo(b.employeeId);
     });
     return entries;
+  }
+
+  /// Computes strictly APPROVED monthly Payroll OT totals per employee matching
+  /// Web `policyEngine.ts:1993-2146` (`calculateEmployeePayroll`).
+  ///
+  /// IMPORTANT:
+  /// - Payroll Gross Salary / ESIC / Net Salary ONLY includes:
+  ///   1) `Approved`, `Partially Approved`, or `Paid` Overtime Requests, AND
+  ///   2) Attendance records explicitly marked `otApprovalStatus == 'Approved'`
+  ///      (or `ot_status == 'Approved'`) with `approvedOtHours > 0`.
+  /// - Unapproved raw attendance overtime is NEVER injected into Payroll Gross/Net
+  ///   (matching live Web Payroll 100%).
+  static Map<String, ApprovedPayrollOtSummary> calculateApprovedPayrollOtTotals({
+    required int month,
+    required int year,
+    required List<Map<String, dynamic>> employees,
+    required List<Map<String, dynamic>> attendanceRecords,
+    required List<Map<String, dynamic>> overtimeRecords,
+    List<Map<String, dynamic>> departmentOtPolicies = const [],
+    List<Map<String, dynamic>> employeeOtPolicies = const [],
+    Map<String, dynamic>? overtimePolicy,
+    Map<String, dynamic>? payrollConfig,
+    bool includePaidRequests = true,
+  }) {
+    final safeMonth = month.clamp(1, 12);
+    final monthPrefix = '$year-${safeMonth.toString().padLeft(2, '0')}';
+    final masterOtEnabled =
+        overtimePolicy == null || _parseBool(overtimePolicy['enabled'], true);
+
+    final empById = <String, Map<String, dynamic>>{};
+    for (final emp in employees) {
+      if (isCeoEmployeeRecord(emp)) continue;
+      final code = (emp['employeeId'] ?? emp['employee_id'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final uuid = (emp['id'] ?? '').toString().trim().toLowerCase();
+      if (code.isNotEmpty) empById[code] = emp;
+      if (uuid.isNotEmpty) empById[uuid] = emp;
+    }
+
+    final seenEmpDates = <String>{};
+    final minsByEmp = <String, int>{};
+    final amtByEmp = <String, double>{};
+    final eligByEmp = <String, bool>{};
+
+    // 1. Approved / Partially Approved / Paid overtime requests
+    for (final ot in overtimeRecords) {
+      final stLow = (ot['status'] ?? '').toString().trim().toLowerCase();
+      final isApproved = stLow == 'approved' ||
+          stLow == 'partially approved' ||
+          (includePaidRequests && stLow == 'paid');
+      if (!isApproved) continue;
+      if (!includePaidRequests) {
+        final pSt = (ot['payrollStatus'] ?? ot['payroll_status'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        if (pSt == 'paid' || pSt == 'included') continue;
+      }
+
+      final dIso =
+          _normalizeIsoDate(ot['date'] ?? ot['overtimeDate'] ?? ot['ot_date']);
+      if (dIso == null) continue;
+      final isBackdated = ot['isBackdatedArrear'] == true;
+      final targetMonth = _parseMonthNumber(ot['targetPayrollMonth']);
+      final targetYear = int.tryParse('${ot['targetPayrollYear'] ?? ''}');
+      final matchesPeriod = (isBackdated &&
+              targetMonth == safeMonth &&
+              targetYear == year) ||
+          dIso.startsWith(monthPrefix);
+      if (!matchesPeriod) continue;
+
+      final rawEmp =
+          (ot['employeeId'] ?? ot['employee_id'] ?? '').toString().trim();
+      final emp = rawEmp.isNotEmpty ? empById[rawEmp.toLowerCase()] : null;
+      if (emp != null && isCeoEmployeeRecord(emp)) continue;
+      final empObj = emp ??
+          {
+            'employeeId': rawEmp,
+            'department': (ot['department'] ?? '').toString(),
+          };
+      if (isCeoEmployeeRecord(empObj)) continue;
+
+      final canonicalCode = (emp?['employeeId'] ??
+              emp?['employee_id'] ??
+              rawEmp)
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (canonicalCode.isEmpty) continue;
+
+      final dedupKey = '$canonicalCode|$dIso';
+      if (seenEmpDates.contains(dedupKey)) continue;
+
+      final dateElig = resolveEligibility(
+        employee: empObj,
+        departmentOtPolicies: departmentOtPolicies,
+        employeeOtPolicies: employeeOtPolicies,
+        overtimePolicy: overtimePolicy,
+        dateIso: dIso,
+      );
+      if (!dateElig.isEligible || !masterOtEnabled) continue;
+
+      final reqMins = _num(
+        ot['approvedOtMinutes'] ??
+            ot['approved_ot_minutes'] ??
+            ot['otMinutes'] ??
+            ot['ot_minutes'],
+      ).round();
+      final reqHrs = _firstPositive([
+        ot['approvedOtHours'],
+        ot['approved_ot_hours'],
+        ot['otHours'],
+        ot['ot_hours'],
+        ot['hours'],
+        ot['requestedOtHours'],
+      ]);
+      final effectiveMins = reqMins > 0 ? reqMins : (reqHrs * 60).round();
+      if (effectiveMins <= 0 && reqHrs <= 0) continue;
+
+      seenEmpDates.add(dedupKey);
+      final rt = (ot['rateType'] ?? ot['multiplier'] ?? '').toString().trim();
+      final hr = _num(ot['hourlyRate'] ?? ot['hourly_rate']);
+      final ea = _num(
+        ot['otAmount'] ??
+            ot['ot_amount'] ??
+            ot['calculatedAmount'] ??
+            ot['amount'],
+      );
+      final calc = calculateAmount(
+        employee: empObj,
+        eligibility: dateElig,
+        otHours: effectiveMins > 0 ? effectiveMins / 60.0 : reqHrs,
+        otMinutes: effectiveMins > 0 ? effectiveMins : null,
+        month: safeMonth,
+        year: year,
+        payrollConfig: payrollConfig,
+        overtimePolicy: overtimePolicy,
+        rateTypeOverride: rt.isNotEmpty ? rt : null,
+        fixedHourlyRateOverride: hr > 0 ? hr : null,
+        explicitOtAmount: ea > 0 ? ea : null,
+      );
+
+      minsByEmp[canonicalCode] = (minsByEmp[canonicalCode] ?? 0) + effectiveMins;
+      amtByEmp[canonicalCode] =
+          _round2((amtByEmp[canonicalCode] ?? 0) + calc.overtimeAmount);
+      eligByEmp[canonicalCode] = true;
+    }
+
+    // 2. Attendance records explicitly marked Approved with approvedOtHours > 0
+    for (final att in attendanceRecords) {
+      final dIso =
+          _normalizeIsoDate(att['shiftDate'] ?? att['shift_date'] ?? att['date']);
+      if (dIso == null || !dIso.startsWith(monthPrefix)) continue;
+
+      final attApproval = (att['otApprovalStatus'] ??
+              att['ot_approval_status'] ??
+              att['otStatus'] ??
+              att['ot_status'] ??
+              '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (attApproval != 'approved') continue;
+
+      final attMins = _num(
+        att['approvedOtMinutes'] ??
+            att['approved_ot_minutes'] ??
+            att['otMinutes'] ??
+            att['ot_minutes'],
+      ).round();
+      final attHrs = _firstPositive([
+        att['approvedOtHours'],
+        att['approved_ot_hours'],
+        att['overtimeHours'],
+        att['overtime_hours'],
+      ]);
+      final effectiveMins = attMins > 0 ? attMins : (attHrs * 60).round();
+      if (effectiveMins <= 0 && attHrs <= 0) continue;
+
+      final rawEmp =
+          (att['employee_id'] ?? att['employeeId'] ?? '').toString().trim();
+      final emp = rawEmp.isNotEmpty ? empById[rawEmp.toLowerCase()] : null;
+      if (emp != null && isCeoEmployeeRecord(emp)) continue;
+      final empObj = emp ??
+          {
+            'employeeId': rawEmp,
+            'department': (att['department'] ?? '').toString(),
+          };
+      if (isCeoEmployeeRecord(empObj)) continue;
+
+      final canonicalCode = (emp?['employeeId'] ??
+              emp?['employee_id'] ??
+              rawEmp)
+          .toString()
+          .trim()
+          .toLowerCase();
+      if (canonicalCode.isEmpty) continue;
+
+      final dedupKey = '$canonicalCode|$dIso';
+      if (seenEmpDates.contains(dedupKey)) continue;
+
+      final dateElig = resolveEligibility(
+        employee: empObj,
+        departmentOtPolicies: departmentOtPolicies,
+        employeeOtPolicies: employeeOtPolicies,
+        overtimePolicy: overtimePolicy,
+        dateIso: dIso,
+      );
+      if (!dateElig.isEligible || !masterOtEnabled) continue;
+
+      seenEmpDates.add(dedupKey);
+      final calc = calculateAmount(
+        employee: empObj,
+        eligibility: dateElig,
+        otHours: effectiveMins > 0 ? effectiveMins / 60.0 : attHrs,
+        otMinutes: effectiveMins > 0 ? effectiveMins : null,
+        month: safeMonth,
+        year: year,
+        payrollConfig: payrollConfig,
+        overtimePolicy: overtimePolicy,
+      );
+      minsByEmp[canonicalCode] = (minsByEmp[canonicalCode] ?? 0) + effectiveMins;
+      amtByEmp[canonicalCode] =
+          _round2((amtByEmp[canonicalCode] ?? 0) + calc.overtimeAmount);
+      eligByEmp[canonicalCode] = true;
+    }
+
+    final result = <String, ApprovedPayrollOtSummary>{};
+    for (final code in minsByEmp.keys) {
+      final mins = minsByEmp[code] ?? 0;
+      final hrs = _round2(mins / 60.0);
+      final amt = _round2(amtByEmp[code] ?? 0);
+      final rate = hrs > 0 ? _round2(amt / hrs) : 0.0;
+      result[code] = ApprovedPayrollOtSummary(
+        hours: hrs,
+        minutes: mins,
+        amount: amt,
+        rate: rate,
+        isEligible: eligByEmp[code] ?? true,
+      );
+    }
+    return result;
+  }
+
+  /// Evaluates a single attendance record with full Web OT Policy rules,
+  /// mirroring Web `FaceAttendance.tsx` (`getRecordDailyOt` +
+  /// `formatRecordWorkingAndOtDurations`).
+  ///
+  /// Used by Attendance (Today's Punch) and Attendance Log (List & Detail)
+  /// so raw stale PostgreSQL `calculated_ot_hours` is NEVER shown to ineligible
+  /// employees or unrounded/stale on Manual Punches.
+  static SingleRecordOtResult calculateSingleRecordOt({
+    required Map<String, dynamic> record,
+    required Map<String, dynamic> employee,
+    List<Map<String, dynamic>> departmentOtPolicies = const [],
+    List<Map<String, dynamic>> employeeOtPolicies = const [],
+    Map<String, dynamic>? overtimePolicy,
+    Map<String, dynamic>? payrollConfig,
+    List<Map<String, dynamic>> overtimeRecords = const [],
+    double? fallbackShiftHours,
+  }) {
+    final workedMinutes = resolveWorkedMinutes(record);
+    final workingHours =
+        workedMinutes > 0 ? _round2(workedMinutes / 60.0) : 0.0;
+
+    if (isCeoEmployeeRecord(employee)) {
+      return SingleRecordOtResult(
+        isEligible: false,
+        isCeo: true,
+        eligibilityReason: 'CEO / Company Owner is exempt from overtime',
+        workedMinutes: workedMinutes,
+        workingHours: workingHours,
+        otMinutes: 0,
+        otHours: 0,
+        otAmount: 0,
+        hourlyRate: 0,
+        status: 'Exempt',
+      );
+    }
+
+    final dIso = _normalizeIsoDate(
+      record['shiftDate'] ?? record['shift_date'] ?? record['date'],
+    );
+    final now = istNow();
+    final refMonth = (dIso != null && dIso.length >= 7)
+        ? (int.tryParse(dIso.substring(5, 7)) ?? now.month)
+        : now.month;
+    final refYear = (dIso != null && dIso.length >= 4)
+        ? (int.tryParse(dIso.substring(0, 4)) ?? now.year)
+        : now.year;
+
+    final masterEnabled =
+        overtimePolicy == null || _parseBool(overtimePolicy['enabled'], true);
+    final elig = resolveEligibility(
+      employee: employee,
+      departmentOtPolicies: departmentOtPolicies,
+      employeeOtPolicies: employeeOtPolicies,
+      overtimePolicy: overtimePolicy,
+      dateIso: dIso,
+      fallbackShiftHours: fallbackShiftHours,
+    );
+    final isEligible = masterEnabled && elig.isEligible;
+
+    if (!isEligible) {
+      return SingleRecordOtResult(
+        isEligible: false,
+        isCeo: false,
+        eligibilityReason: elig.reason,
+        workedMinutes: workedMinutes,
+        workingHours: workingHours,
+        otMinutes: 0,
+        otHours: 0,
+        otAmount: 0,
+        hourlyRate: 0,
+        status: 'Not Eligible',
+      );
+    }
+
+    final attStatusLow =
+        (record['status'] ?? '').toString().trim().toLowerCase();
+    if (attStatusLow == 'absent' || attStatusLow == 'on leave') {
+      return SingleRecordOtResult(
+        isEligible: true,
+        isCeo: false,
+        eligibilityReason: elig.reason,
+        workedMinutes: workedMinutes,
+        workingHours: workingHours,
+        otMinutes: 0,
+        otHours: 0,
+        otAmount: 0,
+        hourlyRate: 0,
+        status: 'None',
+      );
+    }
+
+    final recOtStatus =
+        (record['otStatus'] ?? record['ot_status'] ?? '').toString().trim();
+    final recOtApproval =
+        (record['otApprovalStatus'] ?? record['ot_approval_status'] ?? '')
+            .toString()
+            .trim();
+    if (recOtStatus.toLowerCase() == 'rejected' ||
+        recOtApproval.toLowerCase() == 'rejected') {
+      return SingleRecordOtResult(
+        isEligible: true,
+        isCeo: false,
+        eligibilityReason: elig.reason,
+        workedMinutes: workedMinutes,
+        workingHours: workingHours,
+        otMinutes: 0,
+        otHours: 0,
+        otAmount: 0,
+        hourlyRate: 0,
+        status: 'Rejected',
+      );
+    }
+
+    // Check matching approved or rejected overtime request for this employee & date
+    final empCode = (employee['employeeId'] ?? employee['employee_id'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final empUuid = (employee['id'] ?? '').toString().trim().toLowerCase();
+    Map<String, dynamic>? matchedApprovedReq;
+    var hasRejectedReq = false;
+    if (dIso != null && overtimeRecords.isNotEmpty) {
+      for (final ot in overtimeRecords) {
+        final otDate =
+            _normalizeIsoDate(ot['date'] ?? ot['overtimeDate'] ?? ot['ot_date']);
+        if (otDate != dIso) continue;
+        final otEmp =
+            (ot['employeeId'] ?? ot['employee_id'] ?? '').toString().trim().toLowerCase();
+        final matchesEmp = (empCode.isNotEmpty && otEmp == empCode) ||
+            (empUuid.isNotEmpty && otEmp == empUuid);
+        if (!matchesEmp) continue;
+        final stLow = (ot['status'] ?? '').toString().trim().toLowerCase();
+        if (stLow == 'approved' || stLow == 'partially approved' || stLow == 'paid') {
+          matchedApprovedReq = ot;
+          break;
+        }
+        if (stLow == 'rejected') {
+          hasRejectedReq = true;
+        }
+      }
+    }
+
+    if (matchedApprovedReq == null && hasRejectedReq) {
+      return SingleRecordOtResult(
+        isEligible: true,
+        isCeo: false,
+        eligibilityReason: elig.reason,
+        workedMinutes: workedMinutes,
+        workingHours: workingHours,
+        otMinutes: 0,
+        otHours: 0,
+        otAmount: 0,
+        hourlyRate: 0,
+        status: 'Rejected',
+      );
+    }
+
+    var otMinutes = 0;
+    var otHours = 0.0;
+    var status = 'Logged';
+    String? rateTypeOverride;
+    double? hourlyRateOverride;
+    double? explicitAmount;
+
+    if (matchedApprovedReq != null) {
+      final reqMins = _num(
+        matchedApprovedReq['approvedOtMinutes'] ??
+            matchedApprovedReq['approved_ot_minutes'] ??
+            matchedApprovedReq['otMinutes'] ??
+            matchedApprovedReq['ot_minutes'],
+      ).round();
+      final reqHrs = _firstPositive([
+        matchedApprovedReq['approvedOtHours'],
+        matchedApprovedReq['approved_ot_hours'],
+        matchedApprovedReq['otHours'],
+        matchedApprovedReq['ot_hours'],
+        matchedApprovedReq['hours'],
+        matchedApprovedReq['requestedOtHours'],
+      ]);
+      otMinutes = reqMins > 0 ? reqMins : (reqHrs * 60).round();
+      otHours = _round2(otMinutes / 60.0);
+      status = (matchedApprovedReq['status'] ?? 'Approved').toString().trim();
+      final rt =
+          (matchedApprovedReq['rateType'] ?? matchedApprovedReq['multiplier'] ?? '')
+              .toString()
+              .trim();
+      if (rt.isNotEmpty) rateTypeOverride = rt;
+      final hr =
+          _num(matchedApprovedReq['hourlyRate'] ?? matchedApprovedReq['hourly_rate']);
+      if (hr > 0) hourlyRateOverride = hr;
+      final ea = _num(
+        matchedApprovedReq['otAmount'] ??
+            matchedApprovedReq['ot_amount'] ??
+            matchedApprovedReq['calculatedAmount'] ??
+            matchedApprovedReq['amount'],
+      );
+      if (ea > 0) explicitAmount = ea;
+    } else {
+      final approvedExplicit =
+          _num(record['approvedOtHours'] ?? record['approved_ot_hours']);
+      if (approvedExplicit > 0) {
+        otHours = _round2(approvedExplicit);
+        otMinutes = (approvedExplicit * 60).round();
+        status = 'Approved';
+      } else if (workedMinutes > 0) {
+        final enforceCap = overtimePolicy?['enforceDailyOtCap'] == true;
+        final maxCap = elig.maxDailyOt > 0
+            ? elig.maxDailyOt
+            : _num(overtimePolicy?['maximumDailyOtHours']);
+        final isHolidayOrWeekOff = attStatusLow == 'holiday' ||
+            attStatusLow == 'week off' ||
+            record['isHoliday'] == true ||
+            record['isWeeklyOff'] == true;
+        if (isHolidayOrWeekOff) {
+          var rawMins = workedMinutes;
+          if (elig.roundOtToNearest30Mins) {
+            rawMins = roundOtMinutesToNearest30MidpointDown(rawMins);
+          }
+          if (enforceCap && maxCap > 0) {
+            final capMins = (maxCap * 60).round();
+            if (rawMins > capMins) rawMins = capMins;
+          }
+          otMinutes = rawMins;
+          otHours = _round2(rawMins / 60.0);
+        } else {
+          final daily = calculateDailyOvertimeFromWorkedMinutes(
+            workedMinutes: workedMinutes,
+            paidWorkingMinutes: elig.paidWorkingMinutes,
+            eligibilityMinutes: elig.otEligibleAfterMinutes,
+            roundToNearest30Minutes: elig.roundOtToNearest30Mins,
+            otEligible: true,
+            enforceDailyOtCap: enforceCap,
+            maxDailyOtHours: maxCap > 0 ? maxCap : null,
+          );
+          otMinutes = daily.otMinutes;
+          otHours = daily.otHours;
+        }
+      }
+    }
+
+    if (otMinutes <= 0) {
+      return SingleRecordOtResult(
+        isEligible: true,
+        isCeo: false,
+        eligibilityReason: elig.reason,
+        workedMinutes: workedMinutes,
+        workingHours: workingHours,
+        otMinutes: 0,
+        otHours: 0,
+        otAmount: 0,
+        hourlyRate: 0,
+        status: 'None',
+      );
+    }
+
+    final calc = calculateAmount(
+      employee: employee,
+      eligibility: elig,
+      otHours: otHours,
+      otMinutes: otMinutes,
+      month: refMonth,
+      year: refYear,
+      payrollConfig: payrollConfig,
+      overtimePolicy: overtimePolicy,
+      rateTypeOverride: rateTypeOverride,
+      fixedHourlyRateOverride: hourlyRateOverride,
+      explicitOtAmount: explicitAmount,
+    );
+
+    return SingleRecordOtResult(
+      isEligible: true,
+      isCeo: false,
+      eligibilityReason: elig.reason,
+      workedMinutes: workedMinutes,
+      workingHours: workingHours,
+      otMinutes: otMinutes,
+      otHours: otHours,
+      otAmount: calc.overtimeAmount,
+      hourlyRate: calc.effectiveHourlyRate,
+      status: status,
+    );
   }
 
   static bool _hasPunchTime(String raw) {

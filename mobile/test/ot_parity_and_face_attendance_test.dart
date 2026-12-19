@@ -261,7 +261,6 @@ void main() {
           {
             'department': 'Production',
             'otAllowed': true,
-            'standardShiftHours': 9,
           },
         ],
         overtimePolicy: const {
@@ -371,9 +370,17 @@ void main() {
         locationPermission: LocationPermission.whileInUse,
       );
 
+      const testUser = AppUser(
+        id: 'u-face',
+        employeeId: 'VRM-020',
+        name: 'Test Staff',
+        email: 'staff@businz.com',
+        role: 'Employee',
+      );
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            authControllerProvider.overrideWith(() => _StaticAuth(testUser)),
             attendancePermissionsServiceProvider.overrideWithValue(fakePerms),
           ],
           child: const MaterialApp(
@@ -411,9 +418,17 @@ void main() {
         locationPermission: LocationPermission.whileInUse,
       );
 
+      const testUser = AppUser(
+        id: 'u-face',
+        employeeId: 'VRM-020',
+        name: 'Test Staff',
+        email: 'staff@businz.com',
+        role: 'Employee',
+      );
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            authControllerProvider.overrideWith(() => _StaticAuth(testUser)),
             attendancePermissionsServiceProvider.overrideWithValue(fakePerms),
           ],
           child: const MaterialApp(
@@ -449,9 +464,17 @@ void main() {
         locationPermission: LocationPermission.deniedForever,
       );
 
+      const testUser = AppUser(
+        id: 'u-face',
+        employeeId: 'VRM-020',
+        name: 'Test Staff',
+        email: 'staff@businz.com',
+        role: 'Employee',
+      );
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            authControllerProvider.overrideWith(() => _StaticAuth(testUser)),
             attendancePermissionsServiceProvider.overrideWithValue(fakePerms),
           ],
           child: const MaterialApp(
