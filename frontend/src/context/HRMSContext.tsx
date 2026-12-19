@@ -11918,6 +11918,19 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       });
     });
     localStorage.setItem(storageKey, JSON.stringify(Array.from(alreadySent)));
+  }, [currentUser, enhancedTasks]);
+
+  const processPayrollBatch = async (targetMonth?: string, targetYear?: number) => {
+    if (payrollBatchLockRef.current) return;
+    payrollBatchLockRef.current = true;
+    try {
+      const activeAttPolicy = masterAttendancePolicies.find(p => p.status === 'Active');
+      const currentMonthInfo = getMonthInfo();
+      const batchMonthName = targetMonth || currentMonthInfo.monthLong;
+      const batchMonthNum = resolveMonthNumber(batchMonthName) || (currentMonthInfo.monthIndex + 1);
+      const batchYear = targetYear || currentMonthInfo.year;
+      const batchMonthPad = String(batchMonthNum).padStart(2, '0');
+
       let backendRecords: any[] | null = null;
       try {
         // 1. Authoritative backend run execution
