@@ -568,11 +568,22 @@ export const evaluateAttendanceLateDeduction = (
     return defaultResult;
   }
 
-  // Find employee's assigned default shift if any
+  // Find employee's assigned default shift if any (handles string or object assignments, UUID or code, and case-insensitive workShift)
+  const empCodeLower = String(employee.employeeId || '').trim().toLowerCase();
+  const empUuidLower = String(employee.id || '').trim().toLowerCase();
+  const rawWorkShift = String(employee.workShift || '').trim();
+  const cleanWorkShift = (rawWorkShift.includes('(') ? rawWorkShift.split('(')[0] : rawWorkShift).trim().toLowerCase();
   const empShift = allShifts.find(s =>
-    (Array.isArray(s.assignments) && s.assignments.some(a => a.employeeId === employee.employeeId && a.status === 'ACTIVE')) ||
-    s.id === employee.workShift ||
-    s.shiftName === employee.workShift
+    (Array.isArray(s.assignments) &&
+      s.assignments.some((a: any) => {
+        const aId = String(typeof a === 'string' ? a : a?.employeeId || '').trim().toLowerCase();
+        const isActive = typeof a === 'string' || a?.status !== 'INACTIVE';
+        return isActive && Boolean(aId) && (aId === empCodeLower || (empUuidLower && aId === empUuidLower));
+      })) ||
+    (cleanWorkShift &&
+      (String(s.id || '').trim().toLowerCase() === cleanWorkShift ||
+        String(s.shiftName || '').trim().toLowerCase() === cleanWorkShift ||
+        String(s.shiftName || '').trim().toLowerCase() === rawWorkShift.toLowerCase()))
   );
 
   // Check policy applicability
@@ -580,16 +591,16 @@ export const evaluateAttendanceLateDeduction = (
     return defaultResult;
   }
 
-  // Filter attendance records for the target calendar month and deduplicate by calendar date
+  // Filter attendance records for the target calendar month and deduplicate by calendar date (timezone-safe YYYY-MM prefix)
+  const targetMonthPrefix = monthYear
+    ? `${monthYear.year}-${String(monthYear.month).padStart(2, '0')}`
+    : '';
   const rawMonthRecords = attendanceRecords.filter(r => {
-    if (r.employeeId !== employee.employeeId) return false;
-    if (monthYear && r.date) {
-      const d = new Date(r.date);
-      if (!isNaN(d.getTime())) {
-        const rMonth = d.getMonth() + 1;
-        const rYear = d.getFullYear();
-        if (rMonth !== monthYear.month || rYear !== monthYear.year) return false;
-      }
+    const rEmp = String(r.employeeId || '').trim().toLowerCase();
+    if (rEmp !== empCodeLower && (!empUuidLower || rEmp !== empUuidLower)) return false;
+    if (targetMonthPrefix) {
+      const iso = normalizeDateToISO((r as any).shiftDate || r.date);
+      if (iso && !iso.startsWith(targetMonthPrefix)) return false;
     }
     return true;
   });
@@ -677,6 +688,8 @@ export const evaluateAttendanceLateDeduction = (
     const isManualOverride =
       recMethodNorm === 'manual punch' ||
       recMethodNorm === 'manual' ||
+      recMethodNorm === 'manual correction' ||
+      Boolean((rec as any).isCorrected ?? (rec as any).is_corrected) ||
       recReasonNorm.includes('manual attendance') ||
       recReasonNorm.includes('regularized from muster roll');
     const isHalfDayByHours =
@@ -686,16 +699,34 @@ export const evaluateAttendanceLateDeduction = (
       workedHrs > 0 &&
       workedHrs < shiftHours * 0.7;
 
+    let explicitlyWaived = Boolean((rec as any).waiveLate || (rec as any).waive_late);
+    if (!explicitlyWaived && typeof (rec as any).notes === 'string' && (rec as any).notes.trim().startsWith('{')) {
+      try {
+        const parsedNotes = JSON.parse((rec as any).notes);
+        explicitlyWaived = Boolean(parsedNotes?.waiveLate || parsedNotes?.lateWaived);
+      } catch {
+        // ignore malformed JSON notes
+      }
+    }
+
     if (
-      statusStr === 'Absent' ||
-      statusStr === 'Holiday' ||
-      statusStr === 'Week Off' ||
-      statusStr === 'On Leave' ||
-      statusStr === 'Paid Leave' ||
-      statusStr === 'Unpaid Leave' ||
+      statusLower === 'absent' ||
+      statusLower === 'holiday' ||
+      statusLower === 'week off' ||
+      statusLower === 'weekly off' ||
+      statusLower === 'on leave' ||
+      statusLower === 'paid leave' ||
+      statusLower === 'unpaid leave' ||
       statusLower === 'half day' ||
       statusLower === 'half-day' ||
       statusLower === 'hd' ||
+      statusLower === 'missing punch' ||
+      statusLower === 'missed punch' ||
+      statusLower === 'missed punch-in' ||
+      statusLower === 'missed punch-out' ||
+      statusLower === 'mu' ||
+      statusLower === 'pending' ||
+      explicitlyWaived ||
       isHalfDayByHours
     ) {
       isLate = false;

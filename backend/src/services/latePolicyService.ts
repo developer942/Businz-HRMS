@@ -317,19 +317,27 @@ export async function countEmployeeMonthlyLateOccurrences(
   const yearMonth = shiftDate.slice(0, 7); // YYYY-MM
   const monthStart = `${yearMonth}-01`;
   const sql = `
-    SELECT COUNT(*)::int AS cnt
-    FROM public.attendance_records
-    WHERE employee_id = $1
-      AND COALESCE(shift_date, date) >= $2::date
-      AND COALESCE(shift_date, date) < ($2::date + INTERVAL '1 month')
-      AND COALESCE(shift_date, date) <> $3::date
+    SELECT COUNT(DISTINCT COALESCE(ar.shift_date, ar.date))::int AS cnt
+    FROM public.attendance_records ar
+    LEFT JOIN public.shifts s ON s.id = ar.shift_id
+    WHERE ar.employee_id = $1
+      AND COALESCE(ar.shift_date, ar.date) >= $2::date
+      AND COALESCE(ar.shift_date, ar.date) < ($2::date + INTERVAL '1 month')
+      AND COALESCE(ar.shift_date, ar.date) <> $3::date
+      AND ar.status::text NOT IN ('Absent', 'Half Day', 'Holiday', 'Week Off', 'On Leave', 'Missing Punch', 'Work From Home')
+      AND NOT (
+        ar.check_out IS NOT NULL
+        AND COALESCE(ar.working_hours, 0) > 0
+        AND COALESCE(ar.working_hours, 0) < (COALESCE(s.working_hours, 9) * 0.7)
+        AND LOWER(COALESCE(ar.method, '')) NOT IN ('manual punch', 'manual', 'manual correction')
+      )
       AND (
-        status::text = 'Late'
-        OR COALESCE(late_duration_minutes, 0) > 0
+        ar.status::text = 'Late'
         OR (
-          late_status IS NOT NULL
-          AND late_status NOT IN ('On Time', 'On-Time', 'Within Grace', 'Early', 'N/A', '')
-          AND late_status ILIKE '%late%'
+          ar.status::text <> 'Present'
+          AND ar.late_status IS NOT NULL
+          AND ar.late_status NOT IN ('On Time', 'On-Time', 'Within Grace', 'Early', 'N/A', '')
+          AND ar.late_status ILIKE '%late%'
         )
       )
   `;
@@ -703,6 +711,8 @@ export function evaluateMonthlyLatePolicyForPayroll(params: {
     const isManualOverride =
       recMethodNorm === 'manual punch' ||
       recMethodNorm === 'manual' ||
+      recMethodNorm === 'manual correction' ||
+      isCorrected ||
       recReasonNorm.includes('manual attendance') ||
       recReasonNorm.includes('regularized from muster roll');
     const isHalfDayByHours =

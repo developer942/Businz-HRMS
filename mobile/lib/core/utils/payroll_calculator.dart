@@ -1276,8 +1276,12 @@ class PayrollCalculator {
     final method = (att['method'] ?? '').toString().trim().toLowerCase();
     final reason =
         (att['reason'] ?? att['notes'] ?? '').toString().toLowerCase();
-    return method == 'manual punch' ||
+    final isCorrected =
+        att['isCorrected'] == true || att['is_corrected'] == true;
+    return isCorrected ||
+        method == 'manual punch' ||
         method == 'manual' ||
+        method == 'manual correction' ||
         reason.contains('manual attendance') ||
         reason.contains('regularized from muster roll');
   }
@@ -1945,12 +1949,19 @@ class PayrollCalculator {
       if (st == 'absent' ||
           st == 'holiday' ||
           st == 'week off' ||
+          st == 'weekly off' ||
           st == 'on leave' ||
           st == 'paid leave' ||
           st == 'unpaid leave' ||
           st == 'half day' ||
           st == 'half-day' ||
           st == 'hd' ||
+          st == 'missing punch' ||
+          st == 'missed punch' ||
+          st == 'missed punch-in' ||
+          st == 'missed punch-out' ||
+          st == 'mu' ||
+          st == 'pending' ||
           rec['waiveLate'] == true ||
           rec['waive_late'] == true) {
         continue;
@@ -1980,8 +1991,12 @@ class PayrollCalculator {
         isLate = st == 'late' ||
             (lateSt.isNotEmpty &&
                 lateSt != 'on time' &&
+                lateSt != 'on-time' &&
+                lateSt != 'ontime' &&
                 lateSt != 'within grace' &&
-                lateSt != 'n/a');
+                lateSt != 'early' &&
+                lateSt != 'n/a' &&
+                lateSt != 'none');
       }
       if (isLate) lateCount++;
     }

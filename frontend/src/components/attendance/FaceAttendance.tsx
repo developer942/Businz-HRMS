@@ -3148,10 +3148,34 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     const isManualOverride =
       methodNorm === 'manual punch' ||
       methodNorm === 'manual' ||
+      methodNorm === 'manual correction' ||
+      Boolean(rec?.isCorrected ?? rec?.is_corrected) ||
       reasonNorm.includes('manual attendance') ||
       reasonNorm.includes('regularized from muster roll');
     const hrs = getRecordResolvedWorkingHours(rec);
-    if (!isManualOverride && hasOut && hrs > 0 && hrs < 9 * 0.7 && (statusNorm === 'present' || statusNorm === 'late')) {
+    const matchedRecShift =
+      (rec?.shiftId ? shifts.find(s => s.id === rec.shiftId) : undefined) ||
+      (() => {
+        const recEmpKey = String(rec?.employeeId || '').trim().toLowerCase();
+        const empObj = (recEmpKey ? employeeByKeyMap.get(recEmpKey) : undefined) || currentUserEmp;
+        if (!empObj) return undefined;
+        const empCodeLow = String(empObj.employeeId || '').trim().toLowerCase();
+        const empUuidLow = String(empObj.id || '').trim().toLowerCase();
+        const workShiftLow = String(empObj.workShift || '').trim().toLowerCase();
+        return shifts.find(s =>
+          (Array.isArray(s.assignments) &&
+            s.assignments.some((a: any) => {
+              const aId = String(typeof a === 'string' ? a : a?.employeeId || '').trim().toLowerCase();
+              const isAct = typeof a === 'string' || a?.status !== 'INACTIVE';
+              return isAct && Boolean(aId) && (aId === empCodeLow || aId === empUuidLow);
+            })) ||
+          (workShiftLow &&
+            (String(s.id || '').toLowerCase() === workShiftLow ||
+              String(s.shiftName || '').trim().toLowerCase() === workShiftLow))
+        );
+      })();
+    const shiftStdHrs = Number(matchedRecShift?.workingHours ?? rec?.shiftWorkingHours ?? 9) || 9;
+    if (!isManualOverride && hasOut && hrs > 0 && hrs < shiftStdHrs * 0.7 && (statusNorm === 'present' || statusNorm === 'late')) {
       return 'Half Day';
     }
     if (isEffectiveLateAttendanceRecord(rec, { isManualOverride })) {

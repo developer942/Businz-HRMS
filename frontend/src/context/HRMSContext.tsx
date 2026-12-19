@@ -4502,6 +4502,12 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             present_days: refreshed.presentDays,
             paid_leaves: refreshed.paidLeaves,
             unpaid_leaves: refreshed.unpaidLeaves,
+            late_count: Number((refreshed as any).lateDetails?.lateCount ?? (refreshed as any).lateCount ?? 0),
+            late_attendance_deduction: Number((refreshed as any).lateAttendanceDeduction ?? (refreshed as any).lateDetails?.deductionAmount ?? 0),
+            late_policy_details: (refreshed as any).latePolicyDetails ?? (refreshed as any).lateDetails?.ruleApplied ?? null,
+            overtime_hours: Number((refreshed as any).overtimeHours ?? 0),
+            overtime_rate: Number((refreshed as any).overtimeRate ?? 0),
+            ot_variable_amount: Number((refreshed as any).overtimeAmount ?? (refreshed as any).otVariableAmount ?? 0),
             net_salary: refreshed.netSalary,
             status: refreshed.status,
           }).catch(() => { });
@@ -11912,19 +11918,6 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       });
     });
     localStorage.setItem(storageKey, JSON.stringify(Array.from(alreadySent)));
-  }, [currentUser, enhancedTasks]);
-
-  const processPayrollBatch = async (targetMonth?: string, targetYear?: number) => {
-    if (payrollBatchLockRef.current) return;
-    payrollBatchLockRef.current = true;
-    try {
-      const activeAttPolicy = masterAttendancePolicies.find(p => p.status === 'Active');
-      const currentMonthInfo = getMonthInfo();
-      const batchMonthName = targetMonth || currentMonthInfo.monthLong;
-      const batchMonthNum = resolveMonthNumber(batchMonthName) || (currentMonthInfo.monthIndex + 1);
-      const batchYear = targetYear || currentMonthInfo.year;
-      const batchMonthPad = String(batchMonthNum).padStart(2, '0');
-
       let backendRecords: any[] | null = null;
       try {
         // 1. Authoritative backend run execution
@@ -12287,6 +12280,12 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             present_days: rec.presentDays,
             paid_leaves: rec.paidLeaves,
             unpaid_leaves: rec.unpaidLeaves,
+            late_count: Number((rec as any).lateDetails?.lateCount ?? (rec as any).lateCount ?? 0),
+            late_attendance_deduction: Number((rec as any).lateAttendanceDeduction ?? (rec as any).lateDetails?.deductionAmount ?? 0),
+            late_policy_details: (rec as any).latePolicyDetails ?? (rec as any).lateDetails?.ruleApplied ?? null,
+            overtime_hours: Number((rec as any).overtimeHours ?? 0),
+            overtime_rate: Number((rec as any).overtimeRate ?? 0),
+            ot_variable_amount: Number((rec as any).overtimeAmount ?? (rec as any).otVariableAmount ?? 0),
             net_salary: rec.netSalary,
             status: 'Processed',
           });
@@ -12494,6 +12493,12 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             present_days: rec.presentDays,
             paid_leaves: rec.paidLeaves,
             unpaid_leaves: rec.unpaidLeaves,
+            late_count: Number((rec as any).lateDetails?.lateCount ?? (rec as any).lateCount ?? 0),
+            late_attendance_deduction: Number((rec as any).lateAttendanceDeduction ?? (rec as any).lateDetails?.deductionAmount ?? 0),
+            late_policy_details: (rec as any).latePolicyDetails ?? (rec as any).lateDetails?.ruleApplied ?? null,
+            overtime_hours: Number((rec as any).overtimeHours ?? 0),
+            overtime_rate: Number((rec as any).overtimeRate ?? 0),
+            ot_variable_amount: Number((rec as any).overtimeAmount ?? (rec as any).otVariableAmount ?? 0),
             net_salary: rec.netSalary,
             status: rec.status,
           });
@@ -12584,9 +12589,17 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           allowances: Number(rec.allowances) || 0,
           bonus: Number((rec as any).bonus) || 0,
           tax_deduction: Number((rec as any).tax ?? (rec as any).taxDeduction) || 0,
-          leave_deduction: Number((rec as any).leaveDeduction) || 0,
-          working_days: Number((rec as any).workingDays) || 30,
-          present_days: Number((rec as any).presentDays) || 30,
+          leave_deduction: Number((rec as any).leaveDeduction ?? (rec as any).unpaidLeaveDeduction ?? (rec as any).lopDeduction) || 0,
+          working_days: (rec as any).workingDays !== undefined ? Number((rec as any).workingDays) : 30,
+          present_days: (rec as any).presentDays !== undefined ? Number((rec as any).presentDays) : 0,
+          paid_leaves: Number((rec as any).paidLeaves ?? (rec as any).paidLeaveDays) || 0,
+          unpaid_leaves: Number((rec as any).unpaidLeaves ?? (rec as any).lopDays) || 0,
+          late_count: Number((rec as any).lateDetails?.lateCount ?? (rec as any).lateCount ?? 0),
+          late_attendance_deduction: Number((rec as any).lateAttendanceDeduction ?? (rec as any).lateDetails?.deductionAmount ?? 0),
+          late_policy_details: (rec as any).latePolicyDetails ?? (rec as any).lateDetails?.ruleApplied ?? null,
+          overtime_hours: Number((rec as any).overtimeHours ?? 0),
+          overtime_rate: Number((rec as any).overtimeRate ?? 0),
+          ot_variable_amount: Number((rec as any).overtimeAmount ?? (rec as any).otVariableAmount ?? 0),
           net_salary: Number(rec.netSalary) || 0,
           status: 'Verified',
         }).catch(() => { });
@@ -12646,9 +12659,17 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           allowances: Number(rec.allowances) || 0,
           bonus: Number((rec as any).bonus) || 0,
           tax_deduction: Number((rec as any).tax ?? (rec as any).taxDeduction) || 0,
-          leave_deduction: Number((rec as any).lopDeduction) || 0,
-          working_days: Number((rec as any).workingDays) || 30,
-          present_days: Number((rec as any).presentDays) || 30,
+          leave_deduction: Number((rec as any).leaveDeduction ?? (rec as any).unpaidLeaveDeduction ?? (rec as any).lopDeduction) || 0,
+          working_days: (rec as any).workingDays !== undefined ? Number((rec as any).workingDays) : 30,
+          present_days: (rec as any).presentDays !== undefined ? Number((rec as any).presentDays) : 0,
+          paid_leaves: Number((rec as any).paidLeaves ?? (rec as any).paidLeaveDays) || 0,
+          unpaid_leaves: Number((rec as any).unpaidLeaves ?? (rec as any).lopDays) || 0,
+          late_count: Number((rec as any).lateDetails?.lateCount ?? (rec as any).lateCount ?? 0),
+          late_attendance_deduction: Number((rec as any).lateAttendanceDeduction ?? (rec as any).lateDetails?.deductionAmount ?? 0),
+          late_policy_details: (rec as any).latePolicyDetails ?? (rec as any).lateDetails?.ruleApplied ?? null,
+          overtime_hours: Number((rec as any).overtimeHours ?? 0),
+          overtime_rate: Number((rec as any).overtimeRate ?? 0),
+          ot_variable_amount: Number((rec as any).overtimeAmount ?? (rec as any).otVariableAmount ?? 0),
           net_salary: Number(rec.netSalary) || 0,
           status: 'Paid',
         }).catch(() => { });

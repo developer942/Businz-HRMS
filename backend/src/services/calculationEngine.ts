@@ -722,6 +722,8 @@ export function calculateCalendarDayPayrollAttendance(params: CalendarDayPayroll
       const isManualOverride =
         attMethodNorm === 'manual punch' ||
         attMethodNorm === 'manual' ||
+        attMethodNorm === 'manual correction' ||
+        Boolean(att.isCorrected ?? att.is_corrected) ||
         attReasonNorm.includes('manual attendance') ||
         attReasonNorm.includes('regularized from muster roll');
       const isHalfDayByHours =

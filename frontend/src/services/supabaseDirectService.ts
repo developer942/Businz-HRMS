@@ -1188,6 +1188,12 @@ export const supabaseDirect = {
     present_days?: number;
     paid_leaves?: number;
     unpaid_leaves?: number;
+    late_count?: number;
+    late_attendance_deduction?: number;
+    late_policy_details?: string | null;
+    overtime_hours?: number;
+    overtime_rate?: number;
+    ot_variable_amount?: number;
     net_salary: number;
     status?: string;
   }): Promise<{ success: boolean; data?: any; error?: any }> {

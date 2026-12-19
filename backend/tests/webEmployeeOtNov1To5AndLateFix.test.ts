@@ -3,6 +3,7 @@ import express from 'express';
 import { PGlite } from '@electric-sql/pglite';
 import {
   DEFAULT_CORPORATE_LATE_POLICY,
+  countEmployeeMonthlyLateOccurrences,
   evaluateCheckInPunctualityAndPenalty,
   evaluateMonthlyLatePolicyForPayroll,
   reconcileAttendanceAfterShiftReassignment,
@@ -15,6 +16,7 @@ import {
   buildEmployeeMonthlyAttendanceOtReport,
   calculateEnterpriseOvertimeRateAndAmount,
 } from '../../frontend/src/services/attendanceCalculationEngine.js';
+import { evaluateAttendanceLateDeduction } from '../../frontend/src/services/policyEngine.js';
 
 describe('Web Employee OT Parity, November 1-5 Visibility & On-Time/Late Accuracy Fixes', () => {
   afterEach(() => {
@@ -190,6 +192,29 @@ describe('Web Employee OT Parity, November 1-5 Visibility & On-Time/Late Accurac
           lateStatus: 'Late (Warning 2/3)',
           lateDurationMinutes: 0,
           checkIn: '09:30',
+          checkOut: '18:30',
+        })
+      ).toBe(false);
+
+      // Present + On Time with stale non-zero late_duration_minutes (105 live Nov/Dec rows pattern!) MUST stay Present
+      expect(
+        isEffectiveLateAttendanceRecord({
+          status: 'Present',
+          lateStatus: 'On Time',
+          lateDurationMinutes: 225,
+          method: 'Manual Punch',
+          checkIn: '09:14',
+          checkOut: '18:30',
+        })
+      ).toBe(false);
+
+      expect(
+        isEffectiveLateAttendanceRecord({
+          status: 'Present',
+          lateStatus: 'On Time',
+          lateDurationMinutes: 54,
+          method: 'Face Scan',
+          checkIn: '10:06',
           checkOut: '18:30',
         })
       ).toBe(false);
@@ -539,6 +564,145 @@ describe('Web Employee OT Parity, November 1-5 Visibility & On-Time/Late Accurac
       expect(check.rows[0].status).toBe('Present');
       expect(check.rows[0].late_status).toBe('On Time');
       expect(check.rows[0].late_duration_minutes).toBe(0);
+    });
+
+    it('countEmployeeMonthlyLateOccurrences excludes Present+OnTime stale late_mins, Half Day, <70% Half Day, Missing Punch, and duplicate dates', async () => {
+      await pg.exec(`
+        CREATE TABLE public.shifts (
+          id UUID PRIMARY KEY,
+          working_hours NUMERIC(4,2) DEFAULT 9
+        );
+        ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS check_out TIMESTAMPTZ;
+        ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS working_hours NUMERIC(6,2) DEFAULT 9;
+      `);
+
+      const empUuid = '11111111-1111-4111-8111-000000000018';
+      const shiftId = '22222222-2222-4222-8222-000000000093';
+      await pg.query(`INSERT INTO public.shifts (id, working_hours) VALUES ($1, 9)`, [shiftId]);
+
+      // 1. Present + On Time + stale late_duration_minutes = 596 -> MUST NOT count
+      await pg.query(
+        `INSERT INTO public.attendance_records (id, company_id, employee_id, shift_id, date, shift_date, check_in, check_out, working_hours, status, late_status, late_duration_minutes, method)
+         VALUES ('44444444-4444-4444-8444-000000000001', 'company-a', $1, $2, '2026-12-01', '2026-12-01', '2026-12-01T09:14:00+05:30', '2026-12-01T18:30:00+05:30', 9.26, 'Present', 'On Time', 596, 'Manual Punch')`,
+        [empUuid, shiftId]
+      );
+      // 2. Explicit Half Day + stale late_duration_minutes = 283 -> MUST NOT count
+      await pg.query(
+        `INSERT INTO public.attendance_records (id, company_id, employee_id, shift_id, date, shift_date, check_in, check_out, working_hours, status, late_status, late_duration_minutes, method)
+         VALUES ('44444444-4444-4444-8444-000000000002', 'company-a', $1, $2, '2026-12-02', '2026-12-02', '2026-12-02T14:42:00+05:30', '2026-12-02T20:11:00+05:30', 5.48, 'Half Day', 'N/A', 283, 'Manual Punch')`,
+        [empUuid, shiftId]
+      );
+      // 3. Implicit Half Day (< 70% hours = 4.81h) marked Late -> MUST NOT count
+      await pg.query(
+        `INSERT INTO public.attendance_records (id, company_id, employee_id, shift_id, date, shift_date, check_in, check_out, working_hours, status, late_status, late_duration_minutes, method)
+         VALUES ('44444444-4444-4444-8444-000000000003', 'company-a', $1, $2, '2026-12-03', '2026-12-03', '2026-12-03T14:35:00+05:30', '2026-12-03T19:24:00+05:30', 4.81, 'Late', 'Late (Warning 1/3)', 305, 'Face Scan')`,
+        [empUuid, shiftId]
+      );
+      // 4. Missing Punch with Late label -> MUST NOT count
+      await pg.query(
+        `INSERT INTO public.attendance_records (id, company_id, employee_id, shift_id, date, shift_date, check_in, check_out, working_hours, status, late_status, late_duration_minutes, method)
+         VALUES ('44444444-4444-4444-8444-000000000004', 'company-a', $1, $2, '2026-12-04', '2026-12-04', '2026-12-04T18:46:00+05:30', NULL, 0, 'Missing Punch', 'Late (Warning 2/3)', 556, 'Face Scan')`,
+        [empUuid, shiftId]
+      );
+      // 5. Genuine full-day Late #1 (duplicated twice on same date -> must count ONCE)
+      await pg.query(
+        `INSERT INTO public.attendance_records (id, company_id, employee_id, shift_id, date, shift_date, check_in, check_out, working_hours, status, late_status, late_duration_minutes, method)
+         VALUES ('44444444-4444-4444-8444-000000000005', 'company-a', $1, $2, '2026-12-05', '2026-12-05', '2026-12-05T10:18:00+05:30', '2026-12-05T19:15:00+05:30', 8.95, 'Late', 'Late (Warning 1/3)', 48, 'Face Scan'),
+                ('44444444-4444-4444-8444-000000000006', 'company-a', $1, $2, '2026-12-05', '2026-12-05', '2026-12-05T10:18:00+05:30', '2026-12-05T19:15:00+05:30', 8.95, 'Late', 'Late (Warning 1/3)', 48, 'Face Scan')`,
+        [empUuid, shiftId]
+      );
+      // 6. Genuine full-day Late #2
+      await pg.query(
+        `INSERT INTO public.attendance_records (id, company_id, employee_id, shift_id, date, shift_date, check_in, check_out, working_hours, status, late_status, late_duration_minutes, method)
+         VALUES ('44444444-4444-4444-8444-000000000007', 'company-a', $1, $2, '2026-12-07', '2026-12-07', '2026-12-07T10:25:00+05:30', '2026-12-07T19:20:00+05:30', 8.92, 'Late', 'Late (Warning 2/3)', 55, 'Face Scan')`,
+        [empUuid, shiftId]
+      );
+
+      const clientAdapter: any = {
+        query: (sql: string, params?: any[]) => pg.query(sql, params),
+      };
+      const count = await countEmployeeMonthlyLateOccurrences(empUuid, '2026-12-19', clientAdapter);
+      expect(count).toBe(2);
+    });
+  });
+
+  describe('6. Backend vs Web Payroll Late + Half Day + Missing Punch Exact Parity', () => {
+    it('produces identical late counts and whole-rupee deductions across Backend and Web with 3 Free / 4-5 Half-Day / 6+ LOP', () => {
+      const shift930: any = {
+        id: 'shift-930',
+        shiftName: '9:30 TO 6:30 Shift',
+        startTime: '09:30',
+        endTime: '18:30',
+        workingHours: 9,
+        gracePeriodMins: 40,
+      };
+      const policy40: any = {
+        ...DEFAULT_CORPORATE_LATE_POLICY,
+        graceTimeMinutes: 40,
+        allowedLateCount: 3,
+        halfDayRuleEnabled: true,
+        halfDayThresholdCount: 4,
+        lopRuleEnabled: true,
+        lopThresholdCount: 6,
+      };
+      const emp: any = {
+        id: 'emp-vrm-009',
+        employeeId: 'VRM-009',
+        department: 'Design',
+        workShift: '9:30 TO 6:30 Shift',
+        attendanceMethod: 'Face Scan',
+      };
+
+      const decRecords: any[] = [
+        // Exact grace minute with seconds -> NOT late
+        { id: 'd1', employeeId: 'VRM-009', date: '2026-12-01', shiftDate: '2026-12-01', shiftId: 'shift-930', status: 'Present', checkIn: '2026-12-01T10:10:42+05:30', checkOut: '2026-12-01T19:15:00+05:30', workingHours: 9.07 },
+        // Implicit Half-Day (<70% shift hours) -> excluded from late penalty (never double-charged!)
+        { id: 'd2', employeeId: 'VRM-009', date: '2026-12-02', shiftDate: '2026-12-02', shiftId: 'shift-930', status: 'Late', checkIn: '2026-12-02T14:35:00+05:30', checkOut: '2026-12-02T19:24:00+05:30', workingHours: 4.81 },
+        // Missing Punch -> excluded from late penalty on BOTH Backend and Web
+        { id: 'd3', employeeId: 'VRM-009', date: '2026-12-03', shiftDate: '2026-12-03', shiftId: 'shift-930', status: 'Missing Punch', checkIn: '2026-12-03T10:25:00+05:30', checkOut: '', workingHours: 0 },
+        // 6 genuine full-day late arrivals: 3 Free + 2 Half-Day (#4,#5) + 1 LOP (#6) = 2.0 days basic deduction
+        { id: 'd4', employeeId: 'VRM-009', date: '2026-12-04', shiftDate: '2026-12-04', shiftId: 'shift-930', status: 'Late', checkIn: '2026-12-04T10:15:00+05:30', checkOut: '2026-12-04T19:15:00+05:30', workingHours: 9.0 },
+        { id: 'd5', employeeId: 'VRM-009', date: '2026-12-05', shiftDate: '2026-12-05', shiftId: 'shift-930', status: 'Late', checkIn: '2026-12-05T10:20:00+05:30', checkOut: '2026-12-05T19:20:00+05:30', workingHours: 9.0 },
+        { id: 'd6', employeeId: 'VRM-009', date: '2026-12-07', shiftDate: '2026-12-07', shiftId: 'shift-930', status: 'Late', checkIn: '2026-12-07T10:22:00+05:30', checkOut: '2026-12-07T19:22:00+05:30', workingHours: 9.0 },
+        { id: 'd7', employeeId: 'VRM-009', date: '2026-12-08', shiftDate: '2026-12-08', shiftId: 'shift-930', status: 'Late', checkIn: '2026-12-08T10:28:00+05:30', checkOut: '2026-12-08T19:28:00+05:30', workingHours: 9.0 },
+        { id: 'd8', employeeId: 'VRM-009', date: '2026-12-09', shiftDate: '2026-12-09', shiftId: 'shift-930', status: 'Late', checkIn: '2026-12-09T10:27:00+05:30', checkOut: '2026-12-09T19:27:00+05:30', workingHours: 9.0 },
+        { id: 'd9', employeeId: 'VRM-009', date: '2026-12-10', shiftDate: '2026-12-10', shiftId: 'shift-930', status: 'Late', checkIn: '2026-12-10T10:24:00+05:30', checkOut: '2026-12-10T19:24:00+05:30', workingHours: 9.0 },
+      ];
+
+      const fullBasic = 12000;
+      const calendarDays = 31;
+      const expectedDeduction = Math.round((fullBasic / calendarDays) * 2.0); // 774
+
+      const be = evaluateMonthlyLatePolicyForPayroll({
+        employee: emp,
+        attendanceRecords: decRecords,
+        policy: policy40,
+        shifts: [shift930],
+        assignedShift: shift930,
+        fullMonthlyBasic: fullBasic,
+        calendarDays,
+        payrollMonth: 12,
+        payrollYear: 2026,
+      });
+
+      const fe = evaluateAttendanceLateDeduction(
+        emp,
+        decRecords as any,
+        policy40,
+        fullBasic / calendarDays,
+        fullBasic,
+        [shift930],
+        { month: 12, year: 2026 }
+      );
+
+      expect(be.lateCount).toBe(6);
+      expect(fe.lateCount).toBe(6);
+      expect(be.halfDaysLateCount).toBe(2);
+      expect(fe.halfDaysLateCount).toBe(2);
+      expect(be.lopDaysLateCount).toBe(1);
+      expect(fe.lopDaysLateCount).toBe(1);
+      expect(be.deductionAmount).toBe(expectedDeduction);
+      expect(fe.deductionAmount).toBe(expectedDeduction);
     });
   });
 });

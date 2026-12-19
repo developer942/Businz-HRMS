@@ -1647,43 +1647,91 @@ export class WorkspaceRepository {
       return Number.isFinite(n) ? n : 0;
     };
 
+    const [hasLateCountCol, hasLateDedCol, hasLateDetailsCol, hasOtHoursCol, hasOtRateCol, hasOtVarCol] = await Promise.all([
+      hasDatabaseColumn('payroll_records', 'late_count').catch(() => false),
+      hasDatabaseColumn('payroll_records', 'late_attendance_deduction').catch(() => false),
+      hasDatabaseColumn('payroll_records', 'late_policy_details').catch(() => false),
+      hasDatabaseColumn('payroll_records', 'overtime_hours').catch(() => false),
+      hasDatabaseColumn('payroll_records', 'overtime_rate').catch(() => false),
+      hasDatabaseColumn('payroll_records', 'ot_variable_amount').catch(() => false),
+    ]);
+
+    const cols = [
+      'company_id', 'employee_id', 'payroll_month', 'basic_salary', 'allowances', 'bonus',
+      'tax_deduction', 'leave_deduction', 'working_days', 'present_days', 'paid_leaves',
+      'unpaid_leaves', 'net_salary', 'status',
+    ];
+    const vals: any[] = [
+      companyId,
+      emp.id,
+      record.payroll_month,
+      num(record.basic_salary),
+      num(record.allowances),
+      num(record.bonus),
+      num(record.tax_deduction),
+      num(record.leave_deduction),
+      num(record.working_days),
+      num(record.present_days),
+      num(record.paid_leaves),
+      num(record.unpaid_leaves),
+      num(record.net_salary),
+      normStatus,
+    ];
+    const updates = [
+      'company_id = EXCLUDED.company_id',
+      'basic_salary = EXCLUDED.basic_salary',
+      'allowances = EXCLUDED.allowances',
+      'bonus = EXCLUDED.bonus',
+      'tax_deduction = EXCLUDED.tax_deduction',
+      'leave_deduction = EXCLUDED.leave_deduction',
+      'working_days = EXCLUDED.working_days',
+      'present_days = EXCLUDED.present_days',
+      'paid_leaves = EXCLUDED.paid_leaves',
+      'unpaid_leaves = EXCLUDED.unpaid_leaves',
+      'net_salary = EXCLUDED.net_salary',
+      'status = EXCLUDED.status',
+      'updated_at = NOW()',
+    ];
+
+    if (hasLateCountCol && record.late_count !== undefined) {
+      cols.push('late_count');
+      vals.push(Math.max(0, Math.round(num(record.late_count))));
+      updates.push('late_count = EXCLUDED.late_count');
+    }
+    if (hasLateDedCol && record.late_attendance_deduction !== undefined) {
+      cols.push('late_attendance_deduction');
+      vals.push(num(record.late_attendance_deduction));
+      updates.push('late_attendance_deduction = EXCLUDED.late_attendance_deduction');
+    }
+    if (hasLateDetailsCol && record.late_policy_details !== undefined) {
+      cols.push('late_policy_details');
+      vals.push(record.late_policy_details ? String(record.late_policy_details) : null);
+      updates.push('late_policy_details = EXCLUDED.late_policy_details');
+    }
+    if (hasOtHoursCol && record.overtime_hours !== undefined) {
+      cols.push('overtime_hours');
+      vals.push(num(record.overtime_hours));
+      updates.push('overtime_hours = EXCLUDED.overtime_hours');
+    }
+    if (hasOtRateCol && record.overtime_rate !== undefined) {
+      cols.push('overtime_rate');
+      vals.push(num(record.overtime_rate));
+      updates.push('overtime_rate = EXCLUDED.overtime_rate');
+    }
+    if (hasOtVarCol && record.ot_variable_amount !== undefined) {
+      cols.push('ot_variable_amount');
+      vals.push(num(record.ot_variable_amount));
+      updates.push('ot_variable_amount = EXCLUDED.ot_variable_amount');
+    }
+
+    const placeholders = vals.map((_, i) => (i === 1 ? `$${i + 1}::uuid` : `$${i + 1}`)).join(',');
     const res = await query<any>(
-      `INSERT INTO public.payroll_records (
-         company_id, employee_id, payroll_month, basic_salary, allowances, bonus,
-         tax_deduction, leave_deduction, working_days, present_days, paid_leaves,
-         unpaid_leaves, net_salary, status
-       ) VALUES ($1,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+      `INSERT INTO public.payroll_records (${cols.join(', ')})
+       VALUES (${placeholders})
        ON CONFLICT (employee_id, payroll_month) DO UPDATE SET
-         company_id = EXCLUDED.company_id,
-         basic_salary = EXCLUDED.basic_salary,
-         allowances = EXCLUDED.allowances,
-         bonus = EXCLUDED.bonus,
-         tax_deduction = EXCLUDED.tax_deduction,
-         leave_deduction = EXCLUDED.leave_deduction,
-         working_days = EXCLUDED.working_days,
-         present_days = EXCLUDED.present_days,
-         paid_leaves = EXCLUDED.paid_leaves,
-         unpaid_leaves = EXCLUDED.unpaid_leaves,
-         net_salary = EXCLUDED.net_salary,
-         status = EXCLUDED.status,
-         updated_at = NOW()
+         ${updates.join(', ')}
        RETURNING *`,
-      [
-        companyId,
-        emp.id,
-        record.payroll_month,
-        num(record.basic_salary),
-        num(record.allowances),
-        num(record.bonus),
-        num(record.tax_deduction),
-        num(record.leave_deduction),
-        num(record.working_days),
-        num(record.present_days),
-        num(record.paid_leaves),
-        num(record.unpaid_leaves),
-        num(record.net_salary),
-        normStatus,
-      ]
+      vals
     );
     return { success: true, data: res.rows[0] };
   }

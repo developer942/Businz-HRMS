@@ -75,16 +75,23 @@ export function isEffectiveLateAttendanceRecord(
   const lateMinsRaw = rec.lateDurationMinutes ?? rec.late_duration_minutes;
   const hasExplicitZeroLateMins =
     lateMinsRaw !== undefined && lateMinsRaw !== null && Number.isFinite(Number(lateMinsRaw)) && Number(lateMinsRaw) <= 0;
+  if (statusNorm === 'present') {
+    // Authoritative Present + On Time / Within Grace / manual override / corrected rows MUST stay Present
+    // even if legacy DB rows carry a stale non-zero late_duration_minutes from before a correction.
+    if (
+      options?.isManualOverride ||
+      Boolean(rec.isCorrected ?? rec.is_corrected) ||
+      isNonLateAttendanceStatus(rec.lateStatus) ||
+      hasExplicitZeroLateMins
+    ) {
+      return false;
+    }
+    return Boolean(rec.lateStatus && !isNonLateAttendanceStatus(rec.lateStatus));
+  }
   const hasPositiveLateMins =
     lateMinsRaw !== undefined && lateMinsRaw !== null && Number.isFinite(Number(lateMinsRaw)) && Number(lateMinsRaw) > 0;
   if (hasPositiveLateMins) {
     return true;
-  }
-  if (
-    statusNorm === 'present' &&
-    (options?.isManualOverride || Boolean(rec.isCorrected ?? rec.is_corrected) || hasExplicitZeroLateMins)
-  ) {
-    return false;
   }
   return Boolean(rec.lateStatus && !isNonLateAttendanceStatus(rec.lateStatus));
 }
@@ -969,6 +976,8 @@ export function calculateCalendarDayPayrollAttendance(params: CalendarDayPayroll
       const isManualOverride =
         attMethodNorm === 'manual punch' ||
         attMethodNorm === 'manual' ||
+        attMethodNorm === 'manual correction' ||
+        Boolean(att.isCorrected ?? att.is_corrected) ||
         attReasonNorm.includes('manual attendance') ||
         attReasonNorm.includes('regularized from muster roll');
       const isHalfDayByHours =
@@ -1991,6 +2000,8 @@ export function buildEmployeeMonthlyAttendanceCalendar(
       const isManualOverrideLog =
         attMethodNormLog === 'manual punch' ||
         attMethodNormLog === 'manual' ||
+        attMethodNormLog === 'manual correction' ||
+        Boolean(att.isCorrected ?? att.is_corrected) ||
         attReasonNormLog.includes('manual attendance') ||
         attReasonNormLog.includes('regularized from muster roll');
 
