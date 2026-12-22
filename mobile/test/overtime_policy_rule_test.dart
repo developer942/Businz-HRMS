@@ -11,11 +11,12 @@ void main() {
     })>[
       (label: '9h 01m', workedMinutes: 541, expectedOffMins: 0, expectedOnMins: 0),
       (label: '9h 30m', workedMinutes: 570, expectedOffMins: 0, expectedOnMins: 0),
-      (label: '9h 31m', workedMinutes: 571, expectedOffMins: 31, expectedOnMins: 30),
-      (label: '11h 32m', workedMinutes: 692, expectedOffMins: 152, expectedOnMins: 150),
-      (label: '11h 45m', workedMinutes: 705, expectedOffMins: 165, expectedOnMins: 150),
-      (label: '11h 46m', workedMinutes: 706, expectedOffMins: 166, expectedOnMins: 180),
-      (label: '11h 59m', workedMinutes: 719, expectedOffMins: 179, expectedOnMins: 180),
+      (label: '9h 31m', workedMinutes: 571, expectedOffMins: 1, expectedOnMins: 0),
+      (label: '10h 00m', workedMinutes: 600, expectedOffMins: 30, expectedOnMins: 30),
+      (label: '11h 32m', workedMinutes: 692, expectedOffMins: 122, expectedOnMins: 120),
+      (label: '11h 45m', workedMinutes: 705, expectedOffMins: 135, expectedOnMins: 120),
+      (label: '11h 46m', workedMinutes: 706, expectedOffMins: 136, expectedOnMins: 150),
+      (label: '11h 59m', workedMinutes: 719, expectedOffMins: 149, expectedOnMins: 150),
     ];
 
     test('matches all acceptance matrix cases with 9h paid hours & 9h 30m eligibility', () {
@@ -121,6 +122,75 @@ void main() {
           expect(entries[i].employeeId, 'VRM-003');
         }
       }
+    });
+
+    test('separates Standard Working Hours (9h) and Rate Calc Hours (8h): 15000/30=500, /8=62.50, 10h worked - 9h30m = 30m = 31.25', () {
+      final employee = <String, dynamic>{
+        'id': 'emp-vrm-043',
+        'employeeId': 'VRM-043',
+        'firstName': 'Vijay',
+        'lastName': 'E',
+        'department': 'Production',
+        'salaryDetails': {'monthlyCtc': 15000, 'grossSalary': 15000},
+      };
+      final deptPolicies = <Map<String, dynamic>>[
+        {
+          'id': 'DOT-PROD',
+          'department': 'Production',
+          'otAllowed': true,
+          'standardShiftHours': 9,
+          'rateCalculationHoursPerDay': 8,
+        },
+      ];
+      final otPolicy = <String, dynamic>{
+        'id': 'OTP-001',
+        'enabled': true,
+        'wageBase': 'GROSS',
+        'divisorMode': 'CALENDAR_DAYS',
+        'defaultDailyPaidHours': 9,
+        'rateCalculationHoursPerDay': 8,
+        'otEligibleAfterMinutes': 570,
+        'roundOtToNearest30Mins': false,
+        'defaultMultiplier': '1x Salary',
+        'regularMultiplier': 1.0,
+        'effectiveFrom': '2026-01-01',
+      };
+
+      final elig = OvertimeCalculator.resolveEligibility(
+        employee: employee,
+        departmentOtPolicies: deptPolicies,
+        overtimePolicy: otPolicy,
+        dateIso: '2026-11-12',
+      );
+      expect(elig.standardShiftHours, 9.0);
+      expect(elig.paidWorkingMinutes, 540);
+      expect(elig.rateCalculationHours, 8.0);
+      expect(elig.otEligibleAfterMinutes, 570);
+
+      final entries = OvertimeCalculator.buildDailyEntries(
+        attendanceRecords: const [
+          {
+            'employeeId': 'VRM-043',
+            'date': '2026-11-12',
+            'checkIn': '09:00 AM',
+            'checkOut': '07:00 PM',
+            'workingHours': 10.0,
+            'status': 'Present',
+          },
+        ],
+        overtimeRecords: const [],
+        employees: [employee],
+        departmentOtPolicies: deptPolicies,
+        employeeOtPolicies: const [],
+        overtimePolicy: otPolicy,
+        month: 11,
+        year: 2026,
+      );
+
+      expect(entries.length, 1);
+      expect(entries.first.otHours, 0.5);
+      expect(entries.first.hourlyRate, 62.5);
+      expect(entries.first.amount, 31.25);
     });
   });
 }

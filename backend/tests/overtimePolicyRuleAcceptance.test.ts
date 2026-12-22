@@ -23,11 +23,12 @@ import { calculateEmployeePayroll as feCalculateEmployeePayroll } from '../../fr
 const ACCEPTANCE_MATRIX = [
   { label: '9h 01m', workedMinutes: 9 * 60 + 1, expectedOffMins: 0, expectedOnMins: 0 },
   { label: '9h 30m', workedMinutes: 9 * 60 + 30, expectedOffMins: 0, expectedOnMins: 0 },
-  { label: '9h 31m', workedMinutes: 9 * 60 + 31, expectedOffMins: 31, expectedOnMins: 30 },
-  { label: '11h 32m', workedMinutes: 11 * 60 + 32, expectedOffMins: 152, expectedOnMins: 150 },
-  { label: '11h 45m', workedMinutes: 11 * 60 + 45, expectedOffMins: 165, expectedOnMins: 150 },
-  { label: '11h 46m (midpoint+1)', workedMinutes: 11 * 60 + 46, expectedOffMins: 166, expectedOnMins: 180 },
-  { label: '11h 59m', workedMinutes: 11 * 60 + 59, expectedOffMins: 179, expectedOnMins: 180 },
+  { label: '9h 31m', workedMinutes: 9 * 60 + 31, expectedOffMins: 1, expectedOnMins: 0 },
+  { label: '10h 00m', workedMinutes: 10 * 60, expectedOffMins: 30, expectedOnMins: 30 },
+  { label: '11h 32m', workedMinutes: 11 * 60 + 32, expectedOffMins: 122, expectedOnMins: 120 },
+  { label: '11h 45m (midpoint)', workedMinutes: 11 * 60 + 45, expectedOffMins: 135, expectedOnMins: 120 },
+  { label: '11h 46m (midpoint+1)', workedMinutes: 11 * 60 + 46, expectedOffMins: 136, expectedOnMins: 150 },
+  { label: '11h 59m', workedMinutes: 11 * 60 + 59, expectedOffMins: 149, expectedOnMins: 150 },
 ] as const;
 
 const minutesToCheckOutTime = (startHour: number, totalElapsedMinutes: number): string => {
@@ -199,8 +200,8 @@ describe('BUSINZ HRMS Overtime Policy — Canonical Daily OT Acceptance Tests', 
       });
 
       expect(resOff.workedHours).toBe(11.75);
-      expect(resOff.potentialOtHours).toBe(2.75); // 2h 45m
-      expect(resOn.potentialOtHours).toBe(2.5); // 2h 30m (midpoint rounded down)
+      expect(resOff.potentialOtHours).toBe(2.25); // 11h 45m - 9h 30m = 2h 15m
+      expect(resOn.potentialOtHours).toBe(2.0); // 2h 15m midpoint rounded down -> 2h 00m
     });
   });
 
@@ -232,7 +233,7 @@ describe('BUSINZ HRMS Overtime Policy — Canonical Daily OT Acceptance Tests', 
         departmentOtPolicies: deptPolicies,
       });
       expect(prodOnDate.eligible).toBe(true);
-      expect(evaluateDailyOtWithPolicyContext(11 * 60 + 59, prodOnDate).otMinutes).toBe(180);
+      expect(evaluateDailyOtWithPolicyContext(11 * 60 + 59, prodOnDate).otMinutes).toBe(150);
 
       // Before effectiveFrom -> 0 OT
       const prodBeforeEffective = resolveBackendOvertimePolicyForEmployee({
@@ -284,7 +285,7 @@ describe('BUSINZ HRMS Overtime Policy — Canonical Daily OT Acceptance Tests', 
       });
       expect(customRule.paidWorkingMinutes).toBe(480);
       expect(customRule.eligibilityMinutes).toBe(525);
-      // 8h 45m exact -> 0; 8h 46m -> 46m OT (baseline 8h = 480m)
+      // 8h 45m exact -> 0; 8h 46m -> 1m OT (counted strictly after 8h 45m = 525m)
       expect(
         calculateDailyOvertimeFromWorkedMinutes({
           workedMinutes: 525,
@@ -300,7 +301,7 @@ describe('BUSINZ HRMS Overtime Policy — Canonical Daily OT Acceptance Tests', 
           eligibilityMinutes: customRule.eligibilityMinutes,
           roundToNearest30Minutes: false,
         }).otMinutes
-      ).toBe(46);
+      ).toBe(1);
     });
   });
 
@@ -418,7 +419,7 @@ describe('BUSINZ HRMS Overtime Policy — Canonical Daily OT Acceptance Tests', 
 
       const lockedScan = feIdentifyEligibleOvertime({
         employees: [employee],
-        attendanceRecords: [attendanceRecords[2]], // 9h 31m on 2026-11-03 -> 31m OT
+        attendanceRecords: [attendanceRecords[3]], // 10h 00m on 2026-11-04 -> 30m OT (10h - 9h 30m)
         existingOtRequests: [],
         departmentOtPolicies: deptPolicies,
         employeeOtPolicies: [],
@@ -432,7 +433,7 @@ describe('BUSINZ HRMS Overtime Policy — Canonical Daily OT Acceptance Tests', 
       const lockedReqs = lockedScan.eligibleNewRequests;
 
       expect(lockedReqs).toHaveLength(1);
-      expect(lockedReqs[0].otMinutes).toBe(31);
+      expect(lockedReqs[0].otMinutes).toBe(30);
       expect(lockedReqs[0].isBackdatedArrear).toBe(true);
       expect(lockedReqs[0].targetPayrollMonth).toBe('December');
       expect(lockedReqs[0].targetPayrollYear).toBe(2026);
@@ -545,6 +546,195 @@ describe('BUSINZ HRMS Overtime Policy — Canonical Daily OT Acceptance Tests', 
       );
 
       expect(fePayroll.overtimeAmount).toBe(181.48);
+    });
+  });
+
+  describe('6. Separate Standard Working Hours / Day (9h) vs Rate Calculation Hours / Day (8h)', () => {
+    const employee15k: any = {
+      id: 'emp-vrm-043',
+      employeeId: 'VRM-043',
+      firstName: 'Vijay',
+      lastName: 'E',
+      department: 'Production',
+      designation: 'Operator',
+      status: 'Active',
+      joiningDate: '2024-01-01',
+      basicSalary: 6000,
+      salaryDetails: { monthlyCtc: 15000, grossSalary: 15000 },
+      withPf: false,
+    };
+
+    const deptPolicies: any[] = [
+      {
+        id: 'DOT-PROD',
+        department: 'Production',
+        otAllowed: true,
+        standardShiftHours: 9,
+        rateCalculationHoursPerDay: 8,
+        effectiveFrom: '2026-01-01',
+      },
+    ];
+
+    const splitPolicy: any = {
+      id: 'OTP-001',
+      enabled: true,
+      wageBase: 'GROSS',
+      divisorMode: 'CALENDAR_DAYS',
+      defaultDailyPaidHours: 9,        // Standard working hours = 9h
+      rateCalculationHoursPerDay: 8,   // Hourly rate divisor = 8h (₹15000/30 = ₹500; ₹500/8 = ₹62.50/hr)
+      otEligibleAfterMinutes: 570,     // OT eligible after 9h 30m
+      roundOtToNearest30Mins: false,
+      defaultMultiplier: '1x Salary',
+      regularMultiplier: 1,
+      effectiveFrom: '2026-01-01',
+      enforceDailyOtCap: false,
+    };
+
+    it('computes ₹15,000 / 30 = ₹500, ₹500 / 8 = ₹62.50/hr, 10h worked - 9h 30m = 30m OT = ₹31.25 across Backend, Frontend & Payroll', () => {
+      // 1. Policy config keeps 9h standard and 8h rate calculation completely independent
+      const beCfg = resolvePolicyDailyOtConfig({ overtimePolicy: splitPolicy });
+      expect(beCfg.paidWorkingMinutes).toBe(540);
+      expect(beCfg.rateCalculationHours).toBe(8);
+      expect(beCfg.eligibilityMinutes).toBe(570);
+
+      const feElig = feResolveEligibility(employee15k, deptPolicies, [], splitPolicy, '2026-11-12');
+      expect(feElig.standardShiftHours).toBe(9);
+      expect(feElig.paidWorkingMinutes).toBe(540);
+      expect(feElig.rateCalculationHours).toBe(8);
+      expect(feElig.otEligibleAfterMinutes).toBe(570);
+
+      // 2. 10h worked on 2026-11-12 -> 30m OT (0.5h), OT amount = ₹31.25
+      const att10h: any = {
+        id: 'att-10h',
+        employeeId: 'VRM-043',
+        employeeName: 'Vijay E',
+        department: 'Production',
+        date: '2026-11-12',
+        shiftDate: '2026-11-12',
+        checkIn: '09:00 AM',
+        checkOut: '07:00 PM',
+        workingHours: 10,
+        status: 'Present',
+      };
+
+      const scan = feIdentifyEligibleOvertime({
+        employees: [employee15k],
+        attendanceRecords: [att10h],
+        existingOtRequests: [],
+        departmentOtPolicies: deptPolicies,
+        employeeOtPolicies: [],
+        overtimePolicy: splitPolicy,
+        payrollConfig: { salaryDivisorMode: 'CALENDAR_DAYS' } as any,
+        shifts: [],
+        lockedPayrollMonths: new Set(),
+      });
+      expect(scan.eligibleNewRequests).toHaveLength(1);
+      expect(scan.eligibleNewRequests[0].otMinutes).toBe(30);
+      expect(scan.eligibleNewRequests[0].otHours).toBe(0.5);
+      expect(scan.eligibleNewRequests[0].hourlyRate).toBe(62.5);
+      expect(scan.eligibleNewRequests[0].dailyPaidHoursUsed).toBe(8);
+      expect(scan.eligibleNewRequests[0].otAmount).toBe(31.25);
+
+      const report = feBuildMonthlyOtReport({
+        employee: employee15k,
+        attendanceRecords: [att10h],
+        overtimeRequests: [],
+        overtimePolicy: splitPolicy,
+        departmentOtPolicies: deptPolicies,
+        employeeOtPolicies: [],
+        payrollConfig: { salaryDivisorMode: 'CALENDAR_DAYS' } as any,
+        shifts: [],
+        month: 11,
+        year: 2026,
+      });
+      expect(report.totalApprovedOtHours).toBe(0.5);
+      expect(report.totalApprovedOtAmount).toBe(31.25);
+
+      // 3. Backend & Frontend Payroll match ₹31.25 using 8h rate divisor
+      const approvedOt = [
+        {
+          id: 'OTR-30M',
+          employeeId: 'VRM-043',
+          date: '2026-11-12',
+          status: 'Approved',
+          otHours: 0.5,
+          otMinutes: 30,
+          approvedOtHours: 0.5,
+          approvedOtMinutes: 30,
+          rateType: '1x Salary',
+        },
+      ];
+
+      const bePayroll = computeFullPayroll({
+        employeeId: 'VRM-043',
+        monthlySalary: 15000,
+        basicPercentage: 40,
+        daPercentage: 20,
+        conveyancePercentage: 5,
+        hraPercentage: 35,
+        payrollMonth: 11,
+        payrollYear: 2026,
+        withPf: false,
+        settings: {
+          standardWorkingDays: 30,
+          workingHoursPerDay: 9,
+          pfEmployeeRate: 12,
+          pfEmployerRate: 12,
+          pfWageCeiling: 15000,
+          esiEmployeeRate: 0.75,
+          esiEmployerRate: 3.25,
+          esiWageCeiling: 21000,
+          ptSlabs: [],
+          lopEnabled: false,
+          lateDeductionEnabled: false,
+          lateDeductionThreshold: 3,
+          lateDeductionType: 'HALF_DAY',
+          lateDeductionValue: 0,
+        },
+        overtimePolicy: splitPolicy,
+        departmentOtPolicies: deptPolicies,
+        employeeOtPolicies: [],
+        approvedOvertimeRecords: approvedOt,
+        attendance: { workingDays: 30, presentDays: 30, paidLeaveDays: 0, unpaidLeaveDays: 0, absentDays: 0, halfDays: 0, lopDays: 0 },
+        employeeContext: { id: 'emp-vrm-043', department: 'Production', designation: 'Operator', role: 'Employee' },
+      });
+      expect(bePayroll.calculationAudit?.overtimeAudit?.dailyPaidHours).toBe(8);
+      expect(bePayroll.calculationAudit?.overtimeAudit?.displayHourlyRate).toBe(62.5);
+      expect(bePayroll.overtimeAmount).toBe(31.25);
+
+      const fePayroll = feCalculateEmployeePayroll(
+        employee15k,
+        [],
+        [],
+        [],
+        [],
+        undefined,
+        undefined,
+        {
+          salaryDivisorMode: 'CALENDAR_DAYS',
+          pfEnabled: false,
+          esiEnabled: false,
+          ptEnabled: false,
+          components: [],
+        } as any,
+        'November',
+        2026,
+        [],
+        {
+          overtimePolicy: splitPolicy,
+          departmentOtPolicies: deptPolicies,
+          employeeOtPolicies: [],
+          overtimeRequests: approvedOt as any,
+        }
+      );
+      expect(fePayroll.overtimeDetails?.dailyPaidHours).toBe(8);
+      expect(fePayroll.overtimeAmount).toBe(31.25);
+
+      // 4. Changing Standard Working Hours (9h -> 10h) does NOT alter Rate Calc Hours (still 8h)
+      const modifiedStdPolicy = { ...splitPolicy, defaultDailyPaidHours: 10, otEligibleAfterMinutes: 600 };
+      const beCfgChangedStd = resolvePolicyDailyOtConfig({ overtimePolicy: modifiedStdPolicy });
+      expect(beCfgChangedStd.paidWorkingMinutes).toBe(600);
+      expect(beCfgChangedStd.rateCalculationHours).toBe(8);
     });
   });
 });

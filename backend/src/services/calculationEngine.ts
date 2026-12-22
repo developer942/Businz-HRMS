@@ -1262,7 +1262,7 @@ export function computeDepartmentAwareOvertime(params: {
     wageBaseAmount: 0,
     divisorMode: String(globalPolicy?.divisorMode || 'CALENDAR_DAYS'),
     divisorDays: calendarDays,
-    dailyPaidHours: Number(globalPolicy?.defaultDailyPaidHours || 9),
+    dailyPaidHours: Number(globalPolicy?.rateCalculationHoursPerDay || globalPolicy?.defaultDailyPaidHours || 9),
     multiplier: parseOtMultiplierValue(globalPolicy?.defaultMultiplier ?? globalPolicy?.regularMultiplier ?? 1),
     totalMinutes: 0,
     totalHours: 0,
@@ -1412,6 +1412,9 @@ export function computeDepartmentAwareOvertime(params: {
   });
 
   const effectiveDailyHours =
+    Number(matchedEmpPolicy?.customRateCalculationHours) ||
+    Number(globalPolicy?.rateCalculationHoursPerDay) ||
+    Number(matchedDeptPolicy?.rateCalculationHoursPerDay) ||
     Number(matchedEmpPolicy?.customShiftHours) ||
     Number(globalPolicy?.defaultDailyPaidHours) ||
     Number(matchedDeptPolicy?.standardShiftHours) ||
@@ -2652,7 +2655,11 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
         monthlyCtc: nominalCtc,
         fixedHourlyRate: otRate.toNumber() || 100,
         divisorDays: resolvedDivisor.divisorDays,
-        dailyPaidHours: input.earnings?.standardShiftHours || 9,
+        dailyPaidHours:
+          input.earnings?.rateCalculationHoursPerDay ||
+          input.overtimePolicy?.rateCalculationHoursPerDay ||
+          input.earnings?.standardShiftHours ||
+          9,
         multiplier: input.earnings?.overtimeMultiplier || '1x Salary',
       });
       otRate = new Decimal(enterpriseOt.hourlyRate);

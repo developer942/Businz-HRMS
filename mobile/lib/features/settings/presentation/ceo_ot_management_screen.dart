@@ -352,6 +352,8 @@ class _CeoOtManagementScreenState extends ConsumerState<CeoOtManagementScreen> {
     final fixedRate = (p['fixedRatePerHour'] as num?)?.toDouble() ?? 100;
     final divisor = (p['divisorMode'] ?? 'CALENDAR_DAYS').toString();
     final dailyHrs = (p['defaultDailyPaidHours'] as num?)?.toDouble() ?? 9;
+    final rateCalcHrs =
+        (p['rateCalculationHoursPerDay'] as num?)?.toDouble() ?? dailyHrs;
     final eligMins = (p['otEligibleAfterMinutes'] as num?)?.toInt() ?? 570;
     final multLabel = (p['defaultMultiplier'] ?? '2x Salary').toString();
     final round30 = p['roundOtToNearest30Mins'] == true;
@@ -443,8 +445,12 @@ class _CeoOtManagementScreenState extends ConsumerState<CeoOtManagementScreen> {
               const SizedBox(height: 10),
               DetailKeyValueRow(label: 'Wage Base', value: wageBase),
               DetailKeyValueRow(
-                label: 'Daily Paid Hours',
+                label: 'Standard Working Hours / Day',
                 value: '${dailyHrs.toStringAsFixed(1)} hrs',
+              ),
+              DetailKeyValueRow(
+                label: 'Rate Calculation Hours / Day',
+                value: '${rateCalcHrs.toStringAsFixed(1)} hrs',
               ),
               DetailKeyValueRow(
                 label: 'Caps (Daily / Monthly)',
@@ -866,6 +872,7 @@ class _OtPolicyEditorSheetState extends State<_OtPolicyEditorSheet> {
   late final TextEditingController _nameCtrl;
   late final TextEditingController _fixedRateCtrl;
   late final TextEditingController _paidHrsCtrl;
+  late final TextEditingController _rateCalcHrsCtrl;
   late final TextEditingController _eligHrsCtrl;
   late final TextEditingController _eligMinsCtrl;
   late final TextEditingController _minOtCtrl;
@@ -900,7 +907,18 @@ class _OtPolicyEditorSheetState extends State<_OtPolicyEditorSheet> {
           .toStringAsFixed(0),
     );
     final dailyHrs = (p['defaultDailyPaidHours'] as num?)?.toDouble() ?? 9;
-    _paidHrsCtrl = TextEditingController(text: dailyHrs.toStringAsFixed(0));
+    _paidHrsCtrl = TextEditingController(
+      text: dailyHrs == dailyHrs.roundToDouble()
+          ? dailyHrs.toStringAsFixed(0)
+          : dailyHrs.toStringAsFixed(1),
+    );
+    final rateCalcHrs =
+        (p['rateCalculationHoursPerDay'] as num?)?.toDouble() ?? dailyHrs;
+    _rateCalcHrsCtrl = TextEditingController(
+      text: rateCalcHrs == rateCalcHrs.roundToDouble()
+          ? rateCalcHrs.toStringAsFixed(0)
+          : rateCalcHrs.toStringAsFixed(1),
+    );
     final eligMins = (p['otEligibleAfterMinutes'] as num?)?.toInt() ?? 570;
     _eligHrsCtrl = TextEditingController(text: '${eligMins ~/ 60}');
     _eligMinsCtrl = TextEditingController(text: '${eligMins % 60}');
@@ -955,6 +973,7 @@ class _OtPolicyEditorSheetState extends State<_OtPolicyEditorSheet> {
     _nameCtrl.dispose();
     _fixedRateCtrl.dispose();
     _paidHrsCtrl.dispose();
+    _rateCalcHrsCtrl.dispose();
     _eligHrsCtrl.dispose();
     _eligMinsCtrl.dispose();
     _minOtCtrl.dispose();
@@ -978,8 +997,10 @@ class _OtPolicyEditorSheetState extends State<_OtPolicyEditorSheet> {
       return rate * otHrs;
     }
     final sal = double.tryParse(_previewSalaryCtrl.text) ?? 0;
-    final paidHrs =
-        (double.tryParse(_paidHrsCtrl.text) ?? 9).clamp(1.0, 24.0);
+    final rateCalcHrs = (double.tryParse(_rateCalcHrsCtrl.text) ??
+            double.tryParse(_paidHrsCtrl.text) ??
+            9)
+        .clamp(1.0, 24.0);
     final nowIst = OvertimeCalculator.istNow();
     final calDays = DateTime(nowIst.year, nowIst.month + 1, 0).day.toDouble();
     final divisor = switch (_divisorMode) {
@@ -987,13 +1008,15 @@ class _OtPolicyEditorSheetState extends State<_OtPolicyEditorSheet> {
       'FIXED_30' => 30.0,
       _ => calDays,
     };
-    final hourlyRate = (sal / divisor) / paidHrs;
+    final hourlyRate = (sal / divisor) / rateCalcHrs;
     return hourlyRate * _numericMultiplier * otHrs;
   }
 
   Future<void> _submit() async {
     final dailyHrs =
         (double.tryParse(_paidHrsCtrl.text) ?? 9).clamp(1.0, 24.0);
+    final rateCalcHrs =
+        (double.tryParse(_rateCalcHrsCtrl.text) ?? dailyHrs).clamp(1.0, 24.0);
     final eligMins = ((int.tryParse(_eligHrsCtrl.text) ?? 9) * 60 +
             (int.tryParse(_eligMinsCtrl.text) ?? 30))
         .clamp((dailyHrs * 60).round(), 1440);
@@ -1018,6 +1041,7 @@ class _OtPolicyEditorSheetState extends State<_OtPolicyEditorSheet> {
       ..['fixedRatePerHour'] = _isFixedHourly ? fixedRate : 0
       ..['divisorMode'] = _divisorMode
       ..['defaultDailyPaidHours'] = dailyHrs
+      ..['rateCalculationHoursPerDay'] = rateCalcHrs
       ..['otEligibleAfterMinutes'] = eligMins
       ..['roundOtToNearest30Mins'] = _round30
       ..['defaultMultiplier'] = multLabel
@@ -1061,6 +1085,7 @@ class _OtPolicyEditorSheetState extends State<_OtPolicyEditorSheet> {
               'approvalRequired': _approvalReq,
               'calculationMethod': 'Shift End Based',
               'standardShiftHours': dailyHrs,
+              'rateCalculationHoursPerDay': rateCalcHrs,
               'otEligibleAfterMinutes': eligMins,
               'roundOtToNearest30Mins': _round30,
               'defaultMultiplier': multLabel,
@@ -1235,13 +1260,29 @@ class _OtPolicyEditorSheetState extends State<_OtPolicyEditorSheet> {
                 Expanded(
                   child: TextField(
                     controller: _paidHrsCtrl,
-                    keyboardType: TextInputType.number,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
                     onChanged: (_) => setState(() {}),
                     decoration:
-                        ceoFieldDecoration(context, label: 'Paid Hrs/Day'),
+                        ceoFieldDecoration(context, label: 'Std Working Hrs/Day'),
                   ),
                 ),
                 const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: _rateCalcHrsCtrl,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    onChanged: (_) => setState(() {}),
+                    decoration:
+                        ceoFieldDecoration(context, label: 'Rate Calc Hrs/Day'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
                 Expanded(
                   child: TextField(
                     controller: _eligHrsCtrl,

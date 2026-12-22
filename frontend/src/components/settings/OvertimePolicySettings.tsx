@@ -117,6 +117,7 @@ export const OvertimePolicySettings: React.FC = () => {
             approvalRequired: overtimePolicy.approvalRequired ?? true,
             calculationMethod: 'Shift End Based' as const,
             standardShiftHours: overtimePolicy.defaultDailyPaidHours || 9,
+            rateCalculationHoursPerDay: overtimePolicy.rateCalculationHoursPerDay || overtimePolicy.defaultDailyPaidHours || 9,
             otEligibleAfterMinutes: overtimePolicy.otEligibleAfterMinutes,
             roundOtToNearest30Mins: overtimePolicy.roundOtToNearest30Mins,
           };
@@ -203,6 +204,7 @@ export const OvertimePolicySettings: React.FC = () => {
   const [draftFixedHourlyRate, setDraftFixedHourlyRate] = useState<string>('100');
   const [draftDivisorMode, setDraftDivisorMode] = useState<OtSalaryDivisorMode>('CALENDAR_DAYS');
   const [draftPaidHoursPerDay, setDraftPaidHoursPerDay] = useState<string>('9');
+  const [draftRateCalcHoursPerDay, setDraftRateCalcHoursPerDay] = useState<string>('9');
   const [draftEligibleAfterHours, setDraftEligibleAfterHours] = useState<string>('9');
   const [draftEligibleAfterMins, setDraftEligibleAfterMins] = useState<string>('30');
   const [draftRoundOtToNearest30Mins, setDraftRoundOtToNearest30Mins] = useState<boolean>(false);
@@ -284,6 +286,13 @@ export const OvertimePolicySettings: React.FC = () => {
     const paidHrs = String(paidHrsNum);
     setDraftPaidHoursPerDay(paidHrs);
 
+    const rateCalcHrsNum =
+      Number(overtimePolicy.rateCalculationHoursPerDay) > 0
+        ? Number(overtimePolicy.rateCalculationHoursPerDay)
+        : paidHrsNum;
+    const rateCalcHrs = String(rateCalcHrsNum);
+    setDraftRateCalcHoursPerDay(rateCalcHrs);
+
     const hasExplicitElig =
       overtimePolicy.otEligibleAfterMinutes !== undefined &&
       overtimePolicy.otEligibleAfterMinutes !== null &&
@@ -316,11 +325,11 @@ export const OvertimePolicySettings: React.FC = () => {
       ...(payrollSettingsConfig?.payslipOvertimeVisibility || {}),
     });
 
-    // Reset sample preview to clean benchmark defaults (₹15,000, Nov 2026, 9 hrs, 10 OT hrs)
+    // Reset sample preview to clean benchmark defaults (₹15,000, Nov 2026, saved Rate Calc Hrs/Day, 0.5 OT hrs)
     setPreviewSalary('15000');
     setPreviewMonth('2026-11');
-    setPreviewPaidHours(paidHrs);
-    setPreviewOtHours('10');
+    setPreviewPaidHours(rateCalcHrs);
+    setPreviewOtHours('0.5');
 
     // Clone employee exceptions for draft editing
     setDraftEmployeeExceptions(activeEmployeeExceptions.map(e => ({ ...e })));
@@ -375,7 +384,7 @@ export const OvertimePolicySettings: React.FC = () => {
     const salaryNum = Math.max(0, Number(String(previewSalary).replace(/,/g, '')) || 0);
     const paidHoursNum = Math.max(
       1,
-      Number(previewPaidHours) || Number(draftPaidHoursPerDay) || 9
+      Number(previewPaidHours) || Number(draftRateCalcHoursPerDay) || Number(draftPaidHoursPerDay) || 9
     );
     const otHoursNum = Math.max(0, Number(previewOtHours) || 0);
 
@@ -388,6 +397,7 @@ export const OvertimePolicySettings: React.FC = () => {
       fixedHourlyRate: Math.max(0, Number(draftFixedHourlyRate) || 100),
       divisor: divisorDays,
       dailyPaidHours: paidHoursNum,
+      rateCalculationHours: paidHoursNum,
       multiplier: draftMultiplier,
       month: monthNum,
       year: yearNum,
@@ -407,12 +417,26 @@ export const OvertimePolicySettings: React.FC = () => {
           ? '1.5×'
           : '1×';
 
+    const stdHrsNum = Math.max(1, Number(draftPaidHoursPerDay) || 9);
+    const eligH = parseInt(draftEligibleAfterHours, 10) || 0;
+    const eligM = parseInt(draftEligibleAfterMins, 10) || 0;
+    const eligTotalMins = Math.max(Math.round(stdHrsNum * 60), eligH * 60 + eligM);
+    const sampleWorkedMins = eligTotalMins + 30;
+    const sampleOtMins = 30;
+    const sampleOtAmt = Math.round((((calc.baseHourlyRate * calc.multiplierFactor) * (sampleOtMins / 60)) + Number.EPSILON) * 100) / 100;
+
     return {
       divisorDays,
       dailyRate,
       baseHourlyRate: calc.baseHourlyRate,
       shortMultiplier,
       otAmount: calc.overtimeAmount,
+      paidHoursNum,
+      stdHrsNum,
+      eligTotalMins,
+      sampleWorkedMins,
+      sampleOtMins,
+      sampleOtAmt,
     };
   }, [
     previewSalary,
@@ -420,6 +444,9 @@ export const OvertimePolicySettings: React.FC = () => {
     previewPaidHours,
     previewOtHours,
     draftPaidHoursPerDay,
+    draftRateCalcHoursPerDay,
+    draftEligibleAfterHours,
+    draftEligibleAfterMins,
     draftDivisorMode,
     draftCalcMethod,
     draftWageBase,
@@ -523,7 +550,13 @@ export const OvertimePolicySettings: React.FC = () => {
 
     const paidHoursNum = Number(draftPaidHoursPerDay);
     if (!Number.isFinite(paidHoursNum) || paidHoursNum <= 0 || paidHoursNum > 24) {
-      setModalError('Paid Working Hours / Day must be a valid number between 1 and 24 hours.');
+      setModalError('Standard Working Hours / Day must be a valid number between 1 and 24 hours.');
+      return;
+    }
+
+    const rateCalcHoursNum = Number(draftRateCalcHoursPerDay);
+    if (!Number.isFinite(rateCalcHoursNum) || rateCalcHoursNum <= 0 || rateCalcHoursNum > 24) {
+      setModalError('Rate Calculation Hours / Day must be a valid number between 1 and 24 hours.');
       return;
     }
 
@@ -547,7 +580,7 @@ export const OvertimePolicySettings: React.FC = () => {
     const eligibilityMinutes = eligHoursNum * 60 + eligMinsNum;
     if (eligibilityMinutes < paidWorkingMinutes || eligibilityMinutes > 24 * 60) {
       setModalError(
-        `OT Eligible After (${formatMinutesCompact(eligibilityMinutes)}) must be greater than or equal to Paid Working Hours / Day (${formatMinutesCompact(paidWorkingMinutes)}) and at most 24h.`
+        `OT Eligible After (${formatMinutesCompact(eligibilityMinutes)}) must be greater than or equal to Standard Working Hours / Day (${formatMinutesCompact(paidWorkingMinutes)}) and at most 24h.`
       );
       return;
     }
@@ -578,6 +611,7 @@ export const OvertimePolicySettings: React.FC = () => {
         draftCalcMethod === 'FIXED_HOURLY' ? fixedRateNum : overtimePolicy.fixedRatePerHour || 100,
       divisorMode: draftDivisorMode,
       defaultDailyPaidHours: paidHoursNum,
+      rateCalculationHoursPerDay: rateCalcHoursNum,
       otEligibleAfterMinutes: eligibilityMinutes,
       roundOtToNearest30Mins: draftRoundOtToNearest30Mins,
       defaultMultiplier: draftMultiplier,
@@ -600,6 +634,7 @@ export const OvertimePolicySettings: React.FC = () => {
         ...dept,
         otAllowed: isSelected,
         standardShiftHours: paidHoursNum,
+        rateCalculationHoursPerDay: rateCalcHoursNum,
         otEligibleAfterMinutes: eligibilityMinutes,
         roundOtToNearest30Mins: draftRoundOtToNearest30Mins,
         approvalRequired: draftApprovalRequired,
@@ -635,6 +670,7 @@ export const OvertimePolicySettings: React.FC = () => {
           department: dept.department,
           otAllowed: dept.otAllowed,
           standardShiftHours: paidHoursNum,
+          rateCalculationHoursPerDay: rateCalcHoursNum,
           otEligibleAfterMinutes: eligibilityMinutes,
           roundOtToNearest30Mins: draftRoundOtToNearest30Mins,
           approvalRequired: draftApprovalRequired,
@@ -699,8 +735,10 @@ export const OvertimePolicySettings: React.FC = () => {
       : 'GROSS';
   const savedDivisorMode: OtSalaryDivisorMode = overtimePolicy.divisorMode || 'CALENDAR_DAYS';
   const savedDailyRule = resolvePolicyDailyOtConfig({ overtimePolicy });
+  const savedRateCalcHours = savedDailyRule.rateCalculationHours;
   const savedEligibleAfterMinutes = savedDailyRule.eligibilityMinutes;
   const savedRoundOtToNearest30 = savedDailyRule.roundToNearest30Minutes;
+  const savedSampleHourlyRate = Math.round((((15000 / 30) / Math.max(1, savedRateCalcHours)) + Number.EPSILON) * 100) / 100;
   const savedMultiplier = resolvePolicyMultiplierLabel(
     overtimePolicy.defaultMultiplier,
     overtimePolicy.regularMultiplier
@@ -735,13 +773,14 @@ export const OvertimePolicySettings: React.FC = () => {
     const eligM = parseInt(draftEligibleAfterMins, 10) || 0;
     const eligStr = eligM > 0 ? `${eligH}h ${eligM}m` : `${eligH}h`;
     const multShort = draftMultiplier.replace(' Salary', '').replace('x', '×');
-    return `${draftSelectedDepts.length} depts · >${eligStr} · ${multShort} · 30m round ${draftRoundOtToNearest30Mins ? 'ON' : 'OFF'}`;
+    return `${draftSelectedDepts.length} depts · Std ${draftPaidHoursPerDay || '9'}h · Rate ÷${draftRateCalcHoursPerDay || '9'}h · >${eligStr} · ${multShort}`;
   }, [
     draftSelectedDepts.length,
+    draftPaidHoursPerDay,
+    draftRateCalcHoursPerDay,
     draftEligibleAfterHours,
     draftEligibleAfterMins,
     draftMultiplier,
-    draftRoundOtToNearest30Mins,
   ]);
 
   return (
@@ -823,7 +862,7 @@ export const OvertimePolicySettings: React.FC = () => {
                 </div>
                 <p className="lm-card-desc">
                   {isSalaryBased
-                    ? 'Formula: Eligible Monthly Wages ÷ Month Days ÷ Paid Daily Hours × Approved OT × Multiplier'
+                    ? 'Formula: Eligible Monthly Wages ÷ Month Days ÷ Rate Calc Hours × Approved OT × Multiplier'
                     : `Formula: ₹${overtimePolicy.fixedRatePerHour || 100}/hr × Approved OT Hours × Multiplier`}
                 </p>
               </div>
@@ -873,9 +912,16 @@ export const OvertimePolicySettings: React.FC = () => {
             </div>
 
             <div>
-              <span className="lm-metric-label">Paid Working Hours / Day</span>
+              <span className="lm-metric-label">Standard Working Hours / Day</span>
               <div data-testid="saved-ot-paid-hours" className="lm-metric-value">
                 {formatMinutesCompact(savedDailyRule.paidWorkingMinutes)} / day
+              </div>
+            </div>
+
+            <div>
+              <span className="lm-metric-label">Rate Calculation Hours / Day</span>
+              <div data-testid="saved-ot-rate-calc-hours" className="lm-metric-value is-accent">
+                {formatMinutesCompact(Math.round(savedRateCalcHours * 60))} / day
               </div>
             </div>
 
@@ -883,18 +929,6 @@ export const OvertimePolicySettings: React.FC = () => {
               <span className="lm-metric-label">OT Eligible After</span>
               <div data-testid="saved-ot-eligible-after" className="lm-metric-value is-accent">
                 &gt; {formatMinutesCompact(savedEligibleAfterMinutes)}
-              </div>
-            </div>
-
-            <div>
-              <span className="lm-metric-label">Round OT (Nearest 30m)</span>
-              <div style={{ marginTop: '4px' }}>
-                <span
-                  data-testid="saved-ot-rounding-status"
-                  className={`at-pill-badge${savedRoundOtToNearest30 ? ' is-teal' : ''}`}
-                >
-                  {savedRoundOtToNearest30 ? 'ON (Midpoint Down)' : 'OFF (Exact Minutes)'}
-                </span>
               </div>
             </div>
 
@@ -913,6 +947,14 @@ export const OvertimePolicySettings: React.FC = () => {
             <span className="lm-rule-chip is-scope">
               <Calendar size={12} />
               Effective {formatDateDisplay(savedEffectiveFrom)}
+            </span>
+
+            <span
+              data-testid="saved-ot-rounding-status"
+              className="lm-rule-chip"
+            >
+              <Clock size={12} />
+              30m Rounding: {savedRoundOtToNearest30 ? 'ON (Midpoint Down)' : 'OFF (Exact Minutes)'}
             </span>
 
             <span className="lm-rule-chip">
@@ -970,8 +1012,8 @@ export const OvertimePolicySettings: React.FC = () => {
             </div>
 
             <span style={{ fontSize: '0.75rem', color: '#64748B' }}>
-              Sample ₹15,000 (30d · 9h):{' '}
-              <strong style={{ color: '#1E293B' }}>₹55.56/hr</strong>
+              Sample ₹15,000 (30d · {savedRateCalcHours}h calc):{' '}
+              <strong style={{ color: '#1E293B' }}>₹{savedSampleHourlyRate.toFixed(2)}/hr</strong>
             </span>
           </div>
         </div>
@@ -1399,12 +1441,12 @@ export const OvertimePolicySettings: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* 5 & 6. Paid Working Hours / Day | OT Eligible After */}
+                  {/* 5 & 6. Standard Working Hours / Day | Rate Calculation Hours / Day (Independent Saved Fields) */}
                   <div className="lm-form-grid-2">
                     <div>
                       <label className="lm-field-label" htmlFor="ot-paid-hours">
                         <span>
-                          Paid Working Hours / Day <span style={{ color: '#EF4444' }}>*</span>
+                          Standard Working Hours / Day <span style={{ color: '#EF4444' }}>*</span>
                         </span>
                       </label>
                       <div className="at-unit-field">
@@ -1416,18 +1458,45 @@ export const OvertimePolicySettings: React.FC = () => {
                           max={24}
                           step="0.5"
                           value={draftPaidHoursPerDay}
+                          onChange={e => setDraftPaidHoursPerDay(e.target.value)}
+                        />
+                        <span className="at-unit-suffix">hrs</span>
+                      </div>
+                      <div style={{ fontSize: '0.7rem', color: '#64748B', marginTop: '4px' }}>
+                        Employee standard shift duration (e.g. 9h) — independent of rate divisor
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="lm-field-label" htmlFor="ot-rate-calc-hours">
+                        <span>
+                          Rate Calculation Hours / Day <span style={{ color: '#EF4444' }}>*</span>
+                        </span>
+                      </label>
+                      <div className="at-unit-field">
+                        <input
+                          id="ot-rate-calc-hours"
+                          data-testid="ot-rate-calc-hours-input"
+                          type="number"
+                          min={1}
+                          max={24}
+                          step="0.5"
+                          value={draftRateCalcHoursPerDay}
                           onChange={e => {
-                            setDraftPaidHoursPerDay(e.target.value);
+                            setDraftRateCalcHoursPerDay(e.target.value);
                             setPreviewPaidHours(e.target.value);
                           }}
                         />
                         <span className="at-unit-suffix">hrs</span>
                       </div>
                       <div style={{ fontSize: '0.7rem', color: '#64748B', marginTop: '4px' }}>
-                        Hourly salary rate &amp; OT baseline (e.g. 9h)
+                        Paid Hrs / Day for hourly rate (Daily Salary ÷ this, e.g. ₹500 ÷ 8 = ₹62.50/hr)
                       </div>
                     </div>
+                  </div>
 
+                  {/* 6b. OT Eligible After | Effective From */}
+                  <div className="lm-form-grid-2" style={{ alignItems: 'start' }}>
                     <div>
                       <label className="lm-field-label" htmlFor="ot-eligible-hours">
                         <span>
@@ -1463,7 +1532,27 @@ export const OvertimePolicySettings: React.FC = () => {
                         </div>
                       </div>
                       <div style={{ fontSize: '0.7rem', color: '#64748B', marginTop: '4px' }}>
-                        Qualifies when worked time exceeds this threshold
+                        OT counts strictly after this worked time (e.g. 10h worked − 9h 30m = 30m OT)
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="lm-field-label" htmlFor="ot-effective-from">
+                        <span>
+                          Effective From <span style={{ color: '#EF4444' }}>*</span>
+                        </span>
+                      </label>
+                      <input
+                        id="ot-effective-from"
+                        data-testid="ot-effective-from-input"
+                        type="date"
+                        className="lm-input"
+                        value={draftEffectiveFrom}
+                        onChange={e => setDraftEffectiveFrom(e.target.value)}
+                        required
+                      />
+                      <div style={{ fontSize: '0.7rem', color: '#64748B', marginTop: '4px' }}>
+                        Policy applies to attendance from this date onwards
                       </div>
                     </div>
                   </div>
@@ -1476,8 +1565,8 @@ export const OvertimePolicySettings: React.FC = () => {
                       </div>
                       <div style={{ fontSize: '0.72rem', color: '#64748B', marginTop: '2px', lineHeight: 1.4 }}>
                         {draftRoundOtToNearest30Mins
-                          ? 'Rounds daily OT to nearest 30m (15m midpoint rounds down, e.g. 2h 45m → 2h 30m, 2h 46m → 3h 00m).'
-                          : 'Keeps exact daily OT minutes after eligibility (worked minutes − paid hours).'}
+                          ? 'Rounds daily OT to nearest 30m (15m midpoint rounds down, e.g. 2h 15m → 2h 00m, 2h 16m → 2h 30m).'
+                          : 'Keeps exact daily OT minutes after eligibility (worked minutes − OT eligible after).'}
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
@@ -1507,58 +1596,39 @@ export const OvertimePolicySettings: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* 8. Effective From | Policy Status */}
-                  <div className="lm-form-grid-2" style={{ alignItems: 'end' }}>
+                  {/* 8. Policy Status */}
+                  <div
+                    style={{
+                      height: '44px',
+                      padding: '0 14px',
+                      borderRadius: '10px',
+                      border: '1px solid #E7ECF3',
+                      backgroundColor: '#F8FAFC',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                    }}
+                  >
                     <div>
-                      <label className="lm-field-label" htmlFor="ot-effective-from">
-                        <span>
-                          Effective From <span style={{ color: '#EF4444' }}>*</span>
-                        </span>
-                      </label>
-                      <input
-                        id="ot-effective-from"
-                        data-testid="ot-effective-from-input"
-                        type="date"
-                        className="lm-input"
-                        value={draftEffectiveFrom}
-                        onChange={e => setDraftEffectiveFrom(e.target.value)}
-                        required
-                      />
+                      <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#1E293B' }}>
+                        Policy Status
+                      </span>
+                      <span style={{ fontSize: '0.75rem', color: '#64748B', marginLeft: '8px' }}>
+                        ({draftEnabled ? 'Enabled' : 'Disabled'})
+                      </span>
                     </div>
-
-                    <div>
-                      <div className="lm-field-label">
-                        <span>Policy Status</span>
-                      </div>
-                      <div
-                        style={{
-                          height: '40px',
-                          padding: '0 12px',
-                          borderRadius: '10px',
-                          border: '1px solid #E7ECF3',
-                          backgroundColor: '#F8FAFC',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                        }}
-                      >
-                        <span style={{ fontSize: '0.82rem', fontWeight: 600, color: draftEnabled ? '#1E293B' : '#64748B' }}>
-                          {draftEnabled ? 'Enabled' : 'Disabled'}
-                        </span>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={draftEnabled}
-                          aria-label="Policy Status"
-                          data-testid="ot-policy-status-toggle"
-                          onClick={() => setDraftEnabled(prev => !prev)}
-                          className={`lm-switch-track${draftEnabled ? ' is-on' : ''}`}
-                          style={{ border: 'none', padding: 0, cursor: 'pointer' }}
-                        >
-                          <span className="lm-switch-thumb" />
-                        </button>
-                      </div>
-                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={draftEnabled}
+                      aria-label="Policy Status"
+                      data-testid="ot-policy-status-toggle"
+                      onClick={() => setDraftEnabled(prev => !prev)}
+                      className={`lm-switch-track${draftEnabled ? ' is-on' : ''}`}
+                      style={{ border: 'none', padding: 0, cursor: 'pointer' }}
+                    >
+                      <span className="lm-switch-thumb" />
+                    </button>
                   </div>
 
                   {/* 9. CALCULATION PREVIEW (Always un-squished, height >= 170px) */}
@@ -1624,7 +1694,7 @@ export const OvertimePolicySettings: React.FC = () => {
 
                         <div>
                           <label style={{ display: 'block', fontSize: '0.7rem', fontWeight: 600, color: '#64748B', marginBottom: '4px' }}>
-                            Paid Hrs / Day
+                            Rate Calc Hrs / Day
                           </label>
                           <input
                             type="number"
@@ -1632,8 +1702,12 @@ export const OvertimePolicySettings: React.FC = () => {
                             max={24}
                             step="0.5"
                             className="ot-preview-input"
+                            data-testid="ot-preview-rate-calc-hours-input"
                             value={previewPaidHours}
-                            onChange={e => setPreviewPaidHours(e.target.value)}
+                            onChange={e => {
+                              setPreviewPaidHours(e.target.value);
+                              setDraftRateCalcHoursPerDay(e.target.value);
+                            }}
                           />
                         </div>
 
@@ -1686,6 +1760,25 @@ export const OvertimePolicySettings: React.FC = () => {
                             })}
                           </div>
                         </div>
+                      </div>
+
+                      {/* Live Worked-Hours Example confirming Standard Hrs, Rate Calc Hrs & OT Eligible After */}
+                      <div
+                        style={{
+                          fontSize: '0.72rem',
+                          color: '#475569',
+                          backgroundColor: '#F8FAFC',
+                          border: '1px solid #E2E8F0',
+                          borderRadius: '8px',
+                          padding: '8px 10px',
+                          lineHeight: 1.45,
+                        }}
+                      >
+                        <strong style={{ color: '#0E7490' }}>Rule Check:</strong>{' '}
+                        Standard {formatMinutesCompact(Math.round(previewResult.stdHrsNum * 60))} · Rate ÷{previewResult.paidHoursNum}h (₹{previewResult.baseHourlyRate.toFixed(2)}/hr) · Working{' '}
+                        <strong>{formatMinutesCompact(previewResult.sampleWorkedMins)}</strong> (OT Eligible After &gt;{formatMinutesCompact(previewResult.eligTotalMins)}) ={' '}
+                        <strong>{formatMinutesCompact(previewResult.sampleOtMins)} OT</strong> →{' '}
+                        <strong style={{ color: '#15803D' }}>₹{previewResult.sampleOtAmt.toFixed(2)}</strong>
                       </div>
                     </div>
                   </div>

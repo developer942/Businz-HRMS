@@ -212,6 +212,7 @@ export interface AdditionalEarningsInput {
   overtimeWageBase?: OtWageBaseMode;
   overtimeMultiplier?: OtCalculationMultiplier | number;
   standardShiftHours?: number;
+  rateCalculationHoursPerDay?: number;
   bonus?: number;
   incentive?: number;
   commission?: number;

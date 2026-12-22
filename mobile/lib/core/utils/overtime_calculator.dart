@@ -39,6 +39,7 @@ class OvertimeEligibility {
     required this.defaultMultiplier,
     required this.otHourlyRate,
     required this.standardShiftHours,
+    required this.rateCalculationHours,
     required this.paidWorkingMinutes,
     required this.otEligibleAfterMinutes,
     required this.roundOtToNearest30Mins,
@@ -55,6 +56,7 @@ class OvertimeEligibility {
   final String defaultMultiplier;
   final double otHourlyRate;
   final double standardShiftHours;
+  final double rateCalculationHours;
   final int paidWorkingMinutes;
   final int otEligibleAfterMinutes;
   final bool roundOtToNearest30Mins;
@@ -203,7 +205,7 @@ class OvertimeCalculator {
 
   /// Mirrors Web/Backend `calculateDailyOvertimeFromWorkedMinutes`:
   /// - If workedMinutes <= eligibilityMinutes -> rawOtMinutes = 0.
-  /// - If workedMinutes > eligibilityMinutes -> rawOtMinutes = workedMinutes - paidWorkingMinutes.
+  /// - If workedMinutes > eligibilityMinutes -> rawOtMinutes = workedMinutes - eligibilityMinutes.
   /// - Rounding switch applied once after eligibility check (midpoint rounds down).
   static DailyOtCalculationResult calculateDailyOvertimeFromWorkedMinutes({
     required int workedMinutes,
@@ -221,7 +223,7 @@ class OvertimeCalculator {
         : safePaid;
 
     final qualifies = otEligible && safeWorked > safeElig;
-    final rawOt = qualifies ? (safeWorked - safePaid) : 0;
+    final rawOt = qualifies ? (safeWorked - safeElig) : 0;
     var finalOt = (qualifies && rawOt > 0 && roundToNearest30Minutes)
         ? roundOtMinutesToNearest30MidpointDown(rawOt)
         : rawOt;
@@ -370,6 +372,13 @@ class OvertimeCalculator {
       fallbackShiftHours,
       9.0,
     ]);
+    final rateCalculationHours = _firstPositive([
+      empPolicy?['customRateCalculationHours'],
+      overtimePolicy?['rateCalculationHoursPerDay'],
+      deptPolicy?['rateCalculationHoursPerDay'],
+      baseShiftHours,
+      9.0,
+    ]);
     final paidWorkingMinutes = (baseShiftHours * 60).round().clamp(1, 1440);
     final rawEligMins = _num(
       empPolicy?['otEligibleAfterMinutes'] ??
@@ -429,6 +438,7 @@ class OvertimeCalculator {
           defaultMultiplier: baseMultiplier,
           otHourlyRate: baseHourlyRate,
           standardShiftHours: baseShiftHours,
+          rateCalculationHours: rateCalculationHours,
           paidWorkingMinutes: paidWorkingMinutes,
           otEligibleAfterMinutes: otEligibleAfterMinutes,
           roundOtToNearest30Mins: roundOtToNearest30Mins,
@@ -615,9 +625,14 @@ class OvertimeCalculator {
               .toUpperCase(),
       payrollConfig: payrollConfig,
     );
-    final dailyPaidHours = eligibility.standardShiftHours > 0
-        ? eligibility.standardShiftHours
-        : _firstPositive([overtimePolicy?['defaultDailyPaidHours'], 9.0]);
+    final dailyPaidHours = eligibility.rateCalculationHours > 0
+        ? eligibility.rateCalculationHours
+        : _firstPositive([
+            overtimePolicy?['rateCalculationHoursPerDay'],
+            eligibility.standardShiftHours,
+            overtimePolicy?['defaultDailyPaidHours'],
+            9.0,
+          ]);
 
     final wageBaseMode = eligibility.wageBase.isNotEmpty
         ? eligibility.wageBase

@@ -21,6 +21,7 @@ export interface BackendOvertimePolicyContext {
   reason: string;
   paidWorkingHours: number;
   paidWorkingMinutes: number;
+  rateCalculationHours: number;
   eligibilityMinutes: number;
   roundToNearest30Minutes: boolean;
   enforceDailyOtCap: boolean;
@@ -129,6 +130,7 @@ export function resolveBackendOvertimePolicyForEmployee(params: {
     reason,
     paidWorkingHours: dailyConfig.paidWorkingMinutes / 60,
     paidWorkingMinutes: dailyConfig.paidWorkingMinutes,
+    rateCalculationHours: dailyConfig.rateCalculationHours,
     eligibilityMinutes: dailyConfig.eligibilityMinutes,
     roundToNearest30Minutes: dailyConfig.roundToNearest30Minutes,
     enforceDailyOtCap,

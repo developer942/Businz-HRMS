@@ -2610,9 +2610,17 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === "object") {
           const parsedPaidHrs = Number(parsed.defaultDailyPaidHours) || INITIAL_OVERTIME_POLICY.defaultDailyPaidHours || 9;
+          const parsedRateCalcHrs =
+            parsed.rateCalculationHoursPerDay !== undefined &&
+            parsed.rateCalculationHoursPerDay !== null &&
+            Number(parsed.rateCalculationHoursPerDay) > 0
+              ? Number(parsed.rateCalculationHoursPerDay)
+              : undefined;
           return {
             ...INITIAL_OVERTIME_POLICY,
             ...parsed,
+            defaultDailyPaidHours: parsedPaidHrs,
+            ...(parsedRateCalcHrs !== undefined ? { rateCalculationHoursPerDay: parsedRateCalcHrs } : {}),
             otEligibleAfterMinutes:
               parsed.otEligibleAfterMinutes !== undefined && parsed.otEligibleAfterMinutes !== null
                 ? Number(parsed.otEligibleAfterMinutes)
@@ -15035,6 +15043,12 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           const rawOtPol = settings.overtime_policy_data;
           const isLegacyV1 = Number(rawOtPol.version || 1) < 2;
           const resolvedPaidHrs = Number(rawOtPol.defaultDailyPaidHours) || 9;
+          const resolvedRateCalcHrs =
+            rawOtPol.rateCalculationHoursPerDay !== undefined &&
+            rawOtPol.rateCalculationHoursPerDay !== null &&
+            Number(rawOtPol.rateCalculationHoursPerDay) > 0
+              ? Number(rawOtPol.rateCalculationHoursPerDay)
+              : undefined;
           const preservedEligAfterMins =
             rawOtPol.otEligibleAfterMinutes !== undefined && rawOtPol.otEligibleAfterMinutes !== null
               ? Number(rawOtPol.otEligibleAfterMinutes)
@@ -15049,6 +15063,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               rateMethod: 'Daily Salary Based',
               fixedRatePerHour: 0,
               defaultDailyPaidHours: resolvedPaidHrs,
+              ...(resolvedRateCalcHrs !== undefined ? { rateCalculationHoursPerDay: resolvedRateCalcHrs } : {}),
               otEligibleAfterMinutes: preservedEligAfterMins,
               roundOtToNearest30Mins: preservedRound30,
               defaultMultiplier: rawOtPol.defaultMultiplier || '2x Salary',
@@ -15058,6 +15073,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               ...INITIAL_OVERTIME_POLICY,
               ...rawOtPol,
               defaultDailyPaidHours: resolvedPaidHrs,
+              ...(resolvedRateCalcHrs !== undefined ? { rateCalculationHoursPerDay: resolvedRateCalcHrs } : {}),
               otEligibleAfterMinutes: preservedEligAfterMins,
               roundOtToNearest30Mins: preservedRound30,
             };

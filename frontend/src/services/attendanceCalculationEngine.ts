@@ -2520,6 +2520,7 @@ export function isPolicyEffectiveOnDate(
  */
 export interface DailyOtPolicyRule {
   paidWorkingMinutes: number;
+  rateCalculationHours: number;
   eligibilityMinutes: number;
   roundToNearest30Minutes: boolean;
 }
@@ -2579,6 +2580,15 @@ export function resolvePolicyDailyOtConfig(params?: {
   const paidHours = paidHoursCandidates.find(v => Number.isFinite(v) && v > 0) || 9;
   const paidWorkingMinutes = Math.max(1, Math.round(paidHours * 60));
 
+  const rateCalcHoursCandidates = [
+    Number(empPol?.customRateCalculationHours),
+    Number(otPol?.rateCalculationHoursPerDay),
+    Number(deptPol?.rateCalculationHoursPerDay),
+    paidHours,
+    9,
+  ];
+  const rateCalculationHours = rateCalcHoursCandidates.find(v => Number.isFinite(v) && v > 0) || paidHours;
+
   const rawEligMins =
     empPol?.otEligibleAfterMinutes ??
     otPol?.otEligibleAfterMinutes ??
@@ -2602,6 +2612,7 @@ export function resolvePolicyDailyOtConfig(params?: {
 
   return {
     paidWorkingMinutes,
+    rateCalculationHours,
     eligibilityMinutes,
     roundToNearest30Minutes: Boolean(rawRound),
   };
@@ -2611,7 +2622,7 @@ export function resolvePolicyDailyOtConfig(params?: {
  * Canonical Daily Overtime Rule (single source of truth across Web, Backend & Mobile):
  * - Uses total worked minutes after existing break rules.
  * - If workedMinutes <= eligibilityMinutes -> rawOtMinutes = 0.
- * - If workedMinutes > eligibilityMinutes -> rawOtMinutes = workedMinutes - paidWorkingMinutes.
+ * - If workedMinutes > eligibilityMinutes -> rawOtMinutes = workedMinutes - eligibilityMinutes.
  * - Rounding switch applied once after eligibility check:
  *   OFF = exact minutes; ON = nearest 30 minutes with exact midpoint rounded down.
  */
@@ -2637,7 +2648,7 @@ export function calculateDailyOvertimeFromWorkedMinutes(params: {
   const otEligible = params.otEligible !== false;
 
   const qualifies = otEligible && workedMinutes > eligibilityMinutes;
-  const rawOtMinutes = qualifies ? Math.max(0, workedMinutes - paidWorkingMinutes) : 0;
+  const rawOtMinutes = qualifies ? Math.max(0, workedMinutes - eligibilityMinutes) : 0;
 
   let otMinutes = rawOtMinutes;
   if (qualifies && rawOtMinutes > 0 && roundToNearest30Minutes) {
@@ -2675,6 +2686,7 @@ export interface ResolvedOtEligibilityResult {
   minOtDurationMinutes: number;
   standardShiftHours: number;
   paidWorkingMinutes: number;
+  rateCalculationHours: number;
   otEligibleAfterMinutes: number;
   roundOtToNearest30Mins: boolean;
   otHourlyRate: number;
@@ -2869,6 +2881,7 @@ export function resolveEmployeeOtEligibility(
     minOtDurationMinutes: baseMinMins,
     standardShiftHours: baseShiftHours,
     paidWorkingMinutes: dailyPolicyConfig.paidWorkingMinutes,
+    rateCalculationHours: dailyPolicyConfig.rateCalculationHours,
     otEligibleAfterMinutes: dailyPolicyConfig.eligibilityMinutes,
     roundOtToNearest30Mins: dailyPolicyConfig.roundToNearest30Minutes,
     otHourlyRate: baseHourlyRate,
@@ -3258,6 +3271,7 @@ export function calculateEnterpriseOvertimeRateAndAmount(params: {
   divisor?: number;
   divisorDays?: number;
   dailyPaidHours?: number;
+  rateCalculationHours?: number;
   multiplier?: OvertimeMultiplierType | number | string;
   rateType?: OtRateType | OvertimeMultiplierType | string;
   month?: string | number;
@@ -3318,9 +3332,15 @@ export function calculateEnterpriseOvertimeRateAndAmount(params: {
       : ((params.divisorDays && params.divisorDays > 0) ? params.divisorDays : divInfo.divisor);
 
   const safeDailyHours =
-    (params.dailyPaidHours && params.dailyPaidHours > 0)
-      ? params.dailyPaidHours
-      : (elig?.standardShiftHours || params.overtimePolicy?.defaultDailyPaidHours || 9);
+    (params.rateCalculationHours && params.rateCalculationHours > 0)
+      ? params.rateCalculationHours
+      : (params.dailyPaidHours && params.dailyPaidHours > 0)
+        ? params.dailyPaidHours
+        : (elig?.rateCalculationHours ||
+            params.overtimePolicy?.rateCalculationHoursPerDay ||
+            elig?.standardShiftHours ||
+            params.overtimePolicy?.defaultDailyPaidHours ||
+            9);
 
   const isCeoEmp = Boolean(emp && isOwnerOrCEO(emp as any));
   const safeOtHours = isCeoEmp
@@ -3667,7 +3687,7 @@ export function identifyEligibleOvertimeFromAttendance(params: {
       monthlyCtc,
       fixedHourlyRate: elig.otHourlyRate,
       divisor: divisorInfo.divisor,
-      dailyPaidHours: shiftHours,
+      dailyPaidHours: elig.rateCalculationHours || shiftHours,
       multiplier: elig.defaultMultiplier
     });
 

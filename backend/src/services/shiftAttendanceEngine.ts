@@ -698,6 +698,7 @@ export function parseTimeOrIsoInTimezone(
 
 export interface DailyOtPolicyRule {
   paidWorkingMinutes: number;
+  rateCalculationHours: number;
   eligibilityMinutes: number;
   roundToNearest30Minutes: boolean;
 }
@@ -757,6 +758,15 @@ export function resolvePolicyDailyOtConfig(params?: {
   const paidHours = paidHoursCandidates.find(v => Number.isFinite(v) && v > 0) || 9;
   const paidWorkingMinutes = Math.max(1, Math.round(paidHours * 60));
 
+  const rateCalcHoursCandidates = [
+    Number(empPol?.customRateCalculationHours),
+    Number(otPol?.rateCalculationHoursPerDay),
+    Number(deptPol?.rateCalculationHoursPerDay),
+    paidHours,
+    9,
+  ];
+  const rateCalculationHours = rateCalcHoursCandidates.find(v => Number.isFinite(v) && v > 0) || paidHours;
+
   const rawEligMins =
     empPol?.otEligibleAfterMinutes ??
     otPol?.otEligibleAfterMinutes ??
@@ -778,6 +788,7 @@ export function resolvePolicyDailyOtConfig(params?: {
 
   return {
     paidWorkingMinutes,
+    rateCalculationHours,
     eligibilityMinutes,
     roundToNearest30Minutes: Boolean(rawRound),
   };
@@ -787,7 +798,7 @@ export function resolvePolicyDailyOtConfig(params?: {
  * Canonical Daily Overtime Rule (single source of truth):
  * - Uses total worked minutes after existing break rules.
  * - If workedMinutes <= eligibilityMinutes -> rawOtMinutes = 0.
- * - If workedMinutes > eligibilityMinutes -> rawOtMinutes = workedMinutes - paidWorkingMinutes.
+ * - If workedMinutes > eligibilityMinutes -> rawOtMinutes = workedMinutes - eligibilityMinutes.
  * - Rounding switch applied once after eligibility check:
  *   OFF = exact minutes; ON = nearest 30 minutes with exact midpoint rounded down.
  */
@@ -813,7 +824,7 @@ export function calculateDailyOvertimeFromWorkedMinutes(params: {
   const otEligible = params.otEligible !== false;
 
   const qualifies = otEligible && workedMinutes > eligibilityMinutes;
-  const rawOtMinutes = qualifies ? Math.max(0, workedMinutes - paidWorkingMinutes) : 0;
+  const rawOtMinutes = qualifies ? Math.max(0, workedMinutes - eligibilityMinutes) : 0;
 
   let otMinutes = rawOtMinutes;
   if (qualifies && rawOtMinutes > 0 && roundToNearest30Minutes) {

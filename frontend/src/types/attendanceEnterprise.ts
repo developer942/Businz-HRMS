@@ -171,7 +171,8 @@ export interface OvertimePolicy {
   divisorMode?: OtSalaryDivisorMode;
   customDivisorDays?: number;
   defaultDailyPaidHours?: number;
-  otEligibleAfterMinutes?: number;  // e.g. 570 for 9h 30m (strictly greater required to qualify)
+  rateCalculationHoursPerDay?: number; // Separate hourly rate divisor (Daily Salary ÷ this, e.g. 8h) independent of standard shift hours (e.g. 9h)
+  otEligibleAfterMinutes?: number;  // e.g. 570 for 9h 30m (strictly greater required to qualify; OT counts after this threshold)
   roundOtToNearest30Mins?: boolean; // OFF = exact minutes; ON = nearest 30 mins with exact midpoint rounded down
   defaultMultiplier?: OvertimeMultiplierType;
   rateType?: OtRateType | OvertimeMultiplierType | string;
@@ -195,6 +196,7 @@ export interface DepartmentOtPolicy {
   approvalRequired: boolean;
   calculationMethod?: 'Actual Extra Hours' | 'Shift End Based' | 'Approved OT Only' | 'Manual OT Only';
   standardShiftHours?: number;        // e.g. 9 hrs
+  rateCalculationHoursPerDay?: number; // e.g. 8 hrs (hourly rate divisor independent of standardShiftHours)
   otEligibleAfterMinutes?: number;    // e.g. 570 for 9h 30m
   roundOtToNearest30Mins?: boolean;   // OFF = exact mins; ON = nearest 30 mins (midpoint down)
   otHourlyRate?: number;              // optional custom fixed rate
@@ -233,6 +235,7 @@ export interface EmployeeOtPolicy {
   allowIndividualException?: boolean; // Backward compatibility
   statutoryEntitlement?: boolean;     // Statutory OT entitlement override
   customHourlyRate?: number;
+  customRateCalculationHours?: number;
   customDailyMaxOt?: number;
   customMonthlyMaxOt?: number;
   customWageBase?: OtWageBaseMode;
