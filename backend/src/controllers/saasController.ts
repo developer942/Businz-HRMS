@@ -11,6 +11,8 @@ import { subscriptionPaymentService } from '../services/subscriptionPaymentServi
 import { computeCompanyPaymentStatus, platformPortalService } from '../services/platformPortalService.js';
 import { saasSystemJobsService, type SaasSystemJobKey } from '../services/saasSystemJobsService.js';
 import { superAdminSecurityService } from '../services/superAdminSecurityService.js';
+import { statutorySettingsRepository } from '../repositories/statutorySettingsRepository.js';
+import { getPayrollMonthEndDateIso, resolveStatutorySettingsAsOf } from '../services/statutoryFormulaEngine.js';
 
 function actorFromReq(req: Request) {
   const ipAddress = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim() || null;
@@ -711,6 +713,108 @@ export class SaasController {
       res.json({ success: true, data: detail });
     } catch (err) {
       next(err);
+    }
+  }
+
+  // ---- Platform Super Admin: Dynamic Statutory Payroll Settings (Effective-Dated Append-Only) ----
+  async getStatutorySettings(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const month = req.query.month ? Number(req.query.month) : undefined;
+      const year = req.query.year ? Number(req.query.year) : undefined;
+      const asOfParam = typeof req.query.asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.asOf.trim())
+        ? req.query.asOf.trim()
+        : undefined;
+      const asOfDate = asOfParam
+        || (month && year ? getPayrollMonthEndDateIso(month, year) : new Date().toISOString().slice(0, 10));
+      const history = await statutorySettingsRepository.listHistory();
+      const resolved = resolveStatutorySettingsAsOf(history, asOfDate);
+      res.json({
+        success: true,
+        data: {
+          asOfDate: resolved.asOfDate,
+          effectiveValues: resolved.values,
+          effectiveRecords: resolved.records,
+          history,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async createStatutorySetting(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const actor = actorFromReq(req);
+      const body = req.body || {};
+      const settingKey = String(body.settingKey ?? body.setting_key ?? '').trim().toUpperCase();
+      const effectiveFrom = String(body.effectiveFrom ?? body.effective_from ?? '').trim().slice(0, 10);
+      const numericValue = Number(body.value);
+
+      // Snapshot previous active value on that effective date for audit log diff
+      const priorHistory = await statutorySettingsRepository.listHistory();
+      const priorEffective = resolveStatutorySettingsAsOf(priorHistory, effectiveFrom || new Date().toISOString().slice(0, 10));
+      const oldRecord = priorEffective.records[settingKey] || null;
+
+      const created = await statutorySettingsRepository.appendSetting({
+        settingKey,
+        label: body.label,
+        value: numericValue,
+        unit: body.unit,
+        effectiveFrom,
+        notes: body.notes,
+        changedByUserId: actor.userId,
+        changedByName: String(req.user?.name || actor.email || 'Platform Super Admin'),
+        changedByEmail: actor.email,
+      });
+
+      // Record immutable Super Admin audit trail entry
+      await query(
+        `INSERT INTO public.super_admin_audit_logs (
+           actor_user_id, actor_email, action, target_company_id, target_entity_type,
+           target_entity_id, old_values, new_values, reason, ip_address
+         )
+         VALUES ($1::uuid, $2, 'UPDATE_STATUTORY_SETTING', NULL, 'statutory_settings', $3, $4::jsonb, $5::jsonb, $6, $7)`,
+        [
+          actor.userId,
+          actor.email,
+          created.id,
+          JSON.stringify(oldRecord ? {
+            settingKey: oldRecord.settingKey,
+            value: oldRecord.value,
+            effectiveFrom: oldRecord.effectiveFrom,
+            sequenceNo: oldRecord.sequenceNo,
+          } : null),
+          JSON.stringify({
+            settingKey: created.settingKey,
+            label: created.label,
+            value: created.value,
+            unit: created.unit,
+            effectiveFrom: created.effectiveFrom,
+            notes: created.notes,
+            sequenceNo: created.sequenceNo,
+          }),
+          created.notes || `Updated statutory setting ${created.settingKey} to ${created.value} effective ${created.effectiveFrom}`,
+          actor.ipAddress,
+        ]
+      ).catch(() => {});
+
+      const updatedHistory = await statutorySettingsRepository.listHistory();
+      const resolvedNow = resolveStatutorySettingsAsOf(updatedHistory, new Date().toISOString().slice(0, 10));
+      res.status(201).json({
+        success: true,
+        data: {
+          created,
+          asOfDate: resolvedNow.asOfDate,
+          effectiveValues: resolvedNow.values,
+          effectiveRecords: resolvedNow.records,
+          history: updatedHistory,
+        },
+      });
+    } catch (err: any) {
+      res.status(400).json({
+        success: false,
+        error: { code: 'STATUTORY_SETTING_ERROR', message: err?.message || 'Failed to save statutory setting', details: [] },
+      });
     }
   }
 }

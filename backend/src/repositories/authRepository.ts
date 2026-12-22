@@ -335,6 +335,29 @@ export class AuthRepository {
                 }
               }
 
+              const effectiveRole: UserRole =
+                empAccount?.roleExplicitlySet && empAccount?.role
+                  ? empAccount.role
+                  : (selected.role || empAccount?.role || 'Employee');
+              const effectiveRoleKey =
+                effectiveRole === 'CEO'
+                  ? 'ceo'
+                  : effectiveRole === 'HR Manager'
+                    ? 'hr_admin'
+                    : effectiveRole === 'Finance Manager'
+                      ? 'finance_manager'
+                      : effectiveRole === 'Department Manager'
+                        ? 'dept_manager'
+                        : 'employee';
+              const syncedMemberships =
+                effectiveRole !== selected.role
+                  ? memberships.map((m) =>
+                      m.companyId === selected.companyId
+                        ? { ...m, role: effectiveRole, roleKey: effectiveRoleKey, roleLabel: effectiveRole }
+                        : m
+                    )
+                  : memberships;
+
               return {
                 id: empAccount?.id || selected.employeeRecordId || platformUser.id,
                 platformUserId: platformUser.id,
@@ -344,7 +367,7 @@ export class AuthRepository {
                 passwordHash: platformUser.passwordHash || empAccount?.passwordHash || '',
                 plainPassword: platformUser.legacyPlainPassword || empAccount?.plainPassword,
                 name: empAccount?.name || platformUser.fullName,
-                role: selected.role || empAccount?.role || 'Employee',
+                role: effectiveRole,
                 employeeId: selected.employeeCode || empAccount?.employeeId || 'STAFF',
                 department: empAccount?.department || selected.departmentAccess || 'General',
                 designation: empAccount?.designation || selected.roleLabel || 'Staff',
@@ -354,7 +377,7 @@ export class AuthRepository {
                 platformRole: platformUser.isPlatformSuperAdmin ? 'PLATFORM_SUPER_ADMIN' : null,
                 subscriptionStatus: selected.subscriptionStatus || 'ACTIVE',
                 enabledModules: selected.enabledModules || [],
-                memberships,
+                memberships: syncedMemberships,
                 isActive:
                   platformUser.accountStatus === 'ACTIVE' &&
                   selected.status === 'ACTIVE' &&

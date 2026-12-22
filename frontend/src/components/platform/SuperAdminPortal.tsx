@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Scale,
   Settings,
   ShieldCheck,
   X,
@@ -27,13 +28,14 @@ import { PlansView } from './PlansView';
 import { PaymentsView, type PaymentTabKey } from './PaymentsView';
 import { ActivityLogView } from './ActivityLogView';
 import { SettingsView, type SettingsTab } from './SettingsView';
+import { StatutorySettingsView } from './StatutorySettingsView';
 import { PORTAL_UI } from './portalHelpers';
 
 interface SuperAdminPortalProps {
   onLogout: () => void;
 }
 
-type NavKey = 'overview' | 'companies' | 'plans' | 'payments' | 'activity' | 'settings';
+type NavKey = 'overview' | 'companies' | 'plans' | 'payments' | 'statutory' | 'activity' | 'settings';
 
 export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) => {
   const cachedUser = authService.getCachedSessionUser(true);
@@ -336,6 +338,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
       icon: <CreditCard size={18} />,
       badge: overview?.kpis?.paymentsToVerify || undefined,
     },
+    { key: 'statutory', label: 'Statutory Settings', icon: <Scale size={18} /> },
     { key: 'activity', label: 'Activity Log', icon: <Activity size={18} /> },
     { key: 'settings', label: 'Settings', icon: <Settings size={18} /> },
   ];
@@ -1016,6 +1019,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
               onChanged={() => void loadCoreData()}
               onNotify={notify}
             />
+          ) : nav === 'statutory' ? (
+            <StatutorySettingsView onNotify={notify} />
           ) : nav === 'activity' ? (
             <ActivityLogView
               companies={companies.map((c) => ({ id: c.id, name: c.name }))}

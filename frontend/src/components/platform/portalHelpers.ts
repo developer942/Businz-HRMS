@@ -160,6 +160,7 @@ export const formatActionLabel = (action?: string | null): string => {
     VERIFY_PAYMENT_AND_REACTIVATE: 'Approved Payment',
     REJECT_SUBSCRIPTION_PAYMENT: 'Rejected Payment',
     UPDATE_RENEWAL_ALERT_RULES: 'Updated Alert Rules',
+    UPDATE_STATUTORY_SETTING: 'Updated Statutory Setting',
     RUN_SYSTEM_JOB_SUBSCRIPTION_LIFECYCLE_SWEEP: 'Ran Lifecycle Job',
     RUN_SYSTEM_JOB_RENEWAL_ALERTS_SWEEP: 'Ran Renewal Alerts Job',
   };

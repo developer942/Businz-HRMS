@@ -1636,6 +1636,17 @@ export class EmployeeRepository {
           : (normalizedAttendanceMethod === 'Flexible' || normalizedAttendanceMethod === 'Tracking Field')
             ? { gpsAllowed: true }
             : {}),
+        ...(updatedMembershipRoleLabel
+          ? {
+              role: updatedMembershipRoleLabel,
+              systemAccess: {
+                ...(existingProfile.systemAccess || {}),
+                ...(safeUpdates.systemAccess || {}),
+                role: updatedMembershipRoleLabel,
+                roleExplicitlySet: true,
+              },
+            }
+          : {}),
         ...(isReactivating ? { isArchived: false, status: 'Active', accountStatus: 'ACTIVE' } : {}),
         rowVersion: Number(oldRow.row_version || 1) + 1,
       });
@@ -1690,7 +1701,13 @@ export class EmployeeRepository {
                   is_billing_admin = CASE WHEN $3 = 'ceo' THEN TRUE WHEN $3 IS NOT NULL THEN FALSE ELSE is_billing_admin END,
                   updated_at = NOW()
             WHERE company_id = $1
-              AND (employee_record_id = $2::uuid OR LOWER(COALESCE(employee_code, '')) = LOWER($7))`,
+              AND (
+                employee_record_id = $2::uuid
+                OR LOWER(COALESCE(employee_code, '')) = LOWER($7)
+                OR ($9 <> '' AND user_id IN (
+                  SELECT id FROM public.users WHERE LOWER(TRIM(email)) = LOWER(TRIM($9))
+                ))
+              )`,
           [
             updatedRow.company_id || 'company-a',
             updatedRow.id,
@@ -1700,6 +1717,7 @@ export class EmployeeRepository {
             membershipStatus,
             updatedRow.employee_id || '',
             isMembershipActive,
+            updatedRow.email || oldRow.email || '',
           ]
         );
         if (membershipStatus === 'ACTIVE' && updatedRow.email) {

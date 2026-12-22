@@ -9,14 +9,16 @@ void main() {
       int expectedOffMins,
       int expectedOnMins,
     })>[
-      (label: '9h 01m', workedMinutes: 541, expectedOffMins: 0, expectedOnMins: 0),
+      (label: '9h 20m', workedMinutes: 560, expectedOffMins: 0, expectedOnMins: 0),
+      (label: '9h 29m', workedMinutes: 569, expectedOffMins: 0, expectedOnMins: 0),
       (label: '9h 30m', workedMinutes: 570, expectedOffMins: 0, expectedOnMins: 0),
-      (label: '9h 31m', workedMinutes: 571, expectedOffMins: 1, expectedOnMins: 0),
-      (label: '10h 00m', workedMinutes: 600, expectedOffMins: 30, expectedOnMins: 30),
-      (label: '11h 32m', workedMinutes: 692, expectedOffMins: 122, expectedOnMins: 120),
-      (label: '11h 45m', workedMinutes: 705, expectedOffMins: 135, expectedOnMins: 120),
-      (label: '11h 46m', workedMinutes: 706, expectedOffMins: 136, expectedOnMins: 150),
-      (label: '11h 59m', workedMinutes: 719, expectedOffMins: 149, expectedOnMins: 150),
+      (label: '9h 31m', workedMinutes: 571, expectedOffMins: 31, expectedOnMins: 30),
+      (label: '9h 45m', workedMinutes: 585, expectedOffMins: 45, expectedOnMins: 30),
+      (label: '10h 00m', workedMinutes: 600, expectedOffMins: 60, expectedOnMins: 60),
+      (label: '11h 32m', workedMinutes: 692, expectedOffMins: 152, expectedOnMins: 150),
+      (label: '11h 45m', workedMinutes: 705, expectedOffMins: 165, expectedOnMins: 150),
+      (label: '11h 46m', workedMinutes: 706, expectedOffMins: 166, expectedOnMins: 180),
+      (label: '11h 59m', workedMinutes: 719, expectedOffMins: 179, expectedOnMins: 180),
     ];
 
     test('matches all acceptance matrix cases with 9h paid hours & 9h 30m eligibility', () {
@@ -124,7 +126,7 @@ void main() {
       }
     });
 
-    test('separates Standard Working Hours (9h) and Rate Calc Hours (8h): 15000/30=500, /8=62.50, 10h worked - 9h30m = 30m = 31.25', () {
+    test('separates Standard Working Hours (9h) and Rate Calc Hours (8h): ≤9h30m=0m, 9h31m=31m, 9h45m=45m, 10h=60m @ 62.50 = 62.50', () {
       final employee = <String, dynamic>{
         'id': 'emp-vrm-043',
         'employeeId': 'VRM-043',
@@ -171,6 +173,22 @@ void main() {
         attendanceRecords: const [
           {
             'employeeId': 'VRM-043',
+            'date': '2026-11-10',
+            'checkIn': '09:00 AM',
+            'checkOut': '06:30 PM',
+            'workingHours': 9.5,
+            'status': 'Present',
+          },
+          {
+            'employeeId': 'VRM-043',
+            'date': '2026-11-11',
+            'checkIn': '09:00 AM',
+            'checkOut': '06:45 PM',
+            'workingHours': 9.75,
+            'status': 'Present',
+          },
+          {
+            'employeeId': 'VRM-043',
             'date': '2026-11-12',
             'checkIn': '09:00 AM',
             'checkOut': '07:00 PM',
@@ -187,10 +205,14 @@ void main() {
         year: 2026,
       );
 
-      expect(entries.length, 1);
-      expect(entries.first.otHours, 0.5);
-      expect(entries.first.hourlyRate, 62.5);
-      expect(entries.first.amount, 31.25);
+      expect(entries.length, 2);
+      entries.sort((a, b) => a.dateIso.compareTo(b.dateIso));
+      expect(entries[0].otHours, 0.75);
+      expect(entries[0].hourlyRate, 62.5);
+      expect(entries[0].amount, 46.88);
+      expect(entries[1].otHours, 1.0);
+      expect(entries[1].hourlyRate, 62.5);
+      expect(entries[1].amount, 62.5);
     });
   });
 }

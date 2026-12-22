@@ -521,4 +521,37 @@ export const saasService = {
       method: 'PUT',
       body: JSON.stringify({ rules, reason }),
     }),
+
+  // Platform-wide Dynamic Statutory Payroll Settings (Super Admin write, append-only history)
+  getStatutorySettings: (params?: { asOf?: string; month?: number; year?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.asOf) qs.set('asOf', params.asOf);
+    if (params?.month) qs.set('month', String(params.month));
+    if (params?.year) qs.set('year', String(params.year));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return saasRequest<{
+      asOfDate: string;
+      effectiveValues: Record<string, number>;
+      effectiveRecords: Record<string, any>;
+      history: any[];
+    }>(`/statutory-settings${suffix}`);
+  },
+  createStatutorySetting: (payload: {
+    settingKey: string;
+    label?: string;
+    value: number;
+    unit?: 'PERCENT' | 'INR' | 'NUMBER';
+    effectiveFrom: string;
+    notes?: string;
+  }) =>
+    saasRequest<{
+      created: any;
+      asOfDate: string;
+      effectiveValues: Record<string, number>;
+      effectiveRecords: Record<string, any>;
+      history: any[];
+    }>('/statutory-settings', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

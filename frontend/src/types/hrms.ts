@@ -578,6 +578,9 @@ export interface PayrollRecord {
   conveyance?: number;
   hra?: number;
   withPf?: boolean;
+  wages?: number;
+  fullMonthWages?: number;
+  statutorySnapshot?: Record<string, any>;
   bonus: number;
   attendanceBonus?: number;
   taxDeduction: number;

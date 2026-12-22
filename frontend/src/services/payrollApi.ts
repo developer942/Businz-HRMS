@@ -251,6 +251,51 @@ export const payrollApi = {
     });
   },
 
+  // Read-only Company View of Effective-Dated Statutory Settings
+  async getStatutorySettings(params?: { asOf?: string; month?: number; year?: number }) {
+    const qs = new URLSearchParams();
+    if (params?.asOf) qs.set('asOf', params.asOf);
+    if (params?.month) qs.set('month', String(params.month));
+    if (params?.year) qs.set('year', String(params.year));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{
+      asOfDate: string;
+      effectiveValues: Record<string, number>;
+      effectiveRecords: Record<string, any>;
+      history: any[];
+      readOnly: boolean;
+    }>(`/payroll/statutory-settings${suffix}`);
+  },
+
+  async previewFormula(payload: {
+    formula: string;
+    context: Record<string, number>;
+    component?: Record<string, unknown>;
+    components?: unknown[];
+    month?: number;
+    year?: number;
+    asOf?: string;
+  }) {
+    return request<{
+      rawResult: string;
+      roundedResult: number;
+      isCeilResult: boolean;
+      eligible: boolean;
+      wages: number;
+      wagesBreakdown: Record<string, any>;
+      statutorySettingsUsed: {
+        asOfDate: string;
+        values: Record<string, number>;
+        records: Record<string, any>;
+      };
+      missingWageTypeComponents: { code: string; name: string }[];
+      settingsVersion: number;
+    }>('/payroll/preview-formula', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   // Salary Structures
   async getSalaryStructure(employeeId: string): Promise<ApiSalaryStructure> {
     return request<ApiSalaryStructure>(`/employees/${employeeId}/salary-structure`);

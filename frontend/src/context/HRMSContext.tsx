@@ -135,7 +135,8 @@ import {
   RewardPolicy,
   EmployeeRewardRecord,
   PolicyAuditLog,
-  LoanPolicy
+  LoanPolicy,
+  StatutorySettingRecord,
 } from '../types/settings';
 import {
   INITIAL_COMPANY_INFO,
@@ -152,7 +153,12 @@ import {
   INITIAL_POLICY_AUDIT_LOGS
 } from '../data/settingsInitialData';
 import { DEFAULT_LOAN_POLICIES, INITIAL_LOAN_RECORDS } from '../data/loanInitialData';
-import { calculateEmployeePayroll, resolveEmployeeWithPf, resolveEffectiveLatePolicy } from '../services/policyEngine';
+import {
+  calculateEmployeePayroll,
+  resolveEmployeeWithPf,
+  resolveEffectiveLatePolicy,
+  DEFAULT_STATUTORY_SETTING_HISTORY,
+} from '../services/policyEngine';
 import {
   calibrateTrustedTime,
   commitTrustedAttendanceTime,
@@ -1247,6 +1253,8 @@ interface HRMSContextType {
   addSandwichAuditLog: (log: Omit<SandwichAuditLog, 'id' | 'timestamp' | 'user' | 'userRole'>) => void;
 
   payrollSettingsConfig: PayrollSettingsConfig;
+  statutorySettingsHistory: StatutorySettingRecord[];
+  refreshStatutorySettings: () => Promise<void>;
   updatePayrollSettingsConfig: (config: Partial<PayrollSettingsConfig>) => void;
   toggleSalaryComponent: (code: string) => void;
 
@@ -4439,6 +4447,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               holidays: holidayPolicies,
               weeklySchedules,
               sandwichPolicies,
+              statutorySettingsHistory,
+              priorPayrollRecords: payrollRecords,
               includePaidRequests: true,
             }
           );
@@ -4452,6 +4462,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             conveyance: calc.conveyance,
             hra: calc.hra,
             withPf: calc.withPf,
+            wages: calc.wages,
+            fullMonthWages: calc.fullMonthWages,
+            statutorySnapshot: calc.statutorySnapshot,
             bonus: calc.bonus,
             attendanceBonus: calc.attendanceBonus || 0,
             rewardEarnings: calc.rewardEarnings,
@@ -5305,6 +5318,23 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const [payrollSettingsConfig, setPayrollSettingsConfig] = useState<PayrollSettingsConfig>(INITIAL_PAYROLL_CONFIG);
+  const [statutorySettingsHistory, setStatutorySettingsHistory] = useState<StatutorySettingRecord[]>(DEFAULT_STATUTORY_SETTING_HISTORY);
+
+  const refreshStatutorySettings = useCallback(async () => {
+    try {
+      const res = await payrollApi.getStatutorySettings();
+      if (Array.isArray(res?.history) && res.history.length > 0) {
+        setStatutorySettingsHistory(res.history as StatutorySettingRecord[]);
+      }
+    } catch {
+      // Keep canonical fallback history if offline or unauthenticated
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser?.id && !currentUser?.email) return;
+    void refreshStatutorySettings();
+  }, [currentUser?.id, currentUser?.email, refreshStatutorySettings]);
 
   const [rewardPolicies, setRewardPolicies] = useState<RewardPolicy[]>(INITIAL_REWARD_POLICIES);
 
@@ -11998,6 +12028,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             holidays: holidayPolicies,
             weeklySchedules,
             sandwichPolicies,
+            statutorySettingsHistory,
+            priorPayrollRecords: payrollRecords,
           }
         );
 
@@ -12042,6 +12074,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             conveyance: bConv,
             hra: bHra,
             withPf: backendRec.withPf ?? employeeWithPf,
+            wages: backendRec.wages ?? calc.wages,
+            fullMonthWages: backendRec.fullMonthWages ?? calc.fullMonthWages,
+            statutorySnapshot: backendRec.statutorySnapshot ?? calc.statutorySnapshot,
             bonus: toNum(backendRec.bonus ?? calc.bonus),
             attendanceBonus: toNum(backendRec.attendanceBonus ?? calc.attendanceBonus),
             rewardEarnings: calc.rewardEarnings,
@@ -12124,6 +12159,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           conveyance: calc.conveyance,
           hra: calc.hra,
           withPf: calc.withPf,
+          wages: calc.wages,
+          fullMonthWages: calc.fullMonthWages,
+          statutorySnapshot: calc.statutorySnapshot,
           bonus: calc.bonus,
           attendanceBonus: calc.attendanceBonus || 0,
           rewardEarnings: calc.rewardEarnings,
@@ -12412,6 +12450,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               holidays: holidayPolicies,
               weeklySchedules,
               sandwichPolicies,
+              statutorySettingsHistory,
+              priorPayrollRecords: payrollRecords,
               includePaidRequests: true,
             }
           );
@@ -12433,6 +12473,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             conveyance: calc.conveyance,
             hra: calc.hra,
             withPf: calc.withPf,
+            wages: calc.wages,
+            fullMonthWages: calc.fullMonthWages,
+            statutorySnapshot: calc.statutorySnapshot,
             bonus: calc.bonus,
             attendanceBonus: calc.attendanceBonus || 0,
             rewardEarnings: calc.rewardEarnings,
@@ -16168,8 +16211,13 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const empAtt = getEmpSlice(attByEmp, emp, rec.employeeId);
         const empLeaves = getEmpSlice(leavesByEmp, emp, rec.employeeId);
 
-        // Preserve Paid and Locked payroll records without modifying their financial amounts
-        if (rec.status === 'Paid' || rec.isLocked) {
+        // Preserve Paid, Locked, and already-snapshotted Processed payroll records so old payslips NEVER change
+        if (
+          rec.status === 'Paid' ||
+          rec.isLocked ||
+          rec.status === 'Sent to Accounts' ||
+          Boolean((rec as any).statutorySnapshot)
+        ) {
           if (rec.calendarDays !== undefined && rec.paidWeekOffDays !== undefined) {
             return rec;
           }
@@ -16218,29 +16266,37 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const resolvedAttPolicy =
           resolveEffectiveLatePolicy(emp, masterAttendancePolicies).policy || activeAttPolicy;
 
-        const calc = calculateEmployeePayroll(
-          emp,
-          empAtt,
-          empLeaves,
-          getEmpSlice(loansByEmp, emp, rec.employeeId),
-          getEmpSlice(rewardsByEmp, emp, rec.employeeId),
-          resolvedAttPolicy,
-          empLeavePolicy,
-          payrollSettingsConfig,
-          rec.month || 'November',
-          recYearNum,
-          shifts,
-          {
-            overtimeRequests: getEmpSlice(otByEmp, emp, rec.employeeId),
-            departmentOtPolicies,
-            employeeOtPolicies,
-            overtimePolicy,
-            holidays: holidayPolicies,
-            weeklySchedules,
-            sandwichPolicies,
-            includePaidRequests: true,
-          }
-        );
+        let calc: ReturnType<typeof calculateEmployeePayroll>;
+        try {
+          calc = calculateEmployeePayroll(
+            emp,
+            empAtt,
+            empLeaves,
+            getEmpSlice(loansByEmp, emp, rec.employeeId),
+            getEmpSlice(rewardsByEmp, emp, rec.employeeId),
+            resolvedAttPolicy,
+            empLeavePolicy,
+            payrollSettingsConfig,
+            rec.month || 'November',
+            recYearNum,
+            shifts,
+            {
+              overtimeRequests: getEmpSlice(otByEmp, emp, rec.employeeId),
+              departmentOtPolicies,
+              employeeOtPolicies,
+              overtimePolicy,
+              holidays: holidayPolicies,
+              weeklySchedules,
+              sandwichPolicies,
+              statutorySettingsHistory,
+              priorPayrollRecords: payrollRecords,
+              includePaidRequests: true,
+            }
+          );
+        } catch {
+          // If an active formula uses WAGES and a custom earning lacks a wage type, preserve the saved record instead of crashing UI
+          return rec;
+        }
 
         return {
           ...rec,
@@ -16250,6 +16306,9 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           conveyance: calc.conveyance,
           hra: calc.hra,
           withPf: calc.withPf,
+          wages: calc.wages,
+          fullMonthWages: calc.fullMonthWages,
+          statutorySnapshot: calc.statutorySnapshot,
           bonus: calc.bonus,
           attendanceBonus: calc.attendanceBonus || 0,
           rewardEarnings: calc.rewardEarnings,
@@ -16299,6 +16358,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     masterAttendancePolicies,
     masterLeavePolicies,
     payrollSettingsConfig,
+    statutorySettingsHistory,
     shifts,
     overtimeRequests,
     departmentOtPolicies,
@@ -16597,6 +16657,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       computeSandwichCalculation,
       addSandwichAuditLog,
       payrollSettingsConfig,
+      statutorySettingsHistory,
+      refreshStatutorySettings,
       updatePayrollSettingsConfig,
       toggleSalaryComponent,
       rewardPolicies,

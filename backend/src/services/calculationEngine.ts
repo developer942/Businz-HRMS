@@ -13,7 +13,27 @@ import {
   PayslipOvertimeVisibilityConfig,
   CalendarDayPayrollBreakdown,
 } from '../types/payroll.js';
-import { isComponentEligible, validateComponentEligibility } from './componentEligibilityEngine.js';
+import {
+  isComponentEligible,
+  validateComponentEligibility,
+  formatEligibilityRuleSummary,
+  resolveEligibilityLimitValue,
+} from './componentEligibilityEngine.js';
+import {
+  DEFAULT_STATUTORY_SETTING_HISTORY,
+  FormulaEngineError,
+  STANDARD_FORMULA_VARIABLE_LIST,
+  computeStatutoryWages,
+  doesAnyActiveComponentUseWages,
+  evaluateStatutoryFormula,
+  formatScaled,
+  getEsicContributionPeriod,
+  getPayrollMonthEndDateIso,
+  resolveStatutorySettingsAsOf,
+  validateStatutoryFormula,
+  type EvaluatedFormulaResult,
+  type ResolvedStatutorySettings,
+} from './statutoryFormulaEngine.js';
 import {
   formatHoursAndMinutes,
   roundOtMinutesToNearest30MidpointDown,
@@ -1730,27 +1750,7 @@ export function formatPayslipOvertimeForViewer(params: {
   };
 }
 
-export const STANDARD_PAYROLL_VARIABLES = [
-  'BASIC',
-  'HRA',
-  'DA',
-  'CONV',
-  'CONVEYANCE',
-  'OT',
-  'OVERTIME',
-  'GROSS',
-  'CTC',
-  'DAILY_SALARY',
-  'WORKING_DAYS',
-  'PAID_DAYS',
-  'UNPAID_DAYS',
-  'LATE_COUNT',
-  'LEAVE_DAYS',
-  'INCENTIVE',
-  'BONUS',
-  'REWARD',
-  'ATTENDANCE_BONUS',
-] as const;
+export const STANDARD_PAYROLL_VARIABLES = STANDARD_FORMULA_VARIABLE_LIST;
 
 export const PF_SYMBOL_CODES = new Set(['PF', 'EPF', 'ERF', 'PF_EMPLOYEE', 'EMPLOYEE_PF']);
 export const ESIC_SYMBOL_CODES = new Set(['ESIC', 'ESI', 'ESIC_EMPLOYEE', 'EMPLOYEE_ESIC']);
@@ -1769,197 +1769,52 @@ export const getStatutoryComponentKind = (comp: { code?: string; name?: string }
 };
 
 /**
- * Safe restricted recursive-descent Decimal expression evaluator (zero eval/new Function).
- * Strictly rejects unknown/unresolved symbols, invalid syntax, unbalanced parentheses,
- * division by zero, and non-finite results instead of silently returning 0.
+ * Evaluates a payroll formula using the canonical zero-dependency BigInt decimal engine
+ * (supports MIN, MAX, CEIL, arbitrary nesting, + - * /, brackets, WAGES, and statutory settings).
+ * Strictly NO eval() and NO new Function().
  */
-export const evaluateFormulaRaw = (
+export const evaluateFormulaWithMeta = (
   formula: string,
-  context: Record<string, number | undefined>
-): Decimal => {
-  if (!formula || typeof formula !== 'string' || !formula.trim()) {
-    throw new PayrollConfigurationError('Formula cannot be empty.', 'FORMULA_EMPTY');
-  }
-
-  const trimmed = formula.trim();
-  const allowedPattern = /^[A-Z0-9_.+\-*/() ]+$/i;
-  if (!allowedPattern.test(trimmed)) {
+  context: Record<string, number | bigint | undefined>
+): EvaluatedFormulaResult => {
+  try {
+    return evaluateStatutoryFormula(formula, context);
+  } catch (err: any) {
+    if (err instanceof FormulaEngineError) {
+      throw new PayrollConfigurationError(
+        err.message,
+        err.code,
+        err.details ? [err.details] : []
+      );
+    }
     throw new PayrollConfigurationError(
-      `Formula "${trimmed}" contains unsupported characters.`,
+      err?.message || `Failed to evaluate formula "${formula}".`,
       'FORMULA_SYNTAX_ERROR'
     );
   }
+};
 
-  // Normalize context keys to uppercase and bind ERF <-> EPF alias when one is present
-  const upperCtx: Record<string, number> = {};
-  for (const [k, v] of Object.entries(context || {})) {
-    if (v !== undefined && v !== null && Number.isFinite(Number(v))) {
-      upperCtx[k.trim().toUpperCase()] = Number(v);
-    }
-  }
-  if (upperCtx.ERF !== undefined && upperCtx.EPF === undefined) upperCtx.EPF = upperCtx.ERF;
-  if (upperCtx.EPF !== undefined && upperCtx.ERF === undefined) upperCtx.ERF = upperCtx.EPF;
-  if (upperCtx.CONV !== undefined && upperCtx.CONVEYANCE === undefined) upperCtx.CONVEYANCE = upperCtx.CONV;
-  if (upperCtx.CONVEYANCE !== undefined && upperCtx.CONV === undefined) upperCtx.CONV = upperCtx.CONVEYANCE;
-  if (upperCtx.OT !== undefined && upperCtx.OVERTIME === undefined) upperCtx.OVERTIME = upperCtx.OT;
-  if (upperCtx.OVERTIME !== undefined && upperCtx.OT === undefined) upperCtx.OT = upperCtx.OVERTIME;
-
-  // Tokenize strictly into numbers, identifiers, operators, and parentheses
-  type Token =
-    | { type: 'NUM'; value: Decimal }
-    | { type: 'OP'; value: '+' | '-' | '*' | '/' }
-    | { type: 'LPAREN' }
-    | { type: 'RPAREN' };
-
-  const tokens: Token[] = [];
-  let i = 0;
-  while (i < trimmed.length) {
-    const ch = trimmed[i];
-    if (ch === ' ') {
-      i++;
-      continue;
-    }
-    if (ch === '(') {
-      tokens.push({ type: 'LPAREN' });
-      i++;
-      continue;
-    }
-    if (ch === ')') {
-      tokens.push({ type: 'RPAREN' });
-      i++;
-      continue;
-    }
-    if (ch === '+' || ch === '-' || ch === '*' || ch === '/') {
-      tokens.push({ type: 'OP', value: ch });
-      i++;
-      continue;
-    }
-    if (/[0-9.]/.test(ch)) {
-      let numStr = '';
-      let dots = 0;
-      while (i < trimmed.length && /[0-9.]/.test(trimmed[i])) {
-        if (trimmed[i] === '.') dots++;
-        numStr += trimmed[i];
-        i++;
-      }
-      if (dots > 1 || numStr === '.') {
-        throw new PayrollConfigurationError(`Invalid numeric literal "${numStr}" in formula "${trimmed}".`, 'FORMULA_SYNTAX_ERROR');
-      }
-      tokens.push({ type: 'NUM', value: new Decimal(numStr) });
-      continue;
-    }
-    if (/[A-Za-z_]/.test(ch)) {
-      let ident = '';
-      while (i < trimmed.length && /[A-Za-z0-9_]/.test(trimmed[i])) {
-        ident += trimmed[i];
-        i++;
-      }
-      const key = ident.toUpperCase();
-      if (upperCtx[key] === undefined) {
-        throw new PayrollConfigurationError(
-          `Unresolved formula variable "${key}" in expression "${trimmed}".`,
-          'FORMULA_UNKNOWN_VARIABLE',
-          [{ variable: key, formula: trimmed }]
-        );
-      }
-      tokens.push({ type: 'NUM', value: new Decimal(upperCtx[key]) });
-      continue;
-    }
-    throw new PayrollConfigurationError(`Unexpected token "${ch}" in formula "${trimmed}".`, 'FORMULA_SYNTAX_ERROR');
-  }
-
-  if (tokens.length === 0) {
-    throw new PayrollConfigurationError('Formula contains no evaluable tokens.', 'FORMULA_EMPTY');
-  }
-
-  let pos = 0;
-  const peek = () => tokens[pos];
-  const consume = () => tokens[pos++];
-
-  const parseFactor = (): Decimal => {
-    const tok = peek();
-    if (!tok) {
-      throw new PayrollConfigurationError(`Unexpected end of formula "${trimmed}".`, 'FORMULA_SYNTAX_ERROR');
-    }
-    if (tok.type === 'LPAREN') {
-      consume();
-      const val = parseExpression();
-      const nextTok = peek();
-      if (!nextTok || nextTok.type !== 'RPAREN') {
-        throw new PayrollConfigurationError(`Unclosed parenthesis in formula "${trimmed}".`, 'FORMULA_SYNTAX_ERROR');
-      }
-      consume();
-      return val;
-    }
-    if (tok.type === 'OP' && (tok.value === '+' || tok.value === '-')) {
-      consume();
-      const inner = parseFactor();
-      return tok.value === '-' ? inner.negated() : inner;
-    }
-    if (tok.type === 'NUM') {
-      consume();
-      return tok.value;
-    }
-    throw new PayrollConfigurationError(`Unexpected operator in formula "${trimmed}".`, 'FORMULA_SYNTAX_ERROR');
-  };
-
-  const parseTerm = (): Decimal => {
-    let left = parseFactor();
-    while (pos < tokens.length) {
-      const tok = peek();
-      if (tok && tok.type === 'OP' && (tok.value === '*' || tok.value === '/')) {
-        consume();
-        const right = parseFactor();
-        if (tok.value === '*') {
-          left = left.times(right);
-        } else {
-          if (right.isZero()) {
-            throw new PayrollConfigurationError(`Division by zero in formula "${trimmed}".`, 'FORMULA_DIVISION_BY_ZERO');
-          }
-          left = left.dividedBy(right);
-        }
-      } else {
-        break;
-      }
-    }
-    return left;
-  };
-
-  const parseExpression = (): Decimal => {
-    let left = parseTerm();
-    while (pos < tokens.length) {
-      const tok = peek();
-      if (tok && tok.type === 'OP' && (tok.value === '+' || tok.value === '-')) {
-        consume();
-        const right = parseTerm();
-        left = tok.value === '+' ? left.plus(right) : left.minus(right);
-      } else {
-        break;
-      }
-    }
-    return left;
-  };
-
-  const result = parseExpression();
-  if (pos < tokens.length) {
-    throw new PayrollConfigurationError(`Unexpected trailing tokens in formula "${trimmed}".`, 'FORMULA_SYNTAX_ERROR');
-  }
-  if (!result.isFinite() || result.isNaN()) {
-    throw new PayrollConfigurationError(`Formula "${trimmed}" produced a non-finite result.`, 'FORMULA_NON_FINITE');
-  }
-  return result;
+/**
+ * Safe restricted recursive-descent expression evaluator (zero eval/new Function).
+ * Delegates directly to the canonical integer-scaled BigInt engine and returns a Decimal
+ * wrapper for backward compatibility with existing callers.
+ */
+export const evaluateFormulaRaw = (
+  formula: string,
+  context: Record<string, number | bigint | undefined>
+): Decimal => {
+  const res = evaluateFormulaWithMeta(formula, context);
+  return new Decimal(formatScaled(res.scaled, 12));
 };
 
 export const evaluateFormulaStrict = (
   formula: string,
-  context: Record<string, number | undefined>
+  context: Record<string, number | bigint | undefined>
 ): number => {
-  return evaluateFormulaRaw(formula, context)
-    .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
-    .toNumber();
+  return evaluateFormulaWithMeta(formula, context).roundedValue;
 };
 
-export const evaluateFormula = (formula: string, context: Record<string, number | undefined>): number => {
+export const evaluateFormula = (formula: string, context: Record<string, number | bigint | undefined>): number => {
   if (!formula || typeof formula !== 'string') return 0;
   try {
     return evaluateFormulaStrict(formula, context);
@@ -1973,11 +1828,16 @@ export const evaluateFormula = (formula: string, context: Record<string, number 
  * invalid eligibility rules, unknown formula variables, syntax errors, and circular dependencies.
  */
 export const validateSalaryComponents = (
-  components: SalaryComponentConfig[]
+  components: SalaryComponentConfig[],
+  options?: { statutorySettingValues?: Record<string, number> }
 ): { isValid: boolean; errors: string[] } => {
   const errors: string[] = [];
   const seenCodes = new Set<string>();
   let activePfCount = 0;
+
+  const activeStatutoryValues = options?.statutorySettingValues ||
+    resolveStatutorySettingsAsOf(DEFAULT_STATUTORY_SETTING_HISTORY, new Date().toISOString().slice(0, 10)).values;
+  const availableStatutoryKeys = Object.keys(activeStatutoryValues);
 
   for (const comp of components || []) {
     const code = String(comp.code || '').trim().toUpperCase();
@@ -1997,7 +1857,7 @@ export const validateSalaryComponents = (
       }
     }
 
-    const elig = validateComponentEligibility(comp);
+    const elig = validateComponentEligibility(comp, availableStatutoryKeys);
     if (!elig.isValid && elig.error) {
       errors.push(`Component "${comp.name || code}": ${elig.error}`);
     }
@@ -2005,6 +1865,7 @@ export const validateSalaryComponents = (
     if (comp.calculationMethod === 'FORMULA') {
       const fCheck = validateFormula(comp.formula || '', {
         currentComponentCode: code,
+        statutorySettingValues: activeStatutoryValues,
         allComponents: components.map((c) => ({
           code: c.code,
           formula: c.formula,
@@ -2014,24 +1875,6 @@ export const validateSalaryComponents = (
       });
       if (!fCheck.isValid) {
         errors.push(`Component "${comp.name || code}" formula error: ${fCheck.error}`);
-      } else {
-        // Test-evaluate with positive sample inputs to catch division by zero or invalid operator placement
-        const sampleCtx: Record<string, number> = {
-          BASIC: 6000, HRA: 5250, DA: 3000, CONV: 750, CONVEYANCE: 750,
-          OT: 1111.11, OVERTIME: 1111.11, GROSS: 16111.11, CTC: 15000,
-          DAILY_SALARY: 500, WORKING_DAYS: 24, PAID_DAYS: 30, UNPAID_DAYS: 0,
-          LATE_COUNT: 0, LEAVE_DAYS: 0, INCENTIVE: 0, BONUS: 0, REWARD: 0,
-          ATTENDANCE_BONUS: 0, ERF: 1170, EPF: 1170, ESIC: 120.83,
-        };
-        for (const c of components) {
-          const uc = String(c.code || '').trim().toUpperCase();
-          if (uc && sampleCtx[uc] === undefined) sampleCtx[uc] = 100;
-        }
-        try {
-          evaluateFormulaRaw(comp.formula || '', sampleCtx);
-        } catch (err: any) {
-          errors.push(`Component "${comp.name || code}" formula evaluation failed: ${err?.message || err}`);
-        }
       }
     }
   }
@@ -2043,84 +1886,24 @@ export const validateFormula = (
   formula: string,
   options?: {
     allowedVariables?: string[];
+    statutorySettingValues?: Record<string, number>;
     currentComponentCode?: string;
     allComponents?: { code: string; formula?: string; calculationMethod?: string }[];
   }
-): { isValid: boolean; error?: string; referencedVariables?: string[] } => {
-  if (!formula || !formula.trim()) {
-    return { isValid: false, error: 'Formula cannot be empty' };
-  }
-  const trimmed = formula.trim();
-  let balance = 0;
-  for (const ch of trimmed) {
-    if (ch === '(') balance++;
-    if (ch === ')') balance--;
-    if (balance < 0) return { isValid: false, error: 'Unbalanced parentheses' };
-  }
-  if (balance !== 0) return { isValid: false, error: 'Unclosed parenthesis' };
-
-  const allowed = /^[A-Z0-9_.+\-*/() ]+$/i;
-  if (!allowed.test(trimmed)) {
-    return { isValid: false, error: 'Formula contains unsupported special characters' };
-  }
-
-  const compact = trimmed.replace(/\s+/g, '');
-  if (/\(\)/.test(compact) || /^[*/]|[+\-*/]$/.test(compact) || /[+\-*/]{2,}/.test(compact) || /\([*/]/.test(compact) || /[+\-*/]\)/.test(compact)) {
-    return { isValid: false, error: 'Formula contains invalid operator syntax' };
-  }
-
-  const rawTokens = trimmed.match(/\b[A-Za-z_][A-Za-z0-9_]*\b/g) || [];
-  const referencedVariables = Array.from(new Set(rawTokens.map(t => t.toUpperCase())));
-
-  const allowedSet = new Set<string>(STANDARD_PAYROLL_VARIABLES);
-  options?.allowedVariables?.forEach(v => v && allowedSet.add(v.trim().toUpperCase()));
-  options?.allComponents?.forEach(c => c?.code && allowedSet.add(c.code.trim().toUpperCase()));
-
-  const unknownVars = referencedVariables.filter(v => !allowedSet.has(v));
-  if (unknownVars.length > 0) {
-    return { isValid: false, error: `Unknown variable(s): ${unknownVars.join(', ')}`, referencedVariables };
-  }
-
-  const selfCode = options?.currentComponentCode?.trim().toUpperCase();
-  if (selfCode) {
-    if (referencedVariables.includes(selfCode)) {
-      return { isValid: false, error: `Circular dependency detected: ${selfCode} cannot reference itself`, referencedVariables };
-    }
-    if (options?.allComponents && options.allComponents.length > 0) {
-      const compMap = new Map<string, string[]>();
-      options.allComponents.forEach(c => {
-        const code = (c.code || '').trim().toUpperCase();
-        if (!code) return;
-        const fStr = code === selfCode ? trimmed : (c.calculationMethod === 'FORMULA' ? (c.formula || '') : '');
-        const deps = (fStr.match(/\b[A-Za-z_][A-Za-z0-9_]*\b/g) || []).map(t => t.toUpperCase());
-        compMap.set(code, Array.from(new Set(deps)));
-      });
-      compMap.set(selfCode, referencedVariables);
-
-      const visited = new Set<string>();
-      const visiting = new Set<string>();
-      const findCycle = (node: string, path: string[]): string[] | null => {
-        if (visiting.has(node)) return [...path, node];
-        if (visited.has(node)) return null;
-        visiting.add(node);
-        for (const next of compMap.get(node) || []) {
-          if (compMap.has(next)) {
-            const cycle = findCycle(next, [...path, node]);
-            if (cycle) return cycle;
-          }
-        }
-        visiting.delete(node);
-        visited.add(node);
-        return null;
-      };
-      const cycle = findCycle(selfCode, []);
-      if (cycle) {
-        return { isValid: false, error: `Circular dependency detected: ${cycle.join(' → ')}`, referencedVariables };
-      }
-    }
-  }
-
-  return { isValid: true, referencedVariables };
+): { isValid: boolean; error?: string; warning?: string; referencedVariables?: string[]; referencedFunctions?: string[] } => {
+  const res = validateStatutoryFormula(formula, {
+    allowedVariables: options?.allowedVariables,
+    statutorySettingValues: options?.statutorySettingValues,
+    currentComponentCode: options?.currentComponentCode,
+    allComponents: options?.allComponents,
+  });
+  return {
+    isValid: res.isValid,
+    error: res.error,
+    warning: res.warning,
+    referencedVariables: res.referencedVariables,
+    referencedFunctions: res.referencedFunctions,
+  };
 };
 
 export class PayrollConfigurationError extends Error {
@@ -2282,7 +2065,11 @@ export const calculateESIC = (
     };
   }
 
-  const wageCeiling = new Decimal(threshold ?? 21000);
+  const fallbackStatutory = resolveStatutorySettingsAsOf(
+    DEFAULT_STATUTORY_SETTING_HISTORY,
+    new Date().toISOString().slice(0, 10)
+  ).values;
+  const wageCeiling = new Decimal(threshold ?? fallbackStatutory.ESIC_LIMIT ?? 0);
   const eligibilityWage = options?.excludeOtFromEligibility
     ? Decimal.max(0, grossSalary.minus(overtime))
     : grossSalary;
@@ -2304,7 +2091,7 @@ export const calculateESIC = (
     };
   }
 
-  const rate = new Decimal(esicRate ?? 0.75);
+  const rate = new Decimal(esicRate ?? fallbackStatutory.ESIC_RATE ?? 0);
   const employerRate = new Decimal(options?.employerEsicRate ?? 3.25);
   let base = new Decimal(0);
 
@@ -2377,6 +2164,18 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
   const activeConfiguredEarnings = configured.filter((c) => c.type === 'EARNING' && c.active);
   const activeConfiguredDeductions = configured.filter((c) => c.type === 'DEDUCTION' && c.active);
 
+  // Resolve effective-dated statutory settings as of the last calendar day of the payroll month
+  const payrollMonthEndIso = getPayrollMonthEndDateIso(input.payrollMonth, input.payrollYear);
+  const resolvedStatutory: ResolvedStatutorySettings = input.statutorySettings
+    ? input.statutorySettings
+    : resolveStatutorySettingsAsOf(
+        input.statutorySettingsHistory ?? DEFAULT_STATUTORY_SETTING_HISTORY,
+        payrollMonthEndIso
+      );
+  const statutoryValues = resolvedStatutory.values;
+  const usesWagesInActiveConfig = doesAnyActiveComponentUseWages(configured);
+  const esicPeriodInfo = getEsicContributionPeriod(input.payrollMonth, input.payrollYear);
+
   const isCeo = isCeoOrOwnerEmployee({
     employeeId: input.employeeId,
     id: input.employeeContext?.id,
@@ -2396,12 +2195,14 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
     monthlyCtc: nominalCtc,
     basicSalary: input.employeeContext?.basicSalary ?? new Decimal(effectiveMonthlySalary).times(input.basicPercentage || 40).dividedBy(100).toNumber(),
     grossSalary: effectiveMonthlySalary,
+    statutorySettings: statutoryValues,
     withPf: input.withPf !== undefined ? input.withPf : true,
     payrollMonth: input.payrollMonth,
     payrollYear: input.payrollYear,
     isContributionPeriodContinuation: input.employeeContext?.isContributionPeriodContinuation,
     ...(input.employeeContext || {}),
   };
+  nominalEligCtx.statutorySettings = statutoryValues;
 
   const baseEarningCodes = new Set(['BASIC', 'DA', 'HRA', 'CONV', 'CONVEYANCE']);
   const configuredBaseEarnings = activeConfiguredEarnings.filter((c) =>
@@ -2436,6 +2237,7 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
     });
 
     const nominalFormulaCtx: Record<string, number> = {
+      ...statutoryValues,
       CTC: effectiveMonthlySalary,
       GROSS: effectiveMonthlySalary,
       BASIC: 0,
@@ -2699,7 +2501,7 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
   }
   const lateDeductionDec = new Decimal(lateEvaluation?.deductionAmount ?? 0).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
-  // Dynamic eligibility context: keep nominal Monthly CTC distinct from earned/prorated gross!
+  // Dynamic eligibility context: keep nominal Monthly CTC and full-month WAGES strictly distinct from LOP-reduced earned pay!
   const eligibilityCtx: EmployeeSalaryEligibilityContext = {
     id: input.employeeContext?.id || input.employeeId,
     employeeId: input.employeeId,
@@ -2707,19 +2509,22 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
     basicSalary: fullBasic.toNumber(),
     grossSalary: fullFixedGross.toNumber(),
     regularGrossExcludingOt: fixedGross.plus(attBonus).toNumber(),
+    statutorySettings: statutoryValues,
     withPf: input.withPf !== undefined ? input.withPf : true,
     payrollMonth: input.payrollMonth,
     payrollYear: input.payrollYear,
     isContributionPeriodContinuation: input.employeeContext?.isContributionPeriodContinuation,
     ...(input.employeeContext || {}),
   };
+  eligibilityCtx.statutorySettings = statutoryValues;
 
   let customEarningsSum = new Decimal(0);
   const customEarningsBreakdown: CalculationBreakdownItem[] = [];
   const baseSkipCodes = new Set(['BASIC', 'DA', 'HRA', 'CONV', 'CONVEYANCE', 'OT', 'OVERTIME']);
 
-  // Canonical formula context using earned/prorated components + exact persisted OT money amount
+  // Canonical formula context using earned/prorated components + exact persisted OT money amount + active statutory settings
   const formulaCtx: Record<string, number> = {
+    ...statutoryValues,
     BASIC: basic.toNumber(),
     DA: da.toNumber(),
     CONV: conveyance.toNumber(),
@@ -2741,6 +2546,29 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
     LATE_COUNT: lateEvaluation?.lateCount ?? 0,
   };
 
+  // Track full-month (unprorated) vs earned custom earning amounts for dynamic statutory WAGES calculation
+  const fullMonthEarningAmounts: Record<string, number> = {
+    BASIC: fullBasic.toNumber(),
+    DA: fullDa.toNumber(),
+    HRA: fullHra.toNumber(),
+    CONV: fullConveyance.toNumber(),
+    CONVEYANCE: fullConveyance.toNumber(),
+  };
+  const earnedEarningAmounts: Record<string, number> = {
+    BASIC: basic.toNumber(),
+    DA: da.toNumber(),
+    HRA: hra.toNumber(),
+    CONV: conveyance.toNumber(),
+    CONVEYANCE: conveyance.toNumber(),
+    OT: otAmount.toNumber(),
+    OVERTIME: otAmount.toNumber(),
+  };
+  if (attBonus.greaterThan(0)) earnedEarningAmounts.ATTENDANCE_BONUS = attBonus.toNumber();
+  if (bonus.greaterThan(0)) earnedEarningAmounts.BONUS = bonus.toNumber();
+  if (incentive.greaterThan(0)) earnedEarningAmounts.INCENTIVE = incentive.toNumber();
+  if (commission.greaterThan(0)) earnedEarningAmounts.COMMISSION = commission.toNumber();
+  if (otherEarnings.greaterThan(0)) earnedEarningAmounts.OTHER = otherEarnings.toNumber();
+
   // Evaluate additional non-base configured active earnings
   for (const comp of activeConfiguredEarnings) {
     const code = (comp.code || '').toUpperCase().trim();
@@ -2749,21 +2577,40 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
 
     const eligible = isComponentEligible(comp, eligibilityCtx);
     let amount = new Decimal(0);
+    let fullMonthAmount = new Decimal(0);
     if (eligible) {
       if (comp.calculationMethod === 'FIXED_AMOUNT') {
+        fullMonthAmount = new Decimal(comp.defaultValue || 0).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
         amount = new Decimal(comp.defaultValue || 0).times(prorationRatio).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
       } else if (comp.calculationMethod === 'PERCENTAGE') {
+        const fullBaseVal = comp.percentageBase === 'BASIC'
+          ? fullBasic
+          : (comp.percentageBase === 'GROSS' ? fullFixedGross : new Decimal(nominalCtc));
+        fullMonthAmount = fullBaseVal.times(comp.defaultValue || 0).dividedBy(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
         const baseVal = comp.percentageBase === 'BASIC'
           ? basic
           : (comp.percentageBase === 'GROSS' ? fixedGross : new Decimal(nominalCtc).times(prorationRatio));
         amount = baseVal.times(comp.defaultValue || 0).dividedBy(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
       } else if (comp.calculationMethod === 'ATTENDANCE_OT') {
+        fullMonthAmount = new Decimal(0);
         amount = otAmount;
       } else if (comp.calculationMethod === 'FORMULA' && comp.formula) {
-        amount = evaluateFormulaRaw(comp.formula, formulaCtx).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+        const fullCtxForCustom: Record<string, number> = {
+          ...formulaCtx,
+          BASIC: fullBasic.toNumber(),
+          DA: fullDa.toNumber(),
+          CONV: fullConveyance.toNumber(),
+          CONVEYANCE: fullConveyance.toNumber(),
+          HRA: fullHra.toNumber(),
+          GROSS: fullFixedGross.toNumber(),
+        };
+        fullMonthAmount = new Decimal(evaluateFormulaWithMeta(comp.formula, fullCtxForCustom).roundedValue);
+        amount = new Decimal(evaluateFormulaWithMeta(comp.formula, formulaCtx).roundedValue);
       }
       if (code) {
         formulaCtx[code] = amount.toNumber();
+        earnedEarningAmounts[code] = amount.toNumber();
+        fullMonthEarningAmounts[code] = fullMonthAmount.toNumber();
       }
       if (amount.greaterThan(0)) {
         customEarningsSum = customEarningsSum.plus(amount);
@@ -2805,9 +2652,43 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
     .plus(customEarningsSum)
     .toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
 
+  // Compute dynamic statutory WAGES (full-month unprorated for eligibility checks; earned for deductions)
+  // Requirement (Addition 2): Only block missing custom wage types if an active component actually uses WAGES!
+  let fullMonthWagesBreakdown;
+  let earnedWagesBreakdown;
+  try {
+    fullMonthWagesBreakdown = computeStatutoryWages({
+      earningAmounts: fullMonthEarningAmounts,
+      components: configured,
+      wagePercent: statutoryValues.WAGE_PERCENT ?? 50,
+      requireCompleteWageTypes: usesWagesInActiveConfig,
+    });
+    earnedWagesBreakdown = computeStatutoryWages({
+      earningAmounts: earnedEarningAmounts,
+      components: configured,
+      wagePercent: statutoryValues.WAGE_PERCENT ?? 50,
+      requireCompleteWageTypes: usesWagesInActiveConfig,
+    });
+  } catch (err: any) {
+    if (err instanceof FormulaEngineError) {
+      throw new PayrollConfigurationError(err.message, err.code, err.details ? [err.details] : []);
+    }
+    throw err;
+  }
+
   eligibilityCtx.grossSalary = grossSalary.toNumber();
   eligibilityCtx.regularGrossExcludingOt = grossSalary.minus(otAmount).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber();
+  eligibilityCtx.fullMonthWages = fullMonthWagesBreakdown.wages;
+  eligibilityCtx.wages = earnedWagesBreakdown.wages;
+
   formulaCtx.GROSS = grossSalary.toNumber();
+  formulaCtx.WAGES = earnedWagesBreakdown.wages;
+
+  // Exact BigInt-backed formula context (uses exact 12-decimal wagesScaled for zero intermediate rounding drift)
+  const formulaEvalCtx: Record<string, number | bigint> = {
+    ...formulaCtx,
+    WAGES: earnedWagesBreakdown.wagesScaled,
+  };
 
   // 6. Deductions — Driven by Saved Active Payroll Settings Components (ERF/EPF, ESIC, PT, Custom)
   //    Falls back to legacy payroll_settings table ONLY when no matching component exists in configuredComponents.
@@ -2816,39 +2697,82 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
   const configuredEsicComp = configured.find((c) => c.type === 'DEDUCTION' && getStatutoryComponentKind(c) === 'ESIC');
   const configuredPtComp = configured.find((c) => c.type === 'DEDUCTION' && getStatutoryComponentKind(c) === 'PT');
 
+  const statutoryFormulasUsed: Record<string, {
+    formula: string;
+    eligibilityRule: string;
+    isCeilResult: boolean;
+    rawResult: string;
+    finalAmount: number;
+    eligible: boolean;
+  }> = {};
+
   const evaluateConfiguredDeduction = (
     comp: SalaryComponentConfig
-  ): { eligible: boolean; rawAmount: Decimal; amount: Decimal; description: string } => {
+  ): { eligible: boolean; rawAmount: Decimal; amount: Decimal; isCeilResult: boolean; rawFormatted: string; referencedVariables: string[]; description: string } => {
+    const eligRule = formatEligibilityRuleSummary(comp, eligibilityCtx);
     if (!comp.active) {
-      return { eligible: false, rawAmount: new Decimal(0), amount: new Decimal(0), description: 'Disabled' };
+      return { eligible: false, rawAmount: new Decimal(0), amount: new Decimal(0), isCeilResult: false, rawFormatted: '0.000000', referencedVariables: [], description: 'Disabled' };
     }
     const eligible = isComponentEligible(comp, eligibilityCtx);
     if (!eligible) {
-      return { eligible: false, rawAmount: new Decimal(0), amount: new Decimal(0), description: 'Ineligible' };
+      if (comp.calculationMethod === 'FORMULA' && comp.formula) {
+        statutoryFormulasUsed[String(comp.code || comp.id).toUpperCase()] = {
+          formula: comp.formula,
+          eligibilityRule: eligRule,
+          isCeilResult: false,
+          rawResult: '0.000000',
+          finalAmount: 0,
+          eligible: false,
+        };
+      }
+      return { eligible: false, rawAmount: new Decimal(0), amount: new Decimal(0), isCeilResult: false, rawFormatted: '0.000000', referencedVariables: [], description: 'Ineligible' };
     }
     let rawAmt = new Decimal(0);
+    let rounded = new Decimal(0);
+    let isCeilResult = false;
+    let rawFormatted = '0.000000';
+    let referencedVariables: string[] = [];
     let desc = '';
     if (comp.calculationMethod === 'FIXED_AMOUNT') {
       rawAmt = new Decimal(comp.defaultValue || 0);
+      rounded = Decimal.max(0, rawAmt).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      rawFormatted = rawAmt.toFixed(6);
       desc = `Fixed ₹${comp.defaultValue}`;
     } else if (comp.calculationMethod === 'PERCENTAGE') {
       const baseVal = comp.percentageBase === 'BASIC'
         ? basic
         : (comp.percentageBase === 'CTC' ? new Decimal(nominalCtc) : grossSalary);
       rawAmt = baseVal.times(comp.defaultValue || 0).dividedBy(100);
+      rounded = Decimal.max(0, rawAmt).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      rawFormatted = rawAmt.toFixed(6);
       desc = `${comp.defaultValue}% of ${comp.percentageBase || 'GROSS'}`;
     } else if (comp.calculationMethod === 'ATTENDANCE_OT') {
       rawAmt = otAmount;
+      rounded = Decimal.max(0, rawAmt).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+      rawFormatted = rawAmt.toFixed(6);
       desc = 'Attendance-Based Overtime (OT)';
     } else if (comp.calculationMethod === 'FORMULA') {
       if (!comp.formula || !comp.formula.trim()) {
         throw new PayrollConfigurationError(`Component "${comp.name}" (${comp.code}) has empty formula.`, 'FORMULA_EMPTY');
       }
-      rawAmt = evaluateFormulaRaw(comp.formula, formulaCtx);
+      const meta = evaluateFormulaWithMeta(comp.formula, formulaEvalCtx);
+      isCeilResult = meta.isCeilResult;
+      rawFormatted = meta.rawFormatted;
+      referencedVariables = meta.referencedVariables;
+      rawAmt = new Decimal(formatScaled(meta.scaled, 12));
+      // Requirement 4: When CEIL() was applied, preserve its exact integer result with NO later rounding!
+      rounded = new Decimal(Math.max(0, meta.roundedValue));
       desc = `Formula: ${comp.formula}`;
+      statutoryFormulasUsed[String(comp.code || comp.id).toUpperCase()] = {
+        formula: comp.formula,
+        eligibilityRule: eligRule,
+        isCeilResult,
+        rawResult: rawFormatted,
+        finalAmount: rounded.toNumber(),
+        eligible: true,
+      };
     }
-    const rounded = Decimal.max(0, rawAmt).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-    return { eligible: true, rawAmount: rawAmt, amount: rounded, description: desc };
+    return { eligible: true, rawAmount: rawAmt, amount: rounded, isCeilResult, rawFormatted, referencedVariables, description: desc };
   };
 
   // PF / ERF Evaluation
@@ -2866,14 +2790,26 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
     pfConfidential = Boolean(configuredPfComp.isConfidential);
     const pfEval = isPfEligible
       ? evaluateConfiguredDeduction(configuredPfComp)
-      : { eligible: false, rawAmount: new Decimal(0), amount: new Decimal(0), description: 'Exempt (Without PF)' };
+      : { eligible: false, rawAmount: new Decimal(0), amount: new Decimal(0), isCeilResult: false, rawFormatted: '0.000000', referencedVariables: [], description: 'Exempt (Without PF)' };
     pfAmount = pfEval.amount;
-    pfBase = basic.plus(da).plus(conveyance).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-    pfRateApplied = pfEval.eligible ? new Decimal(configuredPfComp.calculationMethod === 'PERCENTAGE' ? configuredPfComp.defaultValue : 12) : new Decimal(0);
+    const pfUsesWages = pfEval.referencedVariables.includes('WAGES');
+    pfBase = pfUsesWages
+      ? new Decimal(earnedWagesBreakdown.wages)
+      : basic.plus(da).plus(conveyance).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    pfRateApplied = pfEval.eligible
+      ? new Decimal(configuredPfComp.calculationMethod === 'PERCENTAGE' ? configuredPfComp.defaultValue : (statutoryValues.EPF_RATE ?? 12))
+      : new Decimal(0);
     pfDesc = pfEval.description;
     formulaCtx[pfCode] = pfAmount.toNumber();
-    if (pfCode === 'ERF' && formulaCtx.EPF === undefined) formulaCtx.EPF = pfAmount.toNumber();
-    if (pfCode === 'EPF' && formulaCtx.ERF === undefined) formulaCtx.ERF = pfAmount.toNumber();
+    formulaEvalCtx[pfCode] = pfAmount.toNumber();
+    if (pfCode === 'ERF' && formulaCtx.EPF === undefined) {
+      formulaCtx.EPF = pfAmount.toNumber();
+      formulaEvalCtx.EPF = pfAmount.toNumber();
+    }
+    if (pfCode === 'EPF' && formulaCtx.ERF === undefined) {
+      formulaCtx.ERF = pfAmount.toNumber();
+      formulaEvalCtx.ERF = pfAmount.toNumber();
+    }
     componentEvaluationsAudit[pfCode] = {
       id: configuredPfComp.id,
       name: configuredPfComp.name,
@@ -2882,15 +2818,16 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
       method: configuredPfComp.calculationMethod,
       formula: configuredPfComp.formula || null,
       eligible: pfEval.eligible,
-      rawAmount: pfEval.rawAmount.toFixed(6),
+      isCeilResult: pfEval.isCeilResult,
+      rawAmount: pfEval.rawFormatted,
       amount: pfAmount.toNumber(),
-      inputs: { BASIC: formulaCtx.BASIC, DA: formulaCtx.DA, CONV: formulaCtx.CONV, HRA: formulaCtx.HRA },
+      inputs: { BASIC: formulaCtx.BASIC, DA: formulaCtx.DA, CONV: formulaCtx.CONV, HRA: formulaCtx.HRA, WAGES: formulaCtx.WAGES },
     };
   } else {
     const pfEnabled = isPfEligible && input.settings.pfEnabled;
     const pfResult = calculatePF(
       basic, da, conveyance, hra, attBonus, otAmount, otherEarnings,
-      pfEnabled, input.settings.pfRate, input.settings.pfWageComponents
+      pfEnabled, input.settings.pfRate ?? statutoryValues.EPF_RATE, input.settings.pfWageComponents
     );
     pfBase = pfResult.pfBase;
     pfRateApplied = pfResult.pfRateApplied;
@@ -2898,9 +2835,11 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
     pfDesc = `${pfRateApplied.toString()}% on Base ₹${pfBase.toString()}`;
     formulaCtx.EPF = pfAmount.toNumber();
     formulaCtx.ERF = pfAmount.toNumber();
+    formulaEvalCtx.EPF = pfAmount.toNumber();
+    formulaEvalCtx.ERF = pfAmount.toNumber();
   }
 
-  const employerPfRate = pfAmount.greaterThan(0) ? new Decimal(12) : new Decimal(0);
+  const employerPfRate = pfAmount.greaterThan(0) ? new Decimal(statutoryValues.EPF_RATE ?? 12) : new Decimal(0);
   const employerPfAmount = pfAmount.greaterThan(0)
     ? pfBase.times(employerPfRate).dividedBy(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
     : new Decimal(0);
@@ -2912,6 +2851,7 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
   let employerEsicRate = new Decimal(0);
   let employerEsicAmount = new Decimal(0);
   let esicCovered = false;
+  let esicContinuationApplied = false;
   let esicLabel = 'ESIC Employee Contribution';
   let esicCode = 'ESIC';
   let esicDesc = '';
@@ -2923,19 +2863,39 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
     esicConfidential = Boolean(configuredEsicComp.isConfidential);
     const esicEval = isPfEligible
       ? evaluateConfiguredDeduction(configuredEsicComp)
-      : { eligible: false, rawAmount: new Decimal(0), amount: new Decimal(0), description: 'Exempt' };
+      : { eligible: false, rawAmount: new Decimal(0), amount: new Decimal(0), isCeilResult: false, rawFormatted: '0.000000', referencedVariables: [], description: 'Exempt' };
     esicCovered = esicEval.eligible;
     esicAmount = esicEval.amount;
+    // Detect if ESIC coverage was maintained solely due to mid-period continuation rule
+    if (esicCovered && eligibilityCtx.isContributionPeriodContinuation === true) {
+      const withoutCont = isComponentEligible(configuredEsicComp, {
+        ...eligibilityCtx,
+        isContributionPeriodContinuation: false,
+      });
+      esicContinuationApplied = !withoutCont;
+    }
+    const esicUsesWages = esicEval.referencedVariables.includes('WAGES');
     esicBase = esicEval.eligible
-      ? basic.plus(hra).plus(da).plus(conveyance).plus(otAmount).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+      ? (esicUsesWages
+        ? new Decimal(earnedWagesBreakdown.wages)
+        : basic.plus(hra).plus(da).plus(conveyance).plus(otAmount).toDecimalPlaces(2, Decimal.ROUND_HALF_UP))
       : new Decimal(0);
-    esicRateApplied = esicEval.eligible ? new Decimal(configuredEsicComp.calculationMethod === 'PERCENTAGE' ? configuredEsicComp.defaultValue : 0.75) : new Decimal(0);
+    esicRateApplied = esicEval.eligible
+      ? new Decimal(configuredEsicComp.calculationMethod === 'PERCENTAGE' ? configuredEsicComp.defaultValue : (statutoryValues.ESIC_RATE ?? 0.75))
+      : new Decimal(0);
     employerEsicRate = esicEval.eligible ? new Decimal(3.25) : new Decimal(0);
     employerEsicAmount = esicEval.eligible
       ? esicBase.times(employerEsicRate).dividedBy(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
       : new Decimal(0);
-    esicDesc = esicEval.description;
+    esicDesc = esicContinuationApplied ? `${esicEval.description} (ESIC Period Continuation)` : esicEval.description;
     formulaCtx[esicCode] = esicAmount.toNumber();
+    formulaEvalCtx[esicCode] = esicAmount.toNumber();
+    const resolvedEsicLimit = resolveEligibilityLimitValue({
+      mode: configuredEsicComp.eligibilityLimitMode,
+      fixedLimit: configuredEsicComp.eligibilityLimit,
+      settingKey: configuredEsicComp.eligibilityLimitSettingKey,
+      context: eligibilityCtx,
+    });
     componentEvaluationsAudit[esicCode] = {
       id: configuredEsicComp.id,
       name: configuredEsicComp.name,
@@ -2946,10 +2906,18 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
       eligibilityType: configuredEsicComp.eligibilityType || 'ALL',
       eligibilityBase: configuredEsicComp.eligibilityBase || 'CTC',
       eligibilityOperator: configuredEsicComp.eligibilityOperator || '<=',
-      eligibilityLimit: configuredEsicComp.eligibilityLimit ?? 21000,
-      evaluatedSalaryFieldValue: configuredEsicComp.eligibilityBase === 'GROSS' ? eligibilityCtx.grossSalary : nominalCtc,
+      eligibilityLimit: resolvedEsicLimit.value,
+      eligibilityLimitSource: resolvedEsicLimit.sourceLabel,
+      evaluatedSalaryFieldValue:
+        configuredEsicComp.eligibilityBase === 'WAGES'
+          ? eligibilityCtx.fullMonthWages
+          : configuredEsicComp.eligibilityBase === 'GROSS'
+            ? eligibilityCtx.grossSalary
+            : nominalCtc,
       eligible: esicEval.eligible,
-      rawAmount: esicEval.rawAmount.toFixed(6),
+      esicContinuationApplied,
+      isCeilResult: esicEval.isCeilResult,
+      rawAmount: esicEval.rawFormatted,
       amount: esicAmount.toNumber(),
       inputs: {
         BASIC: formulaCtx.BASIC,
@@ -2959,13 +2927,17 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
         OT: formulaCtx.OT,
         GROSS: formulaCtx.GROSS,
         CTC: formulaCtx.CTC,
+        WAGES: formulaCtx.WAGES,
+        FULL_MONTH_WAGES: fullMonthWagesBreakdown.wages,
       },
     };
   } else {
     const esicEnabled = isPfEligible && input.settings.esicEnabled;
     const esicResult = calculateESIC(
       basic, da, conveyance, hra, attBonus, otAmount, otherEarnings,
-      grossSalary, esicEnabled, input.settings.esicRate, input.settings.esicSalaryThreshold,
+      grossSalary, esicEnabled,
+      input.settings.esicRate ?? statutoryValues.ESIC_RATE,
+      input.settings.esicSalaryThreshold ?? statutoryValues.ESIC_LIMIT,
       input.settings.esicWageComponents, input.employeeContext?.isContributionPeriodContinuation,
       {
         excludeOtFromEligibility: input.employeeContext?.excludeOtFromEsicEligibility,
@@ -2981,6 +2953,7 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
     esicCovered = esicResult.esicCovered;
     esicDesc = `${esicRateApplied.toString()}% on Base ₹${esicBase.toString()}`;
     formulaCtx.ESIC = esicAmount.toNumber();
+    formulaEvalCtx.ESIC = esicAmount.toNumber();
   }
 
   // 7. Professional Tax (PT)
@@ -3021,6 +2994,7 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
     const evalRes = evaluateConfiguredDeduction(comp);
     if (code) {
       formulaCtx[code] = evalRes.amount.toNumber();
+      formulaEvalCtx[code] = evalRes.amount.toNumber();
     }
     componentEvaluationsAudit[code || comp.id] = {
       id: comp.id,
@@ -3181,6 +3155,34 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
   }
   deductionsBreakdown.push(...customDeductionsBreakdown);
 
+  const settingsUsedSnapshot: Record<string, { value: number; effectiveFrom: string; unit: string; sequenceNo?: number }> = {};
+  for (const [k, rec] of Object.entries(resolvedStatutory.records || {})) {
+    settingsUsedSnapshot[k] = {
+      value: rec.value,
+      effectiveFrom: rec.effectiveFrom,
+      unit: rec.unit,
+      sequenceNo: rec.sequenceNo,
+    };
+  }
+
+  const statutorySnapshot = {
+    asOfDate: resolvedStatutory.asOfDate,
+    settingsUsed: settingsUsedSnapshot,
+    wagesBreakdown: {
+      ...earnedWagesBreakdown,
+      wagesScaled: undefined as any, // Strip BigInt for JSON serialization safety
+    },
+    fullMonthWagesBreakdown: {
+      ...fullMonthWagesBreakdown,
+      wagesScaled: undefined as any,
+    },
+    esicContributionPeriod: esicPeriodInfo,
+    esicContinuationApplied,
+    formulasUsed: statutoryFormulasUsed,
+  };
+  delete (statutorySnapshot.wagesBreakdown as any).wagesScaled;
+  delete (statutorySnapshot.fullMonthWagesBreakdown as any).wagesScaled;
+
   const calculationAudit = {
     calculatedAt: new Date().toISOString(),
     settingsVersion: input.settingsVersion || 1,
@@ -3191,6 +3193,7 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
     paidDays,
     lopDays,
     prorationFactor: prorationRatio.toFixed(6),
+    statutorySnapshot,
     formulaInputs: formulaCtx,
     components: componentEvaluationsAudit,
     overtimeAudit,
@@ -3274,6 +3277,9 @@ export const computeFullPayroll = (input: PayrollCalculationInput): FullPayrollC
     netSalary: netSalary.toNumber(),
     amountInWords,
     settingsVersion: input.settingsVersion || 1,
+    wages: earnedWagesBreakdown.wages,
+    fullMonthWages: fullMonthWagesBreakdown.wages,
+    statutorySnapshot,
     calculationAudit,
 
     earningsBreakdown,

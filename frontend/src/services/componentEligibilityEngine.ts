@@ -5,13 +5,61 @@ import {
   ComponentEligibilityBase,
   ComponentEligibilityOperator,
 } from '../types/settings';
+import {
+  DEFAULT_STATUTORY_SETTING_HISTORY,
+  getPayrollMonthEndDateIso,
+  resolveStatutorySettingsAsOf,
+  toScaled,
+} from './statutoryFormulaEngine';
+
+const SETTING_KEY_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
+
+const resolveContextStatutoryValues = (
+  context?: EmployeeSalaryEligibilityContext
+): Record<string, number> => {
+  if (context?.statutorySettings && Object.keys(context.statutorySettings).length > 0) {
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(context.statutorySettings)) {
+      if (v !== undefined && v !== null && Number.isFinite(Number(v))) {
+        out[k.trim().toUpperCase()] = Number(v);
+      }
+    }
+    return out;
+  }
+  const asOf = context?.payrollMonth && context?.payrollYear
+    ? getPayrollMonthEndDateIso(context.payrollMonth, context.payrollYear)
+    : new Date().toISOString().slice(0, 10);
+  return resolveStatutorySettingsAsOf(DEFAULT_STATUTORY_SETTING_HISTORY, asOf).values;
+};
+
+export const resolveEligibilityLimitValue = (params: {
+  mode?: 'FIXED' | 'SETTING';
+  fixedLimit?: number;
+  settingKey?: string;
+  context?: EmployeeSalaryEligibilityContext;
+  statutoryValues?: Record<string, number>;
+}): { value: number; sourceLabel: string; settingKey?: string } => {
+  if (params.mode === 'SETTING' && params.settingKey) {
+    const key = String(params.settingKey).trim().toUpperCase();
+    const statValues = params.statutoryValues || resolveContextStatutoryValues(params.context);
+    const resolved = statValues[key];
+    if (resolved !== undefined && Number.isFinite(resolved)) {
+      return { value: resolved, sourceLabel: `${key} (₹${resolved.toLocaleString('en-IN')})`, settingKey: key };
+    }
+    return { value: Number(params.fixedLimit ?? 0), sourceLabel: key, settingKey: key };
+  }
+  const numeric = Number(params.fixedLimit ?? 0);
+  const safe = Number.isFinite(numeric) ? numeric : 0;
+  return { value: safe, sourceLabel: `₹${safe.toLocaleString('en-IN')}` };
+};
 
 /**
  * Validates the eligibility configuration of a salary component.
- * Rejects invalid ranges, missing conditions, negative values, and duplicate selections.
+ * Rejects invalid ranges, missing conditions, invalid setting keys, negative values, and duplicate selections.
  */
 export const validateComponentEligibility = (
-  component: Partial<SalaryComponentConfig>
+  component: Partial<SalaryComponentConfig>,
+  availableStatutoryKeys?: string[]
 ): { isValid: boolean; error?: string } => {
   const type: ComponentEligibilityType = component.eligibilityType || 'ALL';
 
@@ -28,7 +76,6 @@ export const validateComponentEligibility = (
       };
     }
 
-    // Check for duplicate employee selections
     const seen = new Set<string>();
     for (const id of list) {
       const clean = String(id).trim().toLowerCase();
@@ -48,41 +95,77 @@ export const validateComponentEligibility = (
   if (type === 'SALARY_CONDITION') {
     const base: ComponentEligibilityBase = component.eligibilityBase || 'CTC';
     const operator: ComponentEligibilityOperator = component.eligibilityOperator || '>=';
-    const limit = component.eligibilityLimit !== undefined && component.eligibilityLimit !== null
-      ? Number(component.eligibilityLimit)
-      : undefined;
+    const limitMode = component.eligibilityLimitMode || 'FIXED';
 
-    if (limit === undefined || isNaN(limit)) {
-      return {
-        isValid: false,
-        error: `Please specify a valid numeric salary limit based on ${base}.`,
-      };
-    }
-
-    if (limit < 0) {
-      return {
-        isValid: false,
-        error: 'Salary limit cannot be negative.',
-      };
-    }
-
-    if (operator === 'BETWEEN') {
-      const maxLimit = component.eligibilityLimitMax !== undefined && component.eligibilityLimitMax !== null
-        ? Number(component.eligibilityLimitMax)
-        : undefined;
-
-      if (maxLimit === undefined || isNaN(maxLimit)) {
+    let limitNum: number | undefined;
+    if (limitMode === 'SETTING') {
+      const key = String(component.eligibilityLimitSettingKey || '').trim().toUpperCase();
+      if (!key || !SETTING_KEY_PATTERN.test(key)) {
         return {
           isValid: false,
-          error: 'An upper range limit is required when using the BETWEEN comparison operator.',
+          error: `Please select a valid statutory setting for the ${base} eligibility limit.`,
+        };
+      }
+      if (availableStatutoryKeys && availableStatutoryKeys.length > 0 && !availableStatutoryKeys.includes(key)) {
+        return {
+          isValid: false,
+          error: `Unknown statutory setting "${key}" referenced in eligibility limit.`,
+        };
+      }
+    } else {
+      limitNum = component.eligibilityLimit !== undefined && component.eligibilityLimit !== null
+        ? Number(component.eligibilityLimit)
+        : undefined;
+
+      if (limitNum === undefined || isNaN(limitNum)) {
+        return {
+          isValid: false,
+          error: `Please specify a valid numeric salary limit based on ${base}.`,
         };
       }
 
-      if (maxLimit <= limit) {
+      if (limitNum < 0) {
         return {
           isValid: false,
-          error: `Maximum limit (₹${maxLimit.toLocaleString('en-IN')}) must be greater than minimum limit (₹${limit.toLocaleString('en-IN')}) in BETWEEN condition.`,
+          error: 'Salary limit cannot be negative.',
         };
+      }
+    }
+
+    if (operator === 'BETWEEN') {
+      const maxMode = component.eligibilityLimitMaxMode || 'FIXED';
+      if (maxMode === 'SETTING') {
+        const maxKey = String(component.eligibilityLimitMaxSettingKey || '').trim().toUpperCase();
+        if (!maxKey || !SETTING_KEY_PATTERN.test(maxKey)) {
+          return {
+            isValid: false,
+            error: 'Please select a valid statutory setting for the upper range limit in BETWEEN condition.',
+          };
+        }
+        if (availableStatutoryKeys && availableStatutoryKeys.length > 0 && !availableStatutoryKeys.includes(maxKey)) {
+          return {
+            isValid: false,
+            error: `Unknown statutory setting "${maxKey}" referenced in upper eligibility limit.`,
+          };
+        }
+      } else {
+        const maxLimit = component.eligibilityLimitMax !== undefined && component.eligibilityLimitMax !== null
+          ? Number(component.eligibilityLimitMax)
+          : undefined;
+
+        if (maxLimit === undefined || isNaN(maxLimit)) {
+          return {
+            isValid: false,
+            error: 'An upper range limit is required when using the BETWEEN comparison operator.',
+          };
+        }
+
+        if (limitMode === 'FIXED' && limitNum !== undefined && maxLimit <= limitNum) {
+          return {
+            isValid: false,
+            error: `Maximum limit (₹${maxLimit.toLocaleString('en-IN')}) must be greater than minimum limit (₹${limitNum.toLocaleString('en-IN')}) in BETWEEN condition.`,
+          };
+        }
       }
     }
 
@@ -93,30 +176,29 @@ export const validateComponentEligibility = (
 };
 
 /**
- * Determines whether statutory ESIC applies based on statutory wage ceilings,
+ * Determines whether statutory ESIC applies based on effective-dated statutory wage ceilings,
  * coverage continuation across half-yearly contribution periods, and probation exemptions.
  */
 export const isEsicStatutoryEligible = (
   context: EmployeeSalaryEligibilityContext,
-  threshold = 21000
+  threshold?: number
 ): boolean => {
-  // 1. Probation / exempt scheme check
   if (context.withPf === false) {
     return false;
   }
 
-  // 2. Determine applicable wage (Gross or Basic+Allowances, NOT CTC alone)
+  const effectiveThreshold = threshold !== undefined && Number.isFinite(Number(threshold))
+    ? Number(threshold)
+    : Number(resolveContextStatutoryValues(context).ESIC_LIMIT ?? 0);
+
   const grossWage = context.grossSalary !== undefined
     ? context.grossSalary
     : (context.monthlyCtc || 0);
 
-  // 3. If within threshold, employee is eligible
-  if (grossWage <= threshold) {
+  if (toScaled(grossWage) <= toScaled(effectiveThreshold)) {
     return true;
   }
 
-  // 4. Coverage continuation rule: If employee wage was within threshold at the beginning
-  // of the current contribution period, coverage continues through the end of the period.
   if (context.isContributionPeriodContinuation === true) {
     return true;
   }
@@ -125,8 +207,7 @@ export const isEsicStatutoryEligible = (
 };
 
 /**
- * Authoritative single shared eligibility engine function.
- * Evaluates whether an employee is eligible for a given salary component.
+ * Authoritative single shared eligibility engine function (uses integer-scaled BigInt comparison).
  */
 export const isComponentEligible = (
   component: SalaryComponentConfig,
@@ -139,18 +220,22 @@ export const isComponentEligible = (
   const codeUpper = (component.code || '').toUpperCase().trim();
   const type: ComponentEligibilityType = component.eligibilityType || 'ALL';
 
-  // Only fall back to default statutory ESIC gross-ceiling logic when no explicit SALARY_CONDITION or SELECTED_EMPLOYEES is set
   if (
     component.isStatutory &&
     (codeUpper === 'ESIC' || codeUpper === 'ESI') &&
     type === 'ALL' &&
-    component.eligibilityLimit &&
-    component.eligibilityLimit > 0
+    ((component.eligibilityLimitMode === 'SETTING' && component.eligibilityLimitSettingKey) ||
+      (component.eligibilityLimit && component.eligibilityLimit > 0))
   ) {
-    return isEsicStatutoryEligible(context, component.eligibilityLimit);
+    const resolved = resolveEligibilityLimitValue({
+      mode: component.eligibilityLimitMode,
+      fixedLimit: component.eligibilityLimit,
+      settingKey: component.eligibilityLimitSettingKey,
+      context,
+    });
+    return isEsicStatutoryEligible(context, resolved.value);
   }
 
-  // 1. All Employees
   if (type === 'ALL') {
     if (
       component.isStatutory &&
@@ -162,7 +247,6 @@ export const isComponentEligible = (
     return true;
   }
 
-  // 2. Specific Selected Employees
   if (type === 'SELECTED_EMPLOYEES') {
     const list = component.eligibleEmployeeIds;
     if (!Array.isArray(list) || list.length === 0) {
@@ -178,7 +262,6 @@ export const isComponentEligible = (
     });
   }
 
-  // 3. Based on Salary Condition
   if (type === 'SALARY_CONDITION') {
     if (
       component.isStatutory &&
@@ -195,11 +278,23 @@ export const isComponentEligible = (
     }
     const base: ComponentEligibilityBase = component.eligibilityBase || 'CTC';
     const operator: ComponentEligibilityOperator = component.eligibilityOperator || '>=';
-    const limit = Number(component.eligibilityLimit ?? 0);
+    const resolvedMin = resolveEligibilityLimitValue({
+      mode: component.eligibilityLimitMode,
+      fixedLimit: component.eligibilityLimit,
+      settingKey: component.eligibilityLimitSettingKey,
+      context,
+    });
+    const limitScaled = toScaled(resolvedMin.value);
 
-    // Resolve correct employee salary value
+    // WAGES strictly uses full-month statutory WAGES (NEVER LOP-reduced!)
     let salary = 0;
-    if (base === 'CTC') {
+    if (base === 'WAGES') {
+      salary = context.fullMonthWages !== undefined
+        ? context.fullMonthWages
+        : (context.wages !== undefined
+          ? context.wages
+          : (context.grossSalary ?? context.monthlyCtc ?? 0));
+    } else if (base === 'CTC') {
       salary = context.monthlyCtc !== undefined
         ? context.monthlyCtc
         : (context.grossSalary ?? context.basicSalary ?? 0);
@@ -213,20 +308,31 @@ export const isComponentEligible = (
         : (context.monthlyCtc ?? 0);
     }
 
+    const salaryScaled = toScaled(salary);
+    const epsilonScaled = toScaled('0.01');
+
     switch (operator) {
       case '>':
-        return salary > limit;
+        return salaryScaled > limitScaled;
       case '>=':
-        return salary >= limit;
+        return salaryScaled >= limitScaled;
       case '<':
-        return salary < limit;
+        return salaryScaled < limitScaled;
       case '<=':
-        return salary <= limit;
-      case '=':
-        return Math.abs(salary - limit) < 0.01;
+        return salaryScaled <= limitScaled;
+      case '=': {
+        const diff = salaryScaled >= limitScaled ? salaryScaled - limitScaled : limitScaled - salaryScaled;
+        return diff <= epsilonScaled;
+      }
       case 'BETWEEN': {
-        const maxLimit = Number(component.eligibilityLimitMax ?? 0);
-        return salary >= limit && salary <= maxLimit;
+        const resolvedMax = resolveEligibilityLimitValue({
+          mode: component.eligibilityLimitMaxMode,
+          fixedLimit: component.eligibilityLimitMax,
+          settingKey: component.eligibilityLimitMaxSettingKey,
+          context,
+        });
+        const maxScaled = toScaled(resolvedMax.value);
+        return salaryScaled >= limitScaled && salaryScaled <= maxScaled;
       }
       default:
         return true;
@@ -249,7 +355,10 @@ export const filterEligibleComponents = (
 /**
  * Formats a user-readable summary description for a component's eligibility rule.
  */
-export const getEligibilityBadgeLabel = (component: SalaryComponentConfig): string => {
+export const getEligibilityBadgeLabel = (
+  component: SalaryComponentConfig,
+  statutoryValues?: Record<string, number>
+): string => {
   const type: ComponentEligibilityType = component.eligibilityType || 'ALL';
 
   if (type === 'ALL') {
@@ -264,14 +373,24 @@ export const getEligibilityBadgeLabel = (component: SalaryComponentConfig): stri
   if (type === 'SALARY_CONDITION') {
     const base = component.eligibilityBase || 'CTC';
     const op = component.eligibilityOperator || '>=';
-    const limit = Number(component.eligibilityLimit || 0);
+    const minLabel = resolveEligibilityLimitValue({
+      mode: component.eligibilityLimitMode,
+      fixedLimit: component.eligibilityLimit,
+      settingKey: component.eligibilityLimitSettingKey,
+      statutoryValues,
+    }).sourceLabel;
 
     if (op === 'BETWEEN') {
-      const maxLimit = Number(component.eligibilityLimitMax || 0);
-      return `${base} ₹${limit.toLocaleString('en-IN')} - ₹${maxLimit.toLocaleString('en-IN')}`;
+      const maxLabel = resolveEligibilityLimitValue({
+        mode: component.eligibilityLimitMaxMode,
+        fixedLimit: component.eligibilityLimitMax,
+        settingKey: component.eligibilityLimitMaxSettingKey,
+        statutoryValues,
+      }).sourceLabel;
+      return `${base} ${minLabel} - ${maxLabel}`;
     }
 
-    return `${base} ${op} ₹${limit.toLocaleString('en-IN')}`;
+    return `${base} ${op} ${minLabel}`;
   }
 
   return 'All Employees';

@@ -1,6 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import { payrollService } from '../services/payrollService.js';
 import { isComponentEligible } from '../services/componentEligibilityEngine.js';
+import { statutorySettingsRepository } from '../repositories/statutorySettingsRepository.js';
+import { getPayrollMonthEndDateIso, resolveStatutorySettingsAsOf } from '../services/statutoryFormulaEngine.js';
 import {
   payrollPreviewSchema,
   payrollRunCreateSchema,
@@ -57,14 +59,44 @@ export class PayrollController {
     }
   }
 
+  async getStatutorySettings(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const month = req.query.month ? Number(req.query.month) : undefined;
+      const year = req.query.year ? Number(req.query.year) : undefined;
+      const asOfParam = typeof req.query.asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.asOf.trim())
+        ? req.query.asOf.trim()
+        : undefined;
+      const asOfDate = asOfParam
+        || (month && year ? getPayrollMonthEndDateIso(month, year) : new Date().toISOString().slice(0, 10));
+      const history = await statutorySettingsRepository.listHistory();
+      const resolved = resolveStatutorySettingsAsOf(history, asOfDate);
+      res.json({
+        success: true,
+        data: {
+          asOfDate: resolved.asOfDate,
+          effectiveValues: resolved.values,
+          effectiveRecords: resolved.records,
+          history,
+          readOnly: true,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   async previewFormula(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const { formula, context, component } = req.body || {};
+      const { formula, context, component, components, month, year, asOf } = req.body || {};
       const companyId = this.resolveCompanyId(req);
       const result = await payrollService.previewSettingsFormula({
         formula: String(formula || ''),
         context: context || {},
         component,
+        components: Array.isArray(components) ? components : undefined,
+        month: month ? Number(month) : undefined,
+        year: year ? Number(year) : undefined,
+        asOf: typeof asOf === 'string' ? asOf : undefined,
         companyId,
       });
       res.json({ success: true, data: result });
@@ -103,14 +135,21 @@ export class PayrollController {
 
   async evaluateEligibility(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const { employee_id, monthly_ctc, basic_salary, gross_salary, with_pf, is_continuation } = req.body;
+      const { employee_id, monthly_ctc, basic_salary, gross_salary, full_month_wages, wages, with_pf, is_continuation, month, year } = req.body;
       const components = await payrollService.getSalaryComponents(this.resolveCompanyId(req));
+      const asOf = month && year
+        ? getPayrollMonthEndDateIso(Number(month), Number(year))
+        : new Date().toISOString().slice(0, 10);
+      const resolvedStatutory = await statutorySettingsRepository.getEffectiveAsOf(asOf);
       const ctx = {
         id: employee_id,
         employeeId: employee_id,
         monthlyCtc: Number(monthly_ctc) || 0,
         basicSalary: Number(basic_salary) || 0,
         grossSalary: Number(gross_salary) || Number(monthly_ctc) || 0,
+        fullMonthWages: full_month_wages !== undefined ? Number(full_month_wages) : undefined,
+        wages: wages !== undefined ? Number(wages) : undefined,
+        statutorySettings: resolvedStatutory.values,
         withPf: with_pf !== false,
         isContributionPeriodContinuation: Boolean(is_continuation),
       };
@@ -262,6 +301,9 @@ export class PayrollController {
           net_salary: result.netSalary,
           amount_in_words: result.amountInWords,
           settings_version: result.settingsVersion ?? 1,
+          wages: result.wages,
+          full_month_wages: result.fullMonthWages,
+          statutory_snapshot: result.statutorySnapshot,
           breakdown: {
             earnings: result.earningsBreakdown,
             deductions: result.deductionsBreakdown,

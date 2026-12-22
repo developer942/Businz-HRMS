@@ -1,4 +1,19 @@
 // VRM Enterprise HRMS — Production Payroll Domain Types & Interfaces
+import type {
+  StatutoryWageType,
+  StatutorySettingRecord,
+  ResolvedStatutorySettings,
+  StatutoryWagesBreakdown,
+  EsicContributionPeriodInfo,
+} from '../services/statutoryFormulaEngine.js';
+
+export type {
+  StatutoryWageType,
+  StatutorySettingRecord,
+  ResolvedStatutorySettings,
+  StatutoryWagesBreakdown,
+  EsicContributionPeriodInfo,
+};
 
 export interface SalaryStructureInput {
   monthlySalary: number;
@@ -65,8 +80,9 @@ export interface PayrollSettingsModel {
 export type SalaryComponentType = 'EARNING' | 'DEDUCTION';
 export type CalculationMethod = 'FIXED_AMOUNT' | 'PERCENTAGE' | 'FORMULA' | 'ATTENDANCE_OT';
 export type ComponentEligibilityType = 'ALL' | 'SALARY_CONDITION' | 'SELECTED_EMPLOYEES';
-export type ComponentEligibilityBase = 'CTC' | 'GROSS' | 'BASIC';
+export type ComponentEligibilityBase = 'CTC' | 'GROSS' | 'BASIC' | 'WAGES';
 export type ComponentEligibilityOperator = '>' | '>=' | '<' | '<=' | '=' | 'BETWEEN';
+export type EligibilityLimitMode = 'FIXED' | 'SETTING';
 
 export interface SalaryComponentConfig {
   id: string;
@@ -82,12 +98,19 @@ export interface SalaryComponentConfig {
   isConfidential: boolean;
   description: string;
 
+  // Dynamic Statutory Wage Type Classification (Earnings only: INCLUDED | EXCLUDED | NOT_COUNTED)
+  statutoryWageType?: StatutoryWageType | null;
+
   // Dynamic Eligibility Rules
   eligibilityType?: ComponentEligibilityType; // 'ALL' | 'SALARY_CONDITION' | 'SELECTED_EMPLOYEES'
-  eligibilityBase?: ComponentEligibilityBase; // 'CTC' | 'GROSS' | 'BASIC'
+  eligibilityBase?: ComponentEligibilityBase; // 'CTC' | 'GROSS' | 'BASIC' | 'WAGES'
   eligibilityOperator?: ComponentEligibilityOperator; // '>', '>=', '<', '<=', '=', 'BETWEEN'
-  eligibilityLimit?: number; // Salary threshold or minimum range limit
-  eligibilityLimitMax?: number; // Maximum limit for BETWEEN operator
+  eligibilityLimit?: number; // Salary threshold or minimum range limit (when mode is FIXED)
+  eligibilityLimitMode?: EligibilityLimitMode; // 'FIXED' (default) | 'SETTING'
+  eligibilityLimitSettingKey?: string; // e.g. 'ESIC_LIMIT' | 'EPF_LIMIT'
+  eligibilityLimitMax?: number; // Maximum limit for BETWEEN operator (when mode is FIXED)
+  eligibilityLimitMaxMode?: EligibilityLimitMode;
+  eligibilityLimitMaxSettingKey?: string;
   eligibleEmployeeIds?: string[]; // Selected employee IDs/codes when eligibilityType === 'SELECTED_EMPLOYEES'
   version?: number;
   effectiveFrom?: string;
@@ -105,6 +128,12 @@ export interface EmployeeSalaryEligibilityContext {
   basicSalary?: number;
   grossSalary?: number;
   regularGrossExcludingOt?: number;
+  /** Full-month statutory WAGES (NOT reduced by unpaid leave / LOP) used for eligibility limit checks */
+  fullMonthWages?: number;
+  /** Earned statutory WAGES for the payroll period */
+  wages?: number;
+  /** Active effective-dated statutory settings map (e.g. { ESIC_LIMIT: 21000, EPF_LIMIT: 25000 }) */
+  statutorySettings?: Record<string, number>;
   withPf?: boolean;
   esicCovered?: boolean;
   excludeOtFromEsicEligibility?: boolean;
@@ -241,6 +270,10 @@ export interface PayrollCalculationInput {
   withPf?: boolean;
   configuredComponents?: SalaryComponentConfig[];
   settingsVersion?: number;
+  /** Effective-dated statutory settings already resolved for the last day of the payroll month */
+  statutorySettings?: ResolvedStatutorySettings;
+  /** Optional full history list if caller wants calculationEngine to resolve as-of month end */
+  statutorySettingsHistory?: StatutorySettingRecord[];
   employeeContext?: EmployeeSalaryEligibilityContext;
   salaryDivisorMode?: OtSalaryDivisorMode;
   customSalaryDivisor?: number;
@@ -360,6 +393,29 @@ export interface FullPayrollCalculationResult {
   recalculationReason?: string;
   calculationVersion?: number;
   settingsVersion?: number;
+  wages?: number;
+  fullMonthWages?: number;
+  statutorySnapshot?: {
+    asOfDate: string;
+    settingsUsed: Record<string, {
+      value: number;
+      effectiveFrom: string;
+      unit: string;
+      sequenceNo?: number;
+    }>;
+    wagesBreakdown: StatutoryWagesBreakdown;
+    fullMonthWagesBreakdown: StatutoryWagesBreakdown;
+    esicContributionPeriod?: EsicContributionPeriodInfo;
+    esicContinuationApplied?: boolean;
+    formulasUsed: Record<string, {
+      formula: string;
+      eligibilityRule: string;
+      isCeilResult: boolean;
+      rawResult: string;
+      finalAmount: number;
+      eligible: boolean;
+    }>;
+  };
   calculationAudit?: Record<string, any>;
 
   earningsBreakdown: CalculationBreakdownItem[];

@@ -45,7 +45,16 @@ import {
   Copy,
   Check
 } from 'lucide-react';
-import { buildPayrollFormulaContext, calculateConfiguredDeductionLines, calculateSalaryBreakdown, EmployeeSalaryEligibilityContext } from '../../services/policyEngine';
+import {
+  buildPayrollFormulaContext,
+  calculateConfiguredDeductionLines,
+  calculateSalaryBreakdown,
+  computeStatutoryWages,
+  DEFAULT_STATUTORY_SETTING_HISTORY,
+  EmployeeSalaryEligibilityContext,
+  getPayrollMonthEndDateIso,
+  resolveStatutorySettingsAsOf,
+} from '../../services/policyEngine';
 import { generateNextEmployeeId } from '../../utils/employeeIdUtils';
 import { formatCurrency } from '../../utils/numbers';
 import { CountryCodeDropdown } from '../common/CountryCodeDropdown';
@@ -201,6 +210,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
     employeeConfig,
     resetEmployeeLogin,
     payrollSettingsConfig,
+    statutorySettingsHistory,
     employmentTypes,
     orgStructure,
     currentUser,
@@ -1131,6 +1141,16 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
     });
   };
 
+  // Active platform-managed statutory settings (resolved for current month end)
+  const resolvedStatutoryValues = useMemo(() => {
+    const now = new Date();
+    const asOf = getPayrollMonthEndDateIso(now.getMonth() + 1, now.getFullYear());
+    const hist = Array.isArray(statutorySettingsHistory) && statutorySettingsHistory.length > 0
+      ? statutorySettingsHistory
+      : DEFAULT_STATUTORY_SETTING_HISTORY;
+    return resolveStatutorySettingsAsOf(hist, asOf).values;
+  }, [statutorySettingsHistory]);
+
   // Dynamic statutory and configured deduction calculations (from Settings)
   const statutoryCalc = useMemo(() => {
     const basic = formData.basicSalary || 0;
@@ -1149,6 +1169,21 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       )), 0)
       : ctc;
 
+    const earningAmounts: Record<string, number> = {
+      BASIC: basic,
+      DA: da,
+      CONV: conv,
+      CONVEYANCE: conv,
+      HRA: hra,
+      ...(formData.customComponents || {}),
+    };
+    const wagesRes = computeStatutoryWages({
+      earningAmounts,
+      components: payrollSettingsConfig?.components || [],
+      wagePercent: resolvedStatutoryValues.WAGE_PERCENT ?? 50,
+      requireCompleteWageTypes: false,
+    });
+
     const formulaContext = buildPayrollFormulaContext({
       basic,
       da,
@@ -1156,16 +1191,22 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       hra,
       gross,
       ctc,
+      wages: wagesRes.wagesScaled,
+      statutoryValues: resolvedStatutoryValues,
       customContext: formData.customComponents || {}
     });
+    const dynamicEsicLimit = payrollSettingsConfig?.esicPolicy?.grossSalaryLimit || resolvedStatutoryValues.ESIC_LIMIT || 21000;
     const deductionLines = calculateConfiguredDeductionLines(activeDeductions, formulaContext, {
       withPf: formData.salaryScheme === 'WITH_PF',
-      esicSalaryLimit: payrollSettingsConfig?.esicPolicy?.grossSalaryLimit || 21000,
+      esicSalaryLimit: dynamicEsicLimit,
       employeeContext: {
         employeeId: formData.employeeId,
         monthlyCtc: ctc,
         basicSalary: basic,
         grossSalary: gross,
+        fullMonthWages: wagesRes.wages,
+        wages: wagesRes.wages,
+        statutorySettings: resolvedStatutoryValues,
         withPf: formData.salaryScheme === 'WITH_PF',
       }
     });
@@ -1193,14 +1234,15 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
       esicActive: deductionLines.some(d => d.statutoryKind === 'ESIC'),
       ptActive: deductionLines.some(d => d.statutoryKind === 'PT'),
       isEsicExempt: deductionLines.some(d => d.statutoryKind === 'ESIC' && d.amount === 0),
+      wages: wagesRes.wages,
       gross,
       configuredDeductions,
       totalDeductions,
       netTakeHome
     };
-  }, [formData, payrollSettingsConfig, activeEarnings, activeDeductions]);
+  }, [formData, payrollSettingsConfig, activeEarnings, activeDeductions, resolvedStatutoryValues]);
 
-  const esicLimit = payrollSettingsConfig?.esicPolicy?.grossSalaryLimit || 21000;
+  const esicLimit = payrollSettingsConfig?.esicPolicy?.grossSalaryLimit || resolvedStatutoryValues.ESIC_LIMIT || 21000;
   const salarySchemePreviewLabel = formData.salaryScheme === 'WITH_PF'
     ? statutoryCalc.isEsicExempt
       ? `Scheme: PF Enrolled / ESIC Exempt (> ${formatCurrency(esicLimit)})`
@@ -3445,7 +3487,7 @@ export const AddEmployeeModal: React.FC<AddEmployeeModalProps> = ({
                             </span>
                           </div>
                           <div style={{ fontSize: '1rem', fontWeight: 800, color: statutoryCalc.isEsicExempt ? '#64748B' : '#DC2626', marginTop: '2px' }}>
-                            {statutoryCalc.isEsicExempt ? 'Exempt (> ₹21,000.00)' : formatCurrency(statutoryCalc.esiDeduction)}
+                            {statutoryCalc.isEsicExempt ? `Exempt (> ${formatCurrency(esicLimit)})` : formatCurrency(statutoryCalc.esiDeduction)}
                           </div>
                           <div style={{ fontSize: '0.65rem', color: '#64748B', marginTop: '2px', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }} title={statutoryCalc.esiRule}>
                             {statutoryCalc.esiRule}

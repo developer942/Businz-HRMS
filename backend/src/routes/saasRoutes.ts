@@ -81,3 +81,7 @@ saasRouter.put('/security/session-timeout', requirePlatformSuperAdmin, (req, res
 saasRouter.get('/payments', requirePlatformSuperAdmin, (req, res, next) => saasController.listPayments(req, res, next));
 saasRouter.post('/payments/record', requirePlatformSuperAdmin, (req, res, next) => saasController.recordPayment(req, res, next));
 saasRouter.post('/payments/:paymentId/verify', requirePlatformSuperAdmin, (req, res, next) => saasController.verifyPayment(req, res, next));
+
+// Platform-wide effective-dated statutory payroll settings (Super Admin write, append-only history)
+saasRouter.get('/statutory-settings', requirePlatformSuperAdmin, (req, res, next) => saasController.getStatutorySettings(req, res, next));
+saasRouter.post('/statutory-settings', requirePlatformSuperAdmin, (req, res, next) => saasController.createStatutorySetting(req, res, next));

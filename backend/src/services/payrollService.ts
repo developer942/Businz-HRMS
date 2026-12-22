@@ -13,8 +13,14 @@ import {
   isCeoOrOwnerEmployee,
   getCalendarDaysInMonth,
   validateSalaryComponents,
-  evaluateFormulaRaw,
+  evaluateFormulaWithMeta,
 } from './calculationEngine.js';
+import {
+  computeStatutoryWages,
+  doesAnyActiveComponentUseWages,
+  getPayrollMonthEndDateIso,
+} from './statutoryFormulaEngine.js';
+import { statutorySettingsRepository } from '../repositories/statutorySettingsRepository.js';
 import {
   loadActiveLatePoliciesFromDb,
   resolveEffectiveLatePolicyForEmployee,
@@ -137,7 +143,11 @@ export class PayrollService {
     companyId?: string
   ): Promise<PayrollSettingsConfig> {
     if (Array.isArray(updates.components)) {
-      const check = validateSalaryComponents(updates.components);
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const effectiveStatutory = await statutorySettingsRepository.getEffectiveAsOf(todayIso);
+      const check = validateSalaryComponents(updates.components, {
+        statutorySettingValues: effectiveStatutory.values,
+      });
       if (!check.isValid) {
         throw new Error(check.errors.join(' '));
       }
@@ -154,12 +164,17 @@ export class PayrollService {
     components: SalaryComponentConfig[],
     companyId?: string
   ): Promise<SalaryComponentConfig[]> {
-    const check = validateSalaryComponents(components);
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const effectiveStatutory = await statutorySettingsRepository.getEffectiveAsOf(todayIso);
+    const availableKeys = Object.keys(effectiveStatutory.values);
+    const check = validateSalaryComponents(components, {
+      statutorySettingValues: effectiveStatutory.values,
+    });
     if (!check.isValid) {
       throw new Error(check.errors.join(' '));
     }
     for (const comp of components) {
-      const validation = validateComponentEligibility(comp);
+      const validation = validateComponentEligibility(comp, availableKeys);
       if (!validation.isValid) {
         throw new Error(`Validation error for component "${comp.name}": ${validation.error}`);
       }
@@ -169,23 +184,72 @@ export class PayrollService {
   }
 
   /**
-   * Canonical Settings Preview evaluator — uses the EXACT same strict Decimal formula parser
-   * and eligibility engine as payroll runs so Settings Preview and Backend evaluation always match.
+   * Canonical Settings Preview evaluator — uses the EXACT same zero-dependency BigInt formula engine,
+   * effective-dated statutory settings, WAGES calculation, and eligibility engine as payroll runs.
    */
   async previewSettingsFormula(params: {
     formula: string;
     context: Record<string, number>;
     component?: Partial<SalaryComponentConfig>;
+    components?: SalaryComponentConfig[];
+    month?: number;
+    year?: number;
+    asOf?: string;
     companyId?: string;
   }): Promise<{
     rawResult: string;
     roundedResult: number;
+    isCeilResult: boolean;
     eligible: boolean;
+    wages: number;
+    wagesBreakdown: Record<string, any>;
+    statutorySettingsUsed: {
+      asOfDate: string;
+      values: Record<string, number>;
+      records: Record<string, any>;
+    };
+    missingWageTypeComponents: { code: string; name: string }[];
     settingsVersion: number;
   }> {
     const config = await this.getPayrollSettingsConfig(params.companyId);
-    const raw = evaluateFormulaRaw(params.formula, params.context || {});
-    const roundedResult = Decimal.max(0, raw).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber();
+    const componentsForWages = Array.isArray(params.components) && params.components.length > 0
+      ? params.components
+      : (config.components || []);
+    const asOfDateIso = params.asOf
+      ? String(params.asOf).slice(0, 10)
+      : (params.month && params.year
+        ? getPayrollMonthEndDateIso(params.month, params.year)
+        : getPayrollMonthEndDateIso(new Date().getMonth() + 1, new Date().getFullYear()));
+    const resolvedStatutory = await statutorySettingsRepository.getEffectiveAsOf(asOfDateIso);
+
+    const inputCtx = params.context || {};
+    const compUsesWages =
+      (params.component && doesAnyActiveComponentUseWages([{
+        code: params.component.code || 'PREVIEW',
+        active: true,
+        calculationMethod: params.component.calculationMethod || 'FORMULA',
+        formula: params.formula,
+        eligibilityType: params.component.eligibilityType,
+        eligibilityBase: params.component.eligibilityBase,
+      }])) ||
+      /\bWAGES\b/i.test(String(params.formula || ''));
+
+    const wagesBreakdown = computeStatutoryWages({
+      earningAmounts: inputCtx,
+      components: componentsForWages,
+      wagePercent: resolvedStatutory.values.WAGE_PERCENT ?? 50,
+      requireCompleteWageTypes: compUsesWages,
+    });
+
+    const evalCtx: Record<string, number | bigint> = {
+      ...resolvedStatutory.values,
+      ...inputCtx,
+      WAGES: wagesBreakdown.wagesScaled,
+    };
+
+    const evalMeta = evaluateFormulaWithMeta(params.formula, evalCtx);
+    const roundedResult = Math.max(0, evalMeta.roundedValue);
+
     let eligible = true;
     if (params.component) {
       const compObj: SalaryComponentConfig = {
@@ -204,20 +268,51 @@ export class PayrollService {
         eligibilityBase: params.component.eligibilityBase || 'CTC',
         eligibilityOperator: params.component.eligibilityOperator || '<=',
         eligibilityLimit: params.component.eligibilityLimit,
+        eligibilityLimitMode: params.component.eligibilityLimitMode,
+        eligibilityLimitSettingKey: params.component.eligibilityLimitSettingKey,
         eligibilityLimitMax: params.component.eligibilityLimitMax,
+        eligibilityLimitMaxMode: params.component.eligibilityLimitMaxMode,
+        eligibilityLimitMaxSettingKey: params.component.eligibilityLimitMaxSettingKey,
         eligibleEmployeeIds: params.component.eligibleEmployeeIds,
       };
+      // For eligibility preview, full-month wages excludes variable OT if fixed components are given,
+      // or uses fullMonthWages when provided explicitly.
+      const fullMonthCtx = { ...inputCtx, OT: 0, OVERTIME: 0 };
+      const fullMonthWagesRes = computeStatutoryWages({
+        earningAmounts: fullMonthCtx,
+        components: componentsForWages,
+        wagePercent: resolvedStatutory.values.WAGE_PERCENT ?? 50,
+        requireCompleteWageTypes: false,
+      });
       eligible = isComponentEligible(compObj, {
-        monthlyCtc: Number(params.context?.CTC ?? 0),
-        basicSalary: Number(params.context?.BASIC ?? 0),
-        grossSalary: Number(params.context?.GROSS ?? params.context?.CTC ?? 0),
+        monthlyCtc: Number(inputCtx?.CTC ?? 0),
+        basicSalary: Number(inputCtx?.BASIC ?? 0),
+        grossSalary: Number(inputCtx?.GROSS ?? inputCtx?.CTC ?? 0),
+        fullMonthWages: inputCtx?.FULL_MONTH_WAGES !== undefined
+          ? Number(inputCtx.FULL_MONTH_WAGES)
+          : fullMonthWagesRes.wages,
+        wages: wagesBreakdown.wages,
+        statutorySettings: resolvedStatutory.values,
         withPf: true,
       });
     }
+
+    const cleanWagesBreakdown: Record<string, any> = { ...wagesBreakdown };
+    delete cleanWagesBreakdown.wagesScaled;
+
     return {
-      rawResult: raw.toFixed(6),
+      rawResult: evalMeta.rawFormatted,
       roundedResult: eligible ? roundedResult : 0,
+      isCeilResult: evalMeta.isCeilResult,
       eligible,
+      wages: wagesBreakdown.wages,
+      wagesBreakdown: cleanWagesBreakdown,
+      statutorySettingsUsed: {
+        asOfDate: resolvedStatutory.asOfDate,
+        values: resolvedStatutory.values,
+        records: resolvedStatutory.records,
+      },
+      missingWageTypeComponents: wagesBreakdown.missingWageTypeComponents,
       settingsVersion: Number((config as any)?.version || 1),
     };
   }
@@ -242,13 +337,15 @@ export class PayrollService {
       throw new Error(`No active salary structure found for employee ${input.employee_id}`);
     }
 
-    const [settings, payrollConfig, otPolicies, latePolicies, allShifts, calendarCtx] = await Promise.all([
+    const [settings, payrollConfig, otPolicies, latePolicies, allShifts, calendarCtx, resolvedStatutory, esicContCheck] = await Promise.all([
       settingsRepository.getSettings(companyId),
       settingsRepository.getPayrollSettingsConfig(companyId),
       overtimeRepository.loadOvertimePolicies(companyId),
       loadActiveLatePoliciesFromDb(undefined, companyId),
       shiftRepository.getShifts(companyId, monthEndIso).catch(() => []),
       this.loadCalendarSettingsFromDb(companyId),
+      statutorySettingsRepository.getEffectiveForPayrollMonth(input.payroll_month, input.payroll_year),
+      payrollRepository.wasEmployeeEsicCoveredInPeriod(employee.employeeId, input.payroll_month, input.payroll_year, companyId).catch(() => ({ covered: false })),
     ]);
 
     const isCeo = isCeoOrOwnerEmployee(employee as any);
@@ -386,6 +483,7 @@ export class PayrollService {
         otherDeductions: input.other_deductions ?? 0,
       },
       configuredComponents: payrollConfig?.components || [],
+      statutorySettings: resolvedStatutory,
       employeeContext: {
         id: employee.id,
         employeeId: employee.employeeId,
@@ -401,6 +499,7 @@ export class PayrollService {
         withPf: structure.withPf !== undefined ? structure.withPf : (employee.withPf !== undefined ? employee.withPf : true),
         payrollMonth: input.payroll_month,
         payrollYear: input.payroll_year,
+        isContributionPeriodContinuation: Boolean(esicContCheck?.covered),
       },
     });
   }
@@ -456,6 +555,8 @@ export class PayrollService {
     const employees = await employeeRepository.getAllEmployees({ companyId: effectiveCompanyId });
     const settings = await settingsRepository.getSettings(effectiveCompanyId);
     const calendarCtx = await this.loadCalendarSettingsFromDb(effectiveCompanyId);
+    const resolvedStatutory = await statutorySettingsRepository.getEffectiveForPayrollMonth(run.payrollMonth, run.payrollYear);
+    const existingRecordsForPeriodCheck = await payrollRepository.getAllProcessedRecords(effectiveCompanyId).catch(() => []);
     const allAttendance = await attendanceRepository.getAll({ companyId: effectiveCompanyId }).catch(() => []);
     const allApprovedLeaves = await leaveRepository.getLeaves({ status: 'Approved', companyId: effectiveCompanyId }).catch(() => []);
     const processedRecords: FullPayrollCalculationResult[] = [];
@@ -547,6 +648,14 @@ export class PayrollService {
         structure.monthlySalary
       ) || structure.monthlySalary;
 
+      const esicContRunCheck = await payrollRepository.wasEmployeeEsicCoveredInPeriod(
+        emp.employeeId,
+        run.payrollMonth,
+        run.payrollYear,
+        companyId,
+        existingRecordsForPeriodCheck
+      ).catch(() => ({ covered: false }));
+
       const calculated = computeFullPayroll({
         employeeId: emp.employeeId,
         monthlySalary: structure.monthlySalary,
@@ -559,6 +668,7 @@ export class PayrollService {
         withPf: structure.withPf !== undefined ? structure.withPf : (emp.withPf !== undefined ? emp.withPf : true),
         settings,
         settingsVersion: Number((compCtx.payrollConfig as any)?.version || 1),
+        statutorySettings: resolvedStatutory,
         latePolicy: effectiveLatePolicy,
         shifts: compCtx.shifts,
         assignedShift,
@@ -621,6 +731,7 @@ export class PayrollService {
           withPf: structure.withPf !== undefined ? structure.withPf : (emp.withPf !== undefined ? emp.withPf : true),
           payrollMonth: run.payrollMonth,
           payrollYear: run.payrollYear,
+          isContributionPeriodContinuation: Boolean(esicContRunCheck?.covered),
         },
       });
 

@@ -418,11 +418,12 @@ export const OvertimePolicySettings: React.FC = () => {
           : '1×';
 
     const stdHrsNum = Math.max(1, Number(draftPaidHoursPerDay) || 9);
+    const stdTotalMins = Math.round(stdHrsNum * 60);
     const eligH = parseInt(draftEligibleAfterHours, 10) || 0;
     const eligM = parseInt(draftEligibleAfterMins, 10) || 0;
-    const eligTotalMins = Math.max(Math.round(stdHrsNum * 60), eligH * 60 + eligM);
-    const sampleWorkedMins = eligTotalMins + 30;
-    const sampleOtMins = 30;
+    const eligTotalMins = Math.max(stdTotalMins, eligH * 60 + eligM);
+    const sampleWorkedMins = eligTotalMins + 15;
+    const sampleOtMins = Math.max(0, sampleWorkedMins - stdTotalMins);
     const sampleOtAmt = Math.round((((calc.baseHourlyRate * calc.multiplierFactor) * (sampleOtMins / 60)) + Number.EPSILON) * 100) / 100;
 
     return {
@@ -1532,7 +1533,7 @@ export const OvertimePolicySettings: React.FC = () => {
                         </div>
                       </div>
                       <div style={{ fontSize: '0.7rem', color: '#64748B', marginTop: '4px' }}>
-                        OT counts strictly after this worked time (e.g. 10h worked − 9h 30m = 30m OT)
+                        No OT up to this time; once exceeded, OT counts from Standard Working Hours (e.g. 9h 30m → 0m, 9h 31m → 31m, 9h 45m → 45m)
                       </div>
                     </div>
 
@@ -1565,8 +1566,8 @@ export const OvertimePolicySettings: React.FC = () => {
                       </div>
                       <div style={{ fontSize: '0.72rem', color: '#64748B', marginTop: '2px', lineHeight: 1.4 }}>
                         {draftRoundOtToNearest30Mins
-                          ? 'Rounds daily OT to nearest 30m (15m midpoint rounds down, e.g. 2h 15m → 2h 00m, 2h 16m → 2h 30m).'
-                          : 'Keeps exact daily OT minutes after eligibility (worked minutes − OT eligible after).'}
+                          ? 'Rounds daily OT to nearest 30m (15m midpoint rounds down, e.g. 2h 45m → 2h 30m, 2h 46m → 3h 00m).'
+                          : 'Keeps exact daily OT minutes after eligibility (worked minutes − standard working hours).'}
                       </div>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
@@ -1775,8 +1776,8 @@ export const OvertimePolicySettings: React.FC = () => {
                         }}
                       >
                         <strong style={{ color: '#0E7490' }}>Rule Check:</strong>{' '}
-                        Standard {formatMinutesCompact(Math.round(previewResult.stdHrsNum * 60))} · Rate ÷{previewResult.paidHoursNum}h (₹{previewResult.baseHourlyRate.toFixed(2)}/hr) · Working{' '}
-                        <strong>{formatMinutesCompact(previewResult.sampleWorkedMins)}</strong> (OT Eligible After &gt;{formatMinutesCompact(previewResult.eligTotalMins)}) ={' '}
+                        Standard {formatMinutesCompact(Math.round(previewResult.stdHrsNum * 60))} · Rate ÷{previewResult.paidHoursNum}h (₹{previewResult.baseHourlyRate.toFixed(2)}/hr) · ≤{formatMinutesCompact(previewResult.eligTotalMins)} = <strong>0m OT</strong> · Working{' '}
+                        <strong>{formatMinutesCompact(previewResult.sampleWorkedMins)}</strong> ={' '}
                         <strong>{formatMinutesCompact(previewResult.sampleOtMins)} OT</strong> →{' '}
                         <strong style={{ color: '#15803D' }}>₹{previewResult.sampleOtAmt.toFixed(2)}</strong>
                       </div>

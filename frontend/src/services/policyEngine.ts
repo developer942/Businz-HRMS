@@ -28,8 +28,26 @@ import {
   filterEligibleComponents,
   isEsicStatutoryEligible,
   validateComponentEligibility,
-  getEligibilityBadgeLabel
+  getEligibilityBadgeLabel,
+  resolveEligibilityLimitValue,
 } from './componentEligibilityEngine';
+import {
+  DEFAULT_STATUTORY_SETTING_HISTORY,
+  STANDARD_FORMULA_VARIABLE_LIST,
+  computeStatutoryWages,
+  doesAnyActiveComponentUseWages,
+  evaluateStatutoryFormula,
+  findEarningsMissingStatutoryWageType,
+  getEsicContributionPeriod,
+  getPayrollMonthEndDateIso,
+  resolveEffectiveStatutoryWageType,
+  resolveStatutorySettingsAsOf,
+  validateStatutoryFormula,
+  type EsicContributionPeriodInfo,
+  type ResolvedStatutorySettings,
+  type StatutorySettingRecord,
+  type StatutoryWagesBreakdown,
+} from './statutoryFormulaEngine';
 import { toNum, formatCurrency } from '../utils/numbers';
 import { isOwnerOrCEO } from '../data/hrmsInitialData';
 import {
@@ -63,6 +81,17 @@ export {
   isEsicStatutoryEligible,
   validateComponentEligibility,
   getEligibilityBadgeLabel,
+  resolveEligibilityLimitValue,
+  DEFAULT_STATUTORY_SETTING_HISTORY,
+  computeStatutoryWages,
+  doesAnyActiveComponentUseWages,
+  evaluateStatutoryFormula,
+  findEarningsMissingStatutoryWageType,
+  getEsicContributionPeriod,
+  getPayrollMonthEndDateIso,
+  resolveEffectiveStatutoryWageType,
+  resolveStatutorySettingsAsOf,
+  validateStatutoryFormula,
   resolveMonthNumber,
   getCalendarDaysInMonth,
   countWeeklyOffDaysInMonth,
@@ -98,6 +127,12 @@ export interface FormulaContext {
   OVERTIME?: number;
   GROSS?: number;
   CTC?: number;
+  WAGES?: number | bigint;
+  WAGE_PERCENT?: number;
+  EPF_RATE?: number;
+  EPF_LIMIT?: number;
+  ESIC_RATE?: number;
+  ESIC_LIMIT?: number;
   DAILY_SALARY?: number;
   WORKING_DAYS?: number;
   PAID_DAYS?: number;
@@ -108,128 +143,19 @@ export interface FormulaContext {
   BONUS?: number;
   REWARD?: number;
   ATTENDANCE_BONUS?: number;
-  [key: string]: number | undefined;
+  [key: string]: number | bigint | undefined;
 }
 
-export const STANDARD_FORMULA_VARIABLES = [
-  'BASIC',
-  'HRA',
-  'DA',
-  'CONV',
-  'CONVEYANCE',
-  'OT',
-  'OVERTIME',
-  'GROSS',
-  'CTC',
-  'DAILY_SALARY',
-  'WORKING_DAYS',
-  'PAID_DAYS',
-  'UNPAID_DAYS',
-  'LATE_COUNT',
-  'LEAVE_DAYS',
-  'INCENTIVE',
-  'BONUS',
-  'REWARD',
-  'ATTENDANCE_BONUS',
-] as const;
+export const STANDARD_FORMULA_VARIABLES = STANDARD_FORMULA_VARIABLE_LIST;
 
 /**
- * Safely evaluates arithmetic expressions containing numbers, parentheses, operators (+, -, *, /),
- * and standard variables from the formula context.
+ * Safely evaluates arithmetic & statutory formulas (MIN, MAX, CEIL, nesting, + - * /, brackets)
+ * using the canonical zero-dependency BigInt decimal engine. Strictly NO eval() or new Function().
  */
 export const evaluateFormula = (formula: string, context: FormulaContext): number => {
-  if (!formula || typeof formula !== 'string') return 0;
-
-  // Substitute variables with numeric values from context
-  let expr = formula.toUpperCase();
-  const sortedKeys = Object.keys(context).sort((a, b) => b.length - a.length);
-
-  for (const key of sortedKeys) {
-    const val = context[key];
-    if (val !== undefined) {
-      // Regex replace word boundaries
-      const regex = new RegExp(`\\b${key}\\b`, 'g');
-      expr = expr.replace(regex, `(${Number(val) || 0})`);
-    }
-  }
-
-  // Sanitize: allow only digits, decimal points, parentheses, and arithmetic operators
-  const sanitized = expr.replace(/[^0-9.+\-*/() ]/g, '');
-
+  if (!formula || typeof formula !== 'string' || !formula.trim()) return 0;
   try {
-    // Standard recursive-descent parser for arithmetic
-    let index = 0;
-
-    const parseNumber = (): number => {
-      let numStr = '';
-      while (index < sanitized.length && (/[0-9.]/).test(sanitized[index])) {
-        numStr += sanitized[index];
-        index++;
-      }
-      return parseFloat(numStr) || 0;
-    };
-
-    const parseFactor = (): number => {
-      while (index < sanitized.length && sanitized[index] === ' ') index++;
-      if (index >= sanitized.length) return 0;
-
-      if (sanitized[index] === '(') {
-        index++; // skip '('
-        const res = parseExpression();
-        while (index < sanitized.length && sanitized[index] === ' ') index++;
-        if (sanitized[index] === ')') index++; // skip ')'
-        return res;
-      }
-
-      if (sanitized[index] === '-') {
-        index++;
-        return -parseFactor();
-      }
-
-      if (sanitized[index] === '+') {
-        index++;
-        return parseFactor();
-      }
-
-      return parseNumber();
-    };
-
-    const parseTerm = (): number => {
-      let left = parseFactor();
-      while (index < sanitized.length) {
-        while (index < sanitized.length && sanitized[index] === ' ') index++;
-        const op = sanitized[index];
-        if (op === '*' || op === '/') {
-          index++;
-          const right = parseFactor();
-          if (op === '*') left = left * right;
-          if (op === '/') left = right !== 0 ? left / right : 0;
-        } else {
-          break;
-        }
-      }
-      return left;
-    };
-
-    const parseExpression = (): number => {
-      let left = parseTerm();
-      while (index < sanitized.length) {
-        while (index < sanitized.length && sanitized[index] === ' ') index++;
-        const op = sanitized[index];
-        if (op === '+' || op === '-') {
-          index++;
-          const right = parseTerm();
-          if (op === '+') left = left + right;
-          if (op === '-') left = left - right;
-        } else {
-          break;
-        }
-      }
-      return left;
-    };
-
-    const result = parseExpression();
-    return isNaN(result) || !isFinite(result) ? 0 : Math.round(result * 100) / 100;
+    return evaluateStatutoryFormula(formula, context).roundedValue;
   } catch {
     return 0;
   }
@@ -237,15 +163,16 @@ export const evaluateFormula = (formula: string, context: FormulaContext): numbe
 
 export interface FormulaValidationOptions {
   allowedVariables?: string[];
+  statutorySettingValues?: Record<string, number>;
   currentComponentCode?: string;
   allComponents?: Pick<SalaryComponentConfig, 'code' | 'formula' | 'calculationMethod'>[];
   statutoryKind?: 'PF' | 'ESIC' | 'PT' | null;
-  previewContext?: FormulaContext;
+  previewContext?: Record<string, number>;
 }
 
 /**
- * Validates a formula string for syntax, unknown variables, circular dependencies,
- * statutory warnings, and runs a sample calculation with test/preview values.
+ * Validates a formula string using the canonical BigInt engine (syntax, MIN/MAX/CEIL args,
+ * unknown variables, circular dependencies, statutory warnings, and live sample result).
  */
 export const validateFormula = (
   formula: string,
@@ -256,153 +183,16 @@ export const validateFormula = (
   warning?: string;
   sampleResult?: number;
   referencedVariables?: string[];
+  referencedFunctions?: string[];
 } => {
-  if (!formula || !formula.trim()) {
-    return { isValid: false, error: 'Formula cannot be empty' };
-  }
-
-  const trimmed = formula.trim();
-
-  // Check for balanced parentheses
-  let balance = 0;
-  for (const ch of trimmed) {
-    if (ch === '(') balance++;
-    if (ch === ')') balance--;
-    if (balance < 0) return { isValid: false, error: 'Unbalanced parentheses' };
-  }
-  if (balance !== 0) return { isValid: false, error: 'Unclosed parenthesis' };
-
-  // Check for forbidden characters & code injection attempts
-  const allowed = /^[A-Z0-9_.+\-*/() ]+$/i;
-  if (!allowed.test(trimmed)) {
-    return { isValid: false, error: 'Formula contains unsupported special characters' };
-  }
-
-  // Syntax checks: empty parentheses, consecutive binary operators, trailing or leading binary operators
-  const compact = trimmed.replace(/\s+/g, '');
-  if (/\(\)/.test(compact)) {
-    return { isValid: false, error: 'Formula contains empty parentheses ()' };
-  }
-  if (/^[*/]|[+\-*/]$/.test(compact)) {
-    return { isValid: false, error: 'Formula cannot start or end with an incomplete operator' };
-  }
-  if (/[+\-*/]{2,}/.test(compact) || /\([*/]/.test(compact) || /[+\-*/]\)/.test(compact)) {
-    return { isValid: false, error: 'Formula contains invalid consecutive operators' };
-  }
-
-  // Extract variable identifiers
-  const rawTokens = trimmed.match(/\b[A-Za-z_][A-Za-z0-9_]*\b/g) || [];
-  const referencedVariables = Array.from(new Set(rawTokens.map(t => t.toUpperCase())));
-
-  const allowedSet = new Set<string>(STANDARD_FORMULA_VARIABLES);
-  if (options?.allowedVariables) {
-    options.allowedVariables.forEach(v => {
-      if (v) allowedSet.add(v.trim().toUpperCase());
-    });
-  }
-  if (options?.allComponents) {
-    options.allComponents.forEach(c => {
-      if (c?.code) allowedSet.add(c.code.trim().toUpperCase());
-    });
-  }
-
-  const unknownVars = referencedVariables.filter(v => !allowedSet.has(v));
-  if (unknownVars.length > 0) {
-    return {
-      isValid: false,
-      error: `Unknown variable${unknownVars.length > 1 ? 's' : ''}: ${unknownVars.join(', ')}`,
-      referencedVariables,
-    };
-  }
-
-  // Circular dependency detection
-  const selfCode = options?.currentComponentCode?.trim().toUpperCase();
-  if (selfCode) {
-    if (referencedVariables.includes(selfCode)) {
-      return {
-        isValid: false,
-        error: `Circular dependency detected: ${selfCode} cannot reference itself`,
-        referencedVariables,
-      };
-    }
-
-    if (options?.allComponents && options.allComponents.length > 0) {
-      const compMap = new Map<string, string[]>();
-      options.allComponents.forEach(c => {
-        const code = (c.code || '').trim().toUpperCase();
-        if (!code) return;
-        const fStr = code === selfCode ? trimmed : (c.calculationMethod === 'FORMULA' ? (c.formula || '') : '');
-        const deps = (fStr.match(/\b[A-Za-z_][A-Za-z0-9_]*\b/g) || []).map(t => t.toUpperCase());
-        compMap.set(code, Array.from(new Set(deps)));
-      });
-      compMap.set(selfCode, referencedVariables);
-
-      const visited = new Set<string>();
-      const visiting = new Set<string>();
-      const findCycle = (node: string, path: string[]): string[] | null => {
-        if (visiting.has(node)) {
-          return [...path, node];
-        }
-        if (visited.has(node)) return null;
-        visiting.add(node);
-        const neighbors = compMap.get(node) || [];
-        for (const next of neighbors) {
-          if (compMap.has(next)) {
-            const cycle = findCycle(next, [...path, node]);
-            if (cycle) return cycle;
-          }
-        }
-        visiting.delete(node);
-        visited.add(node);
-        return null;
-      };
-
-      const cyclePath = findCycle(selfCode, []);
-      if (cyclePath) {
-        return {
-          isValid: false,
-          error: `Circular dependency detected: ${cyclePath.join(' → ')}`,
-          referencedVariables,
-        };
-      }
-    }
-  }
-
-  let warning: string | undefined;
-  if (options?.statutoryKind === 'PF' && (referencedVariables.includes('OT') || referencedVariables.includes('OVERTIME'))) {
-    warning = 'Statutory note: Ordinary overtime allowance (OT) is generally excluded from PF wages under the EPF framework.';
-  }
-
-  // Test evaluation context
-  const testEvaluationContext: FormulaContext = {
-    BASIC: 6000,
-    DA: 3000,
-    CONV: 750,
-    CONVEYANCE: 750,
-    HRA: 5250,
-    OT: 1111.11,
-    OVERTIME: 1111.11,
-    GROSS: 16111.11,
-    CTC: 15000,
-    DAILY_SALARY: 500,
-    WORKING_DAYS: 30,
-    PAID_DAYS: 30,
-    UNPAID_DAYS: 0,
-    LATE_COUNT: 0,
-    LEAVE_DAYS: 0,
-    INCENTIVE: 0,
-    BONUS: 0,
-    REWARD: 0,
-    ATTENDANCE_BONUS: 1000,
-    ...(options?.previewContext || {}),
-  };
-
-  try {
-    const res = evaluateFormula(trimmed, testEvaluationContext);
-    return { isValid: true, warning, sampleResult: res, referencedVariables };
-  } catch (err: any) {
-    return { isValid: false, error: err.message || 'Evaluation error', referencedVariables };
-  }
+  return validateStatutoryFormula(formula, {
+    allowedVariables: options?.allowedVariables,
+    statutorySettingValues: options?.statutorySettingValues,
+    currentComponentCode: options?.currentComponentCode,
+    allComponents: options?.allComponents,
+    statutoryKind: options?.statutoryKind,
+    previewContext: options?.previewContext,
+  });
 };
 
 // ========================================================
@@ -1134,6 +924,8 @@ export interface PayrollFormulaContextInput {
   attendanceBonus?: number;
   overtime?: number;
   overtimeAmount?: number;
+  wages?: number | bigint;
+  statutoryValues?: Record<string, number>;
   customContext?: Record<string, number>;
 }
 
@@ -1147,10 +939,13 @@ export const buildPayrollFormulaContext = ({
   attendanceBonus = 0,
   overtime,
   overtimeAmount,
+  wages,
+  statutoryValues,
   customContext = {}
 }: PayrollFormulaContextInput): FormulaContext => {
   const otVal = toNum(overtime ?? overtimeAmount ?? 0);
   const context: FormulaContext = {
+    ...(statutoryValues || {}),
     BASIC: toNum(basic),
     DA: toNum(da),
     CONV: toNum(conveyance),
@@ -1160,7 +955,8 @@ export const buildPayrollFormulaContext = ({
     CTC: toNum(ctc),
     ATTENDANCE_BONUS: toNum(attendanceBonus),
     OT: otVal,
-    OVERTIME: otVal
+    OVERTIME: otVal,
+    ...(wages !== undefined ? { WAGES: wages } : {}),
   };
 
   Object.entries(customContext || {}).forEach(([key, value]) => {
@@ -1211,7 +1007,13 @@ export const calculateConfiguredComponentAmount = (
   }
 
   if (component.calculationMethod === 'FORMULA' && component.formula) {
-    return Math.max(0, Math.round((evaluateFormula(component.formula, context) + Number.EPSILON) * 100) / 100);
+    try {
+      const res = evaluateStatutoryFormula(component.formula, context);
+      // Requirement 4: When CEIL() is the outer op, preserve its exact integer without re-rounding
+      return Math.max(0, res.roundedValue);
+    } catch {
+      return 0;
+    }
   }
 
   return 0;
@@ -1399,9 +1201,12 @@ export const evaluateStatutoryContributions = (
   const employerEpfContribution = pfActive ? Math.round(((pfBaseAmount * employerPfRate) / 100 + Number.EPSILON) * 100) / 100 : 0;
 
   // ESIC Calculation:
-  // Eligibility under standard ceiling (₹21,000) excludes overtime remuneration;
-  // Once covered, overtime wages ARE included in the ESIC contribution wage base.
-  const esicLimit = payrollConfig?.esicPolicy?.grossSalaryLimit || 21000;
+  // Eligibility under statutory ceiling resolves dynamically from statutory settings when not configured
+  const defaultStatValues = resolveStatutorySettingsAsOf(
+    DEFAULT_STATUTORY_SETTING_HISTORY,
+    new Date().toISOString().slice(0, 10)
+  ).values;
+  const esicLimit = payrollConfig?.esicPolicy?.grossSalaryLimit || defaultStatValues.ESIC_LIMIT || 21000;
   const regularGrossExcludingOt = Math.max(0, grossSalary - overtime);
   const esicBase = basicSalary + da + conveyance + hra + attendanceBonus + overtime;
   let esiDeduction = 0;
@@ -1415,10 +1220,11 @@ export const evaluateStatutoryContributions = (
     esiRule = 'Inactive in Settings';
     esicFormulaLabel = 'Disabled';
   } else if (regularGrossExcludingOt <= esicLimit || grossSalary <= esicLimit || esicBase <= esicLimit) {
-    const esicRate = payrollConfig?.esicPolicy?.percentage ?? 0.75;
+    const esicRate = payrollConfig?.esicPolicy?.percentage ?? defaultStatValues.ESIC_RATE ?? 0.75;
     const employerEsicRate = payrollConfig?.esicPolicy?.employerPercentage ?? 3.25;
     if (payrollConfig?.esicPolicy?.formula) {
-      esiDeduction = Math.round(evaluateFormula(payrollConfig.esicPolicy.formula, {
+      esiDeduction = evaluateFormula(payrollConfig.esicPolicy.formula, {
+        ...defaultStatValues,
         GROSS: grossSalary,
         BASIC: basicSalary,
         HRA: hra,
@@ -1429,7 +1235,7 @@ export const evaluateStatutoryContributions = (
         OVERTIME: overtime,
         ATTENDANCE_BONUS: attendanceBonus,
         ...(customContext || {})
-      }));
+      });
       esiRule = `Formula: ${payrollConfig.esicPolicy.formula}`;
       esicFormulaLabel = payrollConfig.esicPolicy.formula;
     } else {
@@ -1635,6 +1441,10 @@ export interface PayrollOvertimeOptions {
   explicitLopDays?: number;
   explicitPaidLeaveDays?: number;
   attendanceBonusEnabled?: boolean;
+  statutorySettings?: ResolvedStatutorySettings;
+  statutorySettingsHistory?: StatutorySettingRecord[];
+  priorPayrollRecords?: PayrollRecord[];
+  isContributionPeriodContinuation?: boolean;
 }
 
 export interface PayrollOvertimeBreakdown {
@@ -1717,6 +1527,17 @@ export interface FullPayrollCalculationResult {
   statutoryDetails: StatutoryDeductionsResult;
   rewardDetails: RewardEarningsResult;
   overtimeDetails: PayrollOvertimeBreakdown;
+  wages?: number;
+  fullMonthWages?: number;
+  statutorySnapshot?: {
+    asOfDate: string;
+    settingsUsed: Record<string, { value: number; effectiveFrom: string; unit: string; sequenceNo?: number }>;
+    wagesBreakdown: Omit<StatutoryWagesBreakdown, 'wagesScaled'>;
+    fullMonthWagesBreakdown: Omit<StatutoryWagesBreakdown, 'wagesScaled'>;
+    esicContributionPeriod?: EsicContributionPeriodInfo;
+    esicContinuationApplied?: boolean;
+    formulasUsed: Record<string, { formula: string; eligibilityRule: string; isCeilResult: boolean; rawResult: string; finalAmount: number; eligible: boolean }>;
+  };
   earningsBreakdown: { name: string; category: 'EARNING'; amount: number; description?: string }[];
   deductionsBreakdown: { name: string; category: 'DEDUCTION'; amount: number; description?: string }[];
 }
@@ -2222,18 +2043,26 @@ export const calculateEmployeePayroll = (
   const grossSalaryBeforeOt = payableBasic + payableAllowances + attendanceBonus + bonus + rewardDetails.totalRewardEarnings;
   const grossSalary = Math.round((grossSalaryBeforeOt + overtimeAmount + Number.EPSILON) * 100) / 100;
 
-  const withPf = resolveEmployeeWithPf(employee);
-  const esicSalaryLimit = payrollConfig?.esicPolicy?.grossSalaryLimit || 21000;
-  // Under ESIC Act, if employee's regular nominal monthly CTC/gross (excluding overtime) is within the ceiling,
-  // ESIC coverage continues and overtime wages are included in the ESIC contribution base.
-  // A higher-CTC employee (e.g. ₹28,000) whose partial-month LOP gross dips below ₹21,000 remains INELIGIBLE.
-  const esicEmployeeContext: EmployeeSalaryEligibilityContext = {
-    ...employeeEligibilityContext,
-    grossSalary,
-    isContributionPeriodContinuation:
-      employeeEligibilityContext.isContributionPeriodContinuation ?? (totalCtc > 0 && totalCtc <= esicSalaryLimit),
-  };
+  // Resolve effective-dated statutory settings as of the last calendar day of the payroll month
+  const payrollMonthEndIso = getPayrollMonthEndDateIso(targetMonthNum, targetYearNum);
+  const resolvedStatutory: ResolvedStatutorySettings = overtimeOptions?.statutorySettings
+    ? overtimeOptions.statutorySettings
+    : resolveStatutorySettingsAsOf(
+        overtimeOptions?.statutorySettingsHistory ?? DEFAULT_STATUTORY_SETTING_HISTORY,
+        payrollMonthEndIso
+      );
+  const statutoryValues = resolvedStatutory.values;
+  const usesWagesInActiveConfig = doesAnyActiveComponentUseWages(configuredComponents);
+  const esicPeriodInfo = getEsicContributionPeriod(targetMonthNum, targetYearNum);
 
+  // Build full-month (unprorated) and earned earning component maps for WAGES calculation
+  const fullMonthEarningAmounts: Record<string, number> = {
+    BASIC: basic,
+    DA: da,
+    CONV: conveyance,
+    CONVEYANCE: conveyance,
+    HRA: hra,
+  };
   const payableComponentContext: Record<string, number> = {};
   configuredEarnings.forEach(comp => {
     const configuredAmount = configuredBreakdown.customComponents[comp.code] || 0;
@@ -2244,8 +2073,86 @@ export const calculateEmployeePayroll = (
       : ((savedAmount !== undefined && savedAmount > 0)
         ? savedAmount
         : (configuredAmount > 0 ? configuredAmount : (savedAmount ?? 0)));
+    const codeUpper = comp.code.toUpperCase();
+    fullMonthEarningAmounts[codeUpper] = actualVal;
     payableComponentContext[comp.code] = prorateSalary(actualVal);
   });
+
+  const earnedEarningAmounts: Record<string, number> = {
+    ...payableComponentContext,
+    BASIC: payableBasic,
+    DA: payableDa,
+    CONV: payableConveyance,
+    CONVEYANCE: payableConveyance,
+    HRA: payableHra,
+    OT: overtimeAmount,
+    OVERTIME: overtimeAmount,
+  };
+  if (attendanceBonus > 0) earnedEarningAmounts.ATTENDANCE_BONUS = attendanceBonus;
+
+  // Compute full-month WAGES (for eligibility limit checks — never LOP-reduced) & earned WAGES (for deductions).
+  // Addition 2: Block missing wage types ONLY if an active component actually uses WAGES!
+  const fullMonthWagesBreakdown = computeStatutoryWages({
+    earningAmounts: fullMonthEarningAmounts,
+    components: configuredComponents,
+    wagePercent: statutoryValues.WAGE_PERCENT ?? 50,
+    requireCompleteWageTypes: usesWagesInActiveConfig,
+  });
+  const earnedWagesBreakdown = computeStatutoryWages({
+    earningAmounts: earnedEarningAmounts,
+    components: configuredComponents,
+    wagePercent: statutoryValues.WAGE_PERCENT ?? 50,
+    requireCompleteWageTypes: usesWagesInActiveConfig,
+  });
+
+  const withPf = resolveEmployeeWithPf(employee);
+  const esicSalaryLimit = payrollConfig?.esicPolicy?.grossSalaryLimit || statutoryValues.ESIC_LIMIT || 21000;
+
+  // Detect ESIC half-yearly contribution period continuation (Apr-Sep / Oct-Mar) from prior processed payroll records
+  let detectedPeriodContinuation = false;
+  if (Array.isArray(overtimeOptions?.priorPayrollRecords) && esicPeriodInfo.priorMonths.length > 0) {
+    const empCodeLow = String(employee.employeeId || '').trim().toLowerCase();
+    detectedPeriodContinuation = overtimeOptions.priorPayrollRecords.some(rec => {
+      if (!rec) return false;
+      const rEmp = String(rec.employeeId || '').trim().toLowerCase();
+      if (rEmp !== empCodeLow) return false;
+      const rMonth = resolveMonthNumber((rec as any).payrollMonth ?? rec.month);
+      const rYear = Number((rec as any).payrollYear ?? rec.year);
+      const matchesPrior = esicPeriodInfo.priorMonths.some(pm => pm.month === rMonth && pm.year === rYear);
+      return matchesPrior && (toNum((rec as any).esiDeduction ?? (rec as any).esicAmount) > 0 || (rec as any).esicCovered === true);
+    });
+  }
+
+  const configuredEsicComp = rawDeductions.find(c => getStatutoryDeductionKind(c) === 'ESIC');
+  const esicUsesDynamicWagesOrSetting = Boolean(
+    configuredEsicComp &&
+    (configuredEsicComp.eligibilityBase === 'WAGES' || configuredEsicComp.eligibilityLimitMode === 'SETTING')
+  );
+  const resolvedContinuation =
+    overtimeOptions?.isContributionPeriodContinuation !== undefined
+      ? overtimeOptions.isContributionPeriodContinuation
+      : employeeEligibilityContext.isContributionPeriodContinuation !== undefined
+        ? employeeEligibilityContext.isContributionPeriodContinuation
+        : detectedPeriodContinuation || (
+          !esicUsesDynamicWagesOrSetting &&
+          !Array.isArray(overtimeOptions?.priorPayrollRecords) &&
+          totalCtc > 0 &&
+          totalCtc <= esicSalaryLimit
+        );
+
+  const esicEmployeeContext: EmployeeSalaryEligibilityContext = {
+    ...employeeEligibilityContext,
+    grossSalary,
+    fullMonthWages: fullMonthWagesBreakdown.wages,
+    wages: earnedWagesBreakdown.wages,
+    statutorySettings: statutoryValues,
+    payrollMonth: targetMonthNum,
+    payrollYear: targetYearNum,
+    isContributionPeriodContinuation: resolvedContinuation,
+  };
+
+  // Re-evaluate deduction eligibility with full-month WAGES & active statutory settings!
+  const finalConfiguredDeductions = filterEligibleComponents(rawDeductions, esicEmployeeContext);
 
   const deductionContext = buildPayrollFormulaContext({
     basic: payableBasic,
@@ -2256,13 +2163,69 @@ export const calculateEmployeePayroll = (
     ctc: totalCtc,
     attendanceBonus,
     overtime: overtimeAmount,
+    wages: earnedWagesBreakdown.wagesScaled,
+    statutoryValues,
     customContext: payableComponentContext
   });
-  const configuredDeductionLines = calculateConfiguredDeductionLines(configuredDeductions, deductionContext, {
+  const configuredDeductionLines = calculateConfiguredDeductionLines(finalConfiguredDeductions, deductionContext, {
     withPf,
     esicSalaryLimit,
     employeeContext: esicEmployeeContext
   });
+
+  // Build immutable statutory snapshot for audit & payslip lock
+  const settingsUsedSnapshot: Record<string, { value: number; effectiveFrom: string; unit: string; sequenceNo?: number }> = {};
+  Object.entries(resolvedStatutory.records || {}).forEach(([k, rec]) => {
+    settingsUsedSnapshot[k] = {
+      value: rec.value,
+      effectiveFrom: rec.effectiveFrom,
+      unit: rec.unit,
+      sequenceNo: rec.sequenceNo,
+    };
+  });
+  const statutoryFormulasUsed: Record<string, { formula: string; eligibilityRule: string; isCeilResult: boolean; rawResult: string; finalAmount: number; eligible: boolean }> = {};
+  rawDeductions.forEach(comp => {
+    if (comp.calculationMethod === 'FORMULA' && comp.formula) {
+      const eligible = finalConfiguredDeductions.some(d => d.id === comp.id);
+      const line = configuredDeductionLines.find(d => d.id === comp.id);
+      let isCeilResult = false;
+      let rawResult = '0.000000';
+      if (eligible && line && line.amount > 0) {
+        try {
+          const meta = evaluateStatutoryFormula(comp.formula, deductionContext);
+          isCeilResult = meta.isCeilResult;
+          rawResult = meta.rawFormatted;
+        } catch {
+          // ignore
+        }
+      }
+      statutoryFormulasUsed[String(comp.code || comp.id).toUpperCase()] = {
+        formula: comp.formula,
+        eligibilityRule: getEligibilityBadgeLabel(comp, statutoryValues),
+        isCeilResult,
+        rawResult,
+        finalAmount: line?.amount || 0,
+        eligible,
+      };
+    }
+  });
+  const esicContinuationApplied = Boolean(
+    configuredEsicComp &&
+    resolvedContinuation &&
+    finalConfiguredDeductions.some(d => d.id === configuredEsicComp.id) &&
+    !isComponentEligible(configuredEsicComp, { ...esicEmployeeContext, isContributionPeriodContinuation: false })
+  );
+  const { wagesScaled: _ws1, ...cleanEarnedWages } = earnedWagesBreakdown;
+  const { wagesScaled: _ws2, ...cleanFullMonthWages } = fullMonthWagesBreakdown;
+  const statutorySnapshot = {
+    asOfDate: resolvedStatutory.asOfDate,
+    settingsUsed: settingsUsedSnapshot,
+    wagesBreakdown: cleanEarnedWages,
+    fullMonthWagesBreakdown: cleanFullMonthWages,
+    esicContributionPeriod: esicPeriodInfo,
+    esicContinuationApplied,
+    formulasUsed: statutoryFormulasUsed,
+  };
 
   // Fallback to policy-level statutory evaluation ONLY when no explicit statutory deduction components
   // exist in Payroll Settings at all (do NOT fall back to legacy ₹200 PT when PF/ESIC are configured
@@ -2446,6 +2409,9 @@ export const calculateEmployeePayroll = (
     statutoryDetails,
     rewardDetails,
     overtimeDetails,
+    wages: earnedWagesBreakdown.wages,
+    fullMonthWages: fullMonthWagesBreakdown.wages,
+    statutorySnapshot,
     earningsBreakdown,
     deductionsBreakdown
   };

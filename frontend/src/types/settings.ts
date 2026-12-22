@@ -1,4 +1,21 @@
 // VRM Enterprise HRM - Settings & Policy Engine Architecture Types
+import type {
+  StatutoryWageType,
+  StatutorySettingUnit,
+  StatutorySettingRecord,
+  ResolvedStatutorySettings,
+  StatutoryWagesBreakdown,
+  EsicContributionPeriodInfo,
+} from '../services/statutoryFormulaEngine';
+
+export type {
+  StatutoryWageType,
+  StatutorySettingUnit,
+  StatutorySettingRecord,
+  ResolvedStatutorySettings,
+  StatutoryWagesBreakdown,
+  EsicContributionPeriodInfo,
+};
 
 export type NewSettingsSection = 
   | 'my_profile'
@@ -263,8 +280,9 @@ export type SalaryComponentType = 'EARNING' | 'DEDUCTION';
 export type CalculationMethod = 'FIXED_AMOUNT' | 'PERCENTAGE' | 'FORMULA' | 'ATTENDANCE_OT';
 
 export type ComponentEligibilityType = 'ALL' | 'SALARY_CONDITION' | 'SELECTED_EMPLOYEES';
-export type ComponentEligibilityBase = 'CTC' | 'GROSS' | 'BASIC';
+export type ComponentEligibilityBase = 'CTC' | 'GROSS' | 'BASIC' | 'WAGES';
 export type ComponentEligibilityOperator = '>' | '>=' | '<' | '<=' | '=' | 'BETWEEN';
+export type EligibilityLimitMode = 'FIXED' | 'SETTING';
 
 export interface SalaryComponentConfig {
   id: string;
@@ -280,12 +298,19 @@ export interface SalaryComponentConfig {
   isConfidential: boolean; // if true, uses generic visibility for employee
   description: string;
 
+  // Dynamic Statutory Wage Type Classification (Earnings only)
+  statutoryWageType?: StatutoryWageType | null;
+
   // Dynamic Eligibility Rules
   eligibilityType?: ComponentEligibilityType; // 'ALL' | 'SALARY_CONDITION' | 'SELECTED_EMPLOYEES'
-  eligibilityBase?: ComponentEligibilityBase; // 'CTC' | 'GROSS' | 'BASIC'
+  eligibilityBase?: ComponentEligibilityBase; // 'CTC' | 'GROSS' | 'BASIC' | 'WAGES'
   eligibilityOperator?: ComponentEligibilityOperator; // '>', '>=', '<', '<=', '=', 'BETWEEN'
   eligibilityLimit?: number; // Salary threshold or minimum range limit
+  eligibilityLimitMode?: EligibilityLimitMode; // 'FIXED' (default) | 'SETTING'
+  eligibilityLimitSettingKey?: string; // e.g. 'ESIC_LIMIT'
   eligibilityLimitMax?: number; // Maximum limit for BETWEEN operator
+  eligibilityLimitMaxMode?: EligibilityLimitMode;
+  eligibilityLimitMaxSettingKey?: string;
   eligibleEmployeeIds?: string[]; // Selected employee IDs/codes when eligibilityType === 'SELECTED_EMPLOYEES'
   version?: number;
   effectiveFrom?: string;
@@ -300,6 +325,9 @@ export interface EmployeeSalaryEligibilityContext {
   basicSalary?: number;
   grossSalary?: number;
   regularGrossExcludingOt?: number;
+  fullMonthWages?: number;
+  wages?: number;
+  statutorySettings?: Record<string, number>;
   withPf?: boolean;
   esicCovered?: boolean;
   joiningDate?: string;

@@ -797,8 +797,9 @@ export function resolvePolicyDailyOtConfig(params?: {
 /**
  * Canonical Daily Overtime Rule (single source of truth):
  * - Uses total worked minutes after existing break rules.
- * - If workedMinutes <= eligibilityMinutes -> rawOtMinutes = 0.
- * - If workedMinutes > eligibilityMinutes -> rawOtMinutes = workedMinutes - eligibilityMinutes.
+ * - If workedMinutes <= eligibilityMinutes -> rawOtMinutes = 0 (e.g. 9h 20m, 9h 29m, 9h 30m -> 0m).
+ * - If workedMinutes > eligibilityMinutes -> rawOtMinutes = workedMinutes - paidWorkingMinutes
+ *   (e.g. Standard 9h, Eligible After 9h 30m: 9h 31m -> 31m, 9h 45m -> 45m, 10h 00m -> 1h 00m).
  * - Rounding switch applied once after eligibility check:
  *   OFF = exact minutes; ON = nearest 30 minutes with exact midpoint rounded down.
  */
@@ -824,7 +825,7 @@ export function calculateDailyOvertimeFromWorkedMinutes(params: {
   const otEligible = params.otEligible !== false;
 
   const qualifies = otEligible && workedMinutes > eligibilityMinutes;
-  const rawOtMinutes = qualifies ? Math.max(0, workedMinutes - eligibilityMinutes) : 0;
+  const rawOtMinutes = qualifies ? Math.max(0, workedMinutes - paidWorkingMinutes) : 0;
 
   let otMinutes = rawOtMinutes;
   if (qualifies && rawOtMinutes > 0 && roundToNearest30Minutes) {

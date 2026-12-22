@@ -1088,16 +1088,30 @@ export class EmployeeProfileSyncService {
         const hasExplicitRoleUpdate = rawIncomingRole.length > 0;
         let resolvedRoleIdVal = oldEmployee.role_id || null;
         let resolvedCanonicalRole = oldProfile.systemAccess?.role || oldProfile.role || undefined;
+        let resolvedMembershipRoleKey: string | null = null;
+        let resolvedMembershipRoleLabel: string | null = null;
         if (hasExplicitRoleUpdate) {
           const mappedRole = PROFILE_ROLE_KEY_MAP[rawIncomingRole.toLowerCase()] || {
             key: 'employee',
             canonical: 'Employee',
             fallbackUuid: '965e3410-4ab8-4930-9740-89aa34216ac3',
           };
-          resolvedCanonicalRole = mappedRole.canonical;
+          const safeRoleKey = mappedRole.key === 'super_admin' ? 'ceo' : mappedRole.key;
+          resolvedCanonicalRole = safeRoleKey === 'ceo' && mappedRole.key === 'super_admin' ? 'CEO' : mappedRole.canonical;
+          resolvedMembershipRoleKey = safeRoleKey;
+          resolvedMembershipRoleLabel =
+            safeRoleKey === 'ceo'
+              ? 'CEO'
+              : safeRoleKey === 'hr_admin'
+                ? 'HR Manager'
+                : safeRoleKey === 'finance_manager'
+                  ? 'Finance Manager'
+                  : safeRoleKey === 'dept_manager'
+                    ? 'Department Manager'
+                    : 'Employee';
           const roleLookup = await client.query(
             `SELECT id FROM public.roles WHERE LOWER(key) = LOWER($1) OR LOWER(key) = 'employee' ORDER BY CASE WHEN LOWER(key) = LOWER($1) THEN 0 ELSE 1 END LIMIT 1`,
-            [mappedRole.key]
+            [safeRoleKey]
           );
           resolvedRoleIdVal = roleLookup.rows[0]?.id || mappedRole.fallbackUuid;
         }
@@ -1382,6 +1396,49 @@ export class EmployeeProfileSyncService {
         }
 
         const updatedEmployee = updatedResult.rows[0];
+
+        // 4b. Synchronize role, department, and status changes to public.company_memberships (SaaS auth source)
+        //     so changing Role (Portal Access) immediately switches the employee's active portal on Web & Mobile.
+        try {
+          await client.query('SAVEPOINT sp_profile_sync_membership');
+          const isActiveMembership =
+            String(updatedEmployee.status || 'Active').trim().toLowerCase() === 'active' &&
+            String(updatedEmployee.account_status || 'ACTIVE').trim().toUpperCase() === 'ACTIVE';
+          const membershipStatus = isActiveMembership ? 'ACTIVE' : 'SUSPENDED';
+          await client.query(
+            `UPDATE public.company_memberships
+                SET role_key = COALESCE($3, role_key),
+                    role_label = COALESCE($4, role_label),
+                    department_access = COALESCE($5, department_access),
+                    status = $6,
+                    revoked_at = CASE WHEN $8::boolean THEN NULL ELSE COALESCE(revoked_at, NOW()) END,
+                    is_billing_admin = CASE WHEN $3 = 'ceo' THEN TRUE WHEN $3 IS NOT NULL THEN FALSE ELSE is_billing_admin END,
+                    updated_at = NOW()
+              WHERE company_id = $1
+                AND (
+                  employee_record_id = $2::uuid
+                  OR LOWER(COALESCE(employee_code, '')) = LOWER($7)
+                  OR ($9 <> '' AND user_id IN (
+                    SELECT id FROM public.users WHERE LOWER(TRIM(email)) = LOWER(TRIM($9))
+                  ))
+                )`,
+            [
+              companyId,
+              updatedEmployee.id,
+              resolvedMembershipRoleKey,
+              resolvedMembershipRoleLabel,
+              resolvedDepartmentName || null,
+              membershipStatus,
+              updatedEmployee.employee_id || '',
+              isActiveMembership,
+              updatedEmployee.email || oldEmployee.email || '',
+            ]
+          );
+          await client.query('RELEASE SAVEPOINT sp_profile_sync_membership');
+        } catch {
+          try { await client.query('ROLLBACK TO SAVEPOINT sp_profile_sync_membership'); } catch { /* ignore when SaaS tables absent */ }
+        }
+
         const changedFields = recordedChangedFields.length > 0
           ? recordedChangedFields
           : Object.keys(input).filter(

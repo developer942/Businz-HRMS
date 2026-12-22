@@ -6,6 +6,7 @@ import {
   PayslipResponseData,
 } from '../types/payroll.js';
 import { getCalendarDaysInMonth, countWeeklyOffDaysInMonth, isCeoOrOwnerEmployee } from '../services/calculationEngine.js';
+import { getEsicContributionPeriod, type EsicContributionPeriodInfo } from '../services/statutoryFormulaEngine.js';
 import { amountToIndianWords } from '../utils/amountInWords.js';
 import { employeeRepository } from './employeeRepository.js';
 import { settingsRepository } from './settingsRepository.js';
@@ -142,6 +143,9 @@ const mapPayrollRecord = (row: any): FullPayrollCalculationResult => {
     recalculationReason: row.recalculation_reason || undefined,
     calculationVersion: Number(row.calculation_version ?? snapshot?.calculationVersion ?? 1),
     settingsVersion: Number(row.settings_version ?? snapshot?.settingsVersion ?? 1),
+    wages: snapshot?.wages !== undefined ? Number(snapshot.wages) : undefined,
+    fullMonthWages: snapshot?.fullMonthWages !== undefined ? Number(snapshot.fullMonthWages) : undefined,
+    statutorySnapshot: snapshot?.statutorySnapshot || snapshot?.calculationAudit?.statutorySnapshot || undefined,
     calculationAudit: snapshot?.calculationAudit || undefined,
     earningsBreakdown: Array.isArray(snapshot?.earningsBreakdown) && snapshot.earningsBreakdown.length > 0
       ? snapshot.earningsBreakdown
@@ -290,6 +294,9 @@ export function mapSettingsPayrollRecord(raw: any): FullPayrollCalculationResult
     otherDeductions: otherDeductions + (lateAttendanceDeduction > 0 ? 0 : 0),
     totalDeductions,
     netSalary,
+    wages: raw.wages !== undefined ? Number(raw.wages) : undefined,
+    fullMonthWages: raw.fullMonthWages !== undefined ? Number(raw.fullMonthWages) : undefined,
+    statutorySnapshot: raw.statutorySnapshot || undefined,
     earningsBreakdown: Array.isArray(raw.earningsBreakdown) ? raw.earningsBreakdown : [],
     deductionsBreakdown: Array.isArray(raw.deductionsBreakdown) ? raw.deductionsBreakdown : [],
   } as FullPayrollCalculationResult & { lateAttendanceDeduction?: number };
@@ -1151,6 +1158,45 @@ export class PayrollRepository {
         return matchesEmp && r.payrollMonth === month && r.payrollYear === year;
       }) || null
     );
+  }
+
+  /**
+   * Checks whether an employee was already covered under ESIC in an earlier month
+   * of the SAME half-yearly ESIC contribution period (Apr-Sep or Oct-Mar).
+   * Used to enforce the statutory ESIC contribution-period continuation rule.
+   */
+  async wasEmployeeEsicCoveredInPeriod(
+    employeeId: string,
+    month: number,
+    year: number,
+    companyId = 'company-a',
+    preloadedRecords?: FullPayrollCalculationResult[]
+  ): Promise<{
+    covered: boolean;
+    period: EsicContributionPeriodInfo;
+    matchedMonth?: { month: number; year: number };
+  }> {
+    const period = getEsicContributionPeriod(month, year);
+    if (!period.priorMonths.length) {
+      return { covered: false, period };
+    }
+    const targetEmp = String(employeeId || '').trim().toLowerCase();
+    if (!targetEmp) {
+      return { covered: false, period };
+    }
+    const records = preloadedRecords ?? await this.getAllProcessedRecords(companyId).catch(() => []);
+    for (const pm of period.priorMonths) {
+      const hit = records.find(r =>
+        String(r.employeeId || '').trim().toLowerCase() === targetEmp &&
+        Number(r.payrollMonth) === pm.month &&
+        Number(r.payrollYear) === pm.year &&
+        (Number(r.esicAmount || 0) > 0 || r.esicCovered === true)
+      );
+      if (hit) {
+        return { covered: true, period, matchedMonth: pm };
+      }
+    }
+    return { covered: false, period };
   }
 
   async generatePayslip(employeeId: string, month?: number, year?: number, companyId = 'company-a'): Promise<PayslipResponseData | null> {

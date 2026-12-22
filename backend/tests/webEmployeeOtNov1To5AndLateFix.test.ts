@@ -345,8 +345,8 @@ describe('Web Employee OT Parity, November 1-5 Visibility & On-Time/Late Accurac
 
       const directCalc = calculateEnterpriseOvertimeRateAndAmount({
         employee: productionEmp,
-        approvedOtHours: 1.5,
-        approvedOtMinutes: 90,
+        approvedOtHours: 2,
+        approvedOtMinutes: 120,
         month: 11,
         year: 2026,
         dateStr: '2026-11-02',
@@ -354,13 +354,13 @@ describe('Web Employee OT Parity, November 1-5 Visibility & On-Time/Late Accurac
         employeeOtPolicies: [],
       });
 
-      // Exact salary-based rate: 19680 / 30 / 9 = 72.89/hr * 1.5h (11h - 9h 30m) = 109.33 (NOT fallback 150!)
+      // Exact salary-based rate: 19680 / 30 / 9 = 72.89/hr * 2h (11h - 9h once > 9h 30m) = 145.78 (NOT fallback 200!)
       expect(ceoViewReport.showOtFields).toBe(true);
-      expect(ceoViewReport.totalApprovedOtHours).toBe(1.5);
+      expect(ceoViewReport.totalApprovedOtHours).toBe(2);
       expect(employeeOwnViewReport.totalApprovedOtHours).toBe(ceoViewReport.totalApprovedOtHours);
       expect(employeeOwnViewReport.totalApprovedOtAmount).toBe(ceoViewReport.totalApprovedOtAmount);
       expect(employeeOwnViewReport.totalApprovedOtAmount).toBe(directCalc.overtimeAmount);
-      expect(employeeOwnViewReport.totalApprovedOtAmount).not.toBe(150);
+      expect(employeeOwnViewReport.totalApprovedOtAmount).not.toBe(200);
     });
   });
 

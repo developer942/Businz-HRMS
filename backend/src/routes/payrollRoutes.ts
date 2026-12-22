@@ -18,6 +18,8 @@ payrollRouter.put('/settings', requirePermission('payroll', 'edit'), (req, res, 
 );
 payrollRouter.get('/components', requirePermission('payroll', 'view'), (req, res, next) => payrollController.getComponents(req, res, next));
 payrollRouter.put('/components', requirePermission('payroll', 'edit'), (req, res, next) => payrollController.updateComponents(req, res, next));
+// Read-only company view of platform-managed effective-dated statutory rates & limits
+payrollRouter.get('/statutory-settings', requirePermission('payroll', 'view'), (req, res, next) => payrollController.getStatutorySettings(req, res, next));
 payrollRouter.post('/evaluate-eligibility', requirePermission('payroll', 'view'), (req, res, next) => payrollController.evaluateEligibility(req, res, next));
 payrollRouter.post('/preview-formula', requirePermission('payroll', 'view'), (req, res, next) => payrollController.previewFormula(req, res, next));
 payrollRouter.get('/diagnostics/:employeeId', requirePermission('payroll', 'view'), (req, res, next) => payrollController.getDiagnostics(req, res, next));

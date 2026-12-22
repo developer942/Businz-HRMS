@@ -205,7 +205,7 @@ class OvertimeCalculator {
 
   /// Mirrors Web/Backend `calculateDailyOvertimeFromWorkedMinutes`:
   /// - If workedMinutes <= eligibilityMinutes -> rawOtMinutes = 0.
-  /// - If workedMinutes > eligibilityMinutes -> rawOtMinutes = workedMinutes - eligibilityMinutes.
+  /// - If workedMinutes > eligibilityMinutes -> rawOtMinutes = workedMinutes - paidWorkingMinutes.
   /// - Rounding switch applied once after eligibility check (midpoint rounds down).
   static DailyOtCalculationResult calculateDailyOvertimeFromWorkedMinutes({
     required int workedMinutes,
@@ -223,7 +223,7 @@ class OvertimeCalculator {
         : safePaid;
 
     final qualifies = otEligible && safeWorked > safeElig;
-    final rawOt = qualifies ? (safeWorked - safeElig) : 0;
+    final rawOt = qualifies ? (safeWorked - safePaid) : 0;
     var finalOt = (qualifies && rawOt > 0 && roundToNearest30Minutes)
         ? roundOtMinutesToNearest30MidpointDown(rawOt)
         : rawOt;

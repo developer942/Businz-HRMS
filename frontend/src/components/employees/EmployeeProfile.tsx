@@ -48,8 +48,12 @@ import {
   buildPayrollFormulaContext,
   calculateConfiguredDeductionLines,
   calculateSalaryBreakdown,
+  computeStatutoryWages,
+  DEFAULT_STATUTORY_SETTING_HISTORY,
+  getPayrollMonthEndDateIso,
   isComponentEligible,
   getEligibilityBadgeLabel,
+  resolveStatutorySettingsAsOf,
   EmployeeSalaryEligibilityContext
 } from '../../services/policyEngine';
 import { formatCurrency } from '../../utils/numbers';
@@ -172,6 +176,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     holidayPolicies,
     employees,
     payrollSettingsConfig,
+    statutorySettingsHistory,
     employmentTypes,
     orgStructure,
     companyBranches
@@ -926,6 +931,16 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     formData.monthlyCtc
   ]);
 
+  // Active platform-managed statutory settings (resolved for current month end)
+  const resolvedStatutoryValues = useMemo(() => {
+    const now = new Date();
+    const asOf = getPayrollMonthEndDateIso(now.getMonth() + 1, now.getFullYear());
+    const hist = Array.isArray(statutorySettingsHistory) && statutorySettingsHistory.length > 0
+      ? statutorySettingsHistory
+      : DEFAULT_STATUTORY_SETTING_HISTORY;
+    return resolveStatutorySettingsAsOf(hist, asOf).values;
+  }, [statutorySettingsHistory]);
+
   // Dynamic statutory and configured deduction calculations (from Settings)
   const statutoryCalc = useMemo(() => {
     const basic = salaryComponentValues.basicSalary || 0;
@@ -938,6 +953,21 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       ? salaryComponentValues.grossSalary
       : ctc;
 
+    const earningAmounts: Record<string, number> = {
+      BASIC: basic,
+      DA: da,
+      CONV: conv,
+      CONVEYANCE: conv,
+      HRA: hra,
+      ...(salaryComponentValues.customComponents || {}),
+    };
+    const wagesRes = computeStatutoryWages({
+      earningAmounts,
+      components: payrollSettingsConfig?.components || [],
+      wagePercent: resolvedStatutoryValues.WAGE_PERCENT ?? 50,
+      requireCompleteWageTypes: false,
+    });
+
     const formulaContext = buildPayrollFormulaContext({
       basic,
       da,
@@ -945,12 +975,20 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       hra,
       gross,
       ctc,
+      wages: wagesRes.wagesScaled,
+      statutoryValues: resolvedStatutoryValues,
       customContext: salaryComponentValues.customComponents || {}
     });
+    const dynamicEsicLimit = payrollSettingsConfig?.esicPolicy?.grossSalaryLimit || resolvedStatutoryValues.ESIC_LIMIT || 21000;
     const deductionLines = calculateConfiguredDeductionLines(activeDeductions, formulaContext, {
       withPf: formData.salaryScheme === 'WITH_PF',
-      esicSalaryLimit: payrollSettingsConfig?.esicPolicy?.grossSalaryLimit || 21000,
-      employeeContext: employeeEligibilityContext
+      esicSalaryLimit: dynamicEsicLimit,
+      employeeContext: {
+        ...employeeEligibilityContext,
+        fullMonthWages: wagesRes.wages,
+        wages: wagesRes.wages,
+        statutorySettings: resolvedStatutoryValues,
+      }
     });
 
     const epfDeduction = deductionLines.find(d => d.statutoryKind === 'PF')?.amount || 0;
@@ -976,12 +1014,13 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
       esicActive: deductionLines.some(d => d.statutoryKind === 'ESIC'),
       ptActive: deductionLines.some(d => d.statutoryKind === 'PT'),
       isEsicExempt: deductionLines.some(d => d.statutoryKind === 'ESIC' && d.amount === 0),
+      wages: wagesRes.wages,
       gross,
       configuredDeductions,
       totalDeductions,
       netTakeHome
     };
-  }, [formData.monthlyCtc, formData.salaryScheme, payrollSettingsConfig, activeEarnings, activeDeductions, salaryComponentValues]);
+  }, [formData.monthlyCtc, formData.salaryScheme, payrollSettingsConfig, activeEarnings, activeDeductions, salaryComponentValues, resolvedStatutoryValues]);
 
   const isSalaryExemptRole =
     formData.role === 'CEO' ||
@@ -989,7 +1028,7 @@ export const EmployeeProfile: React.FC<EmployeeProfileProps> = ({
     formData.designation === 'CEO' ||
     currentEmp.role === 'CEO' ||
     currentEmp.department === 'CEO';
-  const esicLimit = payrollSettingsConfig?.esicPolicy?.grossSalaryLimit || 21000;
+  const esicLimit = payrollSettingsConfig?.esicPolicy?.grossSalaryLimit || resolvedStatutoryValues.ESIC_LIMIT || 21000;
   const schemePillLabel = isSalaryExemptRole
     ? 'OWNER / SALARY EXEMPT'
     : formData.salaryScheme === 'WITH_PF'

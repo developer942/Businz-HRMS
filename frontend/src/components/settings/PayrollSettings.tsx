@@ -6,35 +6,59 @@ import {
   ComponentEligibilityBase,
   ComponentEligibilityOperator,
   CalculationMethod,
+  EligibilityLimitMode,
+  StatutoryWageType,
 } from '../../types/settings';
 import { payrollApi } from '../../services/payrollApi';
-import { INITIAL_PAYROLL_CONFIG } from '../../data/settingsInitialData';
 import { formatCurrency } from '../../utils/numbers';
 import {
   getEligibilityBadgeLabel,
   validateComponentEligibility,
   validateFormula,
-  evaluateFormula,
+  evaluateStatutoryFormula,
+  computeStatutoryWages,
+  findEarningsMissingStatutoryWageType,
+  resolveEffectiveStatutoryWageType,
+  resolveStatutorySettingsAsOf,
+  getPayrollMonthEndDateIso,
+  isComponentEligible,
+  calculateSalaryBreakdown,
+  DEFAULT_STATUTORY_SETTING_HISTORY,
 } from '../../services/policyEngine';
 import {
-  CreditCard,
   Plus,
   Edit3,
-  CheckCircle2,
   Sliders,
-  FileText,
   Layers,
   AlertCircle,
-  ToggleLeft,
-  ToggleRight,
+  AlertTriangle,
   Trash2,
   Info,
-  RotateCcw,
   X,
-  Users,
   Search,
-  Filter
+  Scale,
+  ChevronDown,
+  ChevronUp,
+  Lock,
 } from 'lucide-react';
+
+const WAGE_TYPE_LABELS: Record<StatutoryWageType, { label: string; bg: string; color: string; border: string }> = {
+  INCLUDED: { label: 'Included', bg: '#DCFCE7', color: '#15803D', border: '#BBF7D0' },
+  EXCLUDED: { label: 'Excluded', bg: '#ECFEFF', color: '#0E7490', border: '#A5F3FC' },
+  NOT_COUNTED: { label: 'Not counted', bg: '#F1F5F9', color: '#475569', border: '#CBD5E1' },
+};
+
+const formatStatutoryDisplayVal = (val: number, unit: string) => {
+  if (unit === 'PERCENT') return `${val}%`;
+  if (unit === 'INR') return `₹${Number(val).toLocaleString('en-IN')}`;
+  return String(val);
+};
+
+const formatIsoToDDMMYYYY = (iso?: string) => {
+  if (!iso || iso.length < 10) return '—';
+  const [y, m, d] = iso.slice(0, 10).split('-');
+  return `${d}-${m}-${y}`;
+};
 
 export const PayrollSettings: React.FC = () => {
   const {
@@ -42,10 +66,49 @@ export const PayrollSettings: React.FC = () => {
     updatePayrollSettingsConfig,
     toggleSalaryComponent,
     currentUser,
-    employees
+    employees,
+    statutorySettingsHistory,
   } = useHRMS();
 
   const isPrivileged = currentUser.role !== 'Employee';
+
+  // Effective statutory settings (read-only for companies; managed by Platform Super Admin)
+  const effectiveHistory = useMemo(
+    () => (Array.isArray(statutorySettingsHistory) && statutorySettingsHistory.length > 0
+      ? statutorySettingsHistory
+      : DEFAULT_STATUTORY_SETTING_HISTORY),
+    [statutorySettingsHistory]
+  );
+
+  const [showStatutoryPanel, setShowStatutoryPanel] = useState(false);
+  const [showStatutoryHistory, setShowStatutoryHistory] = useState(false);
+
+  const nowDate = new Date();
+  const [previewMonth, setPreviewMonth] = useState<number>(nowDate.getMonth() + 1);
+  const [previewYear, setPreviewYear] = useState<number>(nowDate.getFullYear());
+  const [previewCtc, setPreviewCtc] = useState<number>(15000);
+  const [previewOt, setPreviewOt] = useState<number>(0);
+
+  const currentStatutoryResolved = useMemo(
+    () => resolveStatutorySettingsAsOf(effectiveHistory, getPayrollMonthEndDateIso(nowDate.getMonth() + 1, nowDate.getFullYear())),
+    [effectiveHistory]
+  );
+
+  const previewStatutoryResolved = useMemo(
+    () => resolveStatutorySettingsAsOf(effectiveHistory, getPayrollMonthEndDateIso(previewMonth, previewYear)),
+    [effectiveHistory, previewMonth, previewYear]
+  );
+
+  const statutorySettingKeys = useMemo(
+    () => Object.keys(currentStatutoryResolved.values),
+    [currentStatutoryResolved]
+  );
+
+  // Detect existing custom earning components missing statutoryWageType (Addition 2)
+  const missingWageTypeComponents = useMemo(
+    () => findEarningsMissingStatutoryWageType(payrollSettingsConfig.components),
+    [payrollSettingsConfig.components]
+  );
 
   // Component Edit Modal
   const [isCompModalOpen, setIsCompModalOpen] = useState(false);
@@ -69,11 +132,16 @@ export const PayrollSettings: React.FC = () => {
     isStatutory: boolean;
     isConfidential: boolean;
     description: string;
+    statutoryWageType: StatutoryWageType | '';
     eligibilityType: ComponentEligibilityType;
     eligibilityBase: ComponentEligibilityBase;
     eligibilityOperator: ComponentEligibilityOperator;
     eligibilityLimit: number;
+    eligibilityLimitMode: EligibilityLimitMode;
+    eligibilityLimitSettingKey: string;
     eligibilityLimitMax: number;
+    eligibilityLimitMaxMode: EligibilityLimitMode;
+    eligibilityLimitMaxSettingKey: string;
     eligibleEmployeeIds: string[];
   }>({
     name: '',
@@ -86,15 +154,20 @@ export const PayrollSettings: React.FC = () => {
     isStatutory: false,
     isConfidential: false,
     description: '',
+    statutoryWageType: '',
     eligibilityType: 'ALL',
     eligibilityBase: 'CTC',
     eligibilityOperator: '>=',
     eligibilityLimit: 0,
+    eligibilityLimitMode: 'FIXED',
+    eligibilityLimitSettingKey: 'ESIC_LIMIT',
     eligibilityLimitMax: 0,
-    eligibleEmployeeIds: []
+    eligibilityLimitMaxMode: 'FIXED',
+    eligibilityLimitMaxSettingKey: 'EPF_LIMIT',
+    eligibleEmployeeIds: [],
   });
 
-  // Available variables for the Custom Formula editor (Section 8)
+  // Available variables for the Custom Formula editor
   const availableFormulaVariables = useMemo(() => {
     const core = ['BASIC', 'HRA', 'DA', 'CONV', 'OT', 'GROSS', 'CTC'];
     const customCodes = payrollSettingsConfig.components
@@ -103,10 +176,10 @@ export const PayrollSettings: React.FC = () => {
     return Array.from(new Set([...core, ...customCodes]));
   }, [payrollSettingsConfig.components, compForm.code]);
 
-  // Live formula validation & sample calculation preview (Section 8, 9, 10)
+  // Live formula validation using canonical BigInt engine
   const formulaValidation = useMemo(() => {
     if (compForm.calculationMethod !== 'FORMULA') {
-      return { isValid: true, referencedVariables: [] as string[] };
+      return { isValid: true, referencedVariables: [] as string[], referencedFunctions: [] as string[] };
     }
     const upperCode = (compForm.code || '').toUpperCase().trim();
     const statutoryKind = ['EPF', 'ERF', 'PF'].includes(upperCode)
@@ -116,52 +189,200 @@ export const PayrollSettings: React.FC = () => {
         : undefined;
     return validateFormula(compForm.formula, {
       currentComponentCode: upperCode,
+      statutorySettingValues: previewStatutoryResolved.values,
       allComponents: payrollSettingsConfig.components.map(c => ({
         code: c.code,
         calculationMethod: c.calculationMethod,
         formula: c.formula,
       })),
-      allowedVariables: availableFormulaVariables,
+      allowedVariables: [...availableFormulaVariables, 'WAGES', ...statutorySettingKeys],
       statutoryKind,
     });
-  }, [compForm.calculationMethod, compForm.formula, compForm.code, payrollSettingsConfig.components, availableFormulaVariables]);
+  }, [
+    compForm.calculationMethod,
+    compForm.formula,
+    compForm.code,
+    payrollSettingsConfig.components,
+    availableFormulaVariables,
+    previewStatutoryResolved.values,
+    statutorySettingKeys,
+  ]);
 
-  const liveFormulaPreviewAmount = useMemo(() => {
+  // Live Preview calculation using canonical BigInt engine (shows WAGES, rates/limits used, eligibility, and result!)
+  const liveFormulaPreview = useMemo(() => {
     if (compForm.calculationMethod !== 'FORMULA' || !formulaValidation.isValid || !compForm.formula.trim()) {
-      return 0;
+      return null;
     }
-    const sampleCtx: Record<string, number> = {
-      BASIC: 6000,
-      DA: 3000,
-      HRA: 5250,
-      CONV: 750,
-      CONVEYANCE: 750,
-      OT: 1111.11,
-      OVERTIME: 1111.11,
-      GROSS: 16111.11,
-      CTC: 15000,
+    const activeEarnings = payrollSettingsConfig.components.filter(c => c.active && c.type === 'EARNING');
+    const breakdown = calculateSalaryBreakdown(previewCtc, activeEarnings);
+    const fullMonthAmounts: Record<string, number> = {
+      BASIC: breakdown.basicSalary,
+      DA: breakdown.da,
+      HRA: breakdown.hra,
+      CONV: breakdown.conveyance,
+      CONVEYANCE: breakdown.conveyance,
+      ...breakdown.customComponents,
+    };
+    const earnedAmounts: Record<string, number> = {
+      ...fullMonthAmounts,
+      OT: previewOt,
+      OVERTIME: previewOt,
+    };
+
+    const usesWages = (formulaValidation.referencedVariables || []).includes('WAGES')
+      || (compForm.eligibilityType === 'SALARY_CONDITION' && compForm.eligibilityBase === 'WAGES');
+
+    let wagesRes;
+    let fullMonthWagesRes;
+    try {
+      fullMonthWagesRes = computeStatutoryWages({
+        earningAmounts: fullMonthAmounts,
+        components: payrollSettingsConfig.components,
+        wagePercent: previewStatutoryResolved.values.WAGE_PERCENT ?? 50,
+        requireCompleteWageTypes: usesWages,
+      });
+      wagesRes = computeStatutoryWages({
+        earningAmounts: earnedAmounts,
+        components: payrollSettingsConfig.components,
+        wagePercent: previewStatutoryResolved.values.WAGE_PERCENT ?? 50,
+        requireCompleteWageTypes: usesWages,
+      });
+    } catch (err: any) {
+      return {
+        error: err?.message || 'Unable to compute WAGES.',
+        wages: 0,
+        fullMonthWages: 0,
+        result: 0,
+        rawFormatted: '0.000000',
+        isCeilResult: false,
+        eligible: false,
+        usedSettings: [] as { key: string; value: number; unit: string; effectiveFrom: string }[],
+      };
+    }
+
+    const sampleCtx: Record<string, number | bigint> = {
+      ...previewStatutoryResolved.values,
+      ...earnedAmounts,
+      GROSS: breakdown.grossSalary + previewOt,
+      CTC: previewCtc,
+      WAGES: wagesRes.wagesScaled,
       ATTENDANCE_BONUS: 0,
     };
-    return Math.round(evaluateFormula(compForm.formula, sampleCtx) * 100) / 100;
-  }, [compForm.calculationMethod, compForm.formula, formulaValidation.isValid]);
 
-  const insertVariableIntoFormula = (variableName: string) => {
+    try {
+      const evalMeta = evaluateStatutoryFormula(compForm.formula, sampleCtx);
+      const previewCompObj: SalaryComponentConfig = {
+        id: editingComp?.id || 'preview',
+        name: compForm.name || 'Preview',
+        code: (compForm.code || 'PREVIEW').toUpperCase(),
+        type: compForm.type,
+        calculationMethod: 'FORMULA',
+        defaultValue: 0,
+        formula: compForm.formula,
+        isStatutory: compForm.isStatutory,
+        active: true,
+        isConfidential: compForm.isConfidential,
+        description: compForm.description,
+        eligibilityType: compForm.eligibilityType,
+        eligibilityBase: compForm.eligibilityBase,
+        eligibilityOperator: compForm.eligibilityOperator,
+        eligibilityLimit: compForm.eligibilityLimit,
+        eligibilityLimitMode: compForm.eligibilityLimitMode,
+        eligibilityLimitSettingKey: compForm.eligibilityLimitSettingKey,
+        eligibilityLimitMax: compForm.eligibilityLimitMax,
+        eligibilityLimitMaxMode: compForm.eligibilityLimitMaxMode,
+        eligibilityLimitMaxSettingKey: compForm.eligibilityLimitMaxSettingKey,
+        eligibleEmployeeIds: compForm.eligibleEmployeeIds,
+      };
+      const eligible = isComponentEligible(previewCompObj, {
+        monthlyCtc: previewCtc,
+        basicSalary: breakdown.basicSalary,
+        grossSalary: breakdown.grossSalary + previewOt,
+        fullMonthWages: fullMonthWagesRes.wages,
+        wages: wagesRes.wages,
+        statutorySettings: previewStatutoryResolved.values,
+        payrollMonth: previewMonth,
+        payrollYear: previewYear,
+        withPf: true,
+      });
+
+      const usedSettingKeys = new Set<string>();
+      (evalMeta.referencedVariables || []).forEach(v => {
+        if (previewStatutoryResolved.records[v]) usedSettingKeys.add(v);
+      });
+      if (usesWages && previewStatutoryResolved.records.WAGE_PERCENT) {
+        usedSettingKeys.add('WAGE_PERCENT');
+      }
+      if (compForm.eligibilityType === 'SALARY_CONDITION' && compForm.eligibilityLimitMode === 'SETTING' && compForm.eligibilityLimitSettingKey) {
+        usedSettingKeys.add(compForm.eligibilityLimitSettingKey);
+      }
+      if (compForm.eligibilityType === 'SALARY_CONDITION' && compForm.eligibilityOperator === 'BETWEEN' && compForm.eligibilityLimitMaxMode === 'SETTING' && compForm.eligibilityLimitMaxSettingKey) {
+        usedSettingKeys.add(compForm.eligibilityLimitMaxSettingKey);
+      }
+
+      const usedSettings = Array.from(usedSettingKeys)
+        .map(k => previewStatutoryResolved.records[k])
+        .filter(Boolean)
+        .map(r => ({
+          key: r.settingKey,
+          value: r.value,
+          unit: r.unit,
+          effectiveFrom: r.effectiveFrom,
+        }));
+
+      return {
+        error: null,
+        wages: wagesRes.wages,
+        fullMonthWages: fullMonthWagesRes.wages,
+        includedTotal: wagesRes.includedTotal,
+        excludedTotal: wagesRes.excludedTotal,
+        result: eligible ? Math.max(0, evalMeta.roundedValue) : 0,
+        rawFormatted: evalMeta.rawFormatted,
+        isCeilResult: evalMeta.isCeilResult,
+        eligible,
+        usedSettings,
+      };
+    } catch (err: any) {
+      return {
+        error: err?.message || 'Formula evaluation error',
+        wages: wagesRes.wages,
+        fullMonthWages: fullMonthWagesRes.wages,
+        result: 0,
+        rawFormatted: '0.000000',
+        isCeilResult: false,
+        eligible: false,
+        usedSettings: [] as { key: string; value: number; unit: string; effectiveFrom: string }[],
+      };
+    }
+  }, [
+    compForm,
+    editingComp,
+    formulaValidation,
+    payrollSettingsConfig.components,
+    previewCtc,
+    previewOt,
+    previewMonth,
+    previewYear,
+    previewStatutoryResolved,
+  ]);
+
+  const insertTokenIntoFormula = (token: string, cursorBackOffset = 0) => {
     const input = formulaInputRef.current;
     const currentFormula = compForm.formula || '';
     if (!input) {
       setCompForm(prev => ({
         ...prev,
-        formula: currentFormula ? `${currentFormula}+${variableName}` : variableName,
+        formula: currentFormula ? `${currentFormula}${token}` : token,
       }));
       return;
     }
     const start = input.selectionStart ?? currentFormula.length;
     const end = input.selectionEnd ?? currentFormula.length;
-    const nextFormula = currentFormula.slice(0, start) + variableName + currentFormula.slice(end);
+    const nextFormula = currentFormula.slice(0, start) + token + currentFormula.slice(end);
     setCompForm(prev => ({ ...prev, formula: nextFormula }));
     requestAnimationFrame(() => {
       input.focus();
-      const nextCursorPos = start + variableName.length;
+      const nextCursorPos = Math.max(0, start + token.length - cursorBackOffset);
       input.setSelectionRange(nextCursorPos, nextCursorPos);
     });
   };
@@ -189,7 +410,7 @@ export const PayrollSettings: React.FC = () => {
     setCompForm({
       name: '',
       code: '',
-      type: type,
+      type,
       calculationMethod: type === 'EARNING' ? 'PERCENTAGE' : 'FIXED_AMOUNT',
       defaultValue: type === 'EARNING' ? 10 : 0,
       percentageBase: type === 'EARNING' ? 'CTC' : 'GROSS',
@@ -197,12 +418,17 @@ export const PayrollSettings: React.FC = () => {
       isStatutory: false,
       isConfidential: false,
       description: '',
+      statutoryWageType: '',
       eligibilityType: 'ALL',
       eligibilityBase: 'CTC',
       eligibilityOperator: '>=',
       eligibilityLimit: 0,
+      eligibilityLimitMode: 'FIXED',
+      eligibilityLimitSettingKey: 'ESIC_LIMIT',
       eligibilityLimitMax: 0,
-      eligibleEmployeeIds: []
+      eligibilityLimitMaxMode: 'FIXED',
+      eligibilityLimitMaxSettingKey: 'EPF_LIMIT',
+      eligibleEmployeeIds: [],
     });
     setDefaultValueDraft(type === 'EARNING' ? '10' : '');
     setLimitDraft('');
@@ -214,6 +440,7 @@ export const PayrollSettings: React.FC = () => {
     setEditingComp(c);
     setCompValidationError(null);
     setEmpSearchQuery('');
+    const resolvedWageType = c.type === 'EARNING' ? resolveEffectiveStatutoryWageType(c) : null;
     setCompForm({
       name: c.name,
       code: c.code,
@@ -225,17 +452,37 @@ export const PayrollSettings: React.FC = () => {
       isStatutory: c.isStatutory,
       isConfidential: c.isConfidential,
       description: c.description,
+      statutoryWageType: resolvedWageType || '',
       eligibilityType: c.eligibilityType || 'ALL',
       eligibilityBase: c.eligibilityBase || 'CTC',
       eligibilityOperator: c.eligibilityOperator || '>=',
       eligibilityLimit: c.eligibilityLimit ?? 0,
+      eligibilityLimitMode: c.eligibilityLimitMode || 'FIXED',
+      eligibilityLimitSettingKey: c.eligibilityLimitSettingKey || 'ESIC_LIMIT',
       eligibilityLimitMax: c.eligibilityLimitMax ?? 0,
-      eligibleEmployeeIds: c.eligibleEmployeeIds || []
+      eligibilityLimitMaxMode: c.eligibilityLimitMaxMode || 'FIXED',
+      eligibilityLimitMaxSettingKey: c.eligibilityLimitMaxSettingKey || 'EPF_LIMIT',
+      eligibleEmployeeIds: c.eligibleEmployeeIds || [],
     });
     setDefaultValueDraft(c.defaultValue !== undefined && c.defaultValue !== null ? String(c.defaultValue) : '');
     setLimitDraft(c.eligibilityLimit !== undefined && c.eligibilityLimit !== null ? String(c.eligibilityLimit) : '');
     setLimitMaxDraft(c.eligibilityLimitMax !== undefined && c.eligibilityLimitMax !== null ? String(c.eligibilityLimitMax) : '');
     setIsCompModalOpen(true);
+  };
+
+  const handleCodeChange = (rawCode: string) => {
+    const upper = rawCode.toUpperCase().replace(/\s+/g, '_');
+    setCompForm(prev => {
+      const next = { ...prev, code: rawCode };
+      // Auto-default ONLY for standard codes (BASIC/DA -> INCLUDED; HRA/CONV/OT -> EXCLUDED). Do NOT guess for custom codes!
+      if (prev.type === 'EARNING' && !prev.statutoryWageType) {
+        const auto = resolveEffectiveStatutoryWageType({ code: upper, type: 'EARNING', statutoryWageType: null });
+        if (auto) {
+          next.statutoryWageType = auto;
+        }
+      }
+      return next;
+    });
   };
 
   const handleDefaultValueChange = (rawValue: string) => {
@@ -260,6 +507,22 @@ export const PayrollSettings: React.FC = () => {
       return;
     }
 
+    const cleanCode = compForm.code.toUpperCase().replace(/\s+/g, '_');
+
+    // Requirement 2: For any earning component without a standard default, ask the admin to choose — do not guess.
+    let finalWageType: StatutoryWageType | null | undefined = undefined;
+    if (compForm.type === 'EARNING') {
+      const effectiveWt = compForm.statutoryWageType
+        || resolveEffectiveStatutoryWageType({ code: cleanCode, type: 'EARNING', statutoryWageType: null });
+      if (!effectiveWt) {
+        setCompValidationError(
+          `Please select a "Statutory wage type" (Included, Excluded, or Not counted) for "${compForm.name}".`
+        );
+        return;
+      }
+      finalWageType = effectiveWt;
+    }
+
     if (compForm.calculationMethod === 'FORMULA') {
       if (!formulaValidation.isValid) {
         setCompValidationError(formulaValidation.error || 'Please fix the mathematical formula before saving.');
@@ -267,7 +530,10 @@ export const PayrollSettings: React.FC = () => {
       }
     }
 
-    const validation = validateComponentEligibility(compForm);
+    const validation = validateComponentEligibility(
+      { ...compForm, statutoryWageType: compForm.statutoryWageType || null },
+      statutorySettingKeys
+    );
     if (!validation.isValid) {
       setCompValidationError(validation.error || 'Please correct component eligibility configuration.');
       return;
@@ -276,7 +542,7 @@ export const PayrollSettings: React.FC = () => {
 
     const compData: Partial<SalaryComponentConfig> = {
       name: compForm.name,
-      code: compForm.code.toUpperCase().replace(/\s+/g, '_'),
+      code: cleanCode,
       type: compForm.type,
       calculationMethod: compForm.calculationMethod,
       defaultValue: Number(compForm.defaultValue) || 0,
@@ -285,33 +551,36 @@ export const PayrollSettings: React.FC = () => {
       isStatutory: compForm.isStatutory,
       isConfidential: compForm.isConfidential,
       description: compForm.description,
+      ...(compForm.type === 'EARNING' ? { statutoryWageType: finalWageType } : {}),
       eligibilityType: compForm.eligibilityType,
       eligibilityBase: compForm.eligibilityBase,
       eligibilityOperator: compForm.eligibilityOperator,
-      eligibilityLimit: compForm.eligibilityLimit ? Number(compForm.eligibilityLimit) : 0,
-      eligibilityLimitMax: compForm.eligibilityLimitMax ? Number(compForm.eligibilityLimitMax) : undefined,
+      eligibilityLimit: compForm.eligibilityLimitMode === 'FIXED' ? (Number(compForm.eligibilityLimit) || 0) : 0,
+      eligibilityLimitMode: compForm.eligibilityLimitMode,
+      eligibilityLimitSettingKey: compForm.eligibilityLimitMode === 'SETTING' ? compForm.eligibilityLimitSettingKey : undefined,
+      eligibilityLimitMax: compForm.eligibilityLimitMaxMode === 'FIXED' && compForm.eligibilityLimitMax
+        ? Number(compForm.eligibilityLimitMax)
+        : undefined,
+      eligibilityLimitMaxMode: compForm.eligibilityOperator === 'BETWEEN' ? compForm.eligibilityLimitMaxMode : undefined,
+      eligibilityLimitMaxSettingKey: compForm.eligibilityOperator === 'BETWEEN' && compForm.eligibilityLimitMaxMode === 'SETTING'
+        ? compForm.eligibilityLimitMaxSettingKey
+        : undefined,
       eligibleEmployeeIds: compForm.eligibleEmployeeIds || [],
       version: editingComp?.version ? editingComp.version + 1 : 1,
-      effectiveFrom: new Date().toISOString()
+      effectiveFrom: new Date().toISOString(),
     };
 
     if (editingComp) {
-      const updated = payrollSettingsConfig.components.map(c => {
-        if (c.id === editingComp.id) {
-          return {
-            ...c,
-            ...compData
-          } as SalaryComponentConfig;
-        }
-        return c;
-      });
+      const updated = payrollSettingsConfig.components.map(c =>
+        c.id === editingComp.id ? ({ ...c, ...compData } as SalaryComponentConfig) : c
+      );
       updatePayrollSettingsConfig({ components: updated });
       payrollApi.updatePayrollSettingsConfig({ components: updated }).catch(() => { });
     } else {
       const newComp: SalaryComponentConfig = {
         id: `c-${Date.now()}`,
         active: true,
-        ...compData
+        ...compData,
       } as SalaryComponentConfig;
       const updated = [...payrollSettingsConfig.components, newComp];
       updatePayrollSettingsConfig({ components: updated });
@@ -327,7 +596,6 @@ export const PayrollSettings: React.FC = () => {
     }
   };
 
-  // Official company earnings (Basic 40%, DA 20%, HRA 35%, Conveyance 5% = 100% CTC)
   const earnings = payrollSettingsConfig.components.filter(c => c.type === 'EARNING');
   const deductions = payrollSettingsConfig.components.filter(c => c.type === 'DEDUCTION');
 
@@ -344,6 +612,10 @@ export const PayrollSettings: React.FC = () => {
     return `Formula: ${comp.formula || '-'}`;
   };
 
+  const activeEpfRate = currentStatutoryResolved.values.EPF_RATE ?? 12;
+  const activeEsicRate = currentStatutoryResolved.values.ESIC_RATE ?? 0.75;
+  const activeEsicLimit = currentStatutoryResolved.values.ESIC_LIMIT ?? 21000;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       {/* Integrated Navigation & Actions Bar */}
@@ -357,10 +629,9 @@ export const PayrollSettings: React.FC = () => {
         padding: '12px 18px',
         borderRadius: '14px',
         border: '1px solid #E2E8F0',
-        boxShadow: '0 1px 3px rgba(15, 23, 42, 0.02)'
+        boxShadow: '0 1px 3px rgba(15, 23, 42, 0.02)',
       }}>
-        {/* Left: Section Badge */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           <div style={{
             display: 'flex',
             alignItems: 'center',
@@ -370,7 +641,7 @@ export const PayrollSettings: React.FC = () => {
             backgroundColor: '#ECFEFF',
             color: '#0E7490',
             fontWeight: 750,
-            fontSize: '0.84rem'
+            fontSize: '0.84rem',
           }}>
             <Layers size={16} />
             <span>Salary Components</span>
@@ -380,14 +651,36 @@ export const PayrollSettings: React.FC = () => {
               borderRadius: '999px',
               backgroundColor: '#FFFFFF',
               color: '#0E7490',
-              fontWeight: 700
+              fontWeight: 700,
             }}>
               {earnings.length + deductions.length}
             </span>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowStatutoryPanel(v => !v)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '7px 12px',
+              borderRadius: '8px',
+              border: '1px solid #CBD5E1',
+              backgroundColor: showStatutoryPanel ? '#F0FDFA' : '#FFFFFF',
+              color: '#0E7490',
+              fontWeight: 700,
+              fontSize: '0.8rem',
+              cursor: 'pointer',
+            }}
+          >
+            <Scale size={15} />
+            <span>Platform Statutory Rates & Limits</span>
+            <Lock size={12} color="#64748B" />
+            {showStatutoryPanel ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </button>
         </div>
 
-        {/* Right: Add Component Button */}
         <button
           type="button"
           className="btn btn-primary btn-sm"
@@ -404,12 +697,114 @@ export const PayrollSettings: React.FC = () => {
             padding: '8px 16px',
             fontSize: '0.84rem',
             cursor: 'pointer',
-            boxShadow: '0 2px 5px rgba(14, 116, 144, 0.25)'
+            boxShadow: '0 2px 5px rgba(14, 116, 144, 0.25)',
           }}
         >
           <Plus size={16} /> Add Salary Component
         </button>
       </div>
+
+      {/* Read-Only Platform Statutory Settings Card (Companies View Only) */}
+      {showStatutoryPanel && (
+        <div style={{
+          backgroundColor: '#FFFFFF',
+          borderRadius: '16px',
+          border: '1px solid #A5F3FC',
+          padding: '18px 20px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '14px',
+        }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 800, color: '#0E7490', display: 'flex', alignItems: 'center', gap: '7px' }}>
+                <Scale size={16} /> Statutory Rates & Limits (Read-Only)
+              </h3>
+              <p style={{ margin: '3px 0 0', fontSize: '0.76rem', color: '#64748B' }}>
+                Managed centrally by Platform Super Admin. Payroll automatically applies the values effective on the last day of each payroll month (currently showing values effective as of {formatIsoToDDMMYYYY(currentStatutoryResolved.asOfDate)}).
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowStatutoryHistory(v => !v)}
+              style={{ fontSize: '0.76rem' }}
+            >
+              {showStatutoryHistory ? 'Hide History' : `View Full History (${effectiveHistory.length})`}
+            </button>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(175px, 1fr))', gap: '10px' }}>
+            {Object.values(currentStatutoryResolved.records).map(rec => (
+              <div
+                key={rec.settingKey}
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  backgroundColor: '#F8FAFC',
+                  border: '1px solid #E2E8F0',
+                }}
+              >
+                <code style={{ fontSize: '0.72rem', fontWeight: 700, color: '#0E7490' }}>{rec.settingKey}</code>
+                <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#1E293B', marginTop: '3px' }}>
+                  {formatStatutoryDisplayVal(rec.value, rec.unit)}
+                </div>
+                <div style={{ fontSize: '0.68rem', color: '#64748B', marginTop: '2px' }}>
+                  From {formatIsoToDDMMYYYY(rec.effectiveFrom)}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {showStatutoryHistory && (
+            <div style={{ overflowX: 'auto', borderTop: '1px solid #E2E8F0', paddingTop: '12px' }}>
+              <table className="hrms-table" style={{ fontSize: '0.78rem' }}>
+                <thead>
+                  <tr>
+                    <th>Setting Key</th>
+                    <th>Value</th>
+                    <th>Effective From</th>
+                    <th>Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {effectiveHistory.map(row => (
+                    <tr key={row.id}>
+                      <td><code>{row.settingKey}</code></td>
+                      <td style={{ fontWeight: 700 }}>{formatStatutoryDisplayVal(row.value, row.unit)}</td>
+                      <td>{formatIsoToDDMMYYYY(row.effectiveFrom)}</td>
+                      <td style={{ color: '#64748B' }}>{row.notes || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Addition 2: Warning banner for existing custom earning components missing statutoryWageType */}
+      {missingWageTypeComponents.length > 0 && (
+        <div style={{
+          backgroundColor: '#FFFBEB',
+          border: '1px solid #FDE68A',
+          borderRadius: '12px',
+          padding: '12px 16px',
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: '10px',
+          color: '#92400E',
+          fontSize: '0.82rem',
+          lineHeight: 1.45,
+        }}>
+          <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: '2px', color: '#D97706' }} />
+          <div>
+            <strong>Wage type needed:</strong> The following earning component(s) do not have a Statutory Wage Type set:{' '}
+            <strong>{missingWageTypeComponents.map(c => `${c.name} (${c.code})`).join(', ')}</strong>.
+            Existing payroll formulas that do not use <code>WAGES</code> continue to work normally, but any payroll run using <code>WAGES</code> will be blocked until you choose <em>Included</em>, <em>Excluded</em>, or <em>Not counted</em> on each component.
+          </div>
+        </div>
+      )}
 
       {/* SALARY COMPONENTS TABLES */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -429,6 +824,7 @@ export const PayrollSettings: React.FC = () => {
                 <th>Code</th>
                 <th>Method</th>
                 <th>Calculation Details</th>
+                <th>Statutory Wage Type</th>
                 <th>Eligibility</th>
                 <th>Status</th>
                 <th>Actions</th>
@@ -437,62 +833,102 @@ export const PayrollSettings: React.FC = () => {
             <tbody>
               {earnings.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: '32px 16px', color: '#64748B', fontSize: '13px' }}>
+                  <td colSpan={8} style={{ textAlign: 'center', padding: '32px 16px', color: '#64748B', fontSize: '13px' }}>
                     No earnings & allowances configured. Click <strong>+ Add Salary Component</strong> to create one.
                   </td>
                 </tr>
               ) : (
-                earnings.map(comp => (
-                  <tr key={comp.id} style={{ opacity: comp.active ? 1 : 0.55 }}>
-                    <td>
-                      <strong>{comp.name}</strong>
-                      <div style={{ fontSize: '0.74rem', color: '#64748B' }}>{comp.description}</div>
-                    </td>
-                    <td><code>{comp.code}</code></td>
-                    <td><span className="status-pill eta">{comp.calculationMethod.replace(/_/g, ' ')}</span></td>
-                    <td>
-                      {getCalculationDetails(comp)}
-                    </td>
-                    <td>
-                      <span className="status-pill eta" style={{ fontSize: '0.74rem', whiteSpace: 'nowrap' }}>
-                        {getEligibilityBadgeLabel(comp)}
-                      </span>
-                    </td>
-                    <td>
-                      <span className={`status-pill ${comp.active ? 'approved' : 'overdue'}`}>
-                        {comp.active ? 'Active' : 'Inactive'}
-                      </span>
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', gap: '6px' }}>
-                        <button
-                          className="btn btn-secondary btn-sm"
-                          style={{ padding: '4px 8px' }}
-                          onClick={() => openEditCompModal(comp)}
-                        >
-                          <Edit3 size={13} /> Edit
-                        </button>
-                        <button
-                          className="btn btn-secondary btn-sm"
-                          style={{ padding: '4px 8px' }}
-                          onClick={() => toggleSalaryComponent(comp.code)}
-                        >
-                          {comp.active ? 'Disable' : 'Enable'}
-                        </button>
-                        {isPrivileged && (
+                earnings.map(comp => {
+                  const effWageType = resolveEffectiveStatutoryWageType(comp);
+                  const wtStyle = effWageType ? WAGE_TYPE_LABELS[effWageType] : null;
+                  return (
+                    <tr key={comp.id} style={{ opacity: comp.active ? 1 : 0.55 }}>
+                      <td>
+                        <strong>{comp.name}</strong>
+                        <div style={{ fontSize: '0.74rem', color: '#64748B' }}>{comp.description}</div>
+                      </td>
+                      <td><code>{comp.code}</code></td>
+                      <td><span className="status-pill eta">{comp.calculationMethod.replace(/_/g, ' ')}</span></td>
+                      <td>{getCalculationDetails(comp)}</td>
+                      <td>
+                        {wtStyle ? (
+                          <span style={{
+                            display: 'inline-block',
+                            padding: '2px 9px',
+                            borderRadius: '999px',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            backgroundColor: wtStyle.bg,
+                            color: wtStyle.color,
+                            border: `1px solid ${wtStyle.border}`,
+                            whiteSpace: 'nowrap',
+                          }}>
+                            {wtStyle.label}
+                          </span>
+                        ) : (
                           <button
-                            className="btn btn-secondary btn-sm"
-                            style={{ padding: '4px 8px', color: '#DC2626', borderColor: '#FECACA' }}
-                            onClick={() => handleDeleteComp(comp.id, comp.name)}
-                            title="Delete Component"
+                            type="button"
+                            onClick={() => openEditCompModal(comp)}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '2px 9px',
+                              borderRadius: '999px',
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              backgroundColor: '#FEF3C7',
+                              color: '#B45309',
+                              border: '1px solid #FDE68A',
+                              cursor: 'pointer',
+                              whiteSpace: 'nowrap',
+                            }}
                           >
-                            <Trash2 size={13} /> Delete
+                            <AlertTriangle size={11} /> Wage type needed
                           </button>
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                      <td>
+                        <span className="status-pill eta" style={{ fontSize: '0.74rem', whiteSpace: 'nowrap' }}>
+                          {getEligibilityBadgeLabel(comp, currentStatutoryResolved.values)}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={`status-pill ${comp.active ? 'approved' : 'overdue'}`}>
+                          {comp.active ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>
+                      <td>
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            style={{ padding: '4px 8px' }}
+                            onClick={() => openEditCompModal(comp)}
+                          >
+                            <Edit3 size={13} /> Edit
+                          </button>
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            style={{ padding: '4px 8px' }}
+                            onClick={() => toggleSalaryComponent(comp.code)}
+                          >
+                            {comp.active ? 'Disable' : 'Enable'}
+                          </button>
+                          {isPrivileged && (
+                            <button
+                              className="btn btn-secondary btn-sm"
+                              style={{ padding: '4px 8px', color: '#DC2626', borderColor: '#FECACA' }}
+                              onClick={() => handleDeleteComp(comp.id, comp.name)}
+                              title="Delete Component"
+                            >
+                              <Trash2 size={13} /> Delete
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -538,20 +974,20 @@ export const PayrollSettings: React.FC = () => {
                     <td><span className="status-pill eta">{comp.calculationMethod.replace(/_/g, ' ')}</span></td>
                     <td>
                       {comp.code === 'EPF' && comp.calculationMethod !== 'FORMULA' ? (
-                        <span style={{ fontWeight: 600, color: '#0F172A' }}>12% of Base (Basic + DA + Conveyance)</span>
+                        <span style={{ fontWeight: 600, color: '#0F172A' }}>{activeEpfRate}% of Base (Basic + DA + Conveyance)</span>
                       ) : comp.code === 'ESIC' && comp.calculationMethod !== 'FORMULA' ? (
-                        <span style={{ fontWeight: 600, color: '#0F172A' }}>0.75% of Gross (wage ceiling ₹21,000.00)</span>
+                        <span style={{ fontWeight: 600, color: '#0F172A' }}>{activeEsicRate}% of Gross (wage ceiling {formatCurrency(activeEsicLimit)})</span>
                       ) : (
                         <>
                           {comp.calculationMethod === 'FIXED_AMOUNT' && formatCurrency(comp.defaultValue)}
                           {comp.calculationMethod === 'PERCENTAGE' && `${comp.defaultValue}% of ${comp.percentageBase || 'Gross'}`}
-                          {comp.calculationMethod === 'FORMULA' && `Formula: ${comp.formula}`}
+                          {comp.calculationMethod === 'FORMULA' && <code style={{ fontSize: '0.78rem' }}>{comp.formula}</code>}
                         </>
                       )}
                     </td>
                     <td>
                       <span className="status-pill eta" style={{ fontSize: '0.74rem', whiteSpace: 'nowrap' }}>
-                        {getEligibilityBadgeLabel(comp)}
+                        {getEligibilityBadgeLabel(comp, currentStatutoryResolved.values)}
                       </span>
                     </td>
                     <td>
@@ -609,7 +1045,7 @@ export const PayrollSettings: React.FC = () => {
       {/* COMPONENT CREATE / EDIT MODAL */}
       {isCompModalOpen && (
         <div className="modal-overlay">
-          <div className="modal-content" style={{ maxWidth: '680px', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
+          <div className="modal-content" style={{ maxWidth: '740px', maxHeight: '92vh', display: 'flex', flexDirection: 'column' }}>
             <div className="modal-header">
               <h3>{editingComp ? `Edit Component: ${editingComp.name}` : 'Create Salary Component'}</h3>
               <button className="close-btn" title="Close" onClick={() => setIsCompModalOpen(false)}>
@@ -630,7 +1066,7 @@ export const PayrollSettings: React.FC = () => {
                     fontSize: '0.84rem',
                     display: 'flex',
                     alignItems: 'center',
-                    gap: '8px'
+                    gap: '8px',
                   }}>
                     <AlertCircle size={16} />
                     <span>{compValidationError}</span>
@@ -655,7 +1091,7 @@ export const PayrollSettings: React.FC = () => {
                     className="form-control"
                     placeholder="e.g. HRA"
                     value={compForm.code}
-                    onChange={e => setCompForm({ ...compForm, code: e.target.value })}
+                    onChange={e => handleCodeChange(e.target.value)}
                     required
                   />
                 </div>
@@ -672,7 +1108,10 @@ export const PayrollSettings: React.FC = () => {
                         type: newType,
                         calculationMethod: newType === 'EARNING' ? 'PERCENTAGE' : 'FIXED_AMOUNT',
                         defaultValue: newType === 'EARNING' ? 10 : 0,
-                        percentageBase: newType === 'EARNING' ? 'BASIC' : 'GROSS'
+                        percentageBase: newType === 'EARNING' ? 'BASIC' : 'GROSS',
+                        statutoryWageType: newType === 'EARNING'
+                          ? (resolveEffectiveStatutoryWageType({ code: prev.code, type: 'EARNING', statutoryWageType: null }) || '')
+                          : '',
                       }));
                     }}
                     style={{ fontWeight: 700 }}
@@ -695,6 +1134,37 @@ export const PayrollSettings: React.FC = () => {
                     <option value="ATTENDANCE_OT">Attendance-Based Overtime (OT)</option>
                   </select>
                 </div>
+
+                {/* Requirement 2: Statutory Wage Type setting on every Earning component */}
+                {compForm.type === 'EARNING' && (
+                  <div style={{
+                    gridColumn: '1 / -1',
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    backgroundColor: !compForm.statutoryWageType ? '#FFFBEB' : '#F8FAFC',
+                    border: `1px solid ${!compForm.statutoryWageType ? '#FCD34D' : '#E2E8F0'}`,
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                      <label className="form-label" style={{ margin: 0, fontWeight: 700 }}>
+                        Statutory Wage Type *
+                      </label>
+                      <span style={{ fontSize: '0.72rem', color: '#64748B' }}>
+                        Used to calculate auto variable <code>WAGES</code>
+                      </span>
+                    </div>
+                    <select
+                      className="form-control"
+                      value={compForm.statutoryWageType}
+                      onChange={e => setCompForm({ ...compForm, statutoryWageType: e.target.value as StatutoryWageType | '' })}
+                      required
+                    >
+                      <option value="">-- Choose Statutory Wage Type (Required) --</option>
+                      <option value="INCLUDED">Included (counts in core wages — default for BASIC, DA)</option>
+                      <option value="EXCLUDED">Excluded (counts in 50% wage floor test — default for HRA, CONV, OT)</option>
+                      <option value="NOT_COUNTED">Not counted (ignored by statutory WAGES calculation)</option>
+                    </select>
+                  </div>
+                )}
 
                 {compForm.calculationMethod === 'PERCENTAGE' ? (
                   <>
@@ -755,43 +1225,114 @@ export const PayrollSettings: React.FC = () => {
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
                       <label className="form-label" style={{ margin: 0 }}>Mathematical Formula</label>
                       <span style={{ fontSize: '0.73rem', color: '#64748B' }}>
-                        Click any variable below to insert at cursor position
+                        Supports <code>MIN()</code>, <code>MAX()</code>, <code>CEIL()</code>, nesting, <code>+ - * /</code>, and brackets
                       </span>
                     </div>
 
-                    {/* Variable Selector Bar (Section 8) */}
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', padding: '8px 10px', backgroundColor: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
-                      {availableFormulaVariables.map(varCode => {
-                        const isOtVar = varCode === 'OT';
-                        return (
-                          <button
-                            key={varCode}
-                            type="button"
-                            onClick={() => insertVariableIntoFormula(varCode)}
-                            title={isOtVar ? 'Insert Global Approved Payable Overtime Amount (OT)' : `Insert ${varCode}`}
-                            style={{
-                              padding: '3px 9px',
-                              borderRadius: '6px',
-                              border: `1px solid ${isOtVar ? '#0E7490' : '#CBD5E1'}`,
-                              backgroundColor: isOtVar ? '#ECFEFF' : '#FFFFFF',
-                              color: isOtVar ? '#0E7490' : '#334155',
-                              fontSize: '0.74rem',
-                              fontWeight: 700,
-                              fontFamily: 'monospace',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            +{varCode}{isOtVar ? ' (Overtime)' : ''}
-                          </button>
-                        );
-                      })}
+                    {/* Functions, Auto WAGES & Platform Statutory Settings Toolbar (Requirement 4) */}
+                    <div style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                      padding: '10px',
+                      backgroundColor: '#F8FAFC',
+                      borderRadius: '10px',
+                      border: '1px solid #E2E8F0',
+                    }}>
+                      {/* Row 1: Functions + Auto Variable WAGES */}
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+                        <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', marginRight: '2px' }}>
+                          Functions & Auto:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => insertTokenIntoFormula('MIN(,)', 2)}
+                          style={{ padding: '3px 9px', borderRadius: '6px', border: '1px solid #7C3AED', backgroundColor: '#F5F3FF', color: '#6D28D9', fontSize: '0.74rem', fontWeight: 700, fontFamily: 'monospace', cursor: 'pointer' }}
+                        >
+                          MIN(a,b)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => insertTokenIntoFormula('MAX(,)', 2)}
+                          style={{ padding: '3px 9px', borderRadius: '6px', border: '1px solid #7C3AED', backgroundColor: '#F5F3FF', color: '#6D28D9', fontSize: '0.74rem', fontWeight: 700, fontFamily: 'monospace', cursor: 'pointer' }}
+                        >
+                          MAX(a,b)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => insertTokenIntoFormula('CEIL()', 1)}
+                          style={{ padding: '3px 9px', borderRadius: '6px', border: '1px solid #7C3AED', backgroundColor: '#F5F3FF', color: '#6D28D9', fontSize: '0.74rem', fontWeight: 700, fontFamily: 'monospace', cursor: 'pointer' }}
+                        >
+                          CEIL(a)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => insertTokenIntoFormula('WAGES')}
+                          title="Auto variable: MAX(Included, (Included + Excluded) * WAGE_PERCENT / 100)"
+                          style={{ padding: '3px 10px', borderRadius: '6px', border: '1px solid #0E7490', backgroundColor: '#0E7490', color: '#FFFFFF', fontSize: '0.74rem', fontWeight: 700, fontFamily: 'monospace', cursor: 'pointer' }}
+                        >
+                          +WAGES
+                        </button>
+                      </div>
+
+                      {/* Row 2: Effective Statutory Settings */}
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+                        <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', marginRight: '2px' }}>
+                          Statutory Settings:
+                        </span>
+                        {statutorySettingKeys.map(key => {
+                          const rec = previewStatutoryResolved.records[key];
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => insertTokenIntoFormula(key)}
+                              title={rec ? `${rec.label}: ${formatStatutoryDisplayVal(rec.value, rec.unit)} (effective ${formatIsoToDDMMYYYY(rec.effectiveFrom)})` : key}
+                              style={{ padding: '3px 8px', borderRadius: '6px', border: '1px solid #0E7490', backgroundColor: '#ECFEFF', color: '#0E7490', fontSize: '0.73rem', fontWeight: 700, fontFamily: 'monospace', cursor: 'pointer' }}
+                            >
+                              +{key}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Row 3: Salary Component Variables */}
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+                        <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', marginRight: '2px' }}>
+                          Components:
+                        </span>
+                        {availableFormulaVariables.map(varCode => {
+                          const isOtVar = varCode === 'OT';
+                          return (
+                            <button
+                              key={varCode}
+                              type="button"
+                              onClick={() => insertTokenIntoFormula(varCode)}
+                              title={isOtVar ? 'Insert Approved Payable Overtime Amount (OT)' : `Insert ${varCode}`}
+                              style={{
+                                padding: '3px 8px',
+                                borderRadius: '6px',
+                                border: `1px solid ${isOtVar ? '#0E7490' : '#CBD5E1'}`,
+                                backgroundColor: '#FFFFFF',
+                                color: isOtVar ? '#0E7490' : '#334155',
+                                fontSize: '0.73rem',
+                                fontWeight: 700,
+                                fontFamily: 'monospace',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              +{varCode}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
 
                     <input
                       ref={formulaInputRef}
                       type="text"
                       className="form-control"
-                      placeholder="e.g. (BASIC+HRA+DA+CONV+OT)*0.75/100"
+                      placeholder="e.g. MIN(WAGES,EPF_LIMIT)*EPF_RATE/100 or CEIL(WAGES*ESIC_RATE/100)"
                       value={compForm.formula}
                       onChange={e => setCompForm({ ...compForm, formula: e.target.value })}
                       style={{
@@ -800,29 +1341,108 @@ export const PayrollSettings: React.FC = () => {
                       }}
                     />
 
-                    {/* Live Formula Validation & Preview */}
+                    {/* Validation Errors / Warnings */}
                     {!formulaValidation.isValid && compForm.formula.trim() && (
-                      <div style={{ fontSize: '0.76rem', color: '#DC2626', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', padding: '6px 10px', borderRadius: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <div style={{ fontSize: '0.76rem', color: '#DC2626', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', padding: '7px 10px', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <AlertCircle size={14} />
                         <span>{formulaValidation.error}</span>
                       </div>
                     )}
 
                     {formulaValidation.isValid && formulaValidation.warning && (
-                      <div style={{ fontSize: '0.76rem', color: '#B45309', backgroundColor: '#FFFBEB', border: '1px solid #FDE68A', padding: '6px 10px', borderRadius: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <div style={{ fontSize: '0.76rem', color: '#B45309', backgroundColor: '#FFFBEB', border: '1px solid #FDE68A', padding: '7px 10px', borderRadius: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <Info size={14} />
                         <span>{formulaValidation.warning}</span>
                       </div>
                     )}
 
+                    {/* Interactive Live Preview showing WAGES and Rates/Limits Used (Requirement 4) */}
                     {formulaValidation.isValid && compForm.formula.trim() && (
-                      <div style={{ fontSize: '0.76rem', color: '#0E7490', backgroundColor: '#ECFEFF', border: '1px solid #CFFAFE', padding: '6px 10px', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
-                        <span>
-                          <strong>Live Formula Preview</strong> (Sample: CTC ₹15,000, BASIC ₹6,000, HRA ₹5,250, DA ₹3,000, CONV ₹750, OT ₹1,111.11)
-                        </span>
-                        <strong style={{ fontSize: '0.82rem' }}>
-                          Result: ₹{liveFormulaPreviewAmount.toFixed(2)}
-                        </strong>
+                      <div style={{
+                        fontSize: '0.76rem',
+                        color: '#155E75',
+                        backgroundColor: '#ECFEFF',
+                        border: '1px solid #A5F3FC',
+                        padding: '10px 12px',
+                        borderRadius: '10px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '8px',
+                      }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                          <strong style={{ color: '#0E7490' }}>Live Preview (Same Shared Engine)</strong>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.72rem' }}>
+                              CTC ₹
+                              <input
+                                type="number"
+                                min="0"
+                                step="1000"
+                                value={previewCtc}
+                                onChange={e => setPreviewCtc(Math.max(0, Number(e.target.value) || 0))}
+                                style={{ width: '76px', padding: '2px 6px', borderRadius: '6px', border: '1px solid #A5F3FC', backgroundColor: '#FFFFFF', fontSize: '0.74rem', fontWeight: 700 }}
+                              />
+                            </label>
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.72rem' }}>
+                              OT ₹
+                              <input
+                                type="number"
+                                min="0"
+                                step="500"
+                                value={previewOt}
+                                onChange={e => setPreviewOt(Math.max(0, Number(e.target.value) || 0))}
+                                style={{ width: '68px', padding: '2px 6px', borderRadius: '6px', border: '1px solid #A5F3FC', backgroundColor: '#FFFFFF', fontSize: '0.74rem', fontWeight: 700 }}
+                              />
+                            </label>
+                            <select
+                              value={previewMonth}
+                              onChange={e => setPreviewMonth(Number(e.target.value))}
+                              style={{ padding: '2px 5px', borderRadius: '6px', border: '1px solid #A5F3FC', backgroundColor: '#FFFFFF', fontSize: '0.72rem', fontWeight: 600 }}
+                            >
+                              {['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((m, idx) => (
+                                <option key={m} value={idx + 1}>{m}</option>
+                              ))}
+                            </select>
+                            <input
+                              type="number"
+                              min="2020"
+                              max="2040"
+                              value={previewYear}
+                              onChange={e => setPreviewYear(Number(e.target.value) || nowDate.getFullYear())}
+                              style={{ width: '58px', padding: '2px 5px', borderRadius: '6px', border: '1px solid #A5F3FC', backgroundColor: '#FFFFFF', fontSize: '0.72rem', fontWeight: 600 }}
+                            />
+                          </div>
+                        </div>
+
+                        {liveFormulaPreview?.error ? (
+                          <div style={{ color: '#B91C1C', fontWeight: 600 }}>{liveFormulaPreview.error}</div>
+                        ) : liveFormulaPreview && (
+                          <>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                              <div>
+                                Computed <strong>WAGES = ₹{liveFormulaPreview.wages.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</strong>
+                                {liveFormulaPreview.usedSettings.length > 0 && (
+                                  <span style={{ marginLeft: '8px', color: '#0E7490' }}>
+                                    | Settings ({formatIsoToDDMMYYYY(previewStatutoryResolved.asOfDate)}):{' '}
+                                    {liveFormulaPreview.usedSettings.map(s => `${s.key}=${formatStatutoryDisplayVal(s.value, s.unit)}`).join(', ')}
+                                  </span>
+                                )}
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                {!liveFormulaPreview.eligible ? (
+                                  <span style={{ padding: '2px 8px', borderRadius: '999px', backgroundColor: '#FEF3C7', color: '#B45309', fontWeight: 700 }}>
+                                    Not applicable (Eligibility rule)
+                                  </span>
+                                ) : (
+                                  <strong style={{ fontSize: '0.88rem', color: '#0E7490' }}>
+                                    Result: ₹{liveFormulaPreview.isCeilResult ? liveFormulaPreview.result : liveFormulaPreview.result.toFixed(2)}
+                                    {liveFormulaPreview.isCeilResult && <span style={{ fontSize: '0.68rem', fontWeight: 600, marginLeft: '4px' }}>(CEIL)</span>}
+                                  </strong>
+                                )}
+                              </div>
+                            </div>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
@@ -857,7 +1477,7 @@ export const PayrollSettings: React.FC = () => {
                   border: '1px solid #E2E8F0',
                   borderRadius: '12px',
                   padding: '14px',
-                  backgroundColor: '#F8FAFC'
+                  backgroundColor: '#F8FAFC',
                 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
                     <div style={{ fontWeight: 700, fontSize: '0.88rem', color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -884,7 +1504,7 @@ export const PayrollSettings: React.FC = () => {
                         backgroundColor: compForm.eligibilityType === 'ALL' ? '#ECFEFF' : '#FFFFFF',
                         color: compForm.eligibilityType === 'ALL' ? '#0E7490' : '#334155',
                         cursor: 'pointer',
-                        textAlign: 'left'
+                        textAlign: 'left',
                       }}
                     >
                       <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>All Employees</div>
@@ -901,11 +1521,11 @@ export const PayrollSettings: React.FC = () => {
                         backgroundColor: compForm.eligibilityType === 'SALARY_CONDITION' ? '#ECFEFF' : '#FFFFFF',
                         color: compForm.eligibilityType === 'SALARY_CONDITION' ? '#0E7490' : '#334155',
                         cursor: 'pointer',
-                        textAlign: 'left'
+                        textAlign: 'left',
                       }}
                     >
                       <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>Salary Condition</div>
-                      <div style={{ fontSize: '0.70rem', color: '#64748B', marginTop: '2px' }}>CTC / Basic / Gross thresholds</div>
+                      <div style={{ fontSize: '0.70rem', color: '#64748B', marginTop: '2px' }}>WAGES / CTC / Basic / Gross</div>
                     </button>
 
                     <button
@@ -918,7 +1538,7 @@ export const PayrollSettings: React.FC = () => {
                         backgroundColor: compForm.eligibilityType === 'SELECTED_EMPLOYEES' ? '#ECFEFF' : '#FFFFFF',
                         color: compForm.eligibilityType === 'SELECTED_EMPLOYEES' ? '#0E7490' : '#334155',
                         cursor: 'pointer',
-                        textAlign: 'left'
+                        textAlign: 'left',
                       }}
                     >
                       <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>Selected Employees</div>
@@ -930,16 +1550,17 @@ export const PayrollSettings: React.FC = () => {
 
                   {/* Mode-specific panels */}
                   {compForm.eligibilityType === 'SALARY_CONDITION' && (
-                    <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '8px', padding: '12px' }}>
-                      <div style={{ display: 'grid', gridTemplateColumns: compForm.eligibilityOperator === 'BETWEEN' ? '1fr 1fr 1fr 1fr' : '1fr 1fr 1.2fr', gap: '8px', alignItems: 'end' }}>
+                    <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '8px', padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                         <div>
                           <label className="form-label" style={{ fontSize: '0.78rem' }}>Eligibility Based On</label>
                           <select
                             className="form-control"
                             style={{ fontSize: '0.82rem' }}
                             value={compForm.eligibilityBase}
-                            onChange={e => setCompForm({ ...compForm, eligibilityBase: e.target.value as any })}
+                            onChange={e => setCompForm({ ...compForm, eligibilityBase: e.target.value as ComponentEligibilityBase })}
                           >
+                            <option value="WAGES">Statutory Wages (WAGES — Full Month)</option>
                             <option value="CTC">Monthly CTC</option>
                             <option value="BASIC">Basic Salary</option>
                             <option value="GROSS">Gross Salary</option>
@@ -952,7 +1573,7 @@ export const PayrollSettings: React.FC = () => {
                             className="form-control"
                             style={{ fontSize: '0.82rem' }}
                             value={compForm.eligibilityOperator}
-                            onChange={e => setCompForm({ ...compForm, eligibilityOperator: e.target.value as any })}
+                            onChange={e => setCompForm({ ...compForm, eligibilityOperator: e.target.value as ComponentEligibilityOperator })}
                           >
                             <option value=">">&gt; Greater Than</option>
                             <option value=">=">&gt;= Greater Than or Equal To</option>
@@ -962,49 +1583,134 @@ export const PayrollSettings: React.FC = () => {
                             <option value="BETWEEN">BETWEEN (Range)</option>
                           </select>
                         </div>
+                      </div>
+
+                      {/* Limit Value: Fixed Amount OR Platform Statutory Setting (Requirement 5) */}
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr', gap: '8px', alignItems: 'end' }}>
+                        <div>
+                          <label className="form-label" style={{ fontSize: '0.78rem' }}>
+                            {compForm.eligibilityOperator === 'BETWEEN' ? 'Min Limit Type' : 'Salary Limit Type'}
+                          </label>
+                          <select
+                            className="form-control"
+                            style={{ fontSize: '0.82rem' }}
+                            value={compForm.eligibilityLimitMode}
+                            onChange={e => setCompForm({ ...compForm, eligibilityLimitMode: e.target.value as EligibilityLimitMode })}
+                          >
+                            <option value="FIXED">Fixed Number (₹)</option>
+                            <option value="SETTING">Statutory Setting (Dynamic)</option>
+                          </select>
+                        </div>
 
                         <div>
                           <label className="form-label" style={{ fontSize: '0.78rem' }}>
-                            {compForm.eligibilityOperator === 'BETWEEN' ? 'Min Salary (₹)' : 'Salary Limit (₹)'}
+                            {compForm.eligibilityLimitMode === 'SETTING'
+                              ? 'Statutory Setting Key'
+                              : (compForm.eligibilityOperator === 'BETWEEN' ? 'Min Salary (₹)' : 'Salary Limit (₹)')}
                           </label>
-                          <input
-                            type="number"
-                            min="0"
-                            step="1"
-                            placeholder="e.g. 30000"
-                            className="form-control"
-                            style={{ fontSize: '0.82rem' }}
-                            value={limitDraft !== null ? limitDraft : (compForm.eligibilityLimit ? String(compForm.eligibilityLimit) : '')}
-                            onChange={e => handleLimitChange(e.target.value)}
-                            required
-                          />
-                        </div>
-
-                        {compForm.eligibilityOperator === 'BETWEEN' && (
-                          <div>
-                            <label className="form-label" style={{ fontSize: '0.78rem' }}>Max Salary (₹)</label>
+                          {compForm.eligibilityLimitMode === 'SETTING' ? (
+                            <select
+                              className="form-control"
+                              style={{ fontSize: '0.82rem' }}
+                              value={compForm.eligibilityLimitSettingKey}
+                              onChange={e => setCompForm({ ...compForm, eligibilityLimitSettingKey: e.target.value })}
+                            >
+                              {statutorySettingKeys.map(key => {
+                                const rec = currentStatutoryResolved.records[key];
+                                return (
+                                  <option key={key} value={key}>
+                                    {key} ({rec ? formatStatutoryDisplayVal(rec.value, rec.unit) : ''})
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          ) : (
                             <input
                               type="number"
                               min="0"
                               step="1"
-                              placeholder="e.g. 50000"
+                              placeholder="e.g. 21000"
                               className="form-control"
                               style={{ fontSize: '0.82rem' }}
-                              value={limitMaxDraft !== null ? limitMaxDraft : (compForm.eligibilityLimitMax ? String(compForm.eligibilityLimitMax) : '')}
-                              onChange={e => handleLimitMaxChange(e.target.value)}
+                              value={limitDraft !== null ? limitDraft : (compForm.eligibilityLimit ? String(compForm.eligibilityLimit) : '')}
+                              onChange={e => handleLimitChange(e.target.value)}
                               required
                             />
-                          </div>
-                        )}
+                          )}
+                        </div>
                       </div>
 
-                      <div style={{ marginTop: '8px', fontSize: '0.74rem', color: '#0E7490', backgroundColor: '#ECFEFF', padding: '6px 10px', borderRadius: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      {compForm.eligibilityOperator === 'BETWEEN' && (
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.3fr', gap: '8px', alignItems: 'end' }}>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '0.78rem' }}>Max Limit Type</label>
+                            <select
+                              className="form-control"
+                              style={{ fontSize: '0.82rem' }}
+                              value={compForm.eligibilityLimitMaxMode}
+                              onChange={e => setCompForm({ ...compForm, eligibilityLimitMaxMode: e.target.value as EligibilityLimitMode })}
+                            >
+                              <option value="FIXED">Fixed Number (₹)</option>
+                              <option value="SETTING">Statutory Setting (Dynamic)</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '0.78rem' }}>
+                              {compForm.eligibilityLimitMaxMode === 'SETTING' ? 'Upper Statutory Setting' : 'Max Salary (₹)'}
+                            </label>
+                            {compForm.eligibilityLimitMaxMode === 'SETTING' ? (
+                              <select
+                                className="form-control"
+                                style={{ fontSize: '0.82rem' }}
+                                value={compForm.eligibilityLimitMaxSettingKey}
+                                onChange={e => setCompForm({ ...compForm, eligibilityLimitMaxSettingKey: e.target.value })}
+                              >
+                                {statutorySettingKeys.map(key => {
+                                  const rec = currentStatutoryResolved.records[key];
+                                  return (
+                                    <option key={key} value={key}>
+                                      {key} ({rec ? formatStatutoryDisplayVal(rec.value, rec.unit) : ''})
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            ) : (
+                              <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                placeholder="e.g. 50000"
+                                className="form-control"
+                                style={{ fontSize: '0.82rem' }}
+                                value={limitMaxDraft !== null ? limitMaxDraft : (compForm.eligibilityLimitMax ? String(compForm.eligibilityLimitMax) : '')}
+                                onChange={e => handleLimitMaxChange(e.target.value)}
+                                required
+                              />
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      <div style={{ fontSize: '0.74rem', color: '#0E7490', backgroundColor: '#ECFEFF', padding: '7px 10px', borderRadius: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <Info size={14} />
                         <span>
-                          Rule: Applies when <strong>{compForm.eligibilityBase}</strong> {compForm.eligibilityOperator}{' '}
-                          <strong>{formatCurrency(Number(limitDraft !== null ? (limitDraft || 0) : compForm.eligibilityLimit) || 0)}</strong>
+                          Rule: Applies when <strong>{compForm.eligibilityBase}</strong>{' '}
+                          {compForm.eligibilityBase === 'WAGES' ? '(full-month, before unpaid leave) ' : ''}
+                          {compForm.eligibilityOperator}{' '}
+                          <strong>
+                            {compForm.eligibilityLimitMode === 'SETTING'
+                              ? `${compForm.eligibilityLimitSettingKey} (${formatCurrency(currentStatutoryResolved.values[compForm.eligibilityLimitSettingKey] ?? 0)})`
+                              : formatCurrency(Number(limitDraft !== null ? (limitDraft || 0) : compForm.eligibilityLimit) || 0)}
+                          </strong>
                           {compForm.eligibilityOperator === 'BETWEEN' && (
-                            <> and <strong>{formatCurrency(Number(limitMaxDraft !== null ? (limitMaxDraft || 0) : compForm.eligibilityLimitMax) || 0)}</strong></>
+                            <>
+                              {' '}and{' '}
+                              <strong>
+                                {compForm.eligibilityLimitMaxMode === 'SETTING'
+                                  ? `${compForm.eligibilityLimitMaxSettingKey} (${formatCurrency(currentStatutoryResolved.values[compForm.eligibilityLimitMaxSettingKey] ?? 0)})`
+                                  : formatCurrency(Number(limitMaxDraft !== null ? (limitMaxDraft || 0) : compForm.eligibilityLimitMax) || 0)}
+                              </strong>
+                            </>
                           )}
                         </span>
                       </div>
@@ -1068,7 +1774,7 @@ export const PayrollSettings: React.FC = () => {
                                   borderBottom: '1px solid #F8FAFC',
                                   cursor: 'pointer',
                                   backgroundColor: isChecked ? '#F0FDFA' : 'transparent',
-                                  fontSize: '0.8rem'
+                                  fontSize: '0.8rem',
                                 }}
                               >
                                 <input
@@ -1079,12 +1785,12 @@ export const PayrollSettings: React.FC = () => {
                                     if (e.target.checked) {
                                       setCompForm({
                                         ...compForm,
-                                        eligibleEmployeeIds: [...(compForm.eligibleEmployeeIds || []), empId]
+                                        eligibleEmployeeIds: [...(compForm.eligibleEmployeeIds || []), empId],
                                       });
                                     } else {
                                       setCompForm({
                                         ...compForm,
-                                        eligibleEmployeeIds: (compForm.eligibleEmployeeIds || []).filter(id => id !== empId)
+                                        eligibleEmployeeIds: (compForm.eligibleEmployeeIds || []).filter(id => id !== empId),
                                       });
                                     }
                                   }}
@@ -1121,7 +1827,11 @@ export const PayrollSettings: React.FC = () => {
                 <button type="button" className="btn btn-secondary" onClick={() => setIsCompModalOpen(false)}>
                   Cancel
                 </button>
-                <button type="submit" className="btn btn-primary">
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={compForm.calculationMethod === 'FORMULA' && !formulaValidation.isValid}
+                >
                   {editingComp ? 'Update Component' : 'Create Component'}
                 </button>
               </div>
