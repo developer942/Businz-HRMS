@@ -15,6 +15,8 @@ import {
   buildEmployeeMonthlyAttendanceCalendar,
   buildEmployeeMonthlyAttendanceOtReport,
   calculateEnterpriseOvertimeRateAndAmount,
+  deduplicateAttendanceRecordsByEmpDate,
+  aggregateEmployeeOvertimeSummary,
 } from '../../frontend/src/services/attendanceCalculationEngine.js';
 import { evaluateAttendanceLateDeduction } from '../../frontend/src/services/policyEngine.js';
 
@@ -703,6 +705,47 @@ describe('Web Employee OT Parity, November 1-5 Visibility & On-Time/Late Accurac
       expect(fe.lopDaysLateCount).toBe(1);
       expect(be.deductionAmount).toBe(expectedDeduction);
       expect(fe.deductionAmount).toBe(expectedDeduction);
+    });
+  });
+
+  describe('7. Overtime Report Deduplication & Employee Monthly Total Summary', () => {
+    it('deduplicates duplicate date rows (e.g. 12/11/2026) and consolidates monthly OT hours & amount per employee', () => {
+      const rawAtt: any[] = [
+        { id: 'r1', employeeId: 'VRM-043', employeeName: 'Vijay E', department: 'Production', date: '2026-11-02', checkIn: '07:09', checkOut: '18:04', workingHours: 10.92, status: 'Present' },
+        { id: 'r2a', employeeId: 'VRM-043', employeeName: 'Vijay E', department: 'Production', date: '2026-11-12', checkIn: '09:28', checkOut: '19:00', workingHours: 9.53, status: 'Present', updatedAt: '2026-11-12T13:30:00Z' },
+        // Duplicate identical row for 2026-11-12 -> MUST be deduplicated so OT is not double-counted
+        { id: 'r2b', employeeId: 'VRM-043', employeeName: 'Vijay E', department: 'Production', date: '2026-11-12', checkIn: '09:28', checkOut: '19:00', workingHours: 9.53, status: 'Present', updatedAt: '2026-11-12T13:35:00Z' },
+        { id: 'r3', employeeId: 'VRM-003', employeeName: 'Prod Two', department: 'Production', date: '2026-11-03', checkIn: '09:00', checkOut: '20:00', workingHours: 11.0, status: 'Present' },
+      ];
+
+      const deduped = deduplicateAttendanceRecordsByEmpDate(rawAtt);
+      expect(deduped).toHaveLength(3);
+      expect(deduped.filter(r => r.employeeId === 'VRM-043' && r.date === '2026-11-12')).toHaveLength(1);
+
+      const evaluatedRows = [
+        { record: deduped[0], paidWorkingMinutes: 540, workedMinutes: 655, otMinutes: 115, otHours: 1.92, otAmount: 113.58, multLabel: '1x Salary (Standard Rate)' },
+        { record: deduped[1], paidWorkingMinutes: 540, workedMinutes: 572, otMinutes: 32, otHours: 0.53, otAmount: 31.6, multLabel: '1x Salary (Standard Rate)' },
+        { record: deduped[2], paidWorkingMinutes: 540, workedMinutes: 660, otMinutes: 120, otHours: 2.0, otAmount: 145.78, multLabel: '1x Salary (Standard Rate)' },
+      ];
+
+      const summary = aggregateEmployeeOvertimeSummary(evaluatedRows);
+      expect(summary).toHaveLength(2);
+
+      const vijay = summary.find(s => s.empCode === 'VRM-043');
+      expect(vijay).toBeDefined();
+      expect(vijay!.otDays).toBe(2);
+      expect(vijay!.totalStandardMinutes).toBe(1080);
+      expect(vijay!.totalWorkedMinutes).toBe(1227);
+      expect(vijay!.totalOtMinutes).toBe(147); // 115 + 32 = 2h 27m (not 179!)
+      expect(vijay!.totalOtHours).toBe(2.45);
+      expect(vijay!.totalOtAmount).toBe(145.18); // 113.58 + 31.60
+      expect(vijay!.rows).toHaveLength(2);
+
+      const prodTwo = summary.find(s => s.empCode === 'VRM-003');
+      expect(prodTwo).toBeDefined();
+      expect(prodTwo!.otDays).toBe(1);
+      expect(prodTwo!.totalOtMinutes).toBe(120);
+      expect(prodTwo!.totalOtAmount).toBe(145.78);
     });
   });
 });

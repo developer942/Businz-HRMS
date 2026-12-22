@@ -21,7 +21,9 @@ import {
   Flame,
   MapPin,
   X,
-  Plus
+  Plus,
+  ChevronDown,
+  ChevronRight
 } from 'lucide-react';
 import { toNum, formatCurrency } from '../../utils/numbers';
 import { formatDateDDMMYYYY, normalizeToYYYYMMDD, formatTimeDisplay } from '../../utils/dateUtils';
@@ -39,7 +41,9 @@ import {
   resolveEmployeeOtEligibility,
   calculateDailyOvertimeFromWorkedMinutes,
   resolveOvernightAttendanceSession,
-  isEffectiveLateAttendanceRecord
+  isEffectiveLateAttendanceRecord,
+  deduplicateAttendanceRecordsByEmpDate,
+  aggregateEmployeeOvertimeSummary
 } from '../../services/attendanceCalculationEngine';
 
 export type ReportTypeKey =
@@ -151,7 +155,15 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
   const [selectedReportType, setSelectedReportType] = useState<ReportTypeKey>('muster');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const deferredSearchQuery = useDeferredValue(searchQuery);
-  const [reportSortMode, setReportSortMode] = useState<'day_then_emp' | 'emp_then_day'>('day_then_emp');
+  const [reportSortMode, setReportSortMode] = useState<'day_then_emp' | 'emp_then_day' | 'emp_summary'>('day_then_emp');
+  const [expandedOtEmpKey, setExpandedOtEmpKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (selectedReportType !== 'overtime' && reportSortMode === 'emp_summary') {
+      setReportSortMode('day_then_emp');
+    }
+    setExpandedOtEmpKey(null);
+  }, [selectedReportType, fromDate, toDate]);
 
   // O(1) employee lookup & code/numeric-key cache (eliminates O(N^2 log N) scans inside sort comparators)
   const employeeLookup = useMemo(() => {
@@ -201,11 +213,11 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
     empIdA?: string,
     dateRawB?: string,
     empIdB?: string,
-    mode: 'day_then_emp' | 'emp_then_day' = reportSortMode
+    mode: 'day_then_emp' | 'emp_then_day' | 'emp_summary' = reportSortMode
   ): number => {
     const dA = normalizeToYYYYMMDD(dateRawA || '') || '9999-12-31';
     const dB = normalizeToYYYYMMDD(dateRawB || '') || '9999-12-31';
-    if (mode === 'emp_then_day') {
+    if (mode === 'emp_then_day' || mode === 'emp_summary') {
       const empCmp = compareEmpCodes(empIdA, empIdB);
       if (empCmp !== 0) return empCmp;
       return dA.localeCompare(dB);
@@ -632,6 +644,49 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
       multLabel,
     };
   };
+
+  // Deduplicated daily OT rows & per-employee monthly totals (prevents duplicate-date double counting)
+  const deduplicatedOvertimeRows = useMemo(() => {
+    const uniqueAtt = deduplicateAttendanceRecordsByEmpDate(
+      filteredAttendance,
+      (rec) => resolveEmployeeCode(rec.employeeId)
+    );
+    return uniqueAtt
+      .map(r => evaluateOvertimeReportRow(r))
+      .filter((row): row is NonNullable<ReturnType<typeof evaluateOvertimeReportRow>> => row !== null)
+      .sort((a, b) =>
+        compareDateAndEmp(
+          a.record.date || a.record.shiftDate,
+          a.record.employeeId,
+          b.record.date || b.record.shiftDate,
+          b.record.employeeId,
+          reportSortMode
+        )
+      );
+  }, [
+    filteredAttendance,
+    employeeLookup,
+    departmentOtPolicies,
+    employeeOtPolicies,
+    overtimePolicy,
+    payrollSettingsConfig,
+    reportSortMode
+  ]);
+
+  const overtimeEmployeeSummaries = useMemo(() => {
+    const daySorted = [...deduplicatedOvertimeRows].sort((a, b) =>
+      compareDateAndEmp(
+        a.record.date || a.record.shiftDate,
+        a.record.employeeId,
+        b.record.date || b.record.shiftDate,
+        b.record.employeeId,
+        'emp_then_day'
+      )
+    );
+    return aggregateEmployeeOvertimeSummary(daySorted, resolveEmployeeCode).sort((a, b) =>
+      compareEmpCodes(a.empCode, b.empCode)
+    );
+  }, [deduplicatedOvertimeRows, employeeLookup]);
 
   // O(1) pre-indexed employee shift lookup (eliminates repeated employees.find + shifts.find per report row)
   const activeMasterGraceMins = useMemo(() => {
@@ -1219,32 +1274,64 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
         });
       });
     } else if (selectedReportType === 'overtime') {
-      columns = [
-        { key: 'empId', label: 'Employee ID' },
-        { key: 'name', label: 'Employee Name' },
-        { key: 'dept', label: 'Department' },
-        { key: 'date', label: 'Date' },
-        { key: 'checkIn', label: 'Punch In' },
-        { key: 'checkOut', label: 'Punch Out' },
-        { key: 'standardHours', label: 'Standard Hours' },
-        { key: 'totalHours', label: 'Total Hours' },
-        { key: 'otHours', label: 'OT Logged' },
-        { key: 'rate', label: 'Multiplier' },
-        { key: 'otAmount', label: 'OT Amount' }
-      ];
-      filteredAttendance
-        .map(r => evaluateOvertimeReportRow(r))
-        .filter((row): row is NonNullable<ReturnType<typeof evaluateOvertimeReportRow>> => row !== null)
-        .sort((a, b) =>
-          compareDateAndEmp(
-            a.record.date || a.record.shiftDate,
-            a.record.employeeId,
-            b.record.date || b.record.shiftDate,
-            b.record.employeeId,
-            reportSortMode
-          )
-        )
-        .forEach(row => {
+      if (reportSortMode === 'emp_summary') {
+        columns = [
+          { key: 'empId', label: 'Employee ID' },
+          { key: 'name', label: 'Employee Name' },
+          { key: 'dept', label: 'Department' },
+          { key: 'otDays', label: 'OT Days' },
+          { key: 'standardHours', label: 'Standard Hours' },
+          { key: 'totalHours', label: 'Total Worked Hours' },
+          { key: 'otHours', label: 'Total OT Hours' },
+          { key: 'rate', label: 'Multiplier' },
+          { key: 'otAmount', label: 'Total OT Amount' }
+        ];
+        overtimeEmployeeSummaries.forEach(empRow => {
+          data.push({
+            empId: empRow.empCode,
+            name: empRow.employeeName,
+            dept: empRow.department,
+            otDays: `${empRow.otDays} ${empRow.otDays === 1 ? 'day' : 'days'}`,
+            standardHours: formatHoursAndMinutes(empRow.totalStandardMinutes / 60),
+            totalHours: formatHoursAndMinutes(empRow.totalWorkedMinutes / 60),
+            otHours: `+${formatHoursAndMinutes(empRow.totalOtMinutes / 60)}`,
+            rate: empRow.multLabel,
+            otAmount: formatCurrency(empRow.totalOtAmount)
+          });
+        });
+        if (overtimeEmployeeSummaries.length > 0) {
+          const grandDays = overtimeEmployeeSummaries.reduce((s, r) => s + r.otDays, 0);
+          const grandStdMins = overtimeEmployeeSummaries.reduce((s, r) => s + r.totalStandardMinutes, 0);
+          const grandWorkedMins = overtimeEmployeeSummaries.reduce((s, r) => s + r.totalWorkedMinutes, 0);
+          const grandOtMins = overtimeEmployeeSummaries.reduce((s, r) => s + r.totalOtMinutes, 0);
+          const grandOtAmt = Math.round((overtimeEmployeeSummaries.reduce((s, r) => s + r.totalOtAmount, 0) + Number.EPSILON) * 100) / 100;
+          data.push({
+            empId: 'TOTAL',
+            name: `${overtimeEmployeeSummaries.length} ${overtimeEmployeeSummaries.length === 1 ? 'Employee' : 'Employees'}`,
+            dept: '',
+            otDays: `${grandDays} ${grandDays === 1 ? 'day' : 'days'}`,
+            standardHours: formatHoursAndMinutes(grandStdMins / 60),
+            totalHours: formatHoursAndMinutes(grandWorkedMins / 60),
+            otHours: `+${formatHoursAndMinutes(grandOtMins / 60)}`,
+            rate: '',
+            otAmount: formatCurrency(grandOtAmt)
+          });
+        }
+      } else {
+        columns = [
+          { key: 'empId', label: 'Employee ID' },
+          { key: 'name', label: 'Employee Name' },
+          { key: 'dept', label: 'Department' },
+          { key: 'date', label: 'Date' },
+          { key: 'checkIn', label: 'Punch In' },
+          { key: 'checkOut', label: 'Punch Out' },
+          { key: 'standardHours', label: 'Standard Hours' },
+          { key: 'totalHours', label: 'Total Hours' },
+          { key: 'otHours', label: 'OT Logged' },
+          { key: 'rate', label: 'Multiplier' },
+          { key: 'otAmount', label: 'OT Amount' }
+        ];
+        deduplicatedOvertimeRows.forEach(row => {
           const r = row.record;
           const punchInDisplay = formatTimeDisplay(r.checkIn, '--:--');
           const punchOutDisplay =
@@ -1254,7 +1341,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                 ? 'In Progress'
                 : '--:--';
           data.push({
-            empId: r.employeeId,
+            empId: resolveEmployeeCode(r.employeeId),
             name: r.employeeName,
             dept: r.department,
             date: formatDateDisplay(r.date),
@@ -1267,6 +1354,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
             otAmount: formatCurrency(row.otAmount)
           });
         });
+      }
     } else if (selectedReportType === 'leave') {
       columns = [
         { key: 'empId', label: 'Employee ID' },
@@ -1724,6 +1812,27 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                 >
                   👤 Employee-Wise (1→9) & Day (1→31)
                 </button>
+                {selectedReportType === 'overtime' && (
+                  <button
+                    type="button"
+                    data-testid="ot-employee-total-btn"
+                    onClick={() => setReportSortMode('emp_summary')}
+                    style={{
+                      border: 'none',
+                      borderRadius: '6px',
+                      padding: '4px 10px',
+                      fontSize: '0.73rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      backgroundColor: reportSortMode === 'emp_summary' ? '#0E7490' : 'transparent',
+                      color: reportSortMode === 'emp_summary' ? '#ffffff' : '#475569',
+                      transition: 'all 0.15s ease'
+                    }}
+                    title="Consolidated monthly total OT hours and OT amount per employee"
+                  >
+                    📊 Employee Total (Monthly)
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -2273,7 +2382,161 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
             )}
 
             {/* H. OVERTIME VIEW */}
-            {selectedReportType === 'overtime' && (
+            {selectedReportType === 'overtime' && reportSortMode === 'emp_summary' && (
+              <table data-testid="overtime-employee-summary-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, width: '52px' }}>#</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Employee</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, textAlign: 'right' }}>OT Days</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, textAlign: 'right' }}>Standard Hours</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, textAlign: 'right' }}>Total Worked</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, textAlign: 'right' }}>Total OT Hours</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700 }}>Multiplier</th>
+                    <th style={{ padding: '10px 14px', fontWeight: 700, textAlign: 'right' }}>Total OT Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {overtimeEmployeeSummaries.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} style={{ padding: '36px', textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
+                        No overtime logged for this timeframe.
+                      </td>
+                    </tr>
+                  ) : (
+                    <>
+                      {overtimeEmployeeSummaries.map((empSum, idx) => {
+                        const isExpanded = expandedOtEmpKey === empSum.empKey;
+                        return (
+                          <React.Fragment key={empSum.empKey}>
+                            <tr
+                              onClick={() => setExpandedOtEmpKey(prev => (prev === empSum.empKey ? null : empSum.empKey))}
+                              style={{
+                                borderBottom: '1px solid #f1f5f9',
+                                cursor: 'pointer',
+                                backgroundColor: isExpanded ? '#ECFEFF' : '#ffffff',
+                                transition: 'background-color 0.15s ease'
+                              }}
+                              title="Click to view day-by-day OT breakdown"
+                            >
+                              <td style={{ padding: '11px 14px', fontWeight: 700, color: '#64748b' }}>{idx + 1}</td>
+                              <td style={{ padding: '11px 14px' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                  {isExpanded ? <ChevronDown size={15} color="#0E7490" /> : <ChevronRight size={15} color="#94a3b8" />}
+                                  <div>
+                                    <div style={{ fontWeight: 700, color: '#0f172a' }}>{empSum.employeeName}</div>
+                                    <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{empSum.empCode} • {empSum.department}</div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td style={{ padding: '11px 14px', textAlign: 'right', fontWeight: 700, color: '#334155', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                                {empSum.otDays} {empSum.otDays === 1 ? 'day' : 'days'}
+                              </td>
+                              <td style={{ padding: '11px 14px', textAlign: 'right', color: '#64748b', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                                {formatHoursAndMinutes(empSum.totalStandardMinutes / 60)}
+                              </td>
+                              <td style={{ padding: '11px 14px', textAlign: 'right', fontWeight: 700, color: '#0f172a', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                                {formatHoursAndMinutes(empSum.totalWorkedMinutes / 60)}
+                              </td>
+                              <td style={{ padding: '11px 14px', textAlign: 'right', fontWeight: 800, color: '#0E7490', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                                +{formatHoursAndMinutes(empSum.totalOtMinutes / 60)}
+                              </td>
+                              <td style={{ padding: '11px 14px' }}>
+                                <span style={{ backgroundColor: '#DCFCE7', color: '#15803D', border: '1px solid #BBF7D0', padding: '3px 8px', borderRadius: '6px', fontSize: '0.74rem', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                                  {empSum.multLabel}
+                                </span>
+                              </td>
+                              <td style={{ padding: '11px 14px', textAlign: 'right', fontWeight: 800, color: '#15803D', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                                {formatCurrency(empSum.totalOtAmount)}
+                              </td>
+                            </tr>
+                            {isExpanded && (
+                              <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                                <td colSpan={8} style={{ padding: '10px 18px 14px 44px' }}>
+                                  <div style={{ fontSize: '0.74rem', fontWeight: 700, color: '#475569', marginBottom: '8px' }}>
+                                    Day-by-Day OT Breakdown — {empSum.employeeName} ({empSum.empCode})
+                                  </div>
+                                  <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', overflow: 'hidden', backgroundColor: '#ffffff' }}>
+                                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
+                                      <thead>
+                                        <tr style={{ backgroundColor: '#f1f5f9', borderBottom: '1px solid #e2e8f0', color: '#64748b', textAlign: 'left' }}>
+                                          <th style={{ padding: '7px 12px', fontWeight: 700 }}>Date</th>
+                                          <th style={{ padding: '7px 12px', fontWeight: 700 }}>Punch In</th>
+                                          <th style={{ padding: '7px 12px', fontWeight: 700 }}>Punch Out</th>
+                                          <th style={{ padding: '7px 12px', fontWeight: 700, textAlign: 'right' }}>Standard</th>
+                                          <th style={{ padding: '7px 12px', fontWeight: 700, textAlign: 'right' }}>Worked</th>
+                                          <th style={{ padding: '7px 12px', fontWeight: 700, textAlign: 'right' }}>OT Logged</th>
+                                          <th style={{ padding: '7px 12px', fontWeight: 700, textAlign: 'right' }}>OT Amount</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {empSum.rows.map((dayRow) => {
+                                          const r = dayRow.record;
+                                          const pIn = formatTimeDisplay(r.checkIn, '--:--');
+                                          const pOut =
+                                            r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress')
+                                              ? formatTimeDisplay(r.checkOut, '--:--')
+                                              : r.checkOut && r.checkOut.toLowerCase().includes('progress')
+                                                ? 'In Progress'
+                                                : '--:--';
+                                          return (
+                                            <tr key={r.id || `${empSum.empKey}_${r.date}`} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                                              <td style={{ padding: '7px 12px', fontWeight: 600, color: '#0f172a', whiteSpace: 'nowrap' }}>{formatDateDisplay(r.date)}</td>
+                                              <td style={{ padding: '7px 12px', color: '#334155', whiteSpace: 'nowrap' }}>{pIn}</td>
+                                              <td style={{ padding: '7px 12px', color: '#475569', whiteSpace: 'nowrap' }}>{pOut}</td>
+                                              <td style={{ padding: '7px 12px', textAlign: 'right', color: '#64748b', fontVariantNumeric: 'tabular-nums' }}>{formatHoursAndMinutes(dayRow.paidWorkingMinutes / 60)}</td>
+                                              <td style={{ padding: '7px 12px', textAlign: 'right', fontWeight: 600, color: '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{formatHoursAndMinutes(dayRow.workedMinutes / 60)}</td>
+                                              <td style={{ padding: '7px 12px', textAlign: 'right', fontWeight: 700, color: '#0E7490', fontVariantNumeric: 'tabular-nums' }}>+{formatHoursAndMinutes(dayRow.otMinutes / 60)}</td>
+                                              <td style={{ padding: '7px 12px', textAlign: 'right', fontWeight: 700, color: '#15803D', fontVariantNumeric: 'tabular-nums' }}>{formatCurrency(dayRow.otAmount)}</td>
+                                            </tr>
+                                          );
+                                        })}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                      {(() => {
+                        const grandDays = overtimeEmployeeSummaries.reduce((s, r) => s + r.otDays, 0);
+                        const grandStdMins = overtimeEmployeeSummaries.reduce((s, r) => s + r.totalStandardMinutes, 0);
+                        const grandWorkedMins = overtimeEmployeeSummaries.reduce((s, r) => s + r.totalWorkedMinutes, 0);
+                        const grandOtMins = overtimeEmployeeSummaries.reduce((s, r) => s + r.totalOtMinutes, 0);
+                        const grandOtAmt = Math.round((overtimeEmployeeSummaries.reduce((s, r) => s + r.totalOtAmount, 0) + Number.EPSILON) * 100) / 100;
+                        return (
+                          <tr style={{ backgroundColor: '#ECFEFF', borderTop: '2px solid #A5F3FC' }}>
+                            <td colSpan={2} style={{ padding: '11px 14px', fontWeight: 800, color: '#0E7490', fontSize: '0.78rem' }}>
+                              TOTAL OVERTIME SUMMARY ({overtimeEmployeeSummaries.length} {overtimeEmployeeSummaries.length === 1 ? 'Employee' : 'Employees'})
+                            </td>
+                            <td style={{ padding: '11px 14px', textAlign: 'right', fontWeight: 800, color: '#0E7490', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                              {grandDays} {grandDays === 1 ? 'day' : 'days'}
+                            </td>
+                            <td style={{ padding: '11px 14px', textAlign: 'right', fontWeight: 700, color: '#475569', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                              {formatHoursAndMinutes(grandStdMins / 60)}
+                            </td>
+                            <td style={{ padding: '11px 14px', textAlign: 'right', fontWeight: 800, color: '#0f172a', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                              {formatHoursAndMinutes(grandWorkedMins / 60)}
+                            </td>
+                            <td style={{ padding: '11px 14px', textAlign: 'right', fontWeight: 800, color: '#0E7490', fontSize: '0.84rem', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                              +{formatHoursAndMinutes(grandOtMins / 60)}
+                            </td>
+                            <td style={{ padding: '11px 14px' }} />
+                            <td style={{ padding: '11px 14px', textAlign: 'right', fontWeight: 800, color: '#15803D', fontSize: '0.86rem', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                              {formatCurrency(grandOtAmt)}
+                            </td>
+                          </tr>
+                        );
+                      })()}
+                    </>
+                  )}
+                </tbody>
+              </table>
+            )}
+
+            {selectedReportType === 'overtime' && reportSortMode !== 'emp_summary' && (
               <table data-testid="overtime-report-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
                 <thead>
                   <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', textAlign: 'left' }}>
@@ -2291,18 +2554,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                 </thead>
                 <tbody>
                   {(() => {
-                    const otRows = filteredAttendance
-                      .map(r => evaluateOvertimeReportRow(r))
-                      .filter((row): row is NonNullable<ReturnType<typeof evaluateOvertimeReportRow>> => row !== null)
-                      .sort((a, b) =>
-                        compareDateAndEmp(
-                          a.record.date || a.record.shiftDate,
-                          a.record.employeeId,
-                          b.record.date || b.record.shiftDate,
-                          b.record.employeeId,
-                          reportSortMode
-                        )
-                      );
+                    const otRows = deduplicatedOvertimeRows;
 
                     if (otRows.length === 0) {
                       return (

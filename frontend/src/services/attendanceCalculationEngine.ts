@@ -97,6 +97,138 @@ export function isEffectiveLateAttendanceRecord(
 }
 
 /**
+ * Deduplicates attendance rows by canonical `(employee, date)` so duplicate rows on the same
+ * shift date (e.g. legacy double-inserts) never appear twice or double-count overtime/hours.
+ */
+export function deduplicateAttendanceRecordsByEmpDate<T extends Partial<AttendanceRecord>>(
+  records: T[],
+  resolveEmpKey?: (rec: T) => string
+): T[] {
+  const bestByKey = new Map<string, T>();
+  const score = (r: any): number => {
+    let s = 0;
+    if (Boolean(r?.isCorrected ?? r?.is_corrected)) s += 1000;
+    const methodLow = String(r?.method || '').toLowerCase().trim();
+    if (methodLow === 'manual correction' || methodLow === 'manual punch' || methodLow === 'manual') s += 300;
+    const hasOut = Boolean(
+      r?.checkOut &&
+      r.checkOut !== '--:--' &&
+      String(r.checkOut).trim() !== '' &&
+      !String(r.checkOut).toLowerCase().includes('progress')
+    );
+    if (hasOut) s += 100;
+    const hasIn = Boolean(r?.checkIn && r.checkIn !== '--:--' && String(r.checkIn).trim() !== '');
+    if (hasIn) s += 50;
+    const wh = Number(r?.workingHours ?? r?.working_hours ?? 0);
+    if (Number.isFinite(wh) && wh > 0) s += Math.min(40, wh);
+    return s;
+  };
+
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i];
+    if (!r) continue;
+    const empKey = (resolveEmpKey ? resolveEmpKey(r) : String(r.employeeId || '')).trim().toLowerCase();
+    const rawDate = String((r as any).shiftDate || (r as any).shift_date || r.date || '').trim();
+    const dateKey = rawDate.slice(0, 10);
+    if (!empKey || !dateKey) {
+      bestByKey.set(`__idx_${i}`, r);
+      continue;
+    }
+    const composite = `${empKey}::${dateKey}`;
+    const existing = bestByKey.get(composite);
+    if (!existing) {
+      bestByKey.set(composite, r);
+      continue;
+    }
+    const sNew = score(r);
+    const sOld = score(existing);
+    if (sNew > sOld) {
+      bestByKey.set(composite, r);
+    } else if (sNew === sOld) {
+      const uNew = String((r as any).updatedAt || (r as any).updated_at || '');
+      const uOld = String((existing as any).updatedAt || (existing as any).updated_at || '');
+      if (uNew >= uOld) {
+        bestByKey.set(composite, r);
+      }
+    }
+  }
+  return Array.from(bestByKey.values());
+}
+
+export interface EmployeeOvertimeSummaryRow<TRow = any> {
+  empKey: string;
+  empCode: string;
+  employeeName: string;
+  department: string;
+  otDays: number;
+  totalStandardMinutes: number;
+  totalWorkedMinutes: number;
+  totalOtMinutes: number;
+  totalOtHours: number;
+  totalOtAmount: number;
+  multLabel: string;
+  rows: TRow[];
+}
+
+/**
+ * Aggregates deduplicated daily overtime report rows into one consolidated row per employee
+ * showing monthly/period Total OT Days, Standard Hours, Worked Hours, Total OT Hours, and Total OT Amount.
+ */
+export function aggregateEmployeeOvertimeSummary<
+  TRow extends {
+    record: AttendanceRecord;
+    paidWorkingMinutes: number;
+    workedMinutes: number;
+    otMinutes: number;
+    otHours: number;
+    otAmount: number;
+    multLabel: string;
+  }
+>(
+  rows: TRow[],
+  resolveEmpCode?: (empId?: string) => string
+): EmployeeOvertimeSummaryRow<TRow>[] {
+  const byEmp = new Map<string, EmployeeOvertimeSummaryRow<TRow>>();
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const r = row.record;
+    const empCode = (resolveEmpCode ? resolveEmpCode(r.employeeId) : String(r.employeeId || '')).trim();
+    const empKey = empCode.toLowerCase() || String(r.employeeName || '').trim().toLowerCase();
+    const existing = byEmp.get(empKey);
+    if (!existing) {
+      byEmp.set(empKey, {
+        empKey,
+        empCode: empCode || String(r.employeeId || ''),
+        employeeName: r.employeeName || empCode || 'Employee',
+        department: r.department || 'General',
+        otDays: 1,
+        totalStandardMinutes: row.paidWorkingMinutes,
+        totalWorkedMinutes: row.workedMinutes,
+        totalOtMinutes: row.otMinutes,
+        totalOtHours: Math.round(((row.otMinutes / 60) + Number.EPSILON) * 100) / 100,
+        totalOtAmount: Math.round((row.otAmount + Number.EPSILON) * 100) / 100,
+        multLabel: row.multLabel,
+        rows: [row],
+      });
+    } else {
+      existing.otDays += 1;
+      existing.totalStandardMinutes += row.paidWorkingMinutes;
+      existing.totalWorkedMinutes += row.workedMinutes;
+      existing.totalOtMinutes += row.otMinutes;
+      existing.totalOtHours = Math.round(((existing.totalOtMinutes / 60) + Number.EPSILON) * 100) / 100;
+      existing.totalOtAmount = Math.round((existing.totalOtAmount + row.otAmount + Number.EPSILON) * 100) / 100;
+      if (existing.multLabel !== row.multLabel && !existing.multLabel.includes('Mixed')) {
+        existing.multLabel = 'Mixed Rates';
+      }
+      existing.rows.push(row);
+    }
+  }
+
+  return Array.from(byEmp.values());
+}
+
+/**
  * Parses time string (e.g. "09:00 AM", "07:15 PM", "09:30", "18:45") into total minutes from midnight.
  */
 export function parseTimeToMinutes(timeStr?: string | null): number | null {
