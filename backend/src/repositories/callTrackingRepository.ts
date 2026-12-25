@@ -1404,7 +1404,7 @@ export class CallTrackingRepository {
     }
 
     const last10 = extractPhoneLast10(lead.phone_normalized || lead.phone);
-    const values: unknown[] = [scope.companyId, lead.id, last10];
+    const values: unknown[] = [scope.companyId, lead.id, last10, String(lead.name)];
     const empScope = this.buildEmployeeScopeFilter(scope, undefined, 'cl', values);
     if (empScope.emptyResult) {
       return {
@@ -1438,7 +1438,7 @@ export class CallTrackingRepository {
          ${empScope.clause}
        ORDER BY cl.started_at DESC
        LIMIT 200`,
-      [...values, String(lead.name)]
+      values
     );
 
     return {

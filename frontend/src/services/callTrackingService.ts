@@ -153,6 +153,18 @@ export interface CallRetentionPreview {
   protectedTablesUntouched: string[];
 }
 
+export interface LeadCallHistoryResponse {
+  lead: { id: string; name: string; phone: string };
+  calls: CallLogItem[];
+}
+
+export interface CallReportTableResponse {
+  title: string;
+  period: { dateFrom: string; dateTo: string };
+  columns: Array<{ key: string; label: string }>;
+  rows: Array<Record<string, string | number>>;
+}
+
 export interface CallAccessMeta {
   scope: 'all' | 'team' | 'own';
   canManageSettings: boolean;
@@ -286,6 +298,21 @@ export const callTrackingService = {
 
   getRetentionPreview: () => ctRequest<CallRetentionPreview>('/retention-preview'),
 
+  getLeadCallHistory: (leadId: string) =>
+    ctRequest<LeadCallHistoryResponse>(`/leads/${encodeURIComponent(leadId)}/calls`),
+
+  getReport: (
+    reportType: CallReportType,
+    params: { dateFrom?: string; dateTo?: string; employeeId?: string }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params.dateFrom) qs.set('dateFrom', params.dateFrom);
+    if (params.dateTo) qs.set('dateTo', params.dateTo);
+    if (params.employeeId && params.employeeId !== 'all') qs.set('employeeId', params.employeeId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return ctRequest<CallReportTableResponse>(`/reports/${reportType}${suffix}`);
+  },
+
   exportReport: async (
     reportType: CallReportType,
     format: 'xlsx' | 'pdf' | 'csv',
@@ -317,6 +344,6 @@ export const callTrackingService = {
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 10000);
   },
 };

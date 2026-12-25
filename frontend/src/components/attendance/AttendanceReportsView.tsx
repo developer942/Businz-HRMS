@@ -23,8 +23,15 @@ import {
   X,
   Plus,
   ChevronDown,
-  ChevronRight
+  ChevronRight,
+  PhoneCall,
+  Users,
+  PhoneMissed,
+  Contact
 } from 'lucide-react';
+import { isModuleEntitledForUser } from '../../utils/roleAccess';
+import { callTrackingService, type CallReportType } from '../../services/callTrackingService';
+import { CallTrackingReportTable } from '../call-tracking/CallTrackingReportTable';
 import { toNum, formatCurrency } from '../../utils/numbers';
 import { formatDateDDMMYYYY, normalizeToYYYYMMDD, formatTimeDisplay } from '../../utils/dateUtils';
 import { downloadCSV, downloadExcel, downloadPDF } from '../../utils/exportUtils';
@@ -55,20 +62,33 @@ export type ReportTypeKey =
   | 'halfday'
   | 'overtime'
   | 'leave'
-  | 'remote';
+  | 'remote'
+  | 'call_daily'
+  | 'call_employee'
+  | 'call_missed'
+  | 'call_lead';
+
+const CALL_REPORT_TYPE_MAP: Partial<Record<ReportTypeKey, CallReportType>> = {
+  call_daily: 'daily_call',
+  call_employee: 'employee_wise',
+  call_missed: 'missed_calls',
+  call_lead: 'lead_wise',
+};
 
 interface AttendanceReportsViewProps {
   onOpenFilter?: () => void;
   filterReports?: FilterReportsState;
   title?: string;
   subtitle?: string;
+  includeCallReports?: boolean;
 }
 
 export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
   onOpenFilter,
   filterReports: externalFilterReports,
   title,
-  subtitle
+  subtitle,
+  includeCallReports = false
 }) => {
   const {
     employees,
@@ -94,6 +114,9 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
     currentUser?.role === 'HR Manager' ||
     currentUser?.role === 'HR Admin' ||
     currentUser?.role === 'Management';
+
+  const showCallTrackingReports =
+    includeCallReports && isModuleEntitledForUser('call_tracking', currentUser);
 
   const [isManualAttendanceModalOpen, setIsManualAttendanceModalOpen] = useState<boolean>(false);
 
@@ -882,8 +905,48 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
       subtitle: 'Approved leaves',
       icon: <ClipboardList size={19} color="#64748b" />,
       iconBg: '#f1f5f9'
-    }
+    },
+    ...(showCallTrackingReports
+      ? [
+          {
+            key: 'call_daily' as ReportTypeKey,
+            title: 'Daily Call Report',
+            subtitle: 'Daily call summary by employee',
+            icon: <PhoneCall size={19} color="#0E7490" />,
+            iconBg: '#ecfeff'
+          },
+          {
+            key: 'call_employee' as ReportTypeKey,
+            title: 'Employee-wise Call Report',
+            subtitle: 'Calls, talk time & target %',
+            icon: <Users size={19} color="#0284c7" />,
+            iconBg: '#e0f2fe'
+          },
+          {
+            key: 'call_missed' as ReportTypeKey,
+            title: 'Missed Calls Report',
+            subtitle: 'Missed calls & callback status',
+            icon: <PhoneMissed size={19} color="#dc2626" />,
+            iconBg: '#fee2e2'
+          },
+          {
+            key: 'call_lead' as ReportTypeKey,
+            title: 'Lead-wise Call Report',
+            subtitle: 'Call activity grouped by lead',
+            icon: <Contact size={19} color="#059669" />,
+            iconBg: '#dcfce7'
+          }
+        ]
+      : [])
   ];
+
+  const activeCallReportType = CALL_REPORT_TYPE_MAP[selectedReportType];
+
+  useEffect(() => {
+    if (!showCallTrackingReports && activeCallReportType) {
+      setSelectedReportType('muster');
+    }
+  }, [showCallTrackingReports, activeCallReportType]);
 
   // Export helpers for CSV, Excel, and PDF
   const getStructuredReportData = () => {
@@ -1450,15 +1513,29 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
   };
 
   const handleExportCSV = () => {
-    const { columns, data } = getStructuredReportData();
     const fStr = normalizeToYYYYMMDD(fromDate);
     const tStr = normalizeToYYYYMMDD(toDate);
+    if (activeCallReportType) {
+      void callTrackingService.exportReport(activeCallReportType, 'csv', {
+        dateFrom: fStr,
+        dateTo: tStr,
+      });
+      return;
+    }
+    const { columns, data } = getStructuredReportData();
     downloadCSV(data, `Attendance_${selectedReportType.toUpperCase()}_Report_${fStr}_to_${tStr}`, columns);
   };
 
   const handleExportExcel = () => {
     const fStr = normalizeToYYYYMMDD(fromDate);
     const tStr = normalizeToYYYYMMDD(toDate);
+    if (activeCallReportType) {
+      void callTrackingService.exportReport(activeCallReportType, 'xlsx', {
+        dateFrom: fStr,
+        dateTo: tStr,
+      });
+      return;
+    }
     if (selectedReportType === 'muster') {
       downloadPagarBookMusterRollExcel(
         filteredEmployees,
@@ -1484,9 +1561,16 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
   };
 
   const handleExportPDF = () => {
-    const { columns, data } = getStructuredReportData();
     const fStr = normalizeToYYYYMMDD(fromDate);
     const tStr = normalizeToYYYYMMDD(toDate);
+    if (activeCallReportType) {
+      void callTrackingService.exportReport(activeCallReportType, 'pdf', {
+        dateFrom: fStr,
+        dateTo: tStr,
+      });
+      return;
+    }
+    const { columns, data } = getStructuredReportData();
     downloadPDF(data, `Attendance ${selectedReportType.toUpperCase()} Report (${formatDateDisplay(fromDate)} to ${formatDateDisplay(toDate)})`, `Attendance_${selectedReportType.toUpperCase()}_Report_${fStr}_to_${tStr}`, columns);
   };
 
@@ -1497,10 +1581,13 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '24px', flexWrap: 'wrap', gap: '16px' }}>
         <div>
           <h1 style={{ fontSize: '1.35rem', fontWeight: 800, color: '#0f172a', margin: 0, letterSpacing: '-0.02em' }}>
-            {title || 'Attendance Reports'}
+            {title || (showCallTrackingReports ? 'Reports' : 'Attendance Reports')}
           </h1>
           <p style={{ fontSize: '0.86rem', color: '#64748b', margin: '4px 0 0' }}>
-            {subtitle || 'Generate detailed attendance, muster roll, and leave reports.'}
+            {subtitle ||
+              (showCallTrackingReports
+                ? 'Generate attendance, muster roll, leave, overtime, and call tracking reports.'
+                : 'Generate detailed attendance, muster roll, and leave reports.')}
           </p>
         </div>
 
@@ -1774,7 +1861,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
               {formatDateDisplay(fromDate)} to {formatDateDisplay(toDate)}
             </span>
 
-            {selectedReportType !== 'muster' && (
+            {selectedReportType !== 'muster' && !activeCallReportType && (
               <div style={{ display: 'inline-flex', alignItems: 'center', backgroundColor: '#f1f5f9', padding: '3px', borderRadius: '8px', border: '1px solid #e2e8f0', gap: '3px' }}>
                 <button
                   type="button"
@@ -1874,7 +1961,14 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
         </div>
 
         {/* Dynamic Table Content based on Report Type */}
-        {selectedReportType === 'muster' ? (
+        {activeCallReportType ? (
+          <CallTrackingReportTable
+            reportType={activeCallReportType}
+            dateFrom={normalizeToYYYYMMDD(fromDate) || fromDate}
+            dateTo={normalizeToYYYYMMDD(toDate) || toDate}
+            searchQuery={deferredSearchQuery}
+          />
+        ) : selectedReportType === 'muster' ? (
           <MusterRollModule
             searchQueryProp={deferredSearchQuery}
             fromDateProp={fromDate}

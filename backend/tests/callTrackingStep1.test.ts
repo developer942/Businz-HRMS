@@ -1123,4 +1123,98 @@ describe('Call Tracking Step 1: Migration 060, VRM Safety, Consent Gap, Phone-Re
     });
     expect(ceoExportAllowed.status).toBe(200);
   }, 60_000);
+
+  it('8. Part A: Lead Call History enforces role scoping (CEO/Manager/Employee) and tenant isolation, and all 4 Call Reports preview + export Excel & PDF with audit logs', async () => {
+    // 1) Lead Call History for VRM lead across CEO (all), Manager (team), Team Employee (own), Other Employee (0 calls), and Company B (404 cross-tenant)
+    const ceoLeadHistory = await callApi(app, 'GET', `/api/v1/call-tracking/leads/${vrmLeadId}/calls`, {
+      headers: { Authorization: `Bearer ${vrmCeoToken}` },
+    });
+    expect(ceoLeadHistory.status).toBe(200);
+    expect(ceoLeadHistory.body.data.lead.id).toBe(vrmLeadId);
+    expect(ceoLeadHistory.body.data.calls.length).toBeGreaterThanOrEqual(1);
+    expect(ceoLeadHistory.body.data.calls[0].leadName).toBe(ceoLeadHistory.body.data.lead.name);
+
+    // Manager (team scope) — verifies SQL parameter ordering ($4 = lead_name, $5 = allowedEmployeeUuids)
+    const mgrLeadHistory = await callApi(app, 'GET', `/api/v1/call-tracking/leads/${vrmLeadId}/calls`, {
+      headers: { Authorization: `Bearer ${vrmMgrToken}` },
+    });
+    expect(mgrLeadHistory.status).toBe(200);
+    expect(mgrLeadHistory.body.data.calls.length).toBeGreaterThanOrEqual(1);
+    expect(mgrLeadHistory.body.data.calls[0].leadName).toBe(ceoLeadHistory.body.data.lead.name);
+    for (const c of mgrLeadHistory.body.data.calls) {
+      expect([VRM_MGR_UUID, VRM_TEAM_EMP_UUID]).toContain(c.employeeId);
+    }
+
+    // Team Employee (own scope) — sees only own calls to this lead
+    const empTeamLeadHistory = await callApi(app, 'GET', `/api/v1/call-tracking/leads/${vrmLeadId}/calls`, {
+      headers: { Authorization: `Bearer ${vrmEmpTeamToken}` },
+    });
+    expect(empTeamLeadHistory.status).toBe(200);
+    expect(empTeamLeadHistory.body.data.calls.length).toBeGreaterThanOrEqual(1);
+    expect(empTeamLeadHistory.body.data.calls[0].leadName).toBe(ceoLeadHistory.body.data.lead.name);
+    for (const c of empTeamLeadHistory.body.data.calls) {
+      expect(c.employeeId).toBe(VRM_TEAM_EMP_UUID);
+    }
+
+    // Other Employee (Divya — has zero calls to vrmLeadId) sees 0 calls
+    const empOtherLeadHistory = await callApi(app, 'GET', `/api/v1/call-tracking/leads/${vrmLeadId}/calls`, {
+      headers: { Authorization: `Bearer ${vrmEmpOtherToken}` },
+    });
+    expect(empOtherLeadHistory.status).toBe(200);
+    expect(empOtherLeadHistory.body.data.calls.length).toBe(0);
+
+    // Cross-tenant isolation: Company B CEO MUST get 404 for VRM lead
+    const compBReadVrmLead = await callApi(app, 'GET', `/api/v1/call-tracking/leads/${vrmLeadId}/calls`, {
+      headers: { Authorization: `Bearer ${compBCeoToken}` },
+    });
+    expect(compBReadVrmLead.status).toBe(404);
+
+    // Platform Super Admin MUST get 403 for lead call history
+    const superAdminLeadHistory = await callApi(app, 'GET', `/api/v1/call-tracking/leads/${vrmLeadId}/calls`, {
+      headers: { Authorization: `Bearer ${platformToken}` },
+    });
+    expect(superAdminLeadHistory.status).toBe(403);
+
+    // 2) All 4 Call Reports (Daily Call, Employee-wise, Missed Calls, Lead-wise): preview JSON + Excel + PDF
+    const reportTypes = ['daily_call', 'employee_wise', 'missed_calls', 'lead_wise'] as const;
+    for (const rType of reportTypes) {
+      const jsonRes = await callApi(app, 'GET', `/api/v1/call-tracking/reports/${rType}`, {
+        headers: { Authorization: `Bearer ${vrmCeoToken}` },
+      });
+      expect(jsonRes.status).toBe(200);
+      expect(Array.isArray(jsonRes.body.data.columns)).toBe(true);
+      expect(Array.isArray(jsonRes.body.data.rows)).toBe(true);
+      expect(jsonRes.body.meta.canExport).toBe(true);
+
+      const xlsxRes = await callApi(app, 'GET', `/api/v1/call-tracking/reports/${rType}/export?format=xlsx`, {
+        headers: { Authorization: `Bearer ${vrmCeoToken}` },
+        rawBinary: true,
+      });
+      expect(xlsxRes.status).toBe(200);
+      expect(xlsxRes.headers.get('content-type') || '').toContain('spreadsheetml');
+      expect(xlsxRes.rawBuffer?.subarray(0, 2).toString('utf8')).toBe('PK');
+
+      const pdfRes = await callApi(app, 'GET', `/api/v1/call-tracking/reports/${rType}/export?format=pdf`, {
+        headers: { Authorization: `Bearer ${vrmCeoToken}` },
+        rawBinary: true,
+      });
+      expect(pdfRes.status).toBe(200);
+      expect(pdfRes.headers.get('content-type') || '').toContain('application/pdf');
+      expect(pdfRes.rawBuffer?.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+    }
+
+    // Standard Employee cannot export Call Reports (403 CALL_EXPORT_FORBIDDEN)
+    const empExportBlocked = await callApi(app, 'GET', '/api/v1/call-tracking/reports/daily_call/export?format=xlsx', {
+      headers: { Authorization: `Bearer ${vrmEmpTeamToken}` },
+    });
+    expect(empExportBlocked.status).toBe(403);
+    expect(empExportBlocked.body.error.code).toBe('CALL_EXPORT_FORBIDDEN');
+
+    // Audit trail recorded every export
+    const exportLogsRes = await callApi(app, 'GET', '/api/v1/call-tracking/export-logs?limit=20', {
+      headers: { Authorization: `Bearer ${vrmCeoToken}` },
+    });
+    expect(exportLogsRes.status).toBe(200);
+    expect(exportLogsRes.body.data.length).toBeGreaterThanOrEqual(8);
+  }, 60_000);
 });

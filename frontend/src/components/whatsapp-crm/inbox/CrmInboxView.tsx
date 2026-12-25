@@ -51,6 +51,7 @@ import type {
 } from '../../../types/crm';
 import { useHRMS } from '../../../context/HRMSContext';
 import { RecordConsentModal } from '../contacts/RecordConsentModal';
+import { LeadCallHistoryPanel } from '../LeadCallHistoryPanel';
 import { WhatsAppEmojiPicker } from './WhatsAppEmojiPicker';
 import {
   WhatsAppImageAttachment,
@@ -2514,6 +2515,13 @@ export const CrmInboxView: React.FC<CrmInboxViewProps> = ({ initialContactId }) 
                 <div className="crm-contact-notes-box">{contactDetails.notes}</div>
               </div>
             )}
+
+            {/* Call History Section (shown only when Call Tracking module is ON) */}
+            <LeadCallHistoryPanel
+              leadId={contactDetails.id}
+              leadName={contactDetails.name}
+              compact
+            />
           </aside>
         </div>
       )}

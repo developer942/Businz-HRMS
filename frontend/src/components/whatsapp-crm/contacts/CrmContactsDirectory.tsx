@@ -15,6 +15,7 @@ import {
   ShieldAlert,
   ShieldQuestion,
   User,
+  Phone,
   X,
   ChevronLeft,
   ChevronRight,
@@ -28,18 +29,25 @@ import type {
   CrmConsentStatus
 } from '../../../types/crm';
 import { RecordConsentModal } from './RecordConsentModal';
+import { LeadCallHistoryPanel } from '../LeadCallHistoryPanel';
+import { useHRMS } from '../../../context/HRMSContext';
+import { isModuleEntitledForUser } from '../../../utils/roleAccess';
 
 interface CrmContactsDirectoryProps {
   onStartChat: (contactId: string) => void;
 }
 
 export const CrmContactsDirectory: React.FC<CrmContactsDirectoryProps> = ({ onStartChat }) => {
+  const { currentUser } = useHRMS();
+  const isCallTrackingEnabled = isModuleEntitledForUser('call_tracking', currentUser);
+
   const [contacts, setContacts] = useState<CrmContact[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(false);
 
-  // Consent Modal
+  // Consent Modal & Call History Modal
   const [consentModalContact, setConsentModalContact] = useState<CrmContact | null>(null);
+  const [callHistoryContact, setCallHistoryContact] = useState<CrmContact | null>(null);
 
   // Filters & Pagination
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -389,6 +397,19 @@ export const CrmContactsDirectory: React.FC<CrmContactsDirectoryProps> = ({ onSt
 
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          {isCallTrackingEnabled && (
+                            <button
+                              type="button"
+                              onClick={() => setCallHistoryContact(c)}
+                              title="View Call History"
+                              aria-label={`View call history for ${c.name}`}
+                              data-testid={`crm-contact-call-history-btn-${c.id}`}
+                              className="crm-icon-btn bordered sm"
+                              style={{ color: '#0E7490' }}
+                            >
+                              <Phone size={14} />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setConsentModalContact(c)}
@@ -458,6 +479,18 @@ export const CrmContactsDirectory: React.FC<CrmContactsDirectoryProps> = ({ onSt
                 </div>
 
                 <div className="crm-mobile-contact-actions">
+                  {isCallTrackingEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => setCallHistoryContact(c)}
+                      className="crm-mobile-edit-icon-btn"
+                      title="View Call History"
+                      aria-label={`View call history for ${c.name}`}
+                      style={{ color: '#0E7490' }}
+                    >
+                      <Phone size={15} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setConsentModalContact(c)}
@@ -782,6 +815,64 @@ export const CrmContactsDirectory: React.FC<CrmContactsDirectoryProps> = ({ onSt
             setConsentModalContact(null);
           }}
         />
+      )}
+
+      {/* Lead Call History Modal (only when Call Tracking module is ON) */}
+      {isCallTrackingEnabled && callHistoryContact && (
+        <div
+          className="modal-overlay"
+          onClick={() => setCallHistoryContact(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 20000,
+            padding: '16px',
+          }}
+        >
+          <div
+            className="modal-content"
+            onClick={e => e.stopPropagation()}
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: '18px',
+              padding: '22px',
+              width: '100%',
+              maxWidth: '540px',
+              maxHeight: '85vh',
+              overflowY: 'auto',
+              boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)',
+              border: '1px solid #E5E7EB',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#17212C' }}>
+                  {callHistoryContact.name} — Call History
+                </h3>
+                <div style={{ fontSize: '0.8rem', color: '#64748B', marginTop: '2px' }}>
+                  {callHistoryContact.phone}
+                  {callHistoryContact.companyName ? ` • ${callHistoryContact.companyName}` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCallHistoryContact(null)}
+                className="crm-icon-btn"
+                aria-label="Close call history modal"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <LeadCallHistoryPanel
+              leadId={callHistoryContact.id}
+              leadName={callHistoryContact.name}
+            />
+          </div>
+        </div>
       )}
     </div>
   );
