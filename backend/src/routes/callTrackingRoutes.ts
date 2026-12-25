@@ -1,0 +1,92 @@
+import { Router } from 'express';
+import { authenticateToken } from '../middleware/authMiddleware.js';
+import {
+  requireActiveSubscription,
+  requireModuleEntitlement,
+  requireTenantContext,
+} from '../middleware/tenantContext.js';
+import {
+  callTrackingBatchRateLimiter,
+  callTrackingExportRateLimiter,
+} from '../middleware/rateLimiter.js';
+import { callTrackingController } from '../controllers/callTrackingController.js';
+
+export const callTrackingRouter = Router();
+
+// Every Call Tracking API strictly requires:
+// 1) Valid HRMS JWT login (never accepts company_id/employee_id from body)
+// 2) Valid company tenant context
+// 3) Active company subscription
+// 4) Explicit 'call_tracking' module entitlement enabled for the company (OFF by default)
+callTrackingRouter.use(authenticateToken);
+callTrackingRouter.use(requireTenantContext);
+callTrackingRouter.use(requireActiveSubscription());
+callTrackingRouter.use(requireModuleEntitlement('call_tracking'));
+
+// Device registration & status
+callTrackingRouter.post('/devices/register', (req, res, next) =>
+  callTrackingController.registerDevice(req, res, next)
+);
+callTrackingRouter.get('/devices/me', (req, res, next) =>
+  callTrackingController.getMyDevices(req, res, next)
+);
+
+// Explicit consent lifecycle (accept / withdraw / history)
+callTrackingRouter.get('/consent', (req, res, next) =>
+  callTrackingController.getConsentStatus(req, res, next)
+);
+callTrackingRouter.post('/consent/accept', (req, res, next) =>
+  callTrackingController.acceptConsent(req, res, next)
+);
+callTrackingRouter.post('/consent/withdraw', (req, res, next) =>
+  callTrackingController.withdrawConsent(req, res, next)
+);
+
+// Batch call upload (rate-limited, consent + gap + SIM + reset-safe deduplication enforced)
+callTrackingRouter.post('/calls/batch', callTrackingBatchRateLimiter, (req, res, next) =>
+  callTrackingController.uploadCallBatch(req, res, next)
+);
+
+// Call list, detail, notes/follow-up, Add as Lead, Lead call history
+callTrackingRouter.get('/calls', (req, res, next) =>
+  callTrackingController.listCalls(req, res, next)
+);
+callTrackingRouter.get('/calls/:id', (req, res, next) =>
+  callTrackingController.getCallById(req, res, next)
+);
+callTrackingRouter.post('/calls/:id/notes', (req, res, next) =>
+  callTrackingController.addCallNote(req, res, next)
+);
+callTrackingRouter.post('/calls/:id/add-as-lead', (req, res, next) =>
+  callTrackingController.addCallAsLead(req, res, next)
+);
+callTrackingRouter.get('/leads/:leadId/calls', (req, res, next) =>
+  callTrackingController.getLeadCallHistory(req, res, next)
+);
+
+// Summary dashboard analytics
+callTrackingRouter.get('/summary', (req, res, next) =>
+  callTrackingController.getSummary(req, res, next)
+);
+
+// Settings (CEO/Admin only for PUT) & dry-run retention preview (never deletes!)
+callTrackingRouter.get('/settings', (req, res, next) =>
+  callTrackingController.getSettings(req, res, next)
+);
+callTrackingRouter.put('/settings', (req, res, next) =>
+  callTrackingController.updateSettings(req, res, next)
+);
+callTrackingRouter.get('/retention-preview', (req, res, next) =>
+  callTrackingController.getRetentionPreview(req, res, next)
+);
+
+// Reports (Daily Call, Employee-wise, Missed Calls, Lead-wise) & audited Excel/PDF/CSV exports
+callTrackingRouter.get('/reports/:type', (req, res, next) =>
+  callTrackingController.getReport(req, res, next)
+);
+callTrackingRouter.get('/reports/:type/export', callTrackingExportRateLimiter, (req, res, next) =>
+  callTrackingController.exportReport(req, res, next)
+);
+callTrackingRouter.get('/export-logs', (req, res, next) =>
+  callTrackingController.listExportLogs(req, res, next)
+);

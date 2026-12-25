@@ -1,5 +1,6 @@
 import { query, withTransaction } from '../config/database.js';
 import { tenantRepository } from '../repositories/tenantRepository.js';
+import { isOptInModule } from '../middleware/tenantContext.js';
 
 export interface ModuleCatalogItem {
   moduleKey: string;
@@ -54,20 +55,28 @@ export class ModuleEntitlementService {
       [cleanCompanyId]
     );
 
-    return res.rows.map((r: any) => ({
-      moduleKey: String(r.module_key),
-      displayName: String(r.display_name),
-      category: String(r.category),
-      description: r.description ? String(r.description) : null,
-      isCore: Boolean(r.is_core),
-      dependsOn: Array.isArray(r.depends_on) ? r.depends_on.map(String) : [],
-      sortOrder: Number(r.sort_order ?? 100),
-      isEnabled: Boolean(r.is_grandfathered ? true : (r.is_enabled ?? false)),
-      source: r.is_grandfathered ? 'GRANDFATHERED' : (r.source || 'NONE'),
-      reason: r.reason ? String(r.reason) : null,
-      updatedBy: r.updated_by ? String(r.updated_by) : null,
-      updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : null,
-    }));
+    return res.rows.map((r: any) => {
+      const moduleKey = String(r.module_key);
+      const optIn = isOptInModule(moduleKey);
+      return {
+        moduleKey,
+        displayName: String(r.display_name),
+        category: String(r.category),
+        description: r.description ? String(r.description) : null,
+        isCore: Boolean(r.is_core),
+        dependsOn: Array.isArray(r.depends_on) ? r.depends_on.map(String) : [],
+        sortOrder: Number(r.sort_order ?? 100),
+        isEnabled: optIn
+          ? Boolean(r.is_enabled ?? false)
+          : Boolean(r.is_grandfathered ? true : (r.is_enabled ?? false)),
+        source: optIn
+          ? (r.source || 'NONE')
+          : (r.is_grandfathered ? 'GRANDFATHERED' : (r.source || 'NONE')),
+        reason: r.reason ? String(r.reason) : null,
+        updatedBy: r.updated_by ? String(r.updated_by) : null,
+        updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : null,
+      };
+    });
   }
 
   /**
@@ -91,7 +100,7 @@ export class ModuleEntitlementService {
       if (!compRes.rows[0]) {
         throw Object.assign(new Error(`Company "${cleanCompanyId}" not found.`), { statusCode: 404, code: 'COMPANY_NOT_FOUND' });
       }
-      if (compRes.rows[0].is_grandfathered && !isEnabled) {
+      if (compRes.rows[0].is_grandfathered && !isEnabled && !isOptInModule(cleanKey)) {
         throw Object.assign(
           new Error('Grandfathered VRM company modules cannot be disabled.'),
           { statusCode: 403, code: 'GRANDFATHERED_TENANT_PROTECTED' }
@@ -141,7 +150,12 @@ export class ModuleEntitlementService {
             [cleanCompanyId, deps]
           );
           const enabledSet = new Set(enabledDepsRes.rows.map((r: any) => String(r.module_key)));
-          const missingDeps = deps.filter((d) => !enabledSet.has(d));
+          const missingDeps = deps.filter((d) => {
+            if (enabledSet.has(d)) return false;
+            // On grandfathered VRM, non-opt-in legacy modules are always implicitly enabled
+            if (compRes.rows[0].is_grandfathered && !isOptInModule(d)) return false;
+            return true;
+          });
           if (missingDeps.length > 0) {
             if (actor.autoEnableDependencies) {
               for (const depKey of missingDeps) {

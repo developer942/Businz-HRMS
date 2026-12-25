@@ -232,6 +232,18 @@ export const requireActiveSubscription = (options?: { allowRenewalRoutes?: boole
 
 export const MODULE_NOT_ENABLED_MESSAGE = 'This module is not in your plan';
 
+/**
+ * Explicit opt-in modules that MUST remain OFF by default for ALL companies —
+ * including existing and legacy/grandfathered companies — until Super Admin
+ * explicitly enables them. Never affects existing legacy modules.
+ */
+export const OPT_IN_MODULES = new Set<string>(['call_tracking']);
+
+export function isOptInModule(moduleKey?: string | null): boolean {
+  const clean = String(moduleKey || '').trim().toLowerCase();
+  return clean.length > 0 && OPT_IN_MODULES.has(clean);
+}
+
 export interface ModuleEntitlementDecision {
   allowed: boolean;
   statusCode: number;
@@ -245,7 +257,9 @@ export interface ModuleEntitlementDecision {
 /**
  * Evaluates whether the authenticated tenant workspace has at least one of the
  * required canonical module keys enabled. Grandfathered VRM (`company-a`) and
- * Platform Super Admin always retain access. Non-grandfathered companies fail closed.
+ * Platform Super Admin always retain access to all existing legacy modules;
+ * explicit OPT_IN_MODULES (e.g. `call_tracking`) require an explicit enabled
+ * entitlement row for every company including grandfathered tenants.
  */
 export async function evaluateModuleEntitlementForRequest(
   req: Request,
@@ -254,6 +268,8 @@ export async function evaluateModuleEntitlementForRequest(
   const requiredKeys = (Array.isArray(moduleKey) ? moduleKey : [moduleKey])
     .map((k) => String(k || '').trim())
     .filter(Boolean);
+  const allRequiredAreOptIn =
+    requiredKeys.length > 0 && requiredKeys.every((k) => isOptInModule(k));
 
   if (!req.user) {
     return {
@@ -283,6 +299,19 @@ export async function evaluateModuleEntitlementForRequest(
   try {
     const snapshot = await tenantRepository.getCompanyEntitlementSnapshot(companyId);
     if (!snapshot) {
+      if (allRequiredAreOptIn) {
+        const userEnabledSet = new Set(req.user.enabledModules || []);
+        const isAllowed = requiredKeys.some((key) => userEnabledSet.has(key));
+        return {
+          allowed: isAllowed,
+          statusCode: isAllowed ? 200 : 403,
+          code: isAllowed ? 'OK' : 'MODULE_NOT_ENABLED',
+          message: isAllowed ? 'OK' : MODULE_NOT_ENABLED_MESSAGE,
+          requiredKeys,
+          enabledModules: req.user.enabledModules || [],
+          isGrandfathered: companyId === 'company-a',
+        };
+      }
       if (companyId === 'company-a' || process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
         return {
           allowed: true,
@@ -305,7 +334,7 @@ export async function evaluateModuleEntitlementForRequest(
       };
     }
 
-    if (snapshot.isGrandfathered || companyId === 'company-a') {
+    if (!allRequiredAreOptIn && (snapshot.isGrandfathered || companyId === 'company-a')) {
       return {
         allowed: true,
         statusCode: 200,
@@ -327,10 +356,10 @@ export async function evaluateModuleEntitlementForRequest(
       message: isAllowed ? 'OK' : MODULE_NOT_ENABLED_MESSAGE,
       requiredKeys,
       enabledModules: enabledList,
-      isGrandfathered: false,
+      isGrandfathered: Boolean(snapshot.isGrandfathered || companyId === 'company-a'),
     };
   } catch (error) {
-    if (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true') {
+    if (!allRequiredAreOptIn && (process.env.NODE_ENV === 'test' || process.env.VITEST === 'true')) {
       return {
         allowed: true,
         statusCode: 200,

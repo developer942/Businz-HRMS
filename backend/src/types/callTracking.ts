@@ -1,0 +1,241 @@
+export type CallType = 'incoming' | 'outgoing' | 'missed' | 'rejected';
+
+export type CallResult = 'interested' | 'not_interested' | 'call_back' | 'wrong_number';
+
+export type CallReportType = 'daily_call' | 'employee_wise' | 'missed_calls' | 'lead_wise';
+
+export type CallExportFormat = 'xlsx' | 'pdf' | 'csv';
+
+export type CallTrackingScopeLevel = 'all' | 'team' | 'own';
+
+export interface CallTrackingAccessScope {
+  companyId: string;
+  employeeUuid: string | null;
+  employeeCode: string | null;
+  employeeName: string;
+  role: string;
+  level: CallTrackingScopeLevel;
+  allowedEmployeeUuids: string[] | null; // null means company-wide ('all')
+  canManageSettings: boolean;
+  canExport: boolean;
+}
+
+export interface CallDeviceRecord {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  deviceIdentifier: string;
+  phoneModel: string;
+  androidVersion: string;
+  appVersion: string;
+  selectedOfficeSim: string | null;
+  selectedSimSlot: number | null;
+  selectedSimLabel: string | null;
+  lastSyncAt: string | null;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CallConsentRecord {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  consentVersion: string;
+  acceptedAt: string;
+  withdrawnAt: string | null;
+  deviceId: string | null;
+  createdAt: string;
+}
+
+export interface CallNoteRecord {
+  id: string;
+  companyId: string;
+  callLogId: string;
+  employeeId: string;
+  employeeName?: string;
+  note: string;
+  callResult: CallResult | null;
+  followUpDate: string | null;
+  reminderNotificationId: string | null;
+  reminderTaskId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CallLogItem {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  employeeCode: string | null;
+  employeeName: string;
+  department: string | null;
+  deviceId: string;
+  deviceCallId: string;
+  phoneNumber: string;
+  phoneNormalized: string;
+  phoneLast10: string;
+  contactName: string | null;
+  callType: CallType;
+  startedAt: string; // UTC ISO
+  startedAtIst: string; // DD-MM-YYYY hh:mm A IST
+  durationSeconds: number;
+  simSlot: string;
+  leadId: string | null;
+  leadName: string | null;
+  syncedAt: string;
+  latestNote: string | null;
+  latestResult: CallResult | null;
+  latestFollowUpDate: string | null;
+}
+
+export interface CallSettingsRecord {
+  companyId: string;
+  workingHoursStart: string;
+  workingHoursEnd: string;
+  workingDays: string[];
+  dailyCallTarget: number;
+  retentionDays: number;
+  updatedByName: string | null;
+  updatedAt: string | null;
+}
+
+export interface CallBatchUploadItem {
+  deviceCallId: string;
+  phoneNumber: string;
+  contactName?: string | null;
+  callType: CallType;
+  startedAt: string;
+  durationSeconds: number;
+  simSlot: string;
+}
+
+export interface CallBatchUploadResult {
+  totalReceived: number;
+  inserted: number;
+  duplicatesSkipped: number;
+  rejectedPreConsent: number;
+  rejectedConsentGap: number;
+  rejectedMissingSim: number;
+  rejectedWrongSim: number;
+  rejectedInvalidTime: number;
+  matchedLeadsCount: number;
+  syncedAt: string;
+}
+
+export interface CallSummaryAnalytics {
+  period: {
+    dateFrom: string;
+    dateTo: string;
+    timezone: 'Asia/Kolkata';
+  };
+  kpis: {
+    totalCalls: number;
+    incomingCalls: number;
+    outgoingCalls: number;
+    missedCalls: number;
+    rejectedCalls: number;
+    connectedCalls: number;
+    totalTalkTimeSeconds: number;
+    avgDurationSeconds: number;
+    uniqueNumbersCalled: number;
+  };
+  callsPerDay: Array<{
+    date: string; // YYYY-MM-DD (IST)
+    label: string; // DD-MM-YYYY
+    total: number;
+    incoming: number;
+    outgoing: number;
+    missed: number;
+    rejected: number;
+    connected: number;
+    talkTimeSeconds: number;
+  }>;
+  callsPerHour: Array<{
+    hour: number; // 0..23 IST
+    label: string; // e.g. '09:00'
+    total: number;
+    incoming: number;
+    outgoing: number;
+    missed: number;
+  }>;
+  employeeComparison: Array<{
+    employeeId: string;
+    employeeCode: string;
+    employeeName: string;
+    department: string;
+    totalCalls: number;
+    incomingCalls: number;
+    outgoingCalls: number;
+    missedCalls: number;
+    connectedCalls: number;
+    talkTimeSeconds: number;
+    avgDurationSeconds: number;
+    dailyTarget: number;
+    periodTarget: number;
+    targetAchievementPct: number;
+    lastSyncAt: string | null;
+    syncStale24h: boolean;
+  }>;
+  missedNotCalledBack: Array<{
+    id: string;
+    employeeId: string;
+    employeeName: string;
+    phoneNumber: string;
+    phoneLast10: string;
+    contactName: string | null;
+    leadId: string | null;
+    leadName: string | null;
+    startedAt: string;
+    startedAtIst: string;
+    simSlot: string;
+  }>;
+  staleDevices: Array<{
+    deviceId: string;
+    employeeId: string;
+    employeeCode: string;
+    employeeName: string;
+    phoneModel: string;
+    selectedOfficeSim: string | null;
+    lastSyncAt: string | null;
+    hoursSinceSync: number | null;
+  }>;
+  settings: CallSettingsRecord;
+}
+
+export interface CallRetentionPreviewCompany {
+  companyId: string;
+  retentionDays: number;
+  cutoffUtc: string;
+  wouldDeleteCallLogs: number;
+  wouldDeleteCallNotes: number;
+}
+
+export interface CallRetentionPreviewResult {
+  autoDeleteEnabled: boolean;
+  mode: 'DRY_RUN_ONLY' | 'AUTO_DELETE_ENABLED';
+  executedAt: string;
+  totalWouldDeleteCallLogs: number;
+  totalWouldDeleteCallNotes: number;
+  deletedCallLogs: number;
+  companies: CallRetentionPreviewCompany[];
+  protectedTablesUntouched: string[];
+}
+
+export interface SuperAdminCallTrackingUsage {
+  companyId: string;
+  moduleEnabled: boolean;
+  activeDevicesCount: number;
+  consentedEmployeesCount: number;
+  totalSyncedCallsCount: number;
+  callsLast30DaysCount: number;
+  lastSyncAt: string | null;
+  retentionDays: number;
+  retentionPreview: {
+    autoDeleteEnabled: boolean;
+    mode: 'DRY_RUN_ONLY' | 'AUTO_DELETE_ENABLED';
+    wouldDeleteCallLogs: number;
+    wouldDeleteCallNotes: number;
+    cutoffUtc: string;
+  };
+}

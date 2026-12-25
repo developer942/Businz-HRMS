@@ -106,3 +106,58 @@ export const apiRateLimiter = rateLimit({
     return false;
   },
 });
+
+/**
+ * Dedicated rate limiter for Call Tracking batch uploads (mobile sync).
+ * Allows up to 60 batch uploads per 15-minute window per authenticated employee.
+ */
+export const callTrackingBatchRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const companyId = (req as any).tenant?.companyId || (req as any).user?.company_id || 'unknown';
+    const userId = (req as any).user?.id || (req as any).user?.employeeId || (req as any).user?.email;
+    return userId ? `ct-batch:${companyId}:${userId}` : `ct-batch-ip:${req.ip || 'unknown'}`;
+  },
+  validate: false,
+  message: {
+    success: false,
+    error: {
+      code: 'TOO_MANY_REQUESTS',
+      message: 'Too many call sync requests. Please wait a few minutes before syncing again.',
+      details: [],
+    },
+  },
+  skip: (req) =>
+    req.headers['x-enforce-rate-limit-test'] !== 'true' &&
+    (env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test' || process.env.VITEST === 'true'),
+});
+
+/**
+ * Rate limiter for Call Tracking exports to prevent bulk data scraping / abuse.
+ */
+export const callTrackingExportRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const companyId = (req as any).tenant?.companyId || (req as any).user?.company_id || 'unknown';
+    const userId = (req as any).user?.id || (req as any).user?.employeeId || (req as any).user?.email;
+    return userId ? `ct-export:${companyId}:${userId}` : `ct-export-ip:${req.ip || 'unknown'}`;
+  },
+  validate: false,
+  message: {
+    success: false,
+    error: {
+      code: 'TOO_MANY_REQUESTS',
+      message: 'Too many report export requests. Please wait a few minutes before exporting again.',
+      details: [],
+    },
+  },
+  skip: (req) =>
+    req.headers['x-enforce-rate-limit-test'] !== 'true' &&
+    (env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test' || process.env.VITEST === 'true'),
+});

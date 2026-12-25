@@ -85,3 +85,11 @@ saasRouter.post('/payments/:paymentId/verify', requirePlatformSuperAdmin, (req, 
 // Platform-wide effective-dated statutory payroll settings (Super Admin write, append-only history)
 saasRouter.get('/statutory-settings', requirePlatformSuperAdmin, (req, res, next) => saasController.getStatutorySettings(req, res, next));
 saasRouter.post('/statutory-settings', requirePlatformSuperAdmin, (req, res, next) => saasController.createStatutorySetting(req, res, next));
+
+// Super Admin Call Tracking usage counts only (NEVER exposes phone numbers or call details)
+saasRouter.get('/companies/:companyId/call-tracking-usage', requirePlatformSuperAdmin, (req, res, next) =>
+  saasController.getCompanyCallTrackingUsage(req, res, next)
+);
+saasRouter.get('/call-tracking/retention-preview', requirePlatformSuperAdmin, (req, res, next) =>
+  saasController.getCallTrackingRetentionPreview(req, res, next)
+);

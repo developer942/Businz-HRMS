@@ -13,6 +13,8 @@ import { saasSystemJobsService, type SaasSystemJobKey } from '../services/saasSy
 import { superAdminSecurityService } from '../services/superAdminSecurityService.js';
 import { statutorySettingsRepository } from '../repositories/statutorySettingsRepository.js';
 import { getPayrollMonthEndDateIso, resolveStatutorySettingsAsOf } from '../services/statutoryFormulaEngine.js';
+import { callTrackingRepository } from '../repositories/callTrackingRepository.js';
+import { previewCallTrackingRetention } from '../services/callTrackingRetentionService.js';
 
 function actorFromReq(req: Request) {
   const ipAddress = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim() || null;
@@ -815,6 +817,26 @@ export class SaasController {
         success: false,
         error: { code: 'STATUTORY_SETTING_ERROR', message: err?.message || 'Failed to save statutory setting', details: [] },
       });
+    }
+  }
+
+  // ---- Platform Super Admin: Call Tracking Usage Counts Only (NO phone numbers / NO call details) ----
+  async getCompanyCallTrackingUsage(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const companyId = String(req.params.companyId || '').trim();
+      const usage = await callTrackingRepository.getSuperAdminUsageCounts(companyId);
+      res.json({ success: true, data: usage });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getCallTrackingRetentionPreview(_req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const preview = await previewCallTrackingRetention();
+      res.json({ success: true, data: preview });
+    } catch (err) {
+      next(err);
     }
   }
 }

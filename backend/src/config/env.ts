@@ -33,6 +33,7 @@ const envSchema = z.object({
   OCR_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000), // 1 min rolling window for quick recovery
   OCR_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120), // 120 OCR scans/min per authenticated user
   OCR_MAX_CONCURRENT_REQUESTS: z.coerce.number().int().positive().default(16), // max parallel Gemini OCR calls before FIFO queuing
+  CALL_TRACKING_RETENTION_AUTO_DELETE: z.enum(['true', 'false']).default('false'), // Strictly OFF (dry-run only) until explicitly approved
 });
 
 const parsedEnv = envSchema.safeParse(rawEnv);
@@ -48,6 +49,8 @@ export const env = {
   DISABLE_OUTBOUND_MESSAGES:
     parsedEnv.data.DISABLE_OUTBOUND_MESSAGES === 'true' ||
     (parsedEnv.data.NODE_ENV !== 'production' && parsedEnv.data.DISABLE_OUTBOUND_MESSAGES !== 'false'),
+  // Hard safety guard: call tracking retention auto-delete stays OFF (dry-run preview only) until explicitly enabled
+  CALL_TRACKING_RETENTION_AUTO_DELETE: parsedEnv.data.CALL_TRACKING_RETENTION_AUTO_DELETE === 'true',
   isNonProduction: parsedEnv.data.NODE_ENV !== 'production',
   // Compatibility aliases while repositories still use the Supabase JS PostgREST client.
   SUPABASE_URL: parsedEnv.data.DB_REST_URL,

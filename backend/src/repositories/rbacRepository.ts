@@ -48,6 +48,7 @@ export const CORE_MODULES: ModuleDefinition[] = [
   { id: 'mod-24', key: 'holidays', name: 'Holiday Management', category: 'Time & Attendance', isCustom: false, description: 'Company holiday calendar and policies' },
   { id: 'mod-25', key: 'overtime', name: 'Overtime', category: 'Time & Attendance', isCustom: false, description: 'Overtime requests, policies and approvals' },
   { id: 'mod-26', key: 'recruitment', name: 'Recruitment', category: 'HR Core', isCustom: false, description: 'Job openings, candidate pipeline and employee referrals' },
+  { id: 'mod-27', key: 'call_tracking', name: 'Call Tracking', category: 'Operations', isCustom: false, description: 'Consent-based SIM call logging, analytics, missed call tracking & CRM lead history' },
 ];
 
 export const SPECIAL_PERMISSIONS_CATALOG: SpecialPermissionItem[] = [
@@ -123,7 +124,7 @@ function buildBaselinePermissions(modules: ModuleDefinition[]): Record<string, R
     } else if (m.key === 'accounts_payment' || m.key === 'petty_cash') {
       hrModules[m.key] = [];
     } else if (
-      ['employees', 'attendance', 'face_attendance', 'shift', 'leave', 'holidays', 'overtime', 'tasks', 'field_allowance', 'gps_tracking', 'site_visit', 'reports', 'documents', 'notifications', 'dashboard', 'customer_data', 'whatsapp_crm', 'recruitment'].includes(m.key)
+      ['employees', 'attendance', 'face_attendance', 'shift', 'leave', 'holidays', 'overtime', 'tasks', 'field_allowance', 'gps_tracking', 'site_visit', 'reports', 'documents', 'notifications', 'dashboard', 'customer_data', 'whatsapp_crm', 'recruitment', 'call_tracking'].includes(m.key)
     ) {
       hrModules[m.key] = [...ALL_ACTIONS];
     } else if (m.key === 'assets') {
@@ -200,6 +201,7 @@ function buildBaselinePermissions(modules: ModuleDefinition[]): Record<string, R
       assets: ['view'],
       customer_data: ['view', 'create'],
       whatsapp_crm: ['view', 'create'],
+      call_tracking: ['view', 'create', 'edit', 'export'],
     },
     specialPermissions: ['approve_leave', 'reject_leave', 'create_tasks', 'assign_tasks', 'view_gps_location', 'view_reports'],
     updatedAt: now,
@@ -222,6 +224,7 @@ function buildBaselinePermissions(modules: ModuleDefinition[]): Record<string, R
       notifications: ['view'],
       assets: ['view'],
       customer_data: ['view', 'create'],
+      call_tracking: ['view', 'create', 'edit', 'export'],
     },
     specialPermissions: ['create_tasks', 'assign_tasks'],
     updatedAt: now,
@@ -252,6 +255,7 @@ function buildBaselinePermissions(modules: ModuleDefinition[]): Record<string, R
       assets: ['view'],
       customer_data: ['view', 'create'],
       whatsapp_crm: ['view', 'create', 'edit'],
+      call_tracking: ['view', 'create', 'edit'],
     },
     specialPermissions: ['create_tasks', 'assign_tasks'],
     updatedAt: now,
@@ -281,6 +285,7 @@ function buildBaselinePermissions(modules: ModuleDefinition[]): Record<string, R
       assets: ['view'],
       customer_data: [...ALL_ACTIONS],
       whatsapp_crm: [...ALL_ACTIONS],
+      call_tracking: ['view', 'create', 'edit'],
     },
     specialPermissions: ['create_tasks', 'assign_tasks', 'view_reports', 'export_reports'],
     updatedAt: now,

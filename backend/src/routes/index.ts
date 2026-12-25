@@ -24,6 +24,7 @@ import { notificationRouter } from './notificationRoutes.js';
 import { advanceSalaryRouter } from './advanceSalaryRoutes.js';
 import { workspaceRouter } from './workspaceRoutes.js';
 import { saasRouter } from './saasRoutes.js';
+import { callTrackingRouter } from './callTrackingRoutes.js';
 
 export const apiRouter = Router();
 
@@ -57,3 +58,4 @@ apiRouter.use('/notifications', notificationRouter);
 apiRouter.use('/advance-salary', advanceSalaryRouter);
 apiRouter.use('/workspace', workspaceRouter);
 apiRouter.use('/saas', saasRouter);
+apiRouter.use('/call-tracking', callTrackingRouter);
