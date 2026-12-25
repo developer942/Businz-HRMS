@@ -23,6 +23,8 @@ class HrmsRepository {
   DateTime? _weeklySchedulesCacheAt;
   Map<String, dynamic>? _settingsBundleCache;
   DateTime? _settingsBundleCacheAt;
+  List<Map<String, dynamic>>? _statutorySettingsCache;
+  DateTime? _statutorySettingsCacheAt;
   final Map<String, ({List<Map<String, dynamic>> rows, DateTime at})>
       _payrollRecordsCache = {};
   final Map<String, ({Map<String, dynamic> data, DateTime at})>
@@ -104,8 +106,42 @@ class HrmsRepository {
     _payrollRecordsCache.clear();
     _settingsBundleCache = null;
     _settingsBundleCacheAt = null;
+    _statutorySettingsCache = null;
+    _statutorySettingsCacheAt = null;
     _payrollEmployeesCache = null;
     _payrollEmployeesCacheAt = null;
+  }
+
+  /// Fetches platform-managed effective-dated statutory rates & limits
+  /// (`WAGE_PERCENT`, `EPF_RATE`, `EPF_LIMIT`, `ESIC_RATE`, `ESIC_LIMIT`) from
+  /// `GET /api/v1/payroll/statutory-settings` so Mobile dynamic EPF/ESIC
+  /// calculations match Web & Backend 100%.
+  Future<List<Map<String, dynamic>>> statutorySettings({
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh &&
+        _statutorySettingsCache != null &&
+        _statutorySettingsCacheAt != null &&
+        DateTime.now().difference(_statutorySettingsCacheAt!) < _longCacheTtl) {
+      return _statutorySettingsCache!;
+    }
+    try {
+      final raw = await _api.get('/payroll/statutory-settings');
+      final data = raw['data'] is Map ? raw['data'] as Map : raw;
+      final hist = data['history'];
+      if (hist is List && hist.isNotEmpty) {
+        final parsed = hist
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false);
+        _statutorySettingsCache = parsed;
+        _statutorySettingsCacheAt = DateTime.now();
+        return parsed;
+      }
+    } catch (_) {
+      // Offline / legacy server falls back to Migration 059 seed history cleanly.
+    }
+    return const <Map<String, dynamic>>[];
   }
 
   void invalidateCache() {
@@ -404,6 +440,7 @@ class HrmsRepository {
           shiftAssignments: <Map<String, dynamic>>[],
         ),
       ),
+      statutorySettings().catchError((_) => <Map<String, dynamic>>[]),
     ]);
 
     final settingsBundle = results[0] as Map<String, dynamic>;
@@ -1744,6 +1781,7 @@ class HrmsRepository {
           shiftAssignments: <Map<String, dynamic>>[],
         ),
       ),
+      statutorySettings().catchError((_) => <Map<String, dynamic>>[]),
     ]);
 
     final settingsBundle = results[0] as Map<String, dynamic>;
@@ -1796,6 +1834,14 @@ class HrmsRepository {
       List<Map<String, dynamic>> shifts,
       List<Map<String, dynamic>> shiftAssignments,
     });
+    final statutoryHistory = results[6] as List<Map<String, dynamic>>;
+    final allSavedPayrollHistory =
+        settingsBundle['payroll_records_data'] is List
+            ? (settingsBundle['payroll_records_data'] as List)
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList(growable: false)
+            : const <Map<String, dynamic>>[];
 
     // Merge Web `company_settings.leave_requests_data` with `public.leave_requests`
     // so leaves approved via Web (such as same-day Paid Leave approvals) match 100%.
@@ -1910,14 +1956,14 @@ class HrmsRepository {
       shiftAssignments: shiftCtx.shiftAssignments,
     );
     final otTotalsByEmp =
-        <String, ({double hours, double amount, bool eligible})>{};
+        <String, ({int minutes, double amount, bool eligible})>{};
     for (final entry in dailyOtEntries) {
       if (!entry.showAmount) continue;
       final k = entry.employeeId.trim().toLowerCase();
       if (k.isEmpty) continue;
       final prev = otTotalsByEmp[k];
       otTotalsByEmp[k] = (
-        hours: ((prev?.hours ?? 0) + entry.otHours),
+        minutes: (prev?.minutes ?? 0) + entry.effectiveOtMinutes,
         amount: ((prev?.amount ?? 0) + (entry.amount ?? 0)),
         eligible: true,
       );
@@ -2124,10 +2170,14 @@ class HrmsRepository {
                   sandwichPolicies: sandwichPolicies,
                   weeklySchedules: weeklySchedules,
                   rewardRecords: employeeRewards,
-                  liveOvertimeHours:
-                      useLiveMonthData ? (approvedOtForCalc?.hours ?? 0.0) : null,
-                  liveOvertimeAmount:
-                      useLiveMonthData ? (approvedOtForCalc?.amount ?? 0.0) : null,
+                  statutorySettingsHistory: statutoryHistory,
+                  priorPayrollRecords: allSavedPayrollHistory,
+                  liveOvertimeHours: useLiveMonthData
+                      ? (approvedOtForCalc?.hours ?? 0.0)
+                      : null,
+                  liveOvertimeAmount: useLiveMonthData
+                      ? (approvedOtForCalc?.amount ?? 0.0)
+                      : null,
                   preserveSavedLateWhenPolicyEmpty: true,
                 )
               : (hasWebBreakdown
@@ -2163,6 +2213,8 @@ class HrmsRepository {
                       sandwichPolicies: sandwichPolicies,
                       weeklySchedules: weeklySchedules,
                       rewardRecords: employeeRewards,
+                      statutorySettingsHistory: statutoryHistory,
+                      priorPayrollRecords: allSavedPayrollHistory,
                       liveOvertimeHours: useLiveMonthData
                           ? (approvedOtForCalc?.hours ?? 0.0)
                           : null,
@@ -2207,6 +2259,10 @@ class HrmsRepository {
           final recOtAmt =
               double.tryParse('${computed['overtimeAmount'] ?? 0}') ?? 0;
 
+          final otSummaryHours = otSummary != null
+              ? ((otSummary.minutes / 60.0) * 100).roundToDouble() / 100
+              : 0.0;
+
           return <String, dynamic>{
             ...computed,
             'bankName': pickBank(['bankName', 'bank_name']),
@@ -2215,7 +2271,7 @@ class HrmsRepository {
             'ifscCode': pickBank(['ifscCode', 'ifsc_code']).toUpperCase(),
             'otEligible': isOtEligible,
             'attendanceOtHours': isOtEligible
-                ? ((recOtHrs > 0 ? recOtHrs : (otSummary?.hours ?? 0)) * 100)
+                ? ((recOtHrs > 0 ? recOtHrs : otSummaryHours) * 100)
                         .roundToDouble() /
                     100
                 : 0.0,
@@ -3477,7 +3533,8 @@ class HrmsRepository {
       _api.post('/crm/conversations/$id/read');
 
   Future<Map<String, dynamic>> crmConversationDetail(String id) async {
-    final response = await _api.get('/crm/conversations/${Uri.encodeComponent(id)}');
+    final response =
+        await _api.get('/crm/conversations/${Uri.encodeComponent(id)}');
     final data = response['data'];
     return data is Map ? Map<String, dynamic>.from(data) : response;
   }
@@ -3492,7 +3549,8 @@ class HrmsRepository {
       );
 
   Future<Map<String, dynamic>> crmContactDetail(String idOrPhone) async {
-    final response = await _api.get('/crm/contacts/${Uri.encodeComponent(idOrPhone)}');
+    final response =
+        await _api.get('/crm/contacts/${Uri.encodeComponent(idOrPhone)}');
     final data = response['data'];
     return data is Map ? Map<String, dynamic>.from(data) : response;
   }

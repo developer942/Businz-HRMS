@@ -275,14 +275,25 @@ void main() {
         year: 2026,
         employees: [prodEmp, dispatchEmp, salesEmp],
         attendanceRecords: const [
-          // Live Dec 18 Manual Punch: 09:07 -> 19:05:33 = 599 mins (>570m -> 59m -> rounded 60m = 1.0h)
-          // Even though stored working_hours=9.23 (<9.5) and calculated_ot_hours=0!
+          // Live Dec 18 Manual Punch: 09:07 -> 19:05 IST = 598m, stored break-adjusted working_hours=9.23 (554m <= 570m -> 0m OT, matches Web AttendanceReportsView)
           {
             'employee_id': 'u-prod-1',
             'date': '2026-12-18',
             'check_in': '2026-12-18T03:37:00.000Z', // 09:07:00 IST
             'check_out': '2026-12-18T13:35:33.000Z', // 19:05:33 IST
             'working_hours': 9.23,
+            'calculated_ot_hours': 0,
+            'ot_status': 'None',
+            'status': 'Present',
+            'method': 'Manual Punch',
+          },
+          // Live Dec 19 Manual Punch: 09:07 -> 19:21 IST = 614m, stored break-adjusted working_hours=9.98 (599m > 570m -> 59m -> rounded 60m = 1.0h)
+          {
+            'employee_id': 'u-prod-1',
+            'date': '2026-12-19',
+            'check_in': '2026-12-19T03:37:00.000Z',
+            'check_out': '2026-12-19T13:51:00.000Z',
+            'working_hours': 9.98,
             'calculated_ot_hours': 0,
             'ot_status': 'None',
             'status': 'Present',
@@ -351,7 +362,7 @@ void main() {
 
       expect(entries, hasLength(2));
       final prodEntry = entries.firstWhere((e) => e.employeeId == 'VRM-003');
-      expect(prodEntry.dateIso, '2026-12-18');
+      expect(prodEntry.dateIso, '2026-12-19');
       expect(prodEntry.otHours, 1.0);
       expect(prodEntry.status, 'Logged'); // 'None' normalized to 'Logged'
       // Top-level salaryDetails GROSS 15000 / 31 days / 9 hrs = 53.76/hr * 1h = 53.76
@@ -489,7 +500,7 @@ void main() {
             'date': '2026-12-18',
             'checkIn': '2026-12-18T03:30:00.000Z', // 09:00 IST
             'checkOut': '2026-12-18T14:00:00.000Z', // 19:30 IST = 10h 30m (1h 30m OT)
-            'workingHours': 9.75, // stale 45m deducted
+            'workingHours': 10.5,
             'calculatedOtHours': 0, // stale 0
           },
         },
@@ -564,7 +575,7 @@ void main() {
         (tester) async {
       final nowIst = OvertimeCalculator.istNow();
       final dIso =
-          '${nowIst.year}-${nowIst.month.toString().padLeft(2, '0')}-05';
+          '${nowIst.year}-${nowIst.month.toString().padLeft(2, '0')}-${nowIst.day.toString().padLeft(2, '0')}';
 
       const hrUser = AppUser(
         id: 'u-hr',
@@ -608,8 +619,8 @@ void main() {
             'employee_id': 'u-prod-1',
             'date': dIso,
             'check_in': '${dIso}T03:37:00.000Z', // 09:07 IST
-            'check_out': '${dIso}T13:35:33.000Z', // 19:05:33 IST = 599m -> 1h 00m OT
-            'working_hours': 9.23,
+            'check_out': '${dIso}T13:35:33.000Z', // 19:05 IST = 9h 58m -> 1h 00m OT (rounded)
+            'working_hours': 9.97,
             'calculated_ot_hours': 0,
             'status': 'Present',
             'method': 'Manual Punch',
@@ -640,10 +651,10 @@ void main() {
       Navigator.of(tester.element(find.text('Not Eligible'))).pop();
       await tester.pumpAndSettle();
 
-      // Tap Production Manual Punch -> detail shows '9h 59m' working hours & '1h 00m (1.0 hrs)' OT
+      // Tap Production Manual Punch -> detail shows '9h 58m' working hours & '1h 00m (1.0 hrs)' OT
       await tester.tap(find.text('Prod Staff'));
       await tester.pumpAndSettle();
-      expect(find.text('9h 59m'), findsOneWidget);
+      expect(find.text('9h 58m'), findsOneWidget);
       expect(find.text('1h 00m (1.0 hrs)'), findsOneWidget);
       expect(find.text('Overtime Pay'), findsOneWidget);
     });
@@ -653,7 +664,7 @@ void main() {
         (tester) async {
       final nowIst = OvertimeCalculator.istNow();
       final dIso =
-          '${nowIst.year}-${nowIst.month.toString().padLeft(2, '0')}-05';
+          '${nowIst.year}-${nowIst.month.toString().padLeft(2, '0')}-${nowIst.day.toString().padLeft(2, '0')}';
 
       const prodUser = AppUser(
         id: 'u-prod-1',
@@ -679,7 +690,7 @@ void main() {
             'date': dIso,
             'check_in': '${dIso}T03:37:00.000Z',
             'check_out': '${dIso}T13:35:33.000Z',
-            'working_hours': 9.23,
+            'working_hours': 9.97,
             'calculated_ot_hours': 0,
             'status': 'Present',
             'method': 'Manual Punch',

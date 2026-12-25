@@ -10,6 +10,7 @@ import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/employee_filters.dart';
 import '../../../core/utils/file_share_helper.dart';
 import '../../../core/utils/overtime_calculator.dart';
+import '../../../core/utils/payroll_calculator.dart';
 import '../../../core/widgets/adaptive_components.dart';
 import '../../../core/widgets/businz_design_system.dart';
 import '../../auth/application/auth_controller.dart';
@@ -1307,6 +1308,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           );
         }
       }(),
+      repo.weeklySchedules().catchError((_) => <Map<String, dynamic>>[]),
     ]);
 
     final employees = excludeCeoEmployees(
@@ -1341,11 +1343,36 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       if (seenOtKeys.add(k)) otRecords.add(rec);
     }
 
-    // Build holiday ISO set
+    final weeklySchedules = results[7] as List<Map<String, dynamic>>;
+
+    // Build holiday ISO set (including multi-day holiday ranges)
     final holidayDates = <String>{};
     for (final h in holidays) {
-      final d = _isoDate(h['date'] ?? h['holiday_date']);
-      if (d.isNotEmpty) holidayDates.add(d);
+      if (h['isPaid'] == false) continue;
+      final startIso = _isoDate(
+          h['startDate'] ?? h['date'] ?? h['holidayDate'] ?? h['holiday_date']);
+      if (startIso.isEmpty) continue;
+      final startDt = DateTime.tryParse(startIso);
+      if (startDt == null) {
+        holidayDates.add(startIso);
+        continue;
+      }
+      final endIso = _isoDate(h['endDate'] ?? h['end_date']);
+      final endDt = endIso.isNotEmpty ? DateTime.tryParse(endIso) : null;
+      final daysCount = int.tryParse('${h['daysCount'] ?? 1}') ?? 1;
+      var effectiveEnd = startDt;
+      if (endDt != null && !endDt.isBefore(startDt)) {
+        effectiveEnd = endDt;
+      } else if (daysCount > 1) {
+        effectiveEnd = startDt.add(Duration(days: daysCount - 1));
+      }
+      var c = startDt;
+      var guard = 0;
+      while (!c.isAfter(effectiveEnd) && guard < 31) {
+        holidayDates.add(DateFormat('yyyy-MM-dd').format(c));
+        c = c.add(const Duration(days: 1));
+        guard++;
+      }
     }
 
     // Build employee lookup by code, uuid, and lower name
@@ -1468,8 +1495,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           designation: entry.designation,
         ),
       );
+      acc.totalMinutes += entry.effectiveOtMinutes;
       acc.totalHours =
-          ((acc.totalHours + entry.otHours) * 100).roundToDouble() / 100;
+          ((acc.totalMinutes / 60.0) * 100).roundToDouble() / 100;
       if (entry.showAmount && entry.amount != null) {
         acc.totalAmount =
             ((acc.totalAmount + entry.amount!) * 100).roundToDouble() / 100;
@@ -1483,7 +1511,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     for (final day in dates) {
       final dIso = DateFormat('yyyy-MM-dd').format(day);
       final dLabel = DateFormat('dd MMM yyyy').format(day);
-      final isSunday = day.weekday == DateTime.sunday;
+      final isWeeklyOff = PayrollCalculator.isDateWeeklyOff(
+          day, null, weeklySchedules);
       final isHoliday = holidayDates.contains(dIso);
       final isFuture = day.isAfter(todayFloor);
 
@@ -1534,14 +1563,20 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           final lateMins = int.tryParse(
                   '${att['late_duration_minutes'] ?? att['lateMinutes'] ?? 0}') ??
               0;
-          final lateStatus =
-              (att['late_status'] ?? att['lateStatus'] ?? '').toString().toLowerCase();
-          final isLate = stLower == 'late' ||
-              lateStatus.contains('late') ||
-              lateMins > 0;
+          final isLate = OvertimeCalculator.isEffectiveLateAttendanceRecord(att);
+          final methodLow =
+              (att['method'] ?? '').toString().trim().toLowerCase();
+          final isManualOverride = att['isCorrected'] == true ||
+              att['is_corrected'] == true ||
+              methodLow == 'manual punch' ||
+              methodLow == 'manual' ||
+              methodLow == 'manual correction';
           final isHalfDay = stLower.contains('half') ||
               stLower == 'hd' ||
-              (checkOut != '-' && workHrs > 0 && workHrs < 6.3);
+              (!isManualOverride &&
+                  checkOut != '-' &&
+                  workHrs > 0 &&
+                  workHrs < 6.3);
 
           if (stLower == 'absent') {
             absentRows.add(_ReportRow(
@@ -1620,7 +1655,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
               ));
             }
           }
-        } else if (!isSunday && !isHoliday && !isFuture) {
+        } else if (!isWeeklyOff && !isHoliday && !isFuture) {
           absentRows.add(_ReportRow(
             employeeId: code,
             employeeName: name,
@@ -1640,12 +1675,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
     final sortedOtAccs = otPerEmployee.values.toList()
       ..sort((a, b) {
-        final cmp = b.totalHours.compareTo(a.totalHours);
+        final cmp = b.totalMinutes.compareTo(a.totalMinutes);
         if (cmp != 0) return cmp;
         return a.employeeId.compareTo(b.employeeId);
       });
     final otRows = sortedOtAccs.map((acc) {
-      final durationStr = OvertimeCalculator.formatHoursAndMinutes(acc.totalHours);
+      final durationStr =
+          OvertimeCalculator.formatMinutesToHoursAndMinutes(acc.totalMinutes);
       final kpiHrs = OvertimeCalculator.formatKpiHours(acc.totalHours);
       final amtSuffix = acc.totalAmount > 0 ? ' · ${formatInr(acc.totalAmount)}' : '';
       return _ReportRow(
@@ -2458,7 +2494,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     final raw = (value ?? '').toString().trim();
     if (raw.isEmpty || raw == '--:--') return '-';
     final dt = DateTime.tryParse(raw);
-    if (dt != null) return DateFormat('hh:mm a').format(dt.toLocal());
+    if (dt != null) {
+      final ist = OvertimeCalculator.istNow(dt);
+      return DateFormat('hh:mm a').format(ist);
+    }
     return raw;
   }
 
@@ -2478,6 +2517,7 @@ class _OtAccumulator {
   final String employeeName;
   final String department;
   final String designation;
+  int totalMinutes = 0;
   double totalHours = 0;
   double totalAmount = 0;
   int days = 0;

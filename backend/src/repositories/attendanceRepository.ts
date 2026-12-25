@@ -773,12 +773,24 @@ export class AttendanceRepository {
         r.status === 'Half Day' ||
         r.status === 'Work From Home'
     ).length;
-    const lateCount = records.filter(
-      (r) =>
-        r.status === 'Late' ||
-        (r.lateDurationMinutes && r.lateDurationMinutes > 0) ||
-        (r.lateStatus && r.lateStatus.toLowerCase().includes('late') && r.lateStatus !== 'On Time')
-    ).length;
+    const isNonLateLabel = (val?: string | null): boolean => {
+      const low = String(val || '').trim().toLowerCase();
+      return !low || low === 'on time' || low === 'on-time' || low === 'ontime' || low === 'within grace' || low === 'early' || low === 'n/a' || low === 'none';
+    };
+    const lateCount = records.filter((r) => {
+      const stLow = String(r.status || '').trim().toLowerCase();
+      if (stLow === 'late') return true;
+      if (stLow === 'absent' || stLow === 'on leave' || stLow === 'holiday' || stLow === 'week off' || stLow === 'half day' || stLow === 'missing punch') {
+        return false;
+      }
+      if (stLow === 'present') {
+        if (Boolean((r as any).isCorrected) || isNonLateLabel(r.lateStatus) || (typeof r.lateDurationMinutes === 'number' && r.lateDurationMinutes <= 0)) {
+          return false;
+        }
+        return !isNonLateLabel(r.lateStatus);
+      }
+      return Boolean((r.lateDurationMinutes && r.lateDurationMinutes > 0) || !isNonLateLabel(r.lateStatus));
+    }).length;
     const onDutyCount = records.filter(
       (r) =>
         (r.status === 'On Duty' || r.method === 'Field Duty') &&

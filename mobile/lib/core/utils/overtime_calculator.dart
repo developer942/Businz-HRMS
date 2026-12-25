@@ -103,6 +103,9 @@ class DailyOvertimeEntry {
     required this.otHours,
     required this.status,
     required this.showAmount,
+    this.otMinutes = 0,
+    this.workedMinutes = 0,
+    this.paidWorkingMinutes = 540,
     this.amount,
     this.hourlyRate,
     this.multiplierLabel,
@@ -119,6 +122,9 @@ class DailyOvertimeEntry {
   final String checkOut;
   final double workingHours;
   final double otHours;
+  final int otMinutes;
+  final int workedMinutes;
+  final int paidWorkingMinutes;
   final String status;
   final bool showAmount;
   final double? amount;
@@ -126,6 +132,42 @@ class DailyOvertimeEntry {
   final String? multiplierLabel;
   final String? policySource;
   final String? formulaDescription;
+
+  int get effectiveOtMinutes => otMinutes > 0 ? otMinutes : (otHours * 60).round();
+}
+
+/// Consolidated per-employee monthly overtime summary mirroring Web
+/// `aggregateEmployeeOvertimeSummary` (`attendanceCalculationEngine.ts:183`).
+class EmployeeOvertimeSummary {
+  const EmployeeOvertimeSummary({
+    required this.employeeId,
+    required this.employeeName,
+    required this.department,
+    required this.designation,
+    required this.otDays,
+    required this.totalWorkedMinutes,
+    required this.totalStandardMinutes,
+    required this.totalOtMinutes,
+    required this.totalOtHours,
+    required this.totalOtAmount,
+    required this.showAmount,
+    required this.multiplierLabel,
+    required this.entries,
+  });
+
+  final String employeeId;
+  final String employeeName;
+  final String department;
+  final String designation;
+  final int otDays;
+  final int totalWorkedMinutes;
+  final int totalStandardMinutes;
+  final int totalOtMinutes;
+  final double totalOtHours;
+  final double totalOtAmount;
+  final bool showAmount;
+  final String multiplierLabel;
+  final List<DailyOvertimeEntry> entries;
 }
 
 /// Single-record policy-accurate OT evaluation mirroring Web
@@ -777,38 +819,173 @@ class OvertimeCalculator {
     return rounded.toStringAsFixed(2);
   }
 
+  /// Returns true when `lateStatus` represents an on-time, within-grace, early,
+  /// or non-applicable punch (never Late), mirroring Web `isNonLateAttendanceStatus`.
+  static bool isNonLateAttendanceStatus(dynamic lateStatus) {
+    final norm = (lateStatus ?? '').toString().trim().toLowerCase();
+    if (norm.isEmpty) return true;
+    return norm == 'on time' ||
+        norm == 'on-time' ||
+        norm == 'ontime' ||
+        norm == 'within grace' ||
+        norm == 'early' ||
+        norm == 'n/a' ||
+        norm == 'none';
+  }
+
+  /// Authoritative late-status classifier mirroring Web
+  /// `isEffectiveLateAttendanceRecord` (`attendanceCalculationEngine.ts:44`).
+  /// Prevents on-time / within-grace / corrected `Present` records with stale
+  /// `late_duration_minutes` from being falsely counted or displayed as `Late`.
+  static bool isEffectiveLateAttendanceRecord(Map<String, dynamic> rec) {
+    final statusNorm =
+        (rec['effectiveStatus'] ?? rec['status'] ?? '').toString().trim().toLowerCase();
+    if (statusNorm == 'absent' ||
+        statusNorm == 'on leave' ||
+        statusNorm == 'paid leave' ||
+        statusNorm == 'unpaid leave' ||
+        statusNorm == 'pending leave' ||
+        statusNorm == 'holiday' ||
+        statusNorm == 'week off' ||
+        statusNorm == 'weekoff' ||
+        statusNorm == 'wo' ||
+        statusNorm == 'half day' ||
+        statusNorm == 'half-day' ||
+        statusNorm == 'hd' ||
+        statusNorm == 'mu' ||
+        statusNorm == 'missed punch-out' ||
+        statusNorm == 'missing punch') {
+      return false;
+    }
+    if (statusNorm == 'late') return true;
+    final rawLateStatus = rec['lateStatus'] ?? rec['late_status'];
+    final lateMinsRaw = rec['lateDurationMinutes'] ?? rec['late_duration_minutes'];
+    final parsedLateMins = lateMinsRaw != null ? double.tryParse('$lateMinsRaw') : null;
+    final hasExplicitZeroLateMins = parsedLateMins != null && parsedLateMins <= 0;
+    final isCorrected = rec['isCorrected'] == true || rec['is_corrected'] == true;
+    final methodLow = (rec['method'] ?? '').toString().trim().toLowerCase();
+    final isManualOverride = isCorrected ||
+        methodLow == 'manual punch' ||
+        methodLow == 'manual correction' ||
+        methodLow == 'manual override';
+
+    if (statusNorm == 'present') {
+      if (isManualOverride ||
+          isNonLateAttendanceStatus(rawLateStatus) ||
+          hasExplicitZeroLateMins) {
+        return false;
+      }
+      return rawLateStatus != null && !isNonLateAttendanceStatus(rawLateStatus);
+    }
+    if (parsedLateMins != null && parsedLateMins > 0) return true;
+    return rawLateStatus != null && !isNonLateAttendanceStatus(rawLateStatus);
+  }
+
   /// Resolves exact worked integer minutes for an attendance record strictly
-  /// mirroring Web `buildEmployeeMonthlyAttendanceOtReport` (`attendanceCalculationEngine.ts:4004-4029`)
-  /// & `resolveOvernightAttendanceSession`:
-  /// - ALWAYS prefers exact `checkIn` → `checkOut` timestamp elapsed minutes FIRST
-  ///   (matching Web so Manual Punches whose stored `working_hours` had 45m deducted
-  ///   or drifted by rounding still compute exact Web OT minutes!).
-  /// - Deducts break minutes ONLY when `breakDurationMinutes`/`breakMinutes` > 0 on record.
-  /// - Falls back to stored `working_hours` ONLY when checkIn/checkOut are missing/invalid.
+  /// mirroring Web `AttendanceReportsView.tsx:572-597` (`evaluateOvertimeReportRow`):
+  /// 1. Computes IST wall-clock minute-precision elapsed minutes from `checkIn` → `checkOut`
+  ///    (matching Web `HRMSContext.tsx:dbTimestampToLocalHHMM` which strips seconds to HH:MM).
+  /// 2. Deducts explicit break minutes when `breakDurationMinutes`/`breakMinutes` > 0.
+  /// 3. If stored `working_hours` already reflects a break deduction
+  ///    (`storedWhMins > 0 && explicitBreakMins <= 0 && storedWhMins < sessionWorkedMins - 1`),
+  ///    respects the break-adjusted stored minutes so Manual Punch rows match Web 100%.
+  /// 4. Falls back to stored `working_hours` when checkIn/checkOut are missing/invalid.
   static int resolveWorkedMinutes(Map<String, dynamic> rec) {
+    final storedHours = _num(
+      rec['workingHours'] ?? rec['working_hours'] ?? rec['workHours'],
+    );
+    final storedWhMins = storedHours > 0 ? (storedHours * 60 + 1e-9).round() : 0;
+    final explicitBreakMins = _num(
+      rec['breakDurationMinutes'] ??
+          rec['break_duration_minutes'] ??
+          rec['breakMinutes'] ??
+          rec['break_minutes'],
+    ).round();
+
     final checkInRaw = (rec['checkIn'] ?? rec['check_in'] ?? '').toString().trim();
     final checkOutRaw =
         (rec['checkOut'] ?? rec['check_out'] ?? '').toString().trim();
     if (_hasPunchTime(checkInRaw) && _hasPunchTime(checkOutRaw)) {
       final elapsedMins = _computeElapsedMinutes(checkInRaw, checkOutRaw);
       if (elapsedMins != null && elapsedMins > 0 && elapsedMins <= 18 * 60) {
-        final breakMins = _num(
-          rec['breakDurationMinutes'] ??
-              rec['break_duration_minutes'] ??
-              rec['breakMinutes'] ??
-              rec['break_minutes'],
-        ).round();
-        final deductedBreak =
-            breakMins > 0 ? (breakMins < elapsedMins ? breakMins : elapsedMins) : 0;
-        return (elapsedMins - deductedBreak).clamp(0, 18 * 60);
+        final deductedBreak = explicitBreakMins > 0
+            ? (explicitBreakMins < elapsedMins ? explicitBreakMins : elapsedMins)
+            : 0;
+        final sessionWorkedMins =
+            (elapsedMins - deductedBreak).clamp(0, 18 * 60);
+        if (storedWhMins > 0 &&
+            explicitBreakMins <= 0 &&
+            storedWhMins < sessionWorkedMins - 1) {
+          return storedWhMins;
+        }
+        return sessionWorkedMins;
       }
     }
 
-    final stored = _num(
-      rec['workingHours'] ?? rec['working_hours'] ?? rec['workHours'],
-    );
-    if (stored > 0) return (stored * 60 + 1e-9).round();
+    if (storedWhMins > 0) return storedWhMins;
     return 0;
+  }
+
+  /// Aggregates deduplicated daily overtime entries into consolidated per-employee
+  /// monthly summaries using exact integer minute summation (matching Web
+  /// `aggregateEmployeeOvertimeSummary`).
+  static List<EmployeeOvertimeSummary> aggregateByEmployee(
+    List<DailyOvertimeEntry> entries,
+  ) {
+    final grouped = <String, List<DailyOvertimeEntry>>{};
+    for (final entry in entries) {
+      final key = entry.employeeId.trim().toLowerCase();
+      if (key.isEmpty) continue;
+      grouped.putIfAbsent(key, () => <DailyOvertimeEntry>[]).add(entry);
+    }
+
+    final summaries = <EmployeeOvertimeSummary>[];
+    for (final list in grouped.values) {
+      final first = list.first;
+      var totalWorkedMins = 0;
+      var totalStdMins = 0;
+      var totalOtMins = 0;
+      var totalAmt = 0.0;
+      var anyAmount = false;
+      final mults = <String>{};
+
+      for (final e in list) {
+        totalWorkedMins += e.workedMinutes > 0
+            ? e.workedMinutes
+            : (e.workingHours * 60).round();
+        totalStdMins += e.paidWorkingMinutes > 0 ? e.paidWorkingMinutes : 540;
+        totalOtMins += e.effectiveOtMinutes;
+        if (e.showAmount && e.amount != null) {
+          anyAmount = true;
+          totalAmt += e.amount!;
+        }
+        final m = (e.multiplierLabel ?? '').trim();
+        if (m.isNotEmpty) mults.add(m);
+      }
+
+      summaries.add(
+        EmployeeOvertimeSummary(
+          employeeId: first.employeeId,
+          employeeName: first.employeeName,
+          department: first.department,
+          designation: first.designation,
+          otDays: list.length,
+          totalWorkedMinutes: totalWorkedMins,
+          totalStandardMinutes: totalStdMins,
+          totalOtMinutes: totalOtMins,
+          totalOtHours: _round2(totalOtMins / 60.0),
+          totalOtAmount: _round2(totalAmt),
+          showAmount: anyAmount,
+          multiplierLabel: mults.length == 1
+              ? mults.first
+              : (mults.length > 1 ? 'Mixed Rates' : '1x Salary'),
+          entries: list,
+        ),
+      );
+    }
+
+    summaries.sort((a, b) => a.employeeId.compareTo(b.employeeId));
+    return summaries;
   }
 
   /// Resolves worked hours for an attendance record mirroring Web
@@ -856,6 +1033,7 @@ class OvertimeCalculator {
     if (!masterOtEnabled) return const <DailyOvertimeEntry>[];
 
     final empById = <String, Map<String, dynamic>>{};
+    final inactiveEmpKeys = <String>{};
     for (final emp in employees) {
       if (isCeoEmployeeRecord(emp)) continue;
       final code = (emp['employeeId'] ?? emp['employee_id'] ?? '')
@@ -863,6 +1041,13 @@ class OvertimeCalculator {
           .trim()
           .toLowerCase();
       final uuid = (emp['id'] ?? '').toString().trim().toLowerCase();
+      final stLow =
+          (emp['status'] ?? emp['account_status'] ?? '').toString().trim().toLowerCase();
+      final isInactive = stLow.isNotEmpty && stLow != 'active';
+      if (isInactive) {
+        if (code.isNotEmpty) inactiveEmpKeys.add(code);
+        if (uuid.isNotEmpty) inactiveEmpKeys.add(uuid);
+      }
       if (code.isNotEmpty) empById[code] = emp;
       if (uuid.isNotEmpty) empById[uuid] = emp;
     }
@@ -1011,6 +1196,12 @@ class OvertimeCalculator {
           ? empById[rawEmp.toLowerCase()]
           : (filterNorm.isNotEmpty ? filterEmp : null);
       if (emp != null && isCeoEmployeeRecord(emp)) continue;
+      // Mirror Web AttendanceReportsView: company-wide OT view scopes strictly to Active staff
+      if (filterNorm.isEmpty &&
+          rawEmp.isNotEmpty &&
+          inactiveEmpKeys.contains(rawEmp.toLowerCase())) {
+        continue;
+      }
       if (!matchesFilter(rawEmp, emp)) continue;
 
       final canonicalCode = (emp?['employeeId'] ??
@@ -1190,7 +1381,11 @@ class OvertimeCalculator {
       } else if (rec != null && !rejectedOtReqKeys.contains(key)) {
         final attStatusLow =
             (rec['status'] ?? '').toString().trim().toLowerCase();
-        if (attStatusLow == 'absent' || attStatusLow == 'on leave') {
+        if (attStatusLow == 'absent' ||
+            attStatusLow == 'on leave' ||
+            attStatusLow == 'holiday' ||
+            attStatusLow == 'week off' ||
+            attStatusLow == 'weekoff') {
           continue;
         }
         final recOtApprovalStatus =
@@ -1208,24 +1403,9 @@ class OvertimeCalculator {
           final maxCap = dateEligibility.maxDailyOt > 0
               ? dateEligibility.maxDailyOt
               : _num(overtimePolicy?['maximumDailyOtHours']);
-          final isHolidayOrWeekOff = attStatusLow == 'holiday' ||
-              attStatusLow == 'week off' ||
-              rec['isHoliday'] == true ||
-              rec['isWeeklyOff'] == true;
           if (approvedExplicit > 0) {
             otHrs = approvedExplicit;
             otMinutes = (approvedExplicit * 60).round();
-          } else if (isHolidayOrWeekOff && workedMinutes > 0) {
-            var rawMins = workedMinutes;
-            if (dateEligibility.roundOtToNearest30Mins) {
-              rawMins = roundOtMinutesToNearest30MidpointDown(rawMins);
-            }
-            if (enforceCap && maxCap > 0) {
-              final capMins = (maxCap * 60).round();
-              if (rawMins > capMins) rawMins = capMins;
-            }
-            otMinutes = rawMins;
-            otHrs = _round2(rawMins / 60.0);
           } else {
             final dailyOt = calculateDailyOvertimeFromWorkedMinutes(
               workedMinutes: workedMinutes,
@@ -1309,6 +1489,9 @@ class OvertimeCalculator {
           checkOut: checkOut,
           workingHours: _round2(workHrs),
           otHours: otHrs,
+          otMinutes: otMinutes ?? (otHrs * 60).round(),
+          workedMinutes: workedMinutes,
+          paidWorkingMinutes: paidWorkingMins,
           status: status,
           showAmount: true,
           amount: calc.overtimeAmount,
@@ -1357,6 +1540,7 @@ class OvertimeCalculator {
         overtimePolicy == null || _parseBool(overtimePolicy['enabled'], true);
 
     final empById = <String, Map<String, dynamic>>{};
+    final inactiveEmpKeys = <String>{};
     for (final emp in employees) {
       if (isCeoEmployeeRecord(emp)) continue;
       final code = (emp['employeeId'] ?? emp['employee_id'] ?? '')
@@ -1364,6 +1548,13 @@ class OvertimeCalculator {
           .trim()
           .toLowerCase();
       final uuid = (emp['id'] ?? '').toString().trim().toLowerCase();
+      final stLow =
+          (emp['status'] ?? emp['account_status'] ?? '').toString().trim().toLowerCase();
+      final isInactive = stLow.isNotEmpty && stLow != 'active';
+      if (isInactive) {
+        if (code.isNotEmpty) inactiveEmpKeys.add(code);
+        if (uuid.isNotEmpty) inactiveEmpKeys.add(uuid);
+      }
       if (code.isNotEmpty) empById[code] = emp;
       if (uuid.isNotEmpty) empById[uuid] = emp;
     }
@@ -1649,7 +1840,11 @@ class OvertimeCalculator {
 
     final attStatusLow =
         (record['status'] ?? '').toString().trim().toLowerCase();
-    if (attStatusLow == 'absent' || attStatusLow == 'on leave') {
+    if (attStatusLow == 'absent' ||
+        attStatusLow == 'on leave' ||
+        attStatusLow == 'holiday' ||
+        attStatusLow == 'week off' ||
+        attStatusLow == 'weekoff') {
       return SingleRecordOtResult(
         isEligible: true,
         isCeo: false,
@@ -1782,34 +1977,17 @@ class OvertimeCalculator {
         final maxCap = elig.maxDailyOt > 0
             ? elig.maxDailyOt
             : _num(overtimePolicy?['maximumDailyOtHours']);
-        final isHolidayOrWeekOff = attStatusLow == 'holiday' ||
-            attStatusLow == 'week off' ||
-            record['isHoliday'] == true ||
-            record['isWeeklyOff'] == true;
-        if (isHolidayOrWeekOff) {
-          var rawMins = workedMinutes;
-          if (elig.roundOtToNearest30Mins) {
-            rawMins = roundOtMinutesToNearest30MidpointDown(rawMins);
-          }
-          if (enforceCap && maxCap > 0) {
-            final capMins = (maxCap * 60).round();
-            if (rawMins > capMins) rawMins = capMins;
-          }
-          otMinutes = rawMins;
-          otHours = _round2(rawMins / 60.0);
-        } else {
-          final daily = calculateDailyOvertimeFromWorkedMinutes(
-            workedMinutes: workedMinutes,
-            paidWorkingMinutes: elig.paidWorkingMinutes,
-            eligibilityMinutes: elig.otEligibleAfterMinutes,
-            roundToNearest30Minutes: elig.roundOtToNearest30Mins,
-            otEligible: true,
-            enforceDailyOtCap: enforceCap,
-            maxDailyOtHours: maxCap > 0 ? maxCap : null,
-          );
-          otMinutes = daily.otMinutes;
-          otHours = daily.otHours;
-        }
+        final daily = calculateDailyOvertimeFromWorkedMinutes(
+          workedMinutes: workedMinutes,
+          paidWorkingMinutes: elig.paidWorkingMinutes,
+          eligibilityMinutes: elig.otEligibleAfterMinutes,
+          roundToNearest30Minutes: elig.roundOtToNearest30Mins,
+          otEligible: true,
+          enforceDailyOtCap: enforceCap,
+          maxDailyOtHours: maxCap > 0 ? maxCap : null,
+        );
+        otMinutes = daily.otMinutes;
+        otHours = daily.otHours;
       }
     }
 
@@ -1868,21 +2046,33 @@ class OvertimeCalculator {
         !low.contains('none');
   }
 
+  /// Computes elapsed minutes strictly mirroring Web `HRMSContext.tsx:dbTimestampToLocalHHMM`
+  /// + `AttendanceReportsView.tsx:getRecordWorkingDuration`:
+  /// - Truncates ISO TIMESTAMPTZ timestamps to IST (`Asia/Kolkata`) wall-clock `HH:MM`
+  ///   (minute precision, stripping seconds) before taking `out - in`, so Face Scan
+  ///   records produce the EXACT same worked minutes and OT minutes as Web!
+  /// - Supports overnight shifts across midnight up to 18 hours.
   static int? _computeElapsedMinutes(String checkInRaw, String checkOutRaw) {
-    // 1. Try ISO / full datetime parsing first
+    // 1. ISO / full datetime timestamps -> convert to IST HH:MM (seconds stripped)
     final inDt = DateTime.tryParse(checkInRaw);
     final outDt = DateTime.tryParse(checkOutRaw);
     if (inDt != null && outDt != null) {
-      var diffMs = outDt.millisecondsSinceEpoch - inDt.millisecondsSinceEpoch;
-      if (diffMs < 0) {
-        final rolledMs = diffMs + const Duration(hours: 24).inMilliseconds;
-        if (rolledMs > 0 && rolledMs <= 18 * 60 * 60 * 1000) {
-          diffMs = rolledMs;
+      final inIst = inDt.toUtc().add(const Duration(hours: 5, minutes: 30));
+      final outIst = outDt.toUtc().add(const Duration(hours: 5, minutes: 30));
+      final inMinUtc = DateTime.utc(
+          inIst.year, inIst.month, inIst.day, inIst.hour, inIst.minute);
+      final outMinUtc = DateTime.utc(
+          outIst.year, outIst.month, outIst.day, outIst.hour, outIst.minute);
+      var diffMins = outMinUtc.difference(inMinUtc).inMinutes;
+      if (diffMins < 0) {
+        final rolled = diffMins + 24 * 60;
+        if (rolled > 0 && rolled <= 18 * 60) {
+          diffMins = rolled;
         } else {
           return null;
         }
       }
-      return (diffMs / 60000).round();
+      return diffMins;
     }
 
     // 2. Parse wall-clock time strings ("09:30 AM", "19:25", "10:08:10")

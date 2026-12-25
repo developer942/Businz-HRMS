@@ -23,6 +23,7 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
   late int _month;
   late int _year;
   String _search = '';
+  bool _employeeSummaryView = false;
   late Future<_OvertimeScreenData> _future;
 
   @override
@@ -288,14 +289,24 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
                           e.dateIso.contains(q);
                     }).toList(growable: false);
 
+              final totalOtMinutes = entries.fold<int>(
+                0,
+                (sum, e) => sum + e.effectiveOtMinutes,
+              );
               final totalHours =
-                  entries.fold<double>(0, (sum, e) => sum + e.otHours);
+                  ((totalOtMinutes / 60.0) * 100).roundToDouble() / 100;
               final eligibleEntries =
                   entries.where((e) => e.showAmount).toList(growable: false);
-              final totalAmount = eligibleEntries.fold<double>(
-                0,
-                (sum, e) => sum + (e.amount ?? 0),
-              );
+              final totalAmount = (eligibleEntries.fold<double>(
+                        0,
+                        (sum, e) => sum + (e.amount ?? 0),
+                      ) *
+                      100)
+                  .roundToDouble() /
+                  100;
+              final employeeSummaries = data.isManagementView
+                  ? OvertimeCalculator.aggregateByEmployee(entries)
+                  : const <EmployeeOvertimeSummary>[];
 
               // Show OT Amount summary ONLY when the user (or at least one
               // visible employee in management view) is covered by Web OT Policy.
@@ -318,6 +329,15 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
                         onChanged: (v) => setState(() => _search = v),
                       ),
                       const SizedBox(height: 10),
+                      AdaptiveSegmentedControl<bool>(
+                        values: const [false, true],
+                        selected: _employeeSummaryView,
+                        labelBuilder: (isSummary) =>
+                            isSummary ? 'Employee Total' : 'Daily Log',
+                        onChanged: (v) =>
+                            setState(() => _employeeSummaryView = v),
+                      ),
+                      const SizedBox(height: 10),
                     ],
 
                     // Clean Pure-White Summary Strip
@@ -330,7 +350,7 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
                             value: OvertimeCalculator.formatKpiHours(totalHours),
                             unitOrSecondary: 'h',
                             subtitle:
-                                '${OvertimeCalculator.formatHoursAndMinutes(totalHours)} · ${entries.length} ${entries.length == 1 ? 'day' : 'days'}',
+                                '${OvertimeCalculator.formatMinutesToHoursAndMinutes(totalOtMinutes)} · ${entries.length} ${entries.length == 1 ? 'day' : 'days'}',
                             icon: Icons.more_time_rounded,
                             pastelColor: AppTokens.pastelLavender,
                             accentColor: AppTokens.violet,
@@ -339,7 +359,7 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
                             label: 'OT Amount',
                             value: formatInr(totalAmount),
                             subtitle: data.isManagementView
-                                ? '${eligibleEntries.length} policy-eligible'
+                                ? '${employeeSummaries.length} ${employeeSummaries.length == 1 ? 'employee' : 'employees'}'
                                 : (data.selfEligibility?.defaultMultiplier ??
                                     'OT Policy Applied'),
                             icon: Icons.currency_rupee_rounded,
@@ -436,6 +456,12 @@ class _OvertimeScreenState extends ConsumerState<OvertimeScreen> {
                             ? data.selfEligibility!.reason
                             : 'No eligible daily overtime entries found for $periodLabel.',
                       )
+                    else if (data.isManagementView && _employeeSummaryView)
+                      ...employeeSummaries.map(
+                        (summary) => _EmployeeOvertimeSummaryCard(
+                          summary: summary,
+                        ),
+                      )
                     else
                       ...entries.map(
                         (entry) => _DailyOvertimeCard(
@@ -473,7 +499,10 @@ class _DailyOvertimeCard extends StatelessWidget {
     final clean = raw.trim();
     if (clean.isEmpty || clean == '--:--') return '';
     final dt = DateTime.tryParse(clean);
-    if (dt != null) return DateFormat('hh:mm a').format(dt.toLocal());
+    if (dt != null) {
+      final ist = OvertimeCalculator.istNow(dt);
+      return DateFormat('hh:mm a').format(ist);
+    }
     return clean;
   }
 
@@ -591,7 +620,8 @@ class _DailyOvertimeCard extends StatelessWidget {
                 ),
               ),
               Text(
-                OvertimeCalculator.formatHoursAndMinutes(entry.otHours),
+                OvertimeCalculator.formatMinutesToHoursAndMinutes(
+                    entry.effectiveOtMinutes),
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                       color: scheme.onSurfaceVariant,
                       fontWeight: FontWeight.w600,
@@ -601,6 +631,114 @@ class _DailyOvertimeCard extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   formatInr(entry.amount!),
+                  style: AppTokens.kpiStyle(
+                    context,
+                    size: 14,
+                    color: AppTokens.brandPrimary,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmployeeOvertimeSummaryCard extends StatelessWidget {
+  const _EmployeeOvertimeSummaryCard({required this.summary});
+
+  final EmployeeOvertimeSummary summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: BorderRadius.circular(AppTokens.radiusCard),
+        border: Border.all(color: scheme.outlineVariant),
+        boxShadow: AppTokens.cardShadow(context),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: AppTokens.pastelFor(context, AppTokens.pastelMint),
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: const Icon(
+              Icons.person_outline_rounded,
+              color: AppTokens.brandPrimary,
+              size: 20,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  summary.employeeName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14.5,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  [
+                    summary.employeeId,
+                    if (summary.department.isNotEmpty) summary.department,
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${summary.otDays} ${summary.otDays == 1 ? 'OT day' : 'OT days'} · Worked ${OvertimeCalculator.formatMinutesToHoursAndMinutes(summary.totalWorkedMinutes)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                '+${OvertimeCalculator.formatMinutesToHoursAndMinutes(summary.totalOtMinutes)}',
+                style: AppTokens.kpiStyle(
+                  context,
+                  size: 15.5,
+                  color: AppTokens.violet,
+                ),
+              ),
+              Text(
+                '${OvertimeCalculator.formatKpiHours(summary.totalOtHours)} hrs',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+              if (summary.showAmount) ...[
+                const SizedBox(height: 2),
+                Text(
+                  formatInr(summary.totalOtAmount),
                   style: AppTokens.kpiStyle(
                     context,
                     size: 14,

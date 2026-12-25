@@ -1,6 +1,8 @@
 import 'package:intl/intl.dart';
 
 import 'amount_in_words.dart';
+import 'overtime_calculator.dart';
+import 'statutory_formula_engine.dart';
 
 /// Shared Calendar-Day Payroll Attendance & Salary Proration Calculator.
 ///
@@ -30,6 +32,8 @@ class PayrollCalculator {
     List<Map<String, dynamic>>? sandwichPolicies,
     List<Map<String, dynamic>>? weeklySchedules,
     List<Map<String, dynamic>>? rewardRecords,
+    List<Map<String, dynamic>>? statutorySettingsHistory,
+    List<Map<String, dynamic>>? priorPayrollRecords,
     double? liveOvertimeHours,
     double? liveOvertimeAmount,
     bool preserveSavedLateWhenPolicyEmpty = false,
@@ -809,7 +813,12 @@ class PayrollCalculator {
           otAmount,
     );
 
-    // Statutory EPF (12% of Basic+DA+Conv) & ESIC (0.75% of Gross when regular gross <= limit)
+    // Statutory EPF, ESIC & PT: mirror Web `policyEngine.ts:2070-2220` strictly,
+    // supporting dynamic `statutory_settings` (`WAGE_PERCENT`, `EPF_RATE`,
+    // `EPF_LIMIT`, `ESIC_RATE`, `ESIC_LIMIT`), `WAGES`, `MIN`/`MAX`/`CEIL`,
+    // `eligibilityLimitMode: SETTING`, and ESIC half-yearly contribution period
+    // continuation (Apr–Sep, Oct–Mar), while preserving 100% backward
+    // compatibility for legacy non-formula setups.
     final pfPolicy = payrollConfig != null && payrollConfig['pfPolicy'] is Map
         ? Map<String, dynamic>.from(payrollConfig['pfPolicy'] as Map)
         : const <String, dynamic>{};
@@ -819,39 +828,134 @@ class PayrollCalculator {
             : const <String, dynamic>{};
     final pfActive = pfPolicy['active'] != false;
     final esicActive = esicPolicy['active'] != false;
-    final pfRate = _firstPositive([pfPolicy['percentage'], 12.0]);
-    final esicRate = _firstPositive([esicPolicy['percentage'], 0.75]);
-    final esicLimit = _firstPositive([esicPolicy['grossSalaryLimit'], 21000.0]);
+    final asOfDateIso =
+        StatutoryFormulaEngine.getPayrollMonthEndDateIso(safeMonth, year);
+    final statutoryValues = StatutoryFormulaEngine.resolveStatutorySettingsAsOf(
+      statutorySettingsHistory,
+      asOfDateIso,
+    );
+    final pfRate = _firstPositive(
+        [pfPolicy['percentage'], statutoryValues['EPF_RATE'], 12.0]);
+    final esicRate = _firstPositive(
+        [esicPolicy['percentage'], statutoryValues['ESIC_RATE'], 0.75]);
+    final esicLimit = _firstPositive(
+        [esicPolicy['grossSalaryLimit'], statutoryValues['ESIC_LIMIT'], 21000.0]);
     final regularGrossExclOt =
         (grossSalary - otAmount).clamp(0.0, double.infinity);
 
-    final pfBase = payableBasic + payableDa + payableConv;
-    final epfDeduction = (withPf && pfActive && pfBase > 0)
-        ? _round2(pfBase * (pfRate / 100.0))
-        : 0.0;
-    final esicCovered = _isEsicCovered(
+    final rawComponentsList = payrollConfig?['components'] is List
+        ? (payrollConfig!['components'] as List)
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+
+    final wagePercent = statutoryValues['WAGE_PERCENT'] ?? 50.0;
+    final fullMonthWagesBreakdown =
+        StatutoryFormulaEngine.computeStatutoryWages(
+      earningAmounts: {
+        'BASIC': fullBasic,
+        'DA': fullDa,
+        'HRA': fullHra,
+        'CONV': fullConv,
+        'CONVEYANCE': fullConv,
+        'OT': 0.0,
+      },
+      components: rawComponentsList,
+      wagePercent: wagePercent,
+    );
+    final earnedWagesBreakdown = StatutoryFormulaEngine.computeStatutoryWages(
+      earningAmounts: {
+        'BASIC': payableBasic,
+        'DA': payableDa,
+        'HRA': payableHra,
+        'CONV': payableConv,
+        'CONVEYANCE': payableConv,
+        'OT': otAmount,
+        'OVERTIME': otAmount,
+        if (attendanceBonus > 0) 'ATTENDANCE_BONUS': attendanceBonus,
+      },
+      components: rawComponentsList,
+      wagePercent: wagePercent,
+    );
+
+    final esicPeriodInfo =
+        StatutoryFormulaEngine.getEsicContributionPeriod(safeMonth, year);
+    var detectedEsicContinuation = false;
+    if (priorPayrollRecords != null &&
+        priorPayrollRecords.isNotEmpty &&
+        esicPeriodInfo.priorMonths.isNotEmpty) {
+      for (final pr in priorPayrollRecords) {
+        final rEmp = (pr['employeeId'] ?? pr['employee_id'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        if (rEmp.isEmpty || (rEmp != empCode && rEmp != empUuid)) continue;
+        final rMonth = _parsePayrollMonthNum(pr['payrollMonth'] ?? pr['month']);
+        final rYear =
+            int.tryParse('${pr['payrollYear'] ?? pr['year'] ?? ''}') ?? 0;
+        final inPeriod = esicPeriodInfo.priorMonths
+            .any((pm) => pm.month == rMonth && pm.year == rYear);
+        if (!inPeriod) continue;
+        final priorEsi =
+            _num(pr['esiDeduction'] ?? pr['esicAmount'] ?? pr['esic_amount']);
+        if (priorEsi > 0 || pr['esicCovered'] == true) {
+          detectedEsicContinuation = true;
+          break;
+        }
+      }
+    }
+
+    final formulaContext = <String, Object?>{
+      'BASIC': payableBasic,
+      'DA': payableDa,
+      'CONV': payableConv,
+      'CONVEYANCE': payableConv,
+      'HRA': payableHra,
+      'OT': otAmount,
+      'OVERTIME': otAmount,
+      'GROSS': grossSalary,
+      'CTC': monthlyCtc,
+      'WAGES': earnedWagesBreakdown.wagesScaled,
+      'ATTENDANCE_BONUS': attendanceBonus,
+      'BONUS': bonus,
+      'REWARD': rewardEarnings,
+      'WORKING_DAYS': scheduledWorkingDays.toDouble(),
+      'PAID_DAYS': totalPaidDays,
+      'UNPAID_DAYS': lopDays,
+      'DAILY_SALARY':
+          calendarDays > 0 ? _round2(monthlyCtc / calendarDays) : 0.0,
+      ...statutoryValues,
+    };
+
+    final statEval = _evaluateStatutoryComponents(
+      components: rawComponentsList,
       withPf: withPf,
+      pfActive: pfActive,
       esicActive: esicActive,
+      pfRate: pfRate,
+      esicRate: esicRate,
+      esicLimit: esicLimit,
+      payableBasic: payableBasic,
+      payableDa: payableDa,
+      payableConv: payableConv,
       grossSalary: grossSalary,
       regularGrossExclOt: regularGrossExclOt,
       monthlyCtc: monthlyCtc,
       fullBasic: fullBasic,
-      esicLimit: esicLimit,
-      payrollConfig: payrollConfig,
+      fullMonthWages: fullMonthWagesBreakdown.wages,
+      statutoryValues: statutoryValues,
+      formulaContext: formulaContext,
       empCode: empCode,
       empUuid: empUuid,
-    );
-    final esiDeduction =
-        esicCovered ? _round2(grossSalary * (esicRate / 100.0)) : 0.0;
-
-    // Professional Tax: mirror Web policyEngine.ts:2123-2148 strictly!
-    // When `payrollConfig.components` configures active statutory deductions
-    // (PF / ESIC / PT), Web uses ONLY the active PT component (if any) and does
-    // NOT fall back to legacy `enableProfessionalTax` / `standardPtAmount`.
-    final double pt = _resolveProfessionalTax(
+      isEsicContinuation: detectedEsicContinuation,
       payrollConfig: payrollConfig,
-      grossSalary: grossSalary,
     );
+    final epfDeduction = statEval.epfDeduction;
+    final esiDeduction = statEval.esiDeduction;
+    final double pt = statEval.professionalTax;
+    final epfDescription = statEval.epfDescription;
+    final esiDescription = statEval.esiDescription;
 
     // Late Attendance Deduction: recompute LIVE from active attendance policy
     // AND per-employee/per-record assigned shift start time, matching Web
@@ -1013,13 +1117,13 @@ class PayrollCalculator {
         if (epfDeduction > 0)
           {
             'name': "Employees' Provident Fund",
-            'description': '12% of Basic + DA + Conveyance',
+            'description': epfDescription,
             'amount': epfDeduction,
           },
         if (esiDeduction > 0)
           {
             'name': "Employees' State Insurance Corporation",
-            'description': '0.75% of Gross Salary',
+            'description': esiDescription,
             'amount': esiDeduction,
           },
       ] else ...[
@@ -1391,6 +1495,11 @@ class PayrollCalculator {
 
     final rawComponents = payrollConfig?['components'];
     if (rawComponents is List && rawComponents.isNotEmpty) {
+      var hasActiveEarnings = false;
+      double cfgBasic = 0;
+      double cfgHra = 0;
+      double cfgDa = 0;
+      double cfgConv = 0;
       for (final item in rawComponents) {
         if (item is! Map) continue;
         if (item['active'] != true) continue;
@@ -1410,20 +1519,30 @@ class PayrollCalculator {
         final name = (item['name'] ?? '').toString().trim();
         final lower = name.toLowerCase();
         if (code == 'BASIC' || lower.contains('basic')) {
-          basicPct = val;
+          cfgBasic = val;
+          hasActiveEarnings = true;
           if (name.isNotEmpty) basicName = name;
         } else if (code == 'HRA' || lower.contains('house rent')) {
-          hraPct = val;
+          cfgHra = val;
+          hasActiveEarnings = true;
           if (name.isNotEmpty) hraName = name;
         } else if (code == 'DA' || lower.contains('dearness')) {
-          daPct = val;
+          cfgDa = val;
+          hasActiveEarnings = true;
           if (name.isNotEmpty) daName = name;
         } else if (code == 'CONV' ||
             code == 'CONVEYANCE' ||
             lower.contains('conveyance')) {
-          convPct = val;
+          cfgConv = val;
+          hasActiveEarnings = true;
           if (name.isNotEmpty) convName = name;
         }
+      }
+      if (hasActiveEarnings) {
+        basicPct = cfgBasic;
+        hraPct = cfgHra;
+        daPct = cfgDa;
+        convPct = cfgConv;
       }
     }
     return (
@@ -1486,20 +1605,8 @@ class PayrollCalculator {
   }
 
   static double _computeWorkedHours(Map<String, dynamic> att) {
-    final rawIn = (att['check_in'] ?? att['checkIn'] ?? '').toString().trim();
-    final rawOut =
-        (att['check_out'] ?? att['checkOut'] ?? '').toString().trim();
-    if (rawIn.isNotEmpty && _hasCompletedOut(rawOut)) {
-      final inMins = _parseTimeMinutes(rawIn);
-      final outMins = _parseTimeMinutes(rawOut);
-      if (inMins != null && outMins != null) {
-        var diff = outMins - inMins;
-        if (diff < 0) diff += 24 * 60;
-        if (diff > 0) return diff / 60.0;
-      }
-    }
-    final direct = _num(att['working_hours'] ?? att['workingHours']);
-    return direct > 0 ? direct : 0;
+    final mins = OvertimeCalculator.resolveWorkedMinutes(att);
+    return mins > 0 ? mins / 60.0 : 0.0;
   }
 
   static int? _parseTimeMinutes(String raw) {
@@ -1579,6 +1686,309 @@ class PayrollCalculator {
 
   static double _round2(double v) => (v * 100).roundToDouble() / 100;
 
+  static int _parsePayrollMonthNum(dynamic raw) {
+    if (raw is int && raw >= 1 && raw <= 12) return raw;
+    final s = (raw ?? '').toString().trim();
+    if (s.isEmpty) return 0;
+    final direct = int.tryParse(s);
+    if (direct != null && direct >= 1 && direct <= 12) return direct;
+    final low = s.toLowerCase();
+    const aliases = [
+      'jan',
+      'feb',
+      'mar',
+      'apr',
+      'may',
+      'jun',
+      'jul',
+      'aug',
+      'sep',
+      'oct',
+      'nov',
+      'dec',
+    ];
+    for (var i = 0; i < aliases.length; i++) {
+      if (low.startsWith(aliases[i])) return i + 1;
+    }
+    return 0;
+  }
+
+  static String? _statutoryKindOf(Map<String, dynamic> comp) {
+    final code = (comp['code'] ?? '').toString().trim().toUpperCase();
+    final name = (comp['name'] ?? '').toString().trim().toLowerCase();
+    final combined = '$code $name';
+    if (const ['PF', 'EPF', 'ERF', 'PF_EMPLOYEE', 'EMPLOYEE_PF']
+            .contains(code) ||
+        combined.contains('provident fund') ||
+        combined.contains('employee pf') ||
+        combined.contains(' epf ')) {
+      return 'PF';
+    }
+    if (const ['ESIC', 'ESI'].contains(code) ||
+        combined.contains('state insurance') ||
+        combined.contains('esic') ||
+        combined.contains('esi contribution')) {
+      return 'ESIC';
+    }
+    if (const ['PT', 'PROFESSIONAL_TAX'].contains(code) ||
+        combined.contains('professional tax')) {
+      return 'PT';
+    }
+    return null;
+  }
+
+  static double _evaluateSingleDeductionComponent({
+    required Map<String, dynamic> comp,
+    required Map<String, Object?> formulaContext,
+    required double payableBasic,
+    required double payableDa,
+    required double payableConv,
+    required double grossSalary,
+    required double monthlyCtc,
+    required double pfRate,
+    required double esicRate,
+    String? statutoryKind,
+  }) {
+    final method = (comp['calculationMethod'] ?? '')
+        .toString()
+        .trim()
+        .toUpperCase();
+    if (method == 'FORMULA') {
+      final formula = (comp['formula'] ?? '').toString().trim();
+      if (formula.isEmpty) {
+        // Legacy configured PF/ESIC component without an explicit formula string:
+        // fall back to standard statutory percentage on the canonical base.
+        if (statutoryKind == 'PF') {
+          final pfBase = payableBasic + payableDa + payableConv;
+          return pfBase > 0 ? _round2(pfBase * (pfRate / 100.0)) : 0.0;
+        }
+        if (statutoryKind == 'ESIC') {
+          return grossSalary > 0 ? _round2(grossSalary * (esicRate / 100.0)) : 0.0;
+        }
+        return 0.0;
+      }
+      try {
+        final res =
+            StatutoryFormulaEngine.evaluateFormula(formula, formulaContext);
+        return res.roundedValue > 0 ? res.roundedValue : 0.0;
+      } catch (_) {
+        return 0.0;
+      }
+    }
+    final val = _num(comp['defaultValue']);
+    if (val <= 0) return 0.0;
+    if (method == 'PERCENTAGE') {
+      final base =
+          (comp['percentageBase'] ?? 'GROSS').toString().trim().toUpperCase();
+      final double baseAmt = switch (base) {
+        'BASIC' => payableBasic,
+        'CTC' => monthlyCtc,
+        _ => grossSalary,
+      };
+      return _round2(baseAmt * (val / 100.0));
+    }
+    return _round2(val);
+  }
+
+  /// Evaluates EPF, ESIC, and PT mirroring Web `policyEngine.ts:2070-2220`:
+  /// - Uses configured `payrollConfig.components` formulas & eligibility rules
+  ///   (including `WAGES`, `MIN`/`MAX`/`CEIL`, `EPF_LIMIT`, `ESIC_LIMIT`,
+  ///   `eligibilityLimitMode: SETTING`, and ESIC half-yearly continuation).
+  /// - Falls back to legacy `pfPolicy` / `esicPolicy` / `enableProfessionalTax`
+  ///   ONLY when no explicit statutory deduction components exist in `components`.
+  static ({
+    double epfDeduction,
+    double esiDeduction,
+    double professionalTax,
+    String epfDescription,
+    String esiDescription,
+  }) _evaluateStatutoryComponents({
+    required List<Map<String, dynamic>> components,
+    required bool withPf,
+    required bool pfActive,
+    required bool esicActive,
+    required double pfRate,
+    required double esicRate,
+    required double esicLimit,
+    required double payableBasic,
+    required double payableDa,
+    required double payableConv,
+    required double grossSalary,
+    required double regularGrossExclOt,
+    required double monthlyCtc,
+    required double fullBasic,
+    required double fullMonthWages,
+    required Map<String, double> statutoryValues,
+    required Map<String, Object?> formulaContext,
+    required String empCode,
+    required String empUuid,
+    required bool isEsicContinuation,
+    required Map<String, dynamic>? payrollConfig,
+  }) {
+    final activeDeductions = components
+        .where((c) =>
+            c['active'] != false &&
+            (c['type'] ?? '').toString().trim().toUpperCase() == 'DEDUCTION')
+        .toList(growable: false);
+
+    Map<String, dynamic>? pfComp;
+    Map<String, dynamic>? esicComp;
+    Map<String, dynamic>? ptComp;
+    for (final c in activeDeductions) {
+      final kind = _statutoryKindOf(c);
+      if (kind == 'PF' && pfComp == null) pfComp = c;
+      if (kind == 'ESIC' && esicComp == null) esicComp = c;
+      if (kind == 'PT' && ptComp == null) ptComp = c;
+    }
+
+    final hasConfiguredStatutory =
+        pfComp != null || esicComp != null || ptComp != null;
+
+    if (!hasConfiguredStatutory) {
+      final pfBase = payableBasic + payableDa + payableConv;
+      final epf = (withPf && pfActive && pfBase > 0)
+          ? _round2(pfBase * (pfRate / 100.0))
+          : 0.0;
+      final esicCovered = withPf &&
+          esicActive &&
+          grossSalary > 0 &&
+          (regularGrossExclOt <= esicLimit || grossSalary <= esicLimit);
+      final esi = esicCovered ? _round2(grossSalary * (esicRate / 100.0)) : 0.0;
+      final pt = _resolveProfessionalTax(
+        payrollConfig: payrollConfig,
+        grossSalary: grossSalary,
+      );
+      return (
+        epfDeduction: epf,
+        esiDeduction: esi,
+        professionalTax: pt,
+        epfDescription: '${_fmtDays(pfRate)}% of Basic + DA + Conveyance',
+        esiDescription: '${_fmtDays(esicRate)}% of Gross Salary',
+      );
+    }
+
+    double epf = 0.0;
+    String epfDesc = '${_fmtDays(pfRate)}% Statutory EPF';
+    if (pfComp != null && withPf && grossSalary > 0) {
+      final pfEligible = StatutoryFormulaEngine.isComponentEligible(
+        component: pfComp,
+        monthlyCtc: monthlyCtc,
+        fullBasic: fullBasic,
+        grossSalary: grossSalary,
+        fullMonthWages: fullMonthWages,
+        statutoryValues: statutoryValues,
+        empCode: empCode,
+        empUuid: empUuid,
+      );
+      if (pfEligible) {
+        epf = _evaluateSingleDeductionComponent(
+          comp: pfComp,
+          formulaContext: formulaContext,
+          payableBasic: payableBasic,
+          payableDa: payableDa,
+          payableConv: payableConv,
+          grossSalary: grossSalary,
+          monthlyCtc: monthlyCtc,
+          pfRate: pfRate,
+          esicRate: esicRate,
+          statutoryKind: 'PF',
+        );
+        final f = (pfComp['formula'] ?? '').toString().trim();
+        if (f.isNotEmpty) epfDesc = f;
+      }
+    }
+
+    double esi = 0.0;
+    String esiDesc = '${_fmtDays(esicRate)}% Statutory ESIC';
+    if (esicComp != null && withPf && grossSalary > 0) {
+      final method = (esicComp['calculationMethod'] ?? '')
+          .toString()
+          .trim()
+          .toUpperCase();
+      final isStatutoryFlag = esicComp['isStatutory'] == true;
+      bool esicEligible;
+      if (isStatutoryFlag) {
+        final limit =
+            _firstPositive([esicComp['eligibilityLimit'], esicLimit]);
+        esicEligible =
+            isEsicContinuation || regularGrossExclOt <= limit || grossSalary <= limit;
+      } else {
+        esicEligible = StatutoryFormulaEngine.isComponentEligible(
+          component: esicComp,
+          monthlyCtc: monthlyCtc,
+          fullBasic: fullBasic,
+          grossSalary: grossSalary,
+          fullMonthWages: fullMonthWages,
+          statutoryValues: statutoryValues,
+          empCode: empCode,
+          empUuid: empUuid,
+          isEsicContinuation: isEsicContinuation,
+        );
+        final eligType = (esicComp['eligibilityType'] ?? 'ALL')
+            .toString()
+            .trim()
+            .toUpperCase();
+        if (esicEligible && eligType == 'ALL' && method != 'FORMULA') {
+          esicEligible = isEsicContinuation ||
+              regularGrossExclOt <= esicLimit ||
+              grossSalary <= esicLimit;
+        }
+      }
+      if (esicEligible) {
+        esi = _evaluateSingleDeductionComponent(
+          comp: esicComp,
+          formulaContext: formulaContext,
+          payableBasic: payableBasic,
+          payableDa: payableDa,
+          payableConv: payableConv,
+          grossSalary: grossSalary,
+          monthlyCtc: monthlyCtc,
+          pfRate: pfRate,
+          esicRate: esicRate,
+          statutoryKind: 'ESIC',
+        );
+        final f = (esicComp['formula'] ?? '').toString().trim();
+        if (f.isNotEmpty) esiDesc = f;
+      }
+    }
+
+    double pt = 0.0;
+    if (ptComp != null && grossSalary > 0) {
+      final ptEligible = StatutoryFormulaEngine.isComponentEligible(
+        component: ptComp,
+        monthlyCtc: monthlyCtc,
+        fullBasic: fullBasic,
+        grossSalary: grossSalary,
+        fullMonthWages: fullMonthWages,
+        statutoryValues: statutoryValues,
+        empCode: empCode,
+        empUuid: empUuid,
+      );
+      if (ptEligible) {
+        pt = _evaluateSingleDeductionComponent(
+          comp: ptComp,
+          formulaContext: formulaContext,
+          payableBasic: payableBasic,
+          payableDa: payableDa,
+          payableConv: payableConv,
+          grossSalary: grossSalary,
+          monthlyCtc: monthlyCtc,
+          pfRate: pfRate,
+          esicRate: esicRate,
+          statutoryKind: 'PT',
+        );
+      }
+    }
+
+    return (
+      epfDeduction: epf,
+      esiDeduction: esi,
+      professionalTax: pt,
+      epfDescription: epfDesc,
+      esiDescription: esiDesc,
+    );
+  }
+
   /// Mirrors Web `policyEngine.ts:975-1003` + `2123-2148`:
   /// - If `payrollConfig.components` has active statutory deduction components
   ///   (PF / ESIC / PT), Professional Tax applies ONLY if an active PT component
@@ -1651,118 +2061,6 @@ class PayrollCalculator {
             (payrollConfig['ptPolicy'] as Map)['enabled'] != false);
     if (!ptEnabled) return 0.0;
     return _firstPositive([payrollConfig['standardPtAmount'], 200.0]);
-  }
-
-  /// Mirrors Web `componentEligibilityEngine.ts` + `policyEngine.ts:1108-1156`:
-  /// Evaluates configured ESIC deduction component `eligibilityType`
-  /// (`SALARY_CONDITION` on `CTC` / `BASIC` / `GROSS`, `SELECTED_EMPLOYEES`, or
-  /// `ALL`) before falling back to policy-level gross ceiling (`esicLimit`).
-  static bool _isEsicCovered({
-    required bool withPf,
-    required bool esicActive,
-    required double grossSalary,
-    required double regularGrossExclOt,
-    required double monthlyCtc,
-    required double fullBasic,
-    required double esicLimit,
-    required Map<String, dynamic>? payrollConfig,
-    required String empCode,
-    required String empUuid,
-  }) {
-    if (!withPf || !esicActive || grossSalary <= 0) return false;
-
-    final rawComponents = payrollConfig?['components'];
-    if (rawComponents is List && rawComponents.isNotEmpty) {
-      Map<String, dynamic>? esicComp;
-      bool hasAnyConfiguredStatutory = false;
-      for (final item in rawComponents) {
-        if (item is! Map) continue;
-        final comp = Map<String, dynamic>.from(item);
-        if (comp['active'] != true) continue;
-        if ((comp['type'] ?? '').toString().trim().toUpperCase() !=
-            'DEDUCTION') {
-          continue;
-        }
-        final code = (comp['code'] ?? '').toString().trim().toUpperCase();
-        final name = (comp['name'] ?? '').toString().trim().toLowerCase();
-        final combined = '$code $name';
-        final isPf = const [
-              'PF',
-              'EPF',
-              'ERF',
-              'PF_EMPLOYEE',
-              'EMPLOYEE_PF',
-            ].contains(code) ||
-            combined.contains('provident fund') ||
-            combined.contains('employee pf');
-        final isEsic = const ['ESIC', 'ESI'].contains(code) ||
-            combined.contains('state insurance') ||
-            combined.contains('esic') ||
-            combined.contains('esi contribution');
-        if (isPf || isEsic) hasAnyConfiguredStatutory = true;
-        if (isEsic) esicComp = comp;
-      }
-
-      if (hasAnyConfiguredStatutory) {
-        if (esicComp == null) return false;
-
-        final isStatutoryFlag = esicComp['isStatutory'] == true;
-        if (isStatutoryFlag) {
-          final limit =
-              _firstPositive([esicComp['eligibilityLimit'], esicLimit]);
-          return regularGrossExclOt <= limit || grossSalary <= limit;
-        }
-
-        final eligType = (esicComp['eligibilityType'] ?? 'ALL')
-            .toString()
-            .trim()
-            .toUpperCase();
-        if (eligType == 'SELECTED_EMPLOYEES') {
-          final rawIds = esicComp['eligibleEmployeeIds'];
-          if (rawIds is! List || rawIds.isEmpty) return false;
-          return rawIds.any((e) {
-            final v = e.toString().trim().toLowerCase();
-            return v.isNotEmpty && (v == empCode || v == empUuid);
-          });
-        }
-        if (eligType == 'SALARY_CONDITION') {
-          final base = (esicComp['eligibilityBase'] ?? 'CTC')
-              .toString()
-              .trim()
-              .toUpperCase();
-          final op = (esicComp['eligibilityOperator'] ?? '<=')
-              .toString()
-              .trim()
-              .toUpperCase();
-          final limit = _num(esicComp['eligibilityLimit']);
-          final maxLimit = _num(esicComp['eligibilityLimitMax']);
-          final double baseVal = switch (base) {
-            'BASIC' => fullBasic,
-            'GROSS' => grossSalary,
-            _ => monthlyCtc > 0 ? monthlyCtc : grossSalary,
-          };
-          return switch (op) {
-            '<=' => baseVal <= limit,
-            '<' => baseVal < limit,
-            '>=' => baseVal >= limit,
-            '>' => baseVal > limit,
-            'BETWEEN' => baseVal >= limit && baseVal <= maxLimit,
-            _ => baseVal <= (limit > 0 ? limit : esicLimit),
-          };
-        }
-        // ALL eligibility on a non-FORMULA ESIC component still respects esicLimit
-        final method = (esicComp['calculationMethod'] ?? '')
-            .toString()
-            .trim()
-            .toUpperCase();
-        if (method != 'FORMULA') {
-          return regularGrossExclOt <= esicLimit || grossSalary <= esicLimit;
-        }
-        return true;
-      }
-    }
-
-    return regularGrossExclOt <= esicLimit || grossSalary <= esicLimit;
   }
 
   static ({double deductionAmount, String ruleApplied})

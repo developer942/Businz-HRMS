@@ -214,5 +214,175 @@ void main() {
       expect(entries[1].hourlyRate, 62.5);
       expect(entries[1].amount, 62.5);
     });
+
+    test('matches Web IST minute-precision Face Scan timestamps and break-adjusted Manual Punch working_hours', () {
+      final employees = <Map<String, dynamic>>[
+        {
+          'id': 'emp-003',
+          'employeeId': 'VRM-003',
+          'firstName': 'Staff',
+          'lastName': 'A',
+          'department': 'Production',
+          'status': 'Active',
+          'salaryDetails': {'monthlyCtc': 20000, 'grossSalary': 20000},
+        },
+        {
+          'id': 'emp-005',
+          'employeeId': 'VRM-005',
+          'firstName': 'Staff',
+          'lastName': 'B',
+          'department': 'Dispatch',
+          'status': 'Active',
+          'salaryDetails': {'monthlyCtc': 18000, 'grossSalary': 18000},
+        },
+        {
+          'id': 'emp-019',
+          'employeeId': 'VRM-019',
+          'firstName': 'Inactive',
+          'lastName': 'Staff',
+          'department': 'Dispatch',
+          'status': 'Inactive',
+          'salaryDetails': {'monthlyCtc': 18000, 'grossSalary': 18000},
+        },
+      ];
+      final deptPolicies = <Map<String, dynamic>>[
+        {
+          'id': 'DOT-PROD',
+          'department': 'Production',
+          'otAllowed': true,
+          'standardShiftHours': 9,
+          'rateCalculationHoursPerDay': 8,
+          'otEligibleAfterMinutes': 569,
+        },
+        {
+          'id': 'DOT-DISP',
+          'department': 'Dispatch',
+          'otAllowed': true,
+          'standardShiftHours': 9,
+          'rateCalculationHoursPerDay': 8,
+          'otEligibleAfterMinutes': 569,
+        },
+      ];
+      final otPolicy = <String, dynamic>{
+        'id': 'OTP-001',
+        'enabled': true,
+        'wageBase': 'GROSS',
+        'divisorMode': 'CALENDAR_DAYS',
+        'defaultDailyPaidHours': 9,
+        'rateCalculationHoursPerDay': 8,
+        'otEligibleAfterMinutes': 569,
+        'roundOtToNearest30Mins': false,
+        'defaultMultiplier': '1x Salary',
+        'regularMultiplier': 1.0,
+        'effectiveFrom': '2026-01-01',
+      };
+
+      final entries = OvertimeCalculator.buildDailyEntries(
+        month: 12,
+        year: 2026,
+        employees: employees,
+        departmentOtPolicies: deptPolicies,
+        employeeOtPolicies: const [],
+        overtimePolicy: otPolicy,
+        overtimeRecords: const [],
+        attendanceRecords: const [
+          // Live Dec 1 Face Scan: 09:04:54 AM -> 07:24:23 PM IST
+          // Web truncates to 09:04 AM -> 07:24 PM = 620m (10h 20m) -> +1h 20m (80m)
+          {
+            'employee_id': 'emp-003',
+            'date': '2026-12-01',
+            'check_in': '2026-12-01T03:34:54.931Z',
+            'check_out': '2026-12-01T13:54:23.331Z',
+            'working_hours': 10.32,
+            'status': 'Present',
+            'method': 'Face Scan',
+          },
+          // Break-adjusted Manual Punch: 09:16 AM -> 07:37 PM (621m raw), stored 9.62h (577m)
+          // Web respects break-adjusted 577m -> +37m OT (NOT 81m!)
+          {
+            'employee_id': 'emp-005',
+            'date': '2026-12-07',
+            'check_in': '2026-12-07T03:46:00Z',
+            'check_out': '2026-12-07T14:07:56.289Z',
+            'working_hours': 9.62,
+            'status': 'Present',
+            'method': 'Manual Punch',
+          },
+          // Break-adjusted Manual Punch below 569m gate: 606m raw, stored 9.37h (562m <= 569m -> 0m OT!)
+          {
+            'employee_id': 'emp-005',
+            'date': '2026-12-14',
+            'check_in': '2026-12-14T03:44:00Z',
+            'check_out': '2026-12-14T13:50:50.199Z',
+            'working_hours': 9.37,
+            'status': 'Present',
+            'method': 'Manual Punch',
+          },
+          // Holiday row -> excluded (matches Web AttendanceReportsView)
+          {
+            'employee_id': 'emp-003',
+            'date': '2026-12-06',
+            'check_in': '2026-12-06T03:30:00Z',
+            'check_out': '2026-12-06T13:30:00Z',
+            'working_hours': 10.0,
+            'status': 'Holiday',
+          },
+          // Inactive staff -> excluded in company-wide view
+          {
+            'employee_id': 'emp-019',
+            'date': '2026-12-01',
+            'check_in': '2026-12-01T03:30:00Z',
+            'check_out': '2026-12-01T14:30:00Z',
+            'working_hours': 11.0,
+            'status': 'Present',
+          },
+        ],
+      );
+
+      expect(entries.length, 2);
+      final e003 = entries.firstWhere((e) => e.employeeId == 'VRM-003');
+      expect(e003.workedMinutes, 620);
+      expect(e003.otMinutes, 80);
+      // 20000 / 31 / 8 * (80/60) = 107.5268 -> 107.53
+      expect(e003.amount, 107.53);
+
+      final e005 = entries.firstWhere((e) => e.employeeId == 'VRM-005');
+      expect(e005.dateIso, '2026-12-07');
+      expect(e005.workedMinutes, 577);
+      expect(e005.otMinutes, 37);
+
+      final summaries = OvertimeCalculator.aggregateByEmployee(entries);
+      expect(summaries.length, 2);
+      expect(summaries.firstWhere((s) => s.employeeId == 'VRM-003').totalOtMinutes, 80);
+      expect(summaries.firstWhere((s) => s.employeeId == 'VRM-005').totalOtMinutes, 37);
+    });
+
+    test('isEffectiveLateAttendanceRecord never flags corrected or On-Time Present rows as Late', () {
+      expect(
+        OvertimeCalculator.isEffectiveLateAttendanceRecord({
+          'status': 'Present',
+          'late_status': 'On Time',
+          'late_duration_minutes': 25,
+          'is_corrected': true,
+        }),
+        isFalse,
+      );
+      expect(
+        OvertimeCalculator.isEffectiveLateAttendanceRecord({
+          'status': 'Present',
+          'late_status': 'On-Time',
+          'late_duration_minutes': 0,
+        }),
+        isFalse,
+      );
+      expect(
+        OvertimeCalculator.isEffectiveLateAttendanceRecord({
+          'status': 'Late',
+          'late_status': 'Late (Warning 1/3)',
+          'late_duration_minutes': 18,
+        }),
+        isTrue,
+      );
+    });
   });
 }

@@ -493,8 +493,7 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
               st.contains('duty');
         }).length;
         final lateCount = kpiSource
-            .where(
-                (r) => _text(r, ['status'], '').toLowerCase().contains('late'))
+            .where((r) => OvertimeCalculator.isEffectiveLateAttendanceRecord(r))
             .length;
         final halfDayCount = kpiSource
             .where(
@@ -522,7 +521,7 @@ class _AttendanceLogScreenState extends ConsumerState<AttendanceLogScreen> {
                 status.contains('wfh') ||
                 status.contains('duty'),
             'Absent' => status.contains('absent') || status.contains('leave'),
-            'Late' => status.contains('late'),
+            'Late' => OvertimeCalculator.isEffectiveLateAttendanceRecord(record),
             'Half Day' => status.contains('half'),
             'Holiday' => isHoliday,
             'Week Off' => isWeekOff,

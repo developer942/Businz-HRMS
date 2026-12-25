@@ -2411,14 +2411,23 @@ class _DashboardData {
       );
 
   late final List<Map<String, dynamic>> _thisMonthAttendance = () {
-    final now = DateTime.now();
-    return myAttendance.where((row) {
-      final rawDate = (row['date'] ?? row['attendance_date'] ?? '').toString();
-      final parsed = DateTime.tryParse(rawDate);
-      return parsed != null &&
-          parsed.year == now.year &&
-          parsed.month == now.month;
-    }).toList(growable: false);
+    final now = OvertimeCalculator.istNow();
+    final monthPrefix =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    final byDate = <String, Map<String, dynamic>>{};
+    for (final row in myAttendance) {
+      final rawDate = (row['shiftDate'] ??
+              row['shift_date'] ??
+              row['date'] ??
+              row['attendance_date'] ??
+              '')
+          .toString()
+          .trim();
+      final dIso = rawDate.length >= 10 ? rawDate.substring(0, 10) : rawDate;
+      if (!dIso.startsWith(monthPrefix)) continue;
+      byDate.putIfAbsent(dIso, () => row);
+    }
+    return byDate.values.toList(growable: false);
   }();
 
   late final int myPresentDays = _thisMonthAttendance.where((row) {
@@ -2432,7 +2441,7 @@ class _DashboardData {
   }).length;
 
   late final int elapsedWorkingDays = () {
-    final now = DateTime.now();
+    final now = OvertimeCalculator.istNow();
     var count = 0;
     for (var day = 1; day <= now.day; day++) {
       final d = DateTime(now.year, now.month, day);
@@ -2482,10 +2491,13 @@ class _DashboardData {
     );
   }();
 
-  late final double myOvertimeHours = () {
-    final total = _myOvertimeEntries.fold<double>(0, (sum, e) => sum + e.otHours);
-    return (total * 100).roundToDouble() / 100;
-  }();
+  late final int myOvertimeMinutes = _myOvertimeEntries.fold<int>(
+    0,
+    (sum, e) => sum + e.effectiveOtMinutes,
+  );
+
+  late final double myOvertimeHours =
+      ((myOvertimeMinutes / 60.0) * 100).roundToDouble() / 100;
 
   late final double myOvertimeAmount = () {
     final total = _myOvertimeEntries.fold<double>(
