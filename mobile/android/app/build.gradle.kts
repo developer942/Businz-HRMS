@@ -13,6 +13,12 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+// Cleartext HTTP is strictly disabled in normal/release APKs. Only an explicit
+// local staging test APK passes `-PenableLocalTestHttp=true` to reach the
+// developer's local WiFi staging server.
+val enableLocalTestHttp =
+    project.findProperty("enableLocalTestHttp")?.toString()?.equals("true", ignoreCase = true) == true
+
 android {
     namespace = "com.businz.hrms"
     compileSdk = flutter.compileSdkVersion
@@ -36,6 +42,11 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["networkSecurityConfigRes"] = if (enableLocalTestHttp) {
+            "@xml/network_security_config_local_test"
+        } else {
+            "@xml/network_security_config"
+        }
     }
 
     signingConfigs {
@@ -73,6 +84,10 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 }
 
 // Flutter 3.47.x can retain dev_dependency IntegrationTestPlugin in GeneratedPluginRegistrant.java

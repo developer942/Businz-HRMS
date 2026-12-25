@@ -1,0 +1,681 @@
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../app/providers.dart';
+import '../../../core/config/app_config.dart';
+import '../../../core/models/app_user.dart';
+import '../../auth/application/auth_controller.dart';
+import '../data/call_tracking_models.dart';
+import '../data/call_tracking_platform_channel.dart';
+import '../data/call_tracking_repository.dart';
+
+enum CallTrackingViewStep {
+  loading,
+  iosUnsupported,
+  consent,
+  permission,
+  simPicker,
+  active,
+}
+
+class CallTrackingState {
+  const CallTrackingState({
+    this.step = CallTrackingViewStep.loading,
+    this.isBusy = false,
+    this.isSyncing = false,
+    this.isStopping = false,
+    this.error,
+    this.notice,
+    this.consentStatus = const CallConsentStatusModel(),
+    this.localStatus = const CallTrackingLocalStatus(),
+    this.deviceInfo,
+    this.permissionState = 'unknown',
+    this.availableSims = const <SimOption>[],
+    this.todaySummary = const CallTodaySummaryModel(),
+    this.myCalls = const <CallLogEntryModel>[],
+    this.callTypeFilter = 'all',
+    this.searchQuery = '',
+  });
+
+  final CallTrackingViewStep step;
+  final bool isBusy;
+  final bool isSyncing;
+  final bool isStopping;
+  final String? error;
+  final String? notice;
+  final CallConsentStatusModel consentStatus;
+  final CallTrackingLocalStatus localStatus;
+  final CallTrackingDeviceInfo? deviceInfo;
+  final String permissionState;
+  final List<SimOption> availableSims;
+  final CallTodaySummaryModel todaySummary;
+  final List<CallLogEntryModel> myCalls;
+  final String callTypeFilter;
+  final String searchQuery;
+
+  CallTrackingState copyWith({
+    CallTrackingViewStep? step,
+    bool? isBusy,
+    bool? isSyncing,
+    bool? isStopping,
+    String? error,
+    bool clearError = false,
+    String? notice,
+    bool clearNotice = false,
+    CallConsentStatusModel? consentStatus,
+    CallTrackingLocalStatus? localStatus,
+    CallTrackingDeviceInfo? deviceInfo,
+    String? permissionState,
+    List<SimOption>? availableSims,
+    CallTodaySummaryModel? todaySummary,
+    List<CallLogEntryModel>? myCalls,
+    String? callTypeFilter,
+    String? searchQuery,
+  }) {
+    return CallTrackingState(
+      step: step ?? this.step,
+      isBusy: isBusy ?? this.isBusy,
+      isSyncing: isSyncing ?? this.isSyncing,
+      isStopping: isStopping ?? this.isStopping,
+      error: clearError ? null : (error ?? this.error),
+      notice: clearNotice ? null : (notice ?? this.notice),
+      consentStatus: consentStatus ?? this.consentStatus,
+      localStatus: localStatus ?? this.localStatus,
+      deviceInfo: deviceInfo ?? this.deviceInfo,
+      permissionState: permissionState ?? this.permissionState,
+      availableSims: availableSims ?? this.availableSims,
+      todaySummary: todaySummary ?? this.todaySummary,
+      myCalls: myCalls ?? this.myCalls,
+      callTypeFilter: callTypeFilter ?? this.callTypeFilter,
+      searchQuery: searchQuery ?? this.searchQuery,
+    );
+  }
+}
+
+final callTrackingIsAndroidProvider = Provider<bool>((_) {
+  if (kIsWeb) return false;
+  return Platform.isAndroid;
+});
+
+final callTrackingNativeBridgeProvider = Provider<CallTrackingNativeBridge>(
+  (_) => const MethodChannelCallTrackingBridge(),
+);
+
+final callTrackingRepositoryProvider = Provider<CallTrackingRepository>(
+  (ref) => CallTrackingRepository(ref.read(apiClientProvider)),
+);
+
+final callTrackingControllerProvider =
+    NotifierProvider<CallTrackingController, CallTrackingState>(
+  CallTrackingController.new,
+);
+
+class CallTrackingController extends Notifier<CallTrackingState> {
+  static const String currentConsentVersion = '1.0';
+  static const String currentAppVersion = '1.2.46+57';
+
+  @override
+  CallTrackingState build() {
+    return const CallTrackingState();
+  }
+
+  CallTrackingNativeBridge get _bridge =>
+      ref.read(callTrackingNativeBridgeProvider);
+  CallTrackingRepository get _repo => ref.read(callTrackingRepositoryProvider);
+
+  String _employeeKey(AppUser user) =>
+      user.id.trim().isNotEmpty ? user.id.trim() : user.employeeId.trim();
+
+  String _companyKey(AppUser user) => (user.companyId ?? '').trim();
+
+  Future<void> initialize() async {
+    final isAndroid = ref.read(callTrackingIsAndroidProvider);
+    if (!isAndroid) {
+      state = state.copyWith(
+        step: CallTrackingViewStep.iosUnsupported,
+        isBusy: false,
+        clearError: true,
+      );
+      return;
+    }
+
+    final user =
+        ref.read(authControllerProvider).value ??
+        await ref.read(authControllerProvider.future);
+    if (user == null || !user.hasModule('call_tracking')) {
+      await stopForModuleDisabled();
+      state = state.copyWith(
+        step: CallTrackingViewStep.consent,
+        isBusy: false,
+        error: user == null
+            ? 'Please sign in to access Call Tracking.'
+            : 'Call Tracking is not enabled for your company.',
+      );
+      return;
+    }
+
+    state = state.copyWith(
+      step: CallTrackingViewStep.loading,
+      isBusy: true,
+      clearError: true,
+      clearNotice: true,
+    );
+
+    try {
+      final local = await _bridge.getLocalStatus();
+      final devInfo = await _bridge.getDeviceInfo();
+
+      // Account safety: if local native store holds another user/company's data,
+      // wipe it immediately so calls can never leak across logins.
+      final curComp = _companyKey(user);
+      final curEmp = _employeeKey(user);
+      if (local.trackingActive &&
+          ((local.companyId.isNotEmpty &&
+                  curComp.isNotEmpty &&
+                  local.companyId != curComp) ||
+              (local.employeeId.isNotEmpty &&
+                  curEmp.isNotEmpty &&
+                  local.employeeId != curEmp))) {
+        await _bridge.stopAndClearAll();
+      }
+
+      final consent = await _repo.getConsentStatus();
+      if (!consent.hasActiveConsent) {
+        if (local.trackingActive) {
+          await _bridge.stopAndClearAll();
+        }
+        state = state.copyWith(
+          step: CallTrackingViewStep.consent,
+          isBusy: false,
+          consentStatus: consent,
+          localStatus: await _bridge.getLocalStatus(),
+          deviceInfo: devInfo,
+          clearError: true,
+        );
+        return;
+      }
+
+      final hasPerm = await _bridge.checkPermissions();
+      if (!hasPerm) {
+        state = state.copyWith(
+          step: CallTrackingViewStep.permission,
+          isBusy: false,
+          consentStatus: consent,
+          localStatus: local,
+          deviceInfo: devInfo,
+          permissionState: 'denied',
+          clearError: true,
+        );
+        return;
+      }
+
+      final sims = await _bridge.getActiveSims();
+      final refreshedLocal = await _bridge.getLocalStatus();
+
+      // Check if an office SIM is already selected locally or on this server device
+      CallDeviceRecordModel? matchingDevice;
+      for (final d in consent.devices) {
+        if (d.deviceIdentifier == devInfo.deviceIdentifier &&
+            d.selectedSimSlot != null &&
+            (d.selectedSimSlot == 1 || d.selectedSimSlot == 2)) {
+          matchingDevice = d;
+          break;
+        }
+      }
+
+      if (!refreshedLocal.trackingActive && matchingDevice == null) {
+        state = state.copyWith(
+          step: CallTrackingViewStep.simPicker,
+          isBusy: false,
+          consentStatus: consent,
+          localStatus: refreshedLocal,
+          deviceInfo: devInfo,
+          permissionState: 'granted',
+          availableSims: sims,
+          clearError: true,
+        );
+        return;
+      }
+
+      // If server knows the device & SIM (e.g. after reinstall), re-arm native sync
+      if (!refreshedLocal.trackingActive && matchingDevice != null) {
+        SimOption? simMatch;
+        for (final s in sims) {
+          if (s.slot == matchingDevice.selectedSimSlot) {
+            simMatch = s;
+            break;
+          }
+        }
+        await _armNativeSync(
+          user: user,
+          deviceId: matchingDevice.id,
+          selectedOfficeSim: matchingDevice.selectedOfficeSim ??
+              simMatch?.officeSimValue ??
+              'SIM ${matchingDevice.selectedSimSlot}',
+          selectedSimSlot: matchingDevice.selectedSimSlot!,
+          selectedSimSubId: simMatch?.subscriptionId ?? '',
+          selectedSimIccId: simMatch?.iccId ?? '',
+          selectedSimLabel: matchingDevice.selectedSimLabel ??
+              simMatch?.displayName ??
+              'SIM ${matchingDevice.selectedSimSlot}',
+          consentAcceptedAtMs:
+              consent.acceptedAt?.millisecondsSinceEpoch ??
+                  DateTime.now().toUtc().millisecondsSinceEpoch,
+        );
+      } else {
+        await syncAuthTokensIfActive(user);
+      }
+
+      state = state.copyWith(
+        step: CallTrackingViewStep.active,
+        isBusy: false,
+        consentStatus: consent,
+        localStatus: await _bridge.getLocalStatus(),
+        deviceInfo: devInfo,
+        permissionState: 'granted',
+        availableSims: sims,
+        clearError: true,
+      );
+
+      await refreshDashboardData();
+    } catch (e) {
+      final fallbackLocal = await _bridge.getLocalStatus();
+      // If offline but tracking is already configured locally for this user,
+      // stay on active view with clear offline status instead of locking out.
+      final curEmp = _employeeKey(user);
+      if (fallbackLocal.trackingActive && fallbackLocal.employeeId == curEmp) {
+        state = state.copyWith(
+          step: CallTrackingViewStep.active,
+          isBusy: false,
+          localStatus: fallbackLocal,
+          error:
+              'Unable to reach server right now. Offline calls are saved on this phone and will sync automatically when online.',
+        );
+      } else {
+        state = state.copyWith(
+          step: CallTrackingViewStep.consent,
+          isBusy: false,
+          localStatus: fallbackLocal,
+          error: e.toString(),
+        );
+      }
+    }
+  }
+
+  /// Step 1 of onboarding: User reads consent screen and taps Accept.
+  /// ONLY after consent is recorded on the server do we ask Android call permissions.
+  Future<void> acceptConsentAndRequestPermission() async {
+    state = state.copyWith(isBusy: true, clearError: true, clearNotice: true);
+    try {
+      final devInfo = state.deviceInfo ?? await _bridge.getDeviceInfo();
+      final accepted = await _repo.acceptConsent(
+        consentVersion: currentConsentVersion,
+        deviceIdentifier: devInfo.deviceIdentifier,
+      );
+      final updatedConsent = CallConsentStatusModel(
+        hasActiveConsent: true,
+        consentId: accepted.id,
+        consentVersion: accepted.consentVersion,
+        acceptedAt: accepted.acceptedAt,
+        devices: state.consentStatus.devices,
+      );
+
+      final permResult = await _bridge.requestPermissions();
+      if (permResult == 'granted') {
+        final sims = await _bridge.getActiveSims();
+        state = state.copyWith(
+          step: CallTrackingViewStep.simPicker,
+          isBusy: false,
+          consentStatus: updatedConsent,
+          deviceInfo: devInfo,
+          permissionState: 'granted',
+          availableSims: sims,
+          clearError: true,
+        );
+      } else {
+        state = state.copyWith(
+          step: CallTrackingViewStep.permission,
+          isBusy: false,
+          consentStatus: updatedConsent,
+          deviceInfo: devInfo,
+          permissionState: permResult,
+          clearError: true,
+        );
+      }
+    } catch (e) {
+      state = state.copyWith(isBusy: false, error: e.toString());
+    }
+  }
+
+  Future<void> requestPermissionsAgain() async {
+    state = state.copyWith(isBusy: true, clearError: true, clearNotice: true);
+    final permResult = await _bridge.requestPermissions();
+    if (permResult == 'granted') {
+      final sims = await _bridge.getActiveSims();
+      state = state.copyWith(
+        step: CallTrackingViewStep.simPicker,
+        isBusy: false,
+        permissionState: 'granted',
+        availableSims: sims,
+      );
+    } else {
+      state = state.copyWith(
+        step: CallTrackingViewStep.permission,
+        isBusy: false,
+        permissionState: permResult,
+      );
+    }
+  }
+
+  Future<void> refreshAvailableSims() async {
+    state = state.copyWith(isBusy: true, clearError: true);
+    final sims = await _bridge.getActiveSims();
+    state = state.copyWith(isBusy: false, availableSims: sims);
+  }
+
+  void openSimPicker() {
+    state = state.copyWith(
+      step: CallTrackingViewStep.simPicker,
+      clearError: true,
+      clearNotice: true,
+    );
+    refreshAvailableSims();
+  }
+
+  /// Step 2 of onboarding: Employee selects the Office SIM.
+  /// Registers the device on the server, arms 15-min background WorkManager sync,
+  /// and runs an initial sync strictly for calls after consentAcceptedAt.
+  Future<void> selectOfficeSimAndActivate(SimOption sim) async {
+    final user = ref.read(authControllerProvider).value;
+    if (user == null) return;
+    state = state.copyWith(isBusy: true, clearError: true, clearNotice: true);
+    try {
+      final devInfo = state.deviceInfo ?? await _bridge.getDeviceInfo();
+      final registered = await _repo.registerDevice(
+        deviceIdentifier: devInfo.deviceIdentifier,
+        phoneModel: devInfo.phoneModel,
+        androidVersion: devInfo.androidVersion,
+        appVersion: currentAppVersion,
+        selectedOfficeSim: sim.officeSimValue,
+        selectedSimSlot: sim.slot,
+        selectedSimLabel: sim.displayName,
+      );
+
+      final acceptedAtMs =
+          state.consentStatus.acceptedAt?.millisecondsSinceEpoch ??
+              DateTime.now().toUtc().millisecondsSinceEpoch;
+
+      await _armNativeSync(
+        user: user,
+        deviceId: registered.id,
+        selectedOfficeSim: sim.officeSimValue,
+        selectedSimSlot: sim.slot,
+        selectedSimSubId: sim.subscriptionId,
+        selectedSimIccId: sim.iccId,
+        selectedSimLabel: sim.displayName,
+        consentAcceptedAtMs: acceptedAtMs,
+      );
+
+      final local = await _bridge.getLocalStatus();
+      state = state.copyWith(
+        step: CallTrackingViewStep.active,
+        isBusy: false,
+        localStatus: local,
+        notice:
+            'Office SIM set to ${sim.simSlotLabel} (${sim.displayName}). Only calls made after consent on this SIM will sync.',
+      );
+
+      await syncNow(silentNotice: true);
+    } catch (e) {
+      state = state.copyWith(isBusy: false, error: e.toString());
+    }
+  }
+
+  Future<void> _armNativeSync({
+    required AppUser user,
+    required String deviceId,
+    required String selectedOfficeSim,
+    required int selectedSimSlot,
+    required String selectedSimSubId,
+    required String selectedSimIccId,
+    required String selectedSimLabel,
+    required int consentAcceptedAtMs,
+  }) async {
+    final store = ref.read(secureStoreProvider);
+    final accessToken = (await store.readAccessToken()) ?? '';
+    final refreshToken = (await store.readRefreshToken()) ?? '';
+    await _bridge.configureAndStartSync(
+      companyId: _companyKey(user),
+      employeeId: _employeeKey(user),
+      userEmail: user.email,
+      apiBaseUrl: AppConfig.apiBaseUrl,
+      accessToken: accessToken,
+      refreshToken: refreshToken,
+      deviceId: deviceId,
+      selectedOfficeSim: selectedOfficeSim,
+      selectedSimSlot: selectedSimSlot,
+      selectedSimSubId: selectedSimSubId,
+      selectedSimIccId: selectedSimIccId,
+      selectedSimLabel: selectedSimLabel,
+      consentAcceptedAtMs: consentAcceptedAtMs,
+    );
+  }
+
+  Future<void> syncAuthTokensIfActive(AppUser user) async {
+    if (!ref.read(callTrackingIsAndroidProvider)) return;
+    final store = ref.read(secureStoreProvider);
+    final access = await store.readAccessToken();
+    if (access == null || access.isEmpty) return;
+    final refresh = await store.readRefreshToken();
+    await _bridge.updateAuthTokens(
+      companyId: _companyKey(user),
+      employeeId: _employeeKey(user),
+      accessToken: access,
+      refreshToken: refresh,
+    );
+  }
+
+  Future<void> syncNow({bool silentNotice = false}) async {
+    if (state.isSyncing) return;
+    final user = ref.read(authControllerProvider).value;
+    state = state.copyWith(isSyncing: true, clearError: true);
+    try {
+      if (user != null) {
+        await syncAuthTokensIfActive(user);
+      }
+      final result = await _bridge.syncNow();
+      final local = await _bridge.getLocalStatus();
+
+      if (result.stoppedByServer) {
+        state = state.copyWith(
+          step: CallTrackingViewStep.consent,
+          isSyncing: false,
+          localStatus: local,
+          consentStatus: const CallConsentStatusModel(hasActiveConsent: false),
+          notice: 'Call tracking was stopped by server policy or consent withdrawal.',
+        );
+        return;
+      }
+
+      String? noticeMsg;
+      if (!silentNotice) {
+        if (result.success) {
+          noticeMsg = result.uploadedCount > 0
+              ? 'Synced ${result.uploadedCount} office SIM call(s).'
+              : 'Up to date — no new office SIM calls to sync.';
+        } else {
+          noticeMsg = result.error ??
+              'Offline — ${result.pendingCount} call(s) saved locally and will sync later.';
+        }
+      }
+
+      state = state.copyWith(
+        isSyncing: false,
+        localStatus: local,
+        notice: noticeMsg,
+        error: result.success ? null : result.error,
+        clearError: result.success,
+      );
+
+      await refreshDashboardData();
+    } catch (e) {
+      state = state.copyWith(isSyncing: false, error: e.toString());
+    }
+  }
+
+  Future<void> refreshDashboardData() async {
+    final user = ref.read(authControllerProvider).value;
+    if (user == null) return;
+    final todayIst = todayIstYyyyMmDd();
+    final sevenDaysAgoIst = todayIstYyyyMmDd(
+      DateTime.now().toUtc().subtract(const Duration(days: 6)),
+    );
+    final empFilter = user.id.trim().isNotEmpty ? user.id.trim() : null;
+
+    try {
+      final results = await Future.wait<dynamic>([
+        _repo.getTodaySummary(istDate: todayIst, employeeId: empFilter),
+        _repo.listMyCalls(
+          dateFrom: sevenDaysAgoIst,
+          dateTo: todayIst,
+          employeeId: empFilter,
+          callType: state.callTypeFilter,
+          search: state.searchQuery,
+        ),
+        _bridge.getLocalStatus(),
+      ]);
+
+      state = state.copyWith(
+        todaySummary: results[0] as CallTodaySummaryModel,
+        myCalls: results[1] as List<CallLogEntryModel>,
+        localStatus: results[2] as CallTrackingLocalStatus,
+        clearError: true,
+      );
+    } catch (e) {
+      state = state.copyWith(error: e.toString());
+    }
+  }
+
+  Future<void> setCallTypeFilter(String callType) async {
+    state = state.copyWith(callTypeFilter: callType);
+    await refreshDashboardData();
+  }
+
+  Future<void> setSearchQuery(String query) async {
+    state = state.copyWith(searchQuery: query);
+    await refreshDashboardData();
+  }
+
+  Future<void> addNoteToCall({
+    required String callId,
+    required String note,
+    String? callResult,
+    String? followUpDate,
+  }) async {
+    await _repo.addCallNote(
+      callId: callId,
+      note: note,
+      callResult: callResult,
+      followUpDate: followUpDate,
+    );
+    final updated = state.myCalls.map((c) {
+      if (c.id != callId) return c;
+      return c.copyWith(
+        latestNote: note.trim().isNotEmpty ? note.trim() : c.latestNote,
+        latestResult: callResult ?? c.latestResult,
+        latestFollowUpDate: followUpDate ?? c.latestFollowUpDate,
+      );
+    }).toList(growable: false);
+    state = state.copyWith(
+      myCalls: updated,
+      notice: followUpDate != null && followUpDate.isNotEmpty
+          ? 'Call note saved and follow-up reminder created.'
+          : 'Call note saved.',
+    );
+  }
+
+  /// MANDATORY STOP TRACKING ORDER:
+  /// 1. First try to upload calls made BEFORE the stop (while server consent is still active).
+  /// 2. Then withdraw consent on the server so no future calls can upload.
+  /// 3. Finally stop periodic sync AND clear the pending offline queue + local tokens.
+  Future<void> stopTracking() async {
+    if (state.isStopping) return;
+    state = state.copyWith(isStopping: true, clearError: true, clearNotice: true);
+    int uploadedBeforeStop = 0;
+
+    try {
+      final user = ref.read(authControllerProvider).value;
+      if (user != null) {
+        await syncAuthTokensIfActive(user);
+      }
+
+      // Step 1: Try uploading any calls made before tapping Stop
+      try {
+        final flushResult = await _bridge.syncNow();
+        uploadedBeforeStop = flushResult.uploadedCount;
+      } catch (_) {
+        // Offline flush attempt is best-effort; proceed to stop & clear
+      }
+
+      // Step 2: Withdraw consent on server
+      await _repo.withdrawConsent(
+        reason: 'Stopped by employee from BUSINZ HRMS mobile app',
+      );
+
+      // Step 3: Cancel periodic background sync and wipe local pending queue
+      await _bridge.stopAndClearAll();
+
+      final local = await _bridge.getLocalStatus();
+      state = state.copyWith(
+        step: CallTrackingViewStep.consent,
+        isStopping: false,
+        consentStatus: const CallConsentStatusModel(hasActiveConsent: false),
+        localStatus: local,
+        myCalls: const <CallLogEntryModel>[],
+        todaySummary: const CallTodaySummaryModel(),
+        notice: uploadedBeforeStop > 0
+            ? 'Uploaded $uploadedBeforeStop call(s) made before stop, stopped tracking, and cleared pending queue.'
+            : 'Call tracking stopped and pending queue cleared.',
+      );
+    } catch (e) {
+      // Even if server withdrawal encountered a network error, still honor
+      // the employee's intent locally by stopping background sync and clearing queue.
+      await _bridge.stopAndClearAll();
+      final local = await _bridge.getLocalStatus();
+      state = state.copyWith(
+        step: CallTrackingViewStep.consent,
+        isStopping: false,
+        localStatus: local,
+        error:
+            'Stopped syncing locally and cleared pending calls, but could not notify server: ${e.toString()}',
+      );
+    }
+  }
+
+  /// Called on Logout / Company Switch / Session Revoked.
+  /// Immediately stops periodic sync and wipes local pending calls & credentials
+  /// so calls can NEVER be uploaded under another employee's login.
+  Future<void> stopAndClearForLogout() async {
+    if (ref.read(callTrackingIsAndroidProvider)) {
+      try {
+        await _bridge.stopAndClearAll();
+      } catch (_) {}
+    }
+    state = const CallTrackingState();
+  }
+
+  /// Called whenever Super Admin turns OFF the `call_tracking` module for the company.
+  Future<void> stopForModuleDisabled() async {
+    if (ref.read(callTrackingIsAndroidProvider)) {
+      try {
+        await _bridge.stopAndClearAll();
+      } catch (_) {}
+    }
+    state = const CallTrackingState();
+  }
+
+  Future<void> openBatterySettings() => _bridge.openBatterySettings();
+  Future<void> openAppSettings() => _bridge.openAppSettings();
+}

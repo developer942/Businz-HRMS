@@ -8,6 +8,7 @@ import '../../assets/presentation/assets_screen.dart';
 import '../../attendance/presentation/face_capture_screen.dart';
 import '../../attendance_log/presentation/attendance_log_screen.dart';
 import '../../auth/application/auth_controller.dart';
+import '../../call_tracking/presentation/call_tracking_screen.dart';
 import '../../contacts/presentation/contacts_screen.dart';
 import '../../employees/presentation/employees_screen.dart';
 import '../../field_allowance/presentation/field_allowance_screen.dart';
@@ -109,6 +110,7 @@ class _ModuleListScreenState extends ConsumerState<ModuleListScreen> {
       'shifts' => const ShiftsScreen(),
       'tasks' => const TasksScreen(),
       'tracking' => const TrackingScreen(),
+      'call_tracking' => const CallTrackingScreen(),
       'whatsapp_crm' => const WhatsAppCrmScreen(),
       _ => null,
     };
@@ -222,6 +224,7 @@ const _customModuleKeys = <String>{
   'shifts',
   'tasks',
   'tracking',
+  'call_tracking',
   'whatsapp_crm',
 };
 

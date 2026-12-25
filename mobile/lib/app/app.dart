@@ -29,15 +29,49 @@ class BusinzHrmsApp extends ConsumerWidget {
       darkTheme: AppTheme.dark(),
       themeMode: themeMode,
       routerConfig: _router,
-      builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(
-          textScaler: MediaQuery.textScalerOf(context).clamp(
-            minScaleFactor: .85,
-            maxScaleFactor: 1.35,
+      builder: (context, child) {
+        final scaled = MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: MediaQuery.textScalerOf(context).clamp(
+              minScaleFactor: .85,
+              maxScaleFactor: 1.35,
+            ),
           ),
-        ),
-        child: child ?? const SizedBox.shrink(),
-      ),
+          child: child ?? const SizedBox.shrink(),
+        );
+        if (!AppConfig.isTestBuild) return scaled;
+        return Column(
+          children: [
+            Material(
+              color: const Color(0xFFB45309),
+              child: SafeArea(
+                bottom: false,
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 4,
+                  ),
+                  alignment: Alignment.center,
+                  child: const Text(
+                    'TEST BUILD · LOCAL STAGING SERVER',
+                    key: ValueKey('app_test_build_banner'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.9,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Expanded(child: scaled),
+          ],
+        );
+      },
     );
   }
 }

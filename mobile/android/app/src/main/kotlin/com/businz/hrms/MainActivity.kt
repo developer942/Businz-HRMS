@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -33,15 +34,18 @@ class MainActivity : FlutterActivity() {
         private const val DOCUMENT_PICKER_CHANNEL = "com.businz.hrms/document_picker"
         private const val PERMISSIONS_CHANNEL = "com.businz.hrms/permissions"
         private const val SESSION_STORAGE_CHANNEL = "com.businz.hrms/session_storage"
+        private const val CALL_TRACKING_CHANNEL = "com.businz.hrms/call_tracking"
         private const val SESSION_STORAGE_PREFS = "businz_hrms_session_fallback"
         private const val REQUEST_CODE_PICK_DOCUMENT = 9421
         private const val REQUEST_CODE_CAMERA_PERMISSION = 9422
         private const val REQUEST_CODE_NOTIFICATION_PERMISSION = 9423
+        private const val REQUEST_CODE_CALL_TRACKING_PERMISSIONS = 9424
     }
 
     private var pendingPickerResult: MethodChannel.Result? = null
     private var pendingCameraPermissionResult: MethodChannel.Result? = null
     private var pendingNotificationPermissionResult: MethodChannel.Result? = null
+    private var pendingCallTrackingPermissionResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -148,6 +152,185 @@ class MainActivity : FlutterActivity() {
                         arrayOf(Manifest.permission.POST_NOTIFICATIONS),
                         REQUEST_CODE_NOTIFICATION_PERMISSION
                     )
+                }
+                else -> result.notImplemented()
+            }
+        }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            CALL_TRACKING_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "checkPermissions" -> {
+                    result.success(CallTrackingEngine.hasCallPermissions(applicationContext))
+                }
+                "requestPermissions" -> {
+                    if (CallTrackingEngine.hasCallPermissions(applicationContext)) {
+                        result.success("granted")
+                        return@setMethodCallHandler
+                    }
+                    if (pendingCallTrackingPermissionResult != null) {
+                        result.error("ALREADY_ACTIVE", "Call permission prompt is already active.", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingCallTrackingPermissionResult = result
+                    ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(
+                            Manifest.permission.READ_CALL_LOG,
+                            Manifest.permission.READ_PHONE_STATE
+                        ),
+                        REQUEST_CODE_CALL_TRACKING_PERMISSIONS
+                    )
+                }
+                "getActiveSims" -> {
+                    result.success(CallTrackingEngine.getActiveSims(applicationContext))
+                }
+                "getDeviceInfo" -> {
+                    val manufacturer = Build.MANUFACTURER?.trim().orEmpty()
+                    val model = Build.MODEL?.trim().orEmpty()
+                    val fullModel = if (manufacturer.isNotEmpty() && !model.startsWith(manufacturer, ignoreCase = true)) {
+                        "$manufacturer $model"
+                    } else {
+                        model.ifEmpty { "Android Device" }
+                    }
+                    result.success(
+                        mapOf(
+                            "deviceIdentifier" to CallTrackingNativeStore.getOrCreateDeviceIdentifier(applicationContext),
+                            "phoneModel" to fullModel,
+                            "androidVersion" to "Android ${Build.VERSION.RELEASE ?: Build.VERSION.SDK_INT}",
+                            "manufacturer" to manufacturer
+                        )
+                    )
+                }
+                "configureAndStartSync" -> {
+                    val companyId = (call.argument<String>("companyId") ?: "").trim()
+                    val employeeId = (call.argument<String>("employeeId") ?: "").trim()
+                    val userEmail = (call.argument<String>("userEmail") ?: "").trim()
+                    val apiBaseUrl = (call.argument<String>("apiBaseUrl") ?: "").trim()
+                    val accessToken = (call.argument<String>("accessToken") ?: "").trim()
+                    val refreshToken = (call.argument<String>("refreshToken") ?: "").trim()
+                    val deviceId = (call.argument<String>("deviceId") ?: "").trim()
+                    val selectedOfficeSim = (call.argument<String>("selectedOfficeSim") ?: "").trim()
+                    val selectedSimSlot = (call.argument<Number>("selectedSimSlot")?.toInt()) ?: 0
+                    val selectedSimSubId = (call.argument<String>("selectedSimSubId") ?: "").trim()
+                    val selectedSimIccId = (call.argument<String>("selectedSimIccId") ?: "").trim()
+                    val selectedSimLabel = (call.argument<String>("selectedSimLabel") ?: "").trim()
+                    val consentAcceptedAtMs = (call.argument<Number>("consentAcceptedAtMs")?.toLong()) ?: 0L
+
+                    if (companyId.isEmpty() || employeeId.isEmpty() || apiBaseUrl.isEmpty() || selectedSimSlot !in 1..2 || consentAcceptedAtMs <= 0L) {
+                        result.error("INVALID_ARGS", "Incomplete call tracking configuration.", null)
+                        return@setMethodCallHandler
+                    }
+                    CallTrackingNativeStore.saveConfig(
+                        context = applicationContext,
+                        companyId = companyId,
+                        employeeId = employeeId,
+                        userEmail = userEmail,
+                        apiBaseUrl = apiBaseUrl,
+                        accessToken = accessToken,
+                        refreshToken = refreshToken,
+                        deviceId = deviceId,
+                        selectedOfficeSim = selectedOfficeSim,
+                        selectedSimSlot = selectedSimSlot,
+                        selectedSimSubId = selectedSimSubId,
+                        selectedSimIccId = selectedSimIccId,
+                        selectedSimLabel = selectedSimLabel,
+                        consentAcceptedAtMs = consentAcceptedAtMs
+                    )
+                    CallTrackingEngine.schedulePeriodicSync(applicationContext)
+                    result.success(true)
+                }
+                "updateAuthTokens" -> {
+                    val companyId = (call.argument<String>("companyId") ?: "").trim()
+                    val employeeId = (call.argument<String>("employeeId") ?: "").trim()
+                    val accessToken = (call.argument<String>("accessToken") ?: "").trim()
+                    val refreshToken = call.argument<String>("refreshToken")
+                    if (companyId.isNotEmpty() && employeeId.isNotEmpty() && accessToken.isNotEmpty()) {
+                        CallTrackingNativeStore.updateTokensIfMatchingUser(
+                            context = applicationContext,
+                            companyId = companyId,
+                            employeeId = employeeId,
+                            accessToken = accessToken,
+                            refreshToken = refreshToken
+                        )
+                    }
+                    result.success(true)
+                }
+                "syncNow" -> {
+                    Thread {
+                        val outcome = CallTrackingEngine.syncNow(applicationContext)
+                        runOnUiThread {
+                            result.success(
+                                mapOf(
+                                    "success" to outcome.success,
+                                    "uploadedCount" to outcome.uploadedCount,
+                                    "pendingCount" to outcome.pendingCount,
+                                    "skippedUnidentifiedSim" to outcome.skippedUnidentifiedSim,
+                                    "skippedOtherSim" to outcome.skippedOtherSim,
+                                    "lastSyncAtMs" to outcome.lastSyncAtMs,
+                                    "error" to outcome.error,
+                                    "stoppedByServer" to outcome.stoppedByServer
+                                )
+                            )
+                        }
+                    }.start()
+                }
+                "stopAndClearAll" -> {
+                    CallTrackingEngine.cancelPeriodicSync(applicationContext)
+                    CallTrackingNativeStore.clearTrackingAndPendingQueue(applicationContext)
+                    result.success(true)
+                }
+                "getLocalStatus" -> {
+                    val cfg = CallTrackingNativeStore.readConfig(applicationContext)
+                    val pendingCount = CallTrackingNativeStore.readPendingCalls(applicationContext).size
+                    result.success(
+                        mapOf(
+                            "trackingActive" to cfg.trackingActive,
+                            "companyId" to cfg.companyId,
+                            "employeeId" to cfg.employeeId,
+                            "deviceId" to cfg.deviceId,
+                            "deviceIdentifier" to cfg.deviceIdentifier,
+                            "selectedOfficeSim" to cfg.selectedOfficeSim,
+                            "selectedSimSlot" to cfg.selectedSimSlot,
+                            "selectedSimLabel" to cfg.selectedSimLabel,
+                            "consentAcceptedAtMs" to cfg.consentAcceptedAtMs,
+                            "lastSyncAtMs" to cfg.lastSyncAtMs,
+                            "lastSyncError" to cfg.lastSyncError,
+                            "pendingCount" to pendingCount,
+                            "hasPermissions" to CallTrackingEngine.hasCallPermissions(applicationContext)
+                        )
+                    )
+                }
+                "openBatterySettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        try {
+                            val fallback = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName")
+                            )
+                            startActivity(fallback)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("SETTINGS_ERROR", e.localizedMessage ?: "Unable to open battery settings.", null)
+                        }
+                    }
+                }
+                "openAppSettings" -> {
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:$packageName")
+                        )
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("SETTINGS_ERROR", e.localizedMessage ?: "Unable to open app settings.", null)
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -399,6 +582,27 @@ class MainActivity : FlutterActivity() {
                 val granted = grantResults.isNotEmpty() &&
                     grantResults[0] == PackageManager.PERMISSION_GRANTED
                 result.success(if (granted) "granted" else "denied")
+            }
+            return
+        }
+        if (requestCode == REQUEST_CODE_CALL_TRACKING_PERMISSIONS) {
+            val result = pendingCallTrackingPermissionResult
+            pendingCallTrackingPermissionResult = null
+            if (result != null) {
+                val allGranted = CallTrackingEngine.hasCallPermissions(applicationContext)
+                if (allGranted) {
+                    result.success("granted")
+                } else {
+                    val canAskCallLog = ActivityCompat.shouldShowRequestPermissionRationale(
+                        this,
+                        Manifest.permission.READ_CALL_LOG
+                    )
+                    val canAskPhoneState = ActivityCompat.shouldShowRequestPermissionRationale(
+                        this,
+                        Manifest.permission.READ_PHONE_STATE
+                    )
+                    result.success(if (canAskCallLog || canAskPhoneState) "denied" else "permanentlyDenied")
+                }
             }
             return
         }

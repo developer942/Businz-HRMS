@@ -6,6 +6,16 @@ class AppConfig {
     defaultValue: 'https://hrms.businz.com/api/v1',
   );
 
+  /// Optional build environment label (empty for production/release builds;
+  /// set to `TEST` for local WiFi staging test APKs).
+  static const appEnvLabel = String.fromEnvironment(
+    'APP_ENV_LABEL',
+    defaultValue: '',
+  );
+
+  static bool get isTestBuild =>
+      appEnvLabel.trim().toUpperCase() == 'TEST';
+
   /// Origin used to resolve relative upload/API proof paths (e.g. `/uploads/...`).
   static String get apiOrigin {
     final parsed = Uri.tryParse(apiBaseUrl);

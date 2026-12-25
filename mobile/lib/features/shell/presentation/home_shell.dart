@@ -12,6 +12,7 @@ import '../../../core/widgets/adaptive_components.dart';
 import '../../../core/widgets/businz_design_system.dart';
 import '../../attendance/presentation/face_capture_screen.dart';
 import '../../auth/application/auth_controller.dart';
+import '../../call_tracking/application/call_tracking_controller.dart';
 import '../../chatbot/presentation/chatbot_screen.dart';
 import '../../dashboard/presentation/dashboard_screen.dart';
 import '../../leave/presentation/leave_screen.dart';
@@ -115,6 +116,13 @@ class _HomeShellState extends ConsumerState<HomeShell>
     _checkedActiveTracking = true;
     final user = ref.read(authControllerProvider).value;
     if (user == null) return;
+    if (!user.hasModule('call_tracking')) {
+      unawaited(
+        ref
+            .read(callTrackingControllerProvider.notifier)
+            .stopForModuleDisabled(),
+      );
+    }
     final trackingCtrl = ref.read(dutyTrackingControllerProvider.notifier);
     if (!user.hasModule('tracking')) {
       await trackingCtrl.stopForModuleDisabled();

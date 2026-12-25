@@ -64,6 +64,9 @@ class PermissionMatrix {
   bool canAccessModuleByRole(String moduleKey, AppUser user) {
     if (moduleKey == 'profile' || moduleKey == 'my_plan') return true;
     if (moduleKey == 'notifications') return true;
+    // Call Tracking is available to all company roles on mobile when enabled for the company
+    // (company entitlement is strictly enforced by `canAccessModule` / `user.hasModule`).
+    if (moduleKey == 'call_tracking') return true;
 
     // Integrations is web-only (explicitly disabled on mobile CEO views)
     if (moduleKey == 'ceo_integrations' || moduleKey == 'integrations') {

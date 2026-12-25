@@ -29,6 +29,7 @@ List<String> serverModuleKeysForMobile(String mobileKey) {
     'overtime' => const ['overtime'],
     'tasks' => const ['tasks'],
     'tracking' || 'gps_tracking' || 'site_visit' => const ['tracking'],
+    'call_tracking' => const ['call_tracking'],
     'assets' => const ['assets'],
     'recruitment' || 'referral' || 'referrals' => const ['recruitment'],
     'performance' => const ['performance'],
@@ -54,12 +55,21 @@ List<String> serverModuleKeysForMobile(String mobileKey) {
   };
 }
 
+/// Modules that are strictly opt-in (OFF by default even for legacy/grandfathered
+/// workspaces such as VRM Structures) and appear ONLY when explicitly enabled in
+/// `enabledModules` by Super Admin.
+const Set<String> kOptInMobileModules = <String>{
+  'call_tracking',
+};
+
 /// Evaluates whether [mobileKey] is enabled for [user]'s company based strictly
 /// on the authoritative `enabledModules` list fetched from the server (or the
 /// company's last persisted offline snapshot).
 ///
 /// Rules:
 /// - `profile` and `my_plan` are always reachable for account/subscription info.
+/// - Opt-in modules (`call_tracking`) require explicit inclusion in `enabledModules`
+///   even for grandfathered companies (never turned on implicitly).
 /// - Grandfathered VRM (`company-a`) retains all current modules untouched.
 /// - Non-grandfathered companies FAIL CLOSED: an empty/missing list NEVER
 ///   unlocks optional modules by mistake.
@@ -67,12 +77,17 @@ bool isMobileModuleEnabledForUser(String mobileKey, AppUser user) {
   final key = mobileKey.trim().toLowerCase();
   if (key.isEmpty) return false;
   if (key == 'profile' || key == 'my_plan') return true;
-  if (user.effectiveGrandfathered) return true;
 
   final enabledSet = user.enabledModules
       .map((m) => m.trim().toLowerCase())
       .where((m) => m.isNotEmpty)
       .toSet();
+
+  if (kOptInMobileModules.contains(key)) {
+    return enabledSet.contains(key);
+  }
+
+  if (user.effectiveGrandfathered) return true;
 
   // Fail closed when offline with no cached server list for a non-grandfathered company.
   // Keep Home shell (`dashboard`) reachable so the user can pull-to-refresh or log out.

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/models/app_user.dart';
+import '../../call_tracking/application/call_tracking_controller.dart';
 import '../../dashboard/presentation/dashboard_screen.dart';
 import '../../tracking/application/duty_tracking_controller.dart';
 import '../data/auth_repository.dart';
@@ -33,13 +34,27 @@ class AuthController extends AsyncNotifier<AppUser?> {
   }
 
   Future<void> _enforceTrackingEntitlement(AppUser user) async {
-    if (user.hasModule('tracking')) return;
-    try {
-      await ref
-          .read(dutyTrackingControllerProvider.notifier)
-          .stopForModuleDisabled();
-    } catch (_) {
-      // Never block auth updates if tracking controller is uninitialized.
+    if (!user.hasModule('tracking')) {
+      try {
+        await ref
+            .read(dutyTrackingControllerProvider.notifier)
+            .stopForModuleDisabled();
+      } catch (_) {
+        // Never block auth updates if tracking controller is uninitialized.
+      }
+    }
+    if (!user.hasModule('call_tracking')) {
+      try {
+        await ref
+            .read(callTrackingControllerProvider.notifier)
+            .stopForModuleDisabled();
+      } catch (_) {}
+    } else {
+      try {
+        await ref
+            .read(callTrackingControllerProvider.notifier)
+            .syncAuthTokensIfActive(user);
+      } catch (_) {}
     }
   }
 
@@ -53,6 +68,11 @@ class AuthController extends AsyncNotifier<AppUser?> {
         await ref
             .read(dutyTrackingControllerProvider.notifier)
             .stopForPunchOut(flushPending: false);
+      } catch (_) {}
+      try {
+        await ref
+            .read(callTrackingControllerProvider.notifier)
+            .stopAndClearForLogout();
       } catch (_) {}
       DashboardScreen.clearAllCachedSnapshots(ref.read(secureStoreProvider));
       ref.read(hrmsRepositoryProvider).invalidateCache();
@@ -117,6 +137,13 @@ class AuthController extends AsyncNotifier<AppUser?> {
     } catch (_) {
       // Never block logout if tracking controller was idle
     }
+    try {
+      await ref
+          .read(callTrackingControllerProvider.notifier)
+          .stopAndClearForLogout();
+    } catch (_) {
+      // Never block logout if call tracking controller was idle
+    }
     DashboardScreen.clearAllCachedSnapshots(ref.read(secureStoreProvider));
     ref.read(hrmsRepositoryProvider).invalidateCache();
     await ref.read(authRepositoryProvider).logout();
@@ -155,6 +182,11 @@ class AuthController extends AsyncNotifier<AppUser?> {
       await ref
           .read(dutyTrackingControllerProvider.notifier)
           .stopForPunchOut();
+    } catch (_) {}
+    try {
+      await ref
+          .read(callTrackingControllerProvider.notifier)
+          .stopAndClearForLogout();
     } catch (_) {}
     DashboardScreen.clearAllCachedSnapshots(ref.read(secureStoreProvider));
     ref.read(hrmsRepositoryProvider).invalidateCache();

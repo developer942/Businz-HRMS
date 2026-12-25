@@ -181,6 +181,14 @@ final moduleCatalog = <ModuleDefinition>[
         ? 'Live trips, assign duties, routes & alerts'
         : 'Assigned field duties & travel history',
   ),
+  const ModuleDefinition(
+    key: 'call_tracking',
+    title: 'Call Tracking',
+    subtitle: 'Office SIM call logs, today\'s summary & follow-up notes',
+    icon: Icons.phone_in_talk_outlined,
+    permission: 'call_tracking',
+    section: ModuleSection.workflowAndOps,
+  ),
   ModuleDefinition(
     key: 'assets',
     title: 'Assets',
