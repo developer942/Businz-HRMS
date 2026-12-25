@@ -60,7 +60,8 @@ export type ModuleName =
   | 'tracking'
   | 'profile'
   | 'customer_data'
-  | 'whatsapp_crm';
+  | 'whatsapp_crm'
+  | 'call_tracking';
 
 export interface User {
   id: string;

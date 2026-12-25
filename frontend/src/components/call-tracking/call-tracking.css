@@ -1,0 +1,565 @@
+/* Call Tracking Module — BUSINZ Enterprise HRMS Design System (#0E7490 Deep Teal) */
+
+.ct-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  max-width: 100%;
+  overflow-x: hidden;
+  padding-bottom: 32px;
+}
+
+.ct-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ct-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ct-title {
+  margin: 0;
+  font-size: 1.75rem;
+  font-weight: 700;
+  color: #1E293B;
+  letter-spacing: -0.02em;
+}
+
+.ct-subtitle {
+  margin: 4px 0 0;
+  font-size: 0.9rem;
+  color: #64748B;
+}
+
+.ct-scope-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: #ECFEFF;
+  color: #0E7490;
+  border: 1px solid #A5F3FC;
+}
+
+.ct-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.ct-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 12px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  border: 1px solid #E2E8F0;
+  background: #FFFFFF;
+  color: #1E293B;
+  white-space: nowrap;
+}
+
+.ct-btn:hover:not(:disabled) {
+  background: #F8FAFC;
+  border-color: #CBD5E1;
+}
+
+.ct-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.ct-btn-primary {
+  background: #0E7490;
+  border-color: #0E7490;
+  color: #FFFFFF;
+}
+
+.ct-btn-primary:hover:not(:disabled) {
+  background: #0891B2;
+  border-color: #0891B2;
+}
+
+.ct-btn-sm {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 0.78rem;
+  border-radius: 9px;
+}
+
+/* Period Filter Toolbar */
+.ct-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  background: #FFFFFF;
+  border: 1px solid #E7ECF3;
+  border-radius: 16px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+}
+
+.ct-preset-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ct-preset-btn {
+  padding: 6px 12px;
+  border-radius: 9999px;
+  border: 1px solid #E2E8F0;
+  background: #F8FAFC;
+  color: #475569;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ct-preset-btn.active {
+  background: #0E7490;
+  border-color: #0E7490;
+  color: #FFFFFF;
+}
+
+.ct-date-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ct-input,
+.ct-select {
+  height: 38px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid #E2E8F0;
+  background: #FFFFFF;
+  color: #1E293B;
+  font-size: 0.85rem;
+  outline: none;
+}
+
+.ct-input:focus,
+.ct-select:focus {
+  border-color: #0E7490;
+  box-shadow: 0 0 0 3px rgba(14, 116, 144, 0.12);
+}
+
+/* 24h Sync Warning Banner */
+.ct-warning-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: #FFFBEB;
+  border: 1px solid #FDE68A;
+  color: #92400E;
+  font-size: 0.85rem;
+}
+
+/* 8 KPI Cards Grid */
+.ct-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ct-kpi-card {
+  background: #FFFFFF;
+  border: 1px solid #E7ECF3;
+  border-radius: 16px;
+  padding: 16px 18px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 102px;
+}
+
+.ct-kpi-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ct-kpi-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #64748B;
+}
+
+.ct-kpi-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ct-kpi-value {
+  font-size: 1.55rem;
+  font-weight: 700;
+  color: #1E293B;
+  line-height: 1.15;
+}
+
+/* Navigation Tabs */
+.ct-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-bottom: 1px solid #E7ECF3;
+  padding-bottom: 10px;
+}
+
+.ct-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #475569;
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ct-tab:hover {
+  background: #F1F5F9;
+  color: #1E293B;
+}
+
+.ct-tab.active {
+  background: #ECFEFF;
+  border-color: #A5F3FC;
+  color: #0E7490;
+}
+
+.ct-tab-badge {
+  padding: 1px 7px;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: #FEE2E2;
+  color: #DC2626;
+}
+
+/* Cards & Charts */
+.ct-card {
+  background: #FFFFFF;
+  border: 1px solid #E7ECF3;
+  border-radius: 16px;
+  padding: 20px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+}
+
+.ct-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.ct-card-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: #1E293B;
+}
+
+.ct-card-subtitle {
+  margin: 2px 0 0;
+  font-size: 0.8rem;
+  color: #64748B;
+}
+
+.ct-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.ct-bar-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 190px;
+  padding: 10px 4px 0;
+  overflow-x: auto;
+}
+
+.ct-bar-col {
+  flex: 1 0 24px;
+  min-width: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.ct-bar-track {
+  width: 100%;
+  max-width: 26px;
+  height: 140px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.ct-bar-fill {
+  width: 100%;
+  border-radius: 6px 6px 2px 2px;
+  transition: height 0.2s ease;
+  min-height: 0;
+}
+
+.ct-bar-count {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: #475569;
+}
+
+.ct-bar-label {
+  font-size: 0.68rem;
+  color: #64748B;
+  white-space: nowrap;
+}
+
+/* Tables */
+.ct-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ct-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.ct-table th {
+  text-align: left;
+  padding: 11px 12px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #64748B;
+  background: #F8FAFC;
+  border-bottom: 1px solid #E7ECF3;
+  white-space: nowrap;
+}
+
+.ct-table td {
+  padding: 12px;
+  border-bottom: 1px solid #F1F5F9;
+  color: #1E293B;
+  vertical-align: middle;
+}
+
+.ct-table tbody tr:hover {
+  background: #F8FEFF;
+}
+
+.ct-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ct-pill-incoming { background: #DCFCE7; color: #15803D; }
+.ct-pill-outgoing { background: #E0F2FE; color: #0369A1; }
+.ct-pill-missed { background: #FEE2E2; color: #DC2626; }
+.ct-pill-rejected { background: #FEF3C7; color: #B45309; }
+.ct-pill-stale { background: #FEF3C7; color: #B45309; }
+.ct-pill-ok { background: #DCFCE7; color: #15803D; }
+
+/* Pagination Footer */
+.ct-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 14px;
+  margin-top: 10px;
+  border-top: 1px solid #E7ECF3;
+  font-size: 0.82rem;
+  color: #64748B;
+}
+
+/* State Box (Loading / Empty / Error) */
+.ct-state-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 44px 20px;
+  background: #FFFFFF;
+  border: 1px solid #E7ECF3;
+  border-radius: 16px;
+}
+
+.ct-state-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: #1E293B;
+}
+
+.ct-state-desc {
+  margin: 0;
+  font-size: 0.86rem;
+  color: #64748B;
+  max-width: 460px;
+}
+
+/* Modal */
+.ct-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 1200;
+}
+
+.ct-modal {
+  width: 100%;
+  max-width: 560px;
+  max-height: 90vh;
+  overflow-y: auto;
+  background: #FFFFFF;
+  border-radius: 20px;
+  border: 1px solid #E7ECF3;
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.12);
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ct-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ct-field label {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #475569;
+  margin-bottom: 6px;
+}
+
+.ct-field input,
+.ct-field select,
+.ct-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.ct-textarea {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #E2E8F0;
+  font-family: inherit;
+  font-size: 0.86rem;
+  color: #1E293B;
+  resize: vertical;
+  min-height: 80px;
+}
+
+.ct-textarea:focus {
+  outline: none;
+  border-color: #0E7490;
+  box-shadow: 0 0 0 3px rgba(14, 116, 144, 0.12);
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 1100px) {
+  .ct-page {
+    padding-bottom: 96px;
+  }
+  .ct-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ct-charts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .ct-title {
+    font-size: 1.35rem;
+  }
+  .ct-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .ct-kpi-card {
+    padding: 12px 14px;
+    min-height: 88px;
+  }
+  .ct-kpi-value {
+    font-size: 1.25rem;
+  }
+  .ct-card {
+    padding: 14px;
+  }
+  .ct-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .ct-date-inputs {
+    width: 100%;
+  }
+  .ct-date-inputs .ct-input,
+  .ct-date-inputs .ct-select {
+    flex: 1 1 130px;
+  }
+}

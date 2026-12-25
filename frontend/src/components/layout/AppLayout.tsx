@@ -38,6 +38,7 @@ const MyPlanPage = lazyWithRetry(() => import('../billing/MyPlanPage'), 'MyPlanP
 const TrackingModule = lazyWithRetry(() => import('../tracking/TrackingModule'), 'TrackingModule');
 const CustomerModule = lazyWithRetry(() => import('../customer/CustomerModule'), 'CustomerModule');
 const WhatsAppCRMModule = lazyWithRetry(() => import('../whatsapp-crm/WhatsAppCRMModule'), 'WhatsAppCRMModule');
+const CallTrackingModule = lazyWithRetry(() => import('../call-tracking/CallTrackingModule'), 'CallTrackingModule');
 const PettyCashManagement = lazyWithRetry(() => import('../petty-cash/PettyCashManagement'), 'PettyCashManagement');
 const FieldAllowanceModule = lazyWithRetry(() => import('../field-allowance/FieldAllowanceModule'), 'FieldAllowanceModule');
 const NotificationCenter = lazyWithRetry(() => import('../notifications/NotificationCenter').then(m => ({ default: m.NotificationCenter })), 'NotificationCenter');
@@ -147,6 +148,8 @@ const MemoizedModuleViewport: React.FC<ModuleViewportProps> = React.memo(({
             return <CustomerModule />;
         case 'whatsapp_crm':
             return <WhatsAppCRMModule />;
+        case 'call_tracking':
+            return <CallTrackingModule />;
         case 'notifications':
             return <NotificationCenter />;
         default:

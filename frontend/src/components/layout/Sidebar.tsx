@@ -33,7 +33,8 @@ import {
   LogOut,
   Contact2,
   MapPinned,
-  History
+  History,
+  PhoneCall
 } from 'lucide-react';
 import { pettyCashService } from '../../services/pettyCashService';
 
@@ -222,6 +223,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     { id: 'tracking', label: 'Tracking', icon: MapPin, section: 'WORKFLOW & OPS' },
     { id: 'customer_data', label: 'Contact Card Scanner', icon: Contact2, section: 'WORKFLOW & OPS' },
     { id: 'whatsapp_crm', label: 'WhatsApp CRM', icon: MessageSquare, section: 'WORKFLOW & OPS' },
+    { id: 'call_tracking', label: 'Call Tracking', icon: PhoneCall, section: 'WORKFLOW & OPS' },
     {
       id: 'performance',
       label: isCEO ? 'Performance' : 'My Performance',

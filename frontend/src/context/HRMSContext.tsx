@@ -7877,6 +7877,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (module === 'profile') return true;
     if (module === 'reports' && action === 'view') return true;
     if (module === 'customer_data' || module === 'whatsapp_crm') return true;
+    if (module === 'call_tracking' && (action === 'view' || action === 'create' || action === 'edit')) return true;
     if (module === 'face_attendance' && (action === 'view' || action === 'create')) return true;
     if (module === 'attendance_log' && action === 'view') {
       return true;

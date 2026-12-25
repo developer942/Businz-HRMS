@@ -554,4 +554,24 @@ export const saasService = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // Call Tracking Usage Counts Only (Super Admin — never phone numbers or call details)
+  getCompanyCallTrackingUsage: (companyId: string) =>
+    saasRequest<{
+      companyId: string;
+      moduleEnabled: boolean;
+      activeDevicesCount: number;
+      consentedEmployeesCount: number;
+      totalSyncedCallsCount: number;
+      callsLast30DaysCount: number;
+      lastSyncAt: string | null;
+      retentionDays: number;
+      retentionPreview: {
+        autoDeleteEnabled: boolean;
+        mode: 'DRY_RUN_ONLY' | 'AUTO_DELETE_ENABLED';
+        wouldDeleteCallLogs: number;
+        wouldDeleteCallNotes: number;
+        cutoffUtc: string;
+      };
+    }>(`/companies/${encodeURIComponent(companyId)}/call-tracking-usage`),
 };

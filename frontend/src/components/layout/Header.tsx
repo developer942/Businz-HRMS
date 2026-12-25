@@ -157,6 +157,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
       case 'tracking': return isEmployeeOrAccounts ? 'My Field Duty & Tracking' : 'Field Duty & GPS Tracking';
       case 'customer_data': return 'Contact Card Scanner';
       case 'whatsapp_crm': return 'WhatsApp CRM';
+      case 'call_tracking': return 'Call Tracking';
       default: return 'Dashboard';
     }
   };
@@ -576,7 +577,7 @@ export const Header: React.FC<HeaderProps> = React.memo(({
                         setShowNotifications(false);
                         const validModules = new Set([
                           'dashboard', 'employees', 'face_attendance', 'attendance', 'leaves', 'shifts',
-                          'tasks', 'tracking', 'customer_data', 'whatsapp_crm', 'performance', 'recruitment',
+                          'tasks', 'tracking', 'customer_data', 'whatsapp_crm', 'call_tracking', 'performance', 'recruitment',
                           'accounts_payment', 'finance', 'payroll', 'advance_salary', 'petty_cash',
                           'field_allowance', 'assets', 'settings', 'notifications'
                         ]);

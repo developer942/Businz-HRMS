@@ -181,6 +181,7 @@ const FRONTEND_TO_SAAS_MODULE_KEY: Record<string, string> = {
   tracking: 'tracking',
   customer_data: 'customer_data',
   whatsapp_crm: 'whatsapp_crm',
+  call_tracking: 'call_tracking',
   performance: 'performance',
   recruitment: 'recruitment',
   accounts_payment: 'accounts_payment',
@@ -196,9 +197,13 @@ const FRONTEND_TO_SAAS_MODULE_KEY: Record<string, string> = {
   organization: 'settings',
 };
 
+const OPT_IN_MODULES = new Set<string>(['call_tracking']);
+
 /**
  * Checks whether a frontend HRMS module is enabled for the user's active company subscription.
- * Grandfathered VRM ('company-a') always retains full access to all modules.
+ * Grandfathered VRM ('company-a') retains full access to all existing legacy modules;
+ * explicit OPT_IN_MODULES (such as 'call_tracking') remain OFF by default for ALL companies
+ * (including VRM) until explicitly enabled in Super Admin.
  */
 export function isModuleEntitledForUser(
   moduleId: string,
@@ -206,10 +211,13 @@ export function isModuleEntitledForUser(
 ): boolean {
   if (!user) return true;
   if (moduleId === 'profile' || moduleId === 'my_plan') return true;
+  const backendKey = FRONTEND_TO_SAAS_MODULE_KEY[moduleId] || moduleId;
+  if (OPT_IN_MODULES.has(backendKey)) {
+    return Array.isArray(user.enabledModules) && user.enabledModules.includes(backendKey);
+  }
   const activeCompanyId = user.companyId || user.company_id || 'company-a';
   if (user.isGrandfathered || activeCompanyId === 'company-a') return true;
   if (!Array.isArray(user.enabledModules)) return false;
-  const backendKey = FRONTEND_TO_SAAS_MODULE_KEY[moduleId] || moduleId;
   return user.enabledModules.includes(backendKey);
 }
 

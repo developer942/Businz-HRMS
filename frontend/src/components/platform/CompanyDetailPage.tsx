@@ -112,6 +112,24 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
   const [freshInviteUrl, setFreshInviteUrl] = useState<string | null>(null);
   const [inviteCopied, setInviteCopied] = useState(false);
 
+  // Call Tracking usage counts ONLY (privacy-protected — zero phone numbers or call details)
+  const [callTrackingUsage, setCallTrackingUsage] = useState<{
+    moduleEnabled: boolean;
+    activeDevicesCount: number;
+    consentedEmployeesCount: number;
+    totalSyncedCallsCount: number;
+    callsLast30DaysCount: number;
+    lastSyncAt: string | null;
+    retentionDays: number;
+    retentionPreview: {
+      autoDeleteEnabled: boolean;
+      mode: string;
+      wouldDeleteCallLogs: number;
+      wouldDeleteCallNotes: number;
+    };
+  } | null>(null);
+  const [callTrackingUsageLoading, setCallTrackingUsageLoading] = useState(false);
+
   // Editable company profile fields
   const company = detail?.company;
   const [editName, setEditName] = useState(company?.companyName || '');
@@ -153,6 +171,24 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
       setEditTz(company.timezone || 'Asia/Kolkata');
     }
   }, [company?.companyId]);
+
+  const loadCallTrackingUsage = React.useCallback(async (cid: string) => {
+    setCallTrackingUsageLoading(true);
+    try {
+      const data = await saasService.getCompanyCallTrackingUsage(cid);
+      setCallTrackingUsage(data);
+    } catch {
+      setCallTrackingUsage(null);
+    } finally {
+      setCallTrackingUsageLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (company?.companyId) {
+      void loadCallTrackingUsage(company.companyId);
+    }
+  }, [company?.companyId, loadCallTrackingUsage]);
 
   const modules: CompanyModuleState[] = detail?.modules || [];
   const groupedModules = useMemo(() => {
@@ -286,7 +322,7 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
   };
 
   const getModuleLockReason = (m: CompanyModuleState): string | null => {
-    if (isLegacy) return 'Legacy plan keeps all modules enabled.';
+    if (isLegacy && m.moduleKey !== 'call_tracking') return 'Legacy plan keeps all modules enabled.';
     if (m.isCore) return 'Core module required for login and employee access.';
     if (m.isEnabled) {
       const enabledDependents = modules.filter(
@@ -314,6 +350,9 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
         reason: `${!m.isEnabled ? 'Enabled' : 'Disabled'} ${m.displayName} in Company Details`,
       });
       await onRefresh();
+      if (m.moduleKey === 'call_tracking') {
+        void loadCallTrackingUsage(companyId);
+      }
       onNotify('success', `${m.displayName} ${!m.isEnabled ? 'enabled' : 'disabled'}. Existing records are preserved.`);
     } catch (err: any) {
       onNotify('error', err?.message || 'Could not update module.');
@@ -758,6 +797,72 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
                 <div>Attendance: <strong>{entityCounts.attendance}</strong></div>
                 <div>Leave: <strong>{entityCounts.leave}</strong></div>
                 <div>Payroll: <strong>{entityCounts.payroll}</strong></div>
+              </div>
+            </div>
+          </div>
+
+          {/* Call Tracking Usage (Counts Only — Privacy Protected, Zero Phone Numbers) */}
+          <div style={PORTAL_UI.card} data-testid="sa-call-tracking-usage-card">
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+              <div>
+                <h3 style={{ ...PORTAL_UI.sectionTitle, margin: 0 }}>Call Tracking Usage (Counts Only)</h3>
+                <p style={{ margin: '2px 0 0', fontSize: 12.5, color: '#64748B' }}>
+                  Privacy protected: only aggregate counts are shown here. Phone numbers, contacts, and call notes are never visible to Super Admin.
+                </p>
+              </div>
+              <span
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: 9999,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  background: callTrackingUsage?.moduleEnabled ? '#DCFCE7' : '#F1F5F9',
+                  color: callTrackingUsage?.moduleEnabled ? '#15803D' : '#64748B',
+                }}
+              >
+                {callTrackingUsageLoading
+                  ? 'Checking…'
+                  : callTrackingUsage?.moduleEnabled
+                    ? 'Module ON'
+                    : 'Module OFF'}
+              </span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12, fontSize: 13 }}>
+              <div style={{ padding: '10px 12px', borderRadius: 10, background: '#F8FAFC', border: '1px solid #E7ECF3' }}>
+                <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 600 }}>Consented Employees</div>
+                <div style={{ fontSize: 18, fontWeight: 700, color: '#1E293B', marginTop: 2 }}>
+                  {callTrackingUsage?.consentedEmployeesCount ?? 0}
+                </div>
+              </div>
+              <div style={{ padding: '10px 12px', borderRadius: 10, background: '#F8FAFC', border: '1px solid #E7ECF3' }}>
+                <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 600 }}>Active Devices</div>
+                <div style={{ fontSize: 18, fontWeight: 700, color: '#1E293B', marginTop: 2 }}>
+                  {callTrackingUsage?.activeDevicesCount ?? 0}
+                </div>
+              </div>
+              <div style={{ padding: '10px 12px', borderRadius: 10, background: '#F8FAFC', border: '1px solid #E7ECF3' }}>
+                <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 600 }}>Total Synced Calls</div>
+                <div style={{ fontSize: 18, fontWeight: 700, color: '#0E7490', marginTop: 2 }}>
+                  {callTrackingUsage?.totalSyncedCallsCount ?? 0}
+                </div>
+              </div>
+              <div style={{ padding: '10px 12px', borderRadius: 10, background: '#F8FAFC', border: '1px solid #E7ECF3' }}>
+                <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 600 }}>Calls (Last 30 Days)</div>
+                <div style={{ fontSize: 18, fontWeight: 700, color: '#1E293B', marginTop: 2 }}>
+                  {callTrackingUsage?.callsLast30DaysCount ?? 0}
+                </div>
+              </div>
+              <div style={{ padding: '10px 12px', borderRadius: 10, background: '#F8FAFC', border: '1px solid #E7ECF3' }}>
+                <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 600 }}>Last Sync</div>
+                <div style={{ fontSize: 13.5, fontWeight: 600, color: '#334155', marginTop: 6 }}>
+                  {formatRelativeTime(callTrackingUsage?.lastSyncAt)}
+                </div>
+              </div>
+              <div style={{ padding: '10px 12px', borderRadius: 10, background: '#F8FAFC', border: '1px solid #E7ECF3' }}>
+                <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 600 }}>Retention Preview</div>
+                <div style={{ fontSize: 12.5, fontWeight: 600, color: '#B45309', marginTop: 5 }}>
+                  {callTrackingUsage?.retentionPreview?.wouldDeleteCallLogs ?? 0} older than {callTrackingUsage?.retentionDays ?? 180}d (auto-delete OFF)
+                </div>
               </div>
             </div>
           </div>
