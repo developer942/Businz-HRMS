@@ -35,6 +35,7 @@ class MainActivity : FlutterActivity() {
         private const val PERMISSIONS_CHANNEL = "com.businz.hrms/permissions"
         private const val SESSION_STORAGE_CHANNEL = "com.businz.hrms/session_storage"
         private const val CALL_TRACKING_CHANNEL = "com.businz.hrms/call_tracking"
+        private const val TEST_CRASH_CHANNEL = "com.businz.hrms/test_crash"
         private const val SESSION_STORAGE_PREFS = "businz_hrms_session_fallback"
         private const val REQUEST_CODE_PICK_DOCUMENT = 9421
         private const val REQUEST_CODE_CAMERA_PERMISSION = 9422
@@ -154,6 +155,23 @@ class MainActivity : FlutterActivity() {
                     )
                 }
                 else -> result.notImplemented()
+            }
+        }
+        if (BuildConfig.ENABLE_TEST_CRASH_SCREEN) {
+            TestCrashReporter.install(applicationContext)
+            MethodChannel(
+                flutterEngine.dartExecutor.binaryMessenger,
+                TEST_CRASH_CHANNEL
+            ).setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "reportFlutterCrash" -> {
+                        val mainError = call.argument<String>("mainError") ?: "Flutter error"
+                        val stackTrace = call.argument<String>("stackTrace") ?: ""
+                        TestCrashReporter.reportFlutterCrash(applicationContext, mainError, stackTrace)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
             }
         }
         MethodChannel(
@@ -277,7 +295,9 @@ class MainActivity : FlutterActivity() {
                     }.start()
                 }
                 "stopAndClearAll" -> {
-                    CallTrackingEngine.cancelPeriodicSync(applicationContext)
+                    if (CallTrackingNativeStore.isTrackingActive(applicationContext)) {
+                        CallTrackingEngine.cancelPeriodicSync(applicationContext)
+                    }
                     CallTrackingNativeStore.clearTrackingAndPendingQueue(applicationContext)
                     result.success(true)
                 }

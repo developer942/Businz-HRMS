@@ -19,3 +19,19 @@
 -keep class net.nfet.flutter.printing.** { *; }
 -keep class com.github.dart_lang.jni.** { *; }
 -keep class com.github.dart_lang.jni_flutter.** { *; }
+
+# Keep AndroidX WorkManager, Room WorkDatabase_Impl (reflection <init>() + DAOs),
+# SQLite, Startup Initializers, and Call Tracking native worker/receiver intact
+# under AGP 9 R8 Full Mode (prevents startup crash in WorkManagerInitializer).
+-keep class androidx.work.** { *; }
+-keep class * extends androidx.work.Worker { *; }
+-keep class * extends androidx.work.ListenableWorker { *; }
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep class androidx.room.** { *; }
+-keep class androidx.sqlite.** { *; }
+-keep class androidx.startup.** { *; }
+-keep class com.businz.hrms.CallTrackingSyncWorker { *; }
+-keep class com.businz.hrms.CallTrackingBootReceiver { *; }
+-keep class com.businz.hrms.BusinzTestApplication { *; }
+-keep class com.businz.hrms.CrashReportActivity { *; }
+-keep class com.businz.hrms.TestCrashReporter { *; }

@@ -119,7 +119,7 @@ internal object CallTrackingEngine {
     fun cancelPeriodicSync(context: Context) {
         try {
             WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 

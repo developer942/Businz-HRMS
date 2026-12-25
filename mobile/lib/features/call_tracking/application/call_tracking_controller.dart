@@ -114,7 +114,7 @@ final callTrackingControllerProvider =
 
 class CallTrackingController extends Notifier<CallTrackingState> {
   static const String currentConsentVersion = '1.0';
-  static const String currentAppVersion = '1.2.46+57';
+  static const String currentAppVersion = '1.2.46+58';
 
   @override
   CallTrackingState build() {

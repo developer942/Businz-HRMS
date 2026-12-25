@@ -19,6 +19,11 @@ if (keystorePropertiesFile.exists()) {
 val enableLocalTestHttp =
     project.findProperty("enableLocalTestHttp")?.toString()?.equals("true", ignoreCase = true) == true
 
+// Separate-process full-screen crash reporter is strictly for local TEST APKs only
+// (`-PenableTestCrashScreen=true`). Must NEVER be enabled in final staff release APKs.
+val enableTestCrashScreen =
+    project.findProperty("enableTestCrashScreen")?.toString()?.equals("true", ignoreCase = true) == true
+
 android {
     namespace = "com.businz.hrms"
     compileSdk = flutter.compileSdkVersion
@@ -27,6 +32,10 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     defaultConfig {
@@ -42,11 +51,18 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        buildConfigField("boolean", "ENABLE_TEST_CRASH_SCREEN", enableTestCrashScreen.toString())
         manifestPlaceholders["networkSecurityConfigRes"] = if (enableLocalTestHttp) {
             "@xml/network_security_config_local_test"
         } else {
             "@xml/network_security_config"
         }
+        manifestPlaceholders["testApplicationName"] = if (enableTestCrashScreen) {
+            "com.businz.hrms.BusinzTestApplication"
+        } else {
+            "android.app.Application"
+        }
+        manifestPlaceholders["enableTestCrashScreen"] = enableTestCrashScreen.toString()
     }
 
     signingConfigs {

@@ -1,6 +1,9 @@
 import 'dart:convert';
 
+import 'package:businz_hrms_mobile/app/app.dart';
 import 'package:businz_hrms_mobile/app/providers.dart';
+import 'package:businz_hrms_mobile/core/config/app_config.dart';
+import 'package:businz_hrms_mobile/core/diagnostics/test_crash_reporter.dart';
 import 'package:businz_hrms_mobile/core/models/app_user.dart';
 import 'package:businz_hrms_mobile/core/models/permission_matrix.dart';
 import 'package:businz_hrms_mobile/core/network/api_client.dart';
@@ -8,6 +11,7 @@ import 'package:businz_hrms_mobile/core/storage/secure_session_store.dart';
 import 'package:businz_hrms_mobile/core/theme/app_theme.dart';
 import 'package:businz_hrms_mobile/features/auth/application/auth_controller.dart';
 import 'package:businz_hrms_mobile/features/auth/data/auth_repository.dart';
+import 'package:businz_hrms_mobile/features/auth/presentation/login_screen.dart';
 import 'package:businz_hrms_mobile/features/call_tracking/application/call_tracking_controller.dart';
 import 'package:businz_hrms_mobile/features/call_tracking/data/call_tracking_models.dart';
 import 'package:businz_hrms_mobile/features/call_tracking/data/call_tracking_platform_channel.dart';
@@ -640,6 +644,56 @@ void main() {
 
       await container.read(authControllerProvider.notifier).logout();
       expect(bridge.events.contains('stopAndClearAll'), isTrue);
+    });
+  });
+
+  group('Test-only Crash Reporter sanitizer & TEST banner startup safety', () {
+    test('redacts passwords, JWTs, Bearer tokens, and phone numbers while preserving error details', () {
+      const raw =
+          'RuntimeException: Cannot create WorkDatabase_Impl at WorkDatabase.kt:42\n'
+          'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJpZCI6IjEifQ.abc123signature\n'
+          'password=MySecret@2026 refreshToken="tok_99887766"\n'
+          'phoneNumber=+91 98400 44556 mobile=9876543210 tel:+919840011223';
+      final clean = TestCrashReporterBridge.sanitizeCrashText(raw);
+
+      expect(clean, contains('RuntimeException: Cannot create WorkDatabase_Impl'));
+      expect(clean, contains('WorkDatabase.kt:42'));
+      expect(clean, isNot(contains('MySecret@2026')));
+      expect(clean, isNot(contains('eyJhbGciOiJIUzI1NiJ9')));
+      expect(clean, isNot(contains('tok_99887766')));
+      expect(clean, isNot(contains('98400 44556')));
+      expect(clean, isNot(contains('9876543210')));
+      expect(clean, isNot(contains('9840011223')));
+    });
+
+    testWidgets('BusinzHrmsApp boots cleanly to Login screen without crashing under TEST build', (tester) async {
+      final store = _InMemorySessionStore()
+        ..accessToken = null
+        ..refreshToken = null
+        ..user = null;
+      final api = ApiClient(
+        sessionStore: store,
+        httpClient: MockClient((_) async => http.Response('{}', 200)),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            secureStoreProvider.overrideWithValue(store),
+            apiClientProvider.overrideWithValue(api),
+            authRepositoryProvider.overrideWithValue(AuthRepository(api, store)),
+            callTrackingIsAndroidProvider.overrideWithValue(true),
+            callTrackingNativeBridgeProvider.overrideWithValue(_FakeCallTrackingBridge()),
+          ],
+          child: const BusinzHrmsApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(LoginScreen), findsOneWidget);
+      if (AppConfig.isTestBuild) {
+        expect(find.byKey(const ValueKey('app_test_build_banner')), findsOneWidget);
+      }
     });
   });
 }

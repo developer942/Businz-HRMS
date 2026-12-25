@@ -17,7 +17,7 @@
     <uses-feature android:name="android.hardware.camera.front" android:required="false"/>
     <application
         android:label="BUSINZ HRMS"
-        android:name="${applicationName}"
+        android:name="${testApplicationName}"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:fullBackupContent="false"
@@ -44,6 +44,14 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <activity
+            android:name=".CrashReportActivity"
+            android:process=":crash_reporter"
+            android:enabled="${enableTestCrashScreen}"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.businz.fileprovider"

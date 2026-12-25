@@ -16,6 +16,13 @@ class AppConfig {
   static bool get isTestBuild =>
       appEnvLabel.trim().toUpperCase() == 'TEST';
 
+  /// Separate-process full-screen crash report screen (TEST APKs ONLY).
+  /// Compile-time false in final staff release APKs.
+  static const enableTestCrashScreen = bool.fromEnvironment(
+    'ENABLE_TEST_CRASH_SCREEN',
+    defaultValue: false,
+  );
+
   /// Origin used to resolve relative upload/API proof paths (e.g. `/uploads/...`).
   static String get apiOrigin {
     final parsed = Uri.tryParse(apiBaseUrl);
