@@ -68,7 +68,13 @@ class BusinzHrmsApp extends ConsumerWidget {
                 ),
               ),
             ),
-            Expanded(child: scaled),
+            Expanded(
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: true,
+                child: scaled,
+              ),
+            ),
           ],
         );
       },

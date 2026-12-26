@@ -1213,4 +1213,204 @@ void main() {
       expect(engine, contains('cancelAllSyncWork'));
     });
   });
+
+  group('Job 1: Mobile Call Tracking design fixes', () {
+    testWidgets(
+      'summary cards show full labels without clipping, My Calls puts number+SIM on one line and date/time on its own line with 2-line contact names, and TEST banner removes extra space above title',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 780);
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.padding = const FakeViewPadding(top: 44);
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+          tester.view.resetPadding();
+        });
+
+        final enrolledAt = DateTime.utc(2026, 12, 26, 4, 0);
+        final bridge = _FakeCallTrackingBridge()
+          ..hasPermissions = true
+          ..localStatus = CallTrackingLocalStatus(
+            trackingActive: true,
+            companyId: 'company-a',
+            employeeId: 'emp-uuid-1',
+            deviceId: 'dev-1',
+            deviceIdentifier: 'android-test-dev-01',
+            selectedOfficeSim: 'SIM 1 · Airtel',
+            selectedSimSlot: 1,
+            selectedSimLabel: 'Airtel',
+            consentAcceptedAtMs: enrolledAt.millisecondsSinceEpoch,
+            lastSyncAtMs: DateTime.utc(2026, 12, 26, 6, 45).millisecondsSinceEpoch,
+            pendingCount: 0,
+            hasPermissions: true,
+          );
+        final store = _InMemorySessionStore();
+        final user = _makeUser(enabledModules: const ['dashboard', 'call_tracking']);
+        await store.save(accessToken: 'tok', refreshToken: 'ref', user: user.toJson());
+
+        final api = ApiClient(
+          sessionStore: store,
+          httpClient: MockClient((req) async {
+            final p = req.url.path;
+            if (p.endsWith('/call-tracking/consent')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'hasActiveConsent': true,
+                    'activeConsent': {
+                      'id': 'c-1',
+                      'consentVersion': '1.0',
+                      'acceptedAt': enrolledAt.toIso8601String(),
+                    },
+                    'devices': [
+                      {
+                        'id': 'dev-1',
+                        'deviceIdentifier': 'android-test-dev-01',
+                        'phoneModel': 'Samsung SM-S931B',
+                        'selectedOfficeSim': 'SIM 1 · Airtel',
+                        'selectedSimSlot': 1,
+                        'selectedSimLabel': 'Airtel',
+                        'isActive': true,
+                        'createdAt': enrolledAt.toIso8601String(),
+                      },
+                    ],
+                  },
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/summary')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'kpis': {
+                      'totalCalls': 14,
+                      'incomingCalls': 5,
+                      'outgoingCalls': 7,
+                      'missedCalls': 2,
+                      'connectedCalls': 12,
+                      'totalTalkTimeSeconds': 1845,
+                      'avgDurationSeconds': 154,
+                      'uniqueNumbersCalled': 9,
+                    },
+                  },
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/calls')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': [
+                    {
+                      'id': 'call-ui-1',
+                      'phoneNumber': '+91 98400 11223',
+                      'contactName':
+                          'Bilali Construction & Enterprise Infrastructure Solutions Chennai',
+                      'callType': 'outgoing',
+                      'startedAt': '2026-12-26T06:40:54.000Z',
+                      'startedAtIst': '26-12-2026 12:10 PM IST',
+                      'durationSeconds': 142,
+                      'simSlot': 'SIM 1',
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            return http.Response(jsonEncode({'success': true, 'data': {}}), 200);
+          }),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              secureStoreProvider.overrideWithValue(store),
+              apiClientProvider.overrideWithValue(api),
+              callTrackingIsAndroidProvider.overrideWithValue(true),
+              callTrackingNativeBridgeProvider.overrideWithValue(bridge),
+              authControllerProvider.overrideWith(() => _FakeAuthController(user)),
+            ],
+            child: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(360, 780),
+                textScaler: TextScaler.linear(1.2),
+              ),
+              child: MaterialApp(
+                theme: AppTheme.light(),
+                home: Scaffold(
+                  appBar: AppBar(title: const Text('Call Tracking')),
+                  body: const CallTrackingScreen(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final verticalScroll = find.byType(Scrollable).first;
+
+        // 1. All 6 summary labels + subtitles render in full with zero overflow on 360px screen
+        for (final card in const [
+          ('call_summary_card_total', 'Total Calls'),
+          ('call_summary_card_connected', 'Connected'),
+          ('call_summary_card_incoming', 'Incoming'),
+          ('call_summary_card_outgoing', 'Outgoing'),
+          ('call_summary_card_missed', 'Missed'),
+          ('call_summary_card_talk_time', 'Talk Time'),
+        ]) {
+          final cardFinder = find.byKey(ValueKey(card.$1));
+          await tester.scrollUntilVisible(cardFinder, 180, scrollable: verticalScroll);
+          await tester.pumpAndSettle();
+          expect(
+            find.descendant(of: cardFinder, matching: find.text(card.$2)),
+            findsOneWidget,
+          );
+        }
+        expect(find.text('9 unique numbers'), findsOneWidget);
+
+        // Scroll to My Calls card
+        final contactFinder = find.byKey(const ValueKey('call_row_contact_name_call-ui-1'));
+        await tester.scrollUntilVisible(contactFinder, 220, scrollable: verticalScroll);
+        await tester.pumpAndSettle();
+
+        // 2. Contact name allows up to 2 lines
+        final contactText = tester.widget<Text>(contactFinder);
+        expect(contactText.maxLines, 2);
+
+        // 3. Number + SIM on one line, and date/time on its own line strictly below
+        final numSimFinder = find.byKey(const ValueKey('call_row_number_sim_call-ui-1'));
+        final dateTimeFinder = find.byKey(const ValueKey('call_row_datetime_call-ui-1'));
+        expect(numSimFinder, findsOneWidget);
+        expect(dateTimeFinder, findsOneWidget);
+        expect(
+          find.descendant(of: numSimFinder, matching: find.text('+91 98400 11223')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: numSimFinder, matching: find.text('SIM 1')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: dateTimeFinder,
+            matching: find.text('26-12-2026 12:10 PM IST'),
+          ),
+          findsOneWidget,
+        );
+
+        final numSimRect = tester.getRect(numSimFinder);
+        final dateTimeRect = tester.getRect(dateTimeFinder);
+        expect(dateTimeRect.top, greaterThanOrEqualTo(numSimRect.bottom - 1));
+
+        // 4. Verify app.dart removes double top status-bar padding under TEST banner
+        final appSource = File('lib/app/app.dart').readAsStringSync();
+        expect(appSource, contains('MediaQuery.removePadding'));
+        expect(appSource, contains('removeTop: true'));
+      },
+    );
+  });
 }

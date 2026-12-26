@@ -571,7 +571,7 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
       onRefresh: () => ctrl.syncNow(silentNotice: true),
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
         children: [
           if (state.notice != null) _BannerMessage(message: state.notice!),
           if (state.error != null)
@@ -748,7 +748,7 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
 
           const SizedBox(height: 18),
 
-          // 2. Today's Summary
+          // 2. Today's Summary — intrinsic-height rows so full labels never clip
           const Padding(
             padding: EdgeInsets.only(left: 4, bottom: 8),
             child: Text(
@@ -761,53 +761,57 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
               ),
             ),
           ),
-          GridView.count(
-            crossAxisCount: 2,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            mainAxisSpacing: 10,
-            crossAxisSpacing: 10,
-            childAspectRatio: 1.65,
-            children: [
-              CompactKpiCard(
-                label: 'Total Calls',
-                value: '${summary.totalCalls}',
-                subtitle: '${summary.uniqueNumbersCalled} unique numbers',
-                icon: Icons.call_rounded,
-                accentColor: AppTokens.brandPrimary,
-              ),
-              CompactKpiCard(
-                label: 'Connected',
-                value: '${summary.connectedCalls}',
-                subtitle: 'Avg ${formatCallDuration(summary.avgDurationSeconds)}',
-                icon: Icons.phone_in_talk_rounded,
-                accentColor: AppTokens.success,
-              ),
-              CompactKpiCard(
-                label: 'Incoming',
-                value: '${summary.incomingCalls}',
-                icon: Icons.call_received_rounded,
-                accentColor: AppTokens.info,
-              ),
-              CompactKpiCard(
-                label: 'Outgoing',
-                value: '${summary.outgoingCalls}',
-                icon: Icons.call_made_rounded,
-                accentColor: AppTokens.brandSecondary,
-              ),
-              CompactKpiCard(
-                label: 'Missed',
-                value: '${summary.missedCalls}',
-                icon: Icons.call_missed_rounded,
-                accentColor: AppTokens.danger,
-              ),
-              CompactKpiCard(
-                label: 'Talk Time',
-                value: formatCallDuration(summary.totalTalkTimeSeconds),
-                icon: Icons.timer_outlined,
-                accentColor: AppTokens.solarAccent,
-              ),
-            ],
+          _SummaryStatRow(
+            left: _CallSummaryStatCard(
+              cardKey: const ValueKey('call_summary_card_total'),
+              label: 'Total Calls',
+              value: '${summary.totalCalls}',
+              subtitle: '${summary.uniqueNumbersCalled} unique numbers',
+              icon: Icons.call_rounded,
+              accentColor: AppTokens.brandPrimary,
+            ),
+            right: _CallSummaryStatCard(
+              cardKey: const ValueKey('call_summary_card_connected'),
+              label: 'Connected',
+              value: '${summary.connectedCalls}',
+              subtitle: 'Avg ${formatCallDuration(summary.avgDurationSeconds)}',
+              icon: Icons.phone_in_talk_rounded,
+              accentColor: AppTokens.success,
+            ),
+          ),
+          const SizedBox(height: 10),
+          _SummaryStatRow(
+            left: _CallSummaryStatCard(
+              cardKey: const ValueKey('call_summary_card_incoming'),
+              label: 'Incoming',
+              value: '${summary.incomingCalls}',
+              icon: Icons.call_received_rounded,
+              accentColor: AppTokens.info,
+            ),
+            right: _CallSummaryStatCard(
+              cardKey: const ValueKey('call_summary_card_outgoing'),
+              label: 'Outgoing',
+              value: '${summary.outgoingCalls}',
+              icon: Icons.call_made_rounded,
+              accentColor: AppTokens.brandSecondary,
+            ),
+          ),
+          const SizedBox(height: 10),
+          _SummaryStatRow(
+            left: _CallSummaryStatCard(
+              cardKey: const ValueKey('call_summary_card_missed'),
+              label: 'Missed',
+              value: '${summary.missedCalls}',
+              icon: Icons.call_missed_rounded,
+              accentColor: AppTokens.danger,
+            ),
+            right: _CallSummaryStatCard(
+              cardKey: const ValueKey('call_summary_card_talk_time'),
+              label: 'Talk Time',
+              value: formatCallDuration(summary.totalTalkTimeSeconds),
+              icon: Icons.timer_outlined,
+              accentColor: AppTokens.solarAccent,
+            ),
           ),
 
           const SizedBox(height: 20),
@@ -1137,56 +1141,114 @@ class _CallRowCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               CircleAvatar(
-                radius: 20,
+                radius: 19,
                 backgroundColor: color.withValues(alpha: 0.13),
-                child: Icon(icon, color: color, size: 20),
+                child: Icon(icon, color: color, size: 19),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      entry.displayName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 14.5,
-                      ),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            entry.displayName,
+                            key: ValueKey('call_row_contact_name_${entry.id}'),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14.5,
+                              height: 1.25,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          formatCallDuration(entry.durationSeconds),
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            color: color,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${entry.phoneNumber} · ${entry.simSlot}',
-                      style: Theme.of(context).textTheme.bodySmall,
+                    const SizedBox(height: 5),
+                    // Phone number and SIM on one clean line
+                    Row(
+                      key: ValueKey('call_row_number_sim_${entry.id}'),
+                      children: [
+                        Flexible(
+                          child: Text(
+                            entry.phoneNumber,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppTokens.pastelFor(
+                              context,
+                              AppTokens.pastelMint,
+                            ),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            entry.simSlot,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppTokens.brandDeep,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    // Date & time on its own dedicated line
+                    Row(
+                      key: ValueKey('call_row_datetime_${entry.id}'),
+                      children: [
+                        Icon(
+                          Icons.schedule_rounded,
+                          size: 13,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            entry.startedAtIst.isNotEmpty
+                                ? entry.startedAtIst
+                                : entry.startedAt,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(fontSize: 11.5),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-              ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    formatCallDuration(entry.durationSeconds),
-                    style: TextStyle(
-                      fontWeight: FontWeight.w800,
-                      color: color,
-                      fontSize: 13.5,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    entry.startedAtIst.isNotEmpty
-                        ? entry.startedAtIst
-                        : entry.startedAt,
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(fontSize: 11),
-                  ),
-                ],
               ),
             ],
           ),
@@ -1249,6 +1311,109 @@ class _CallRowCard extends StatelessWidget {
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SummaryStatRow extends StatelessWidget {
+  const _SummaryStatRow({required this.left, required this.right});
+
+  final Widget left;
+  final Widget right;
+
+  @override
+  Widget build(BuildContext context) {
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: left),
+          const SizedBox(width: 10),
+          Expanded(child: right),
+        ],
+      ),
+    );
+  }
+}
+
+class _CallSummaryStatCard extends StatelessWidget {
+  const _CallSummaryStatCard({
+    this.cardKey,
+    required this.label,
+    required this.value,
+    required this.icon,
+    required this.accentColor,
+    this.subtitle,
+  });
+
+  final Key? cardKey;
+  final String label;
+  final String value;
+  final IconData icon;
+  final Color accentColor;
+  final String? subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    return BusinzGlossCard(
+      key: cardKey,
+      borderRadius: AppTokens.radiusCard,
+      glossStrength: 0.9,
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              BusinzGlossIconBadge(
+                icon: icon,
+                iconColor: accentColor,
+                tintColor: accentColor.withValues(alpha: 0.14),
+                size: 32,
+                iconSize: 16,
+                radius: 10,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            label,
+            softWrap: true,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  height: 1.25,
+                ),
+          ),
+          if (subtitle != null && subtitle!.isNotEmpty) ...[
+            const SizedBox(height: 3),
+            Text(
+              subtitle!,
+              softWrap: true,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: accentColor,
+                    fontWeight: FontWeight.w700,
+                    height: 1.25,
+                  ),
+            ),
+          ],
         ],
       ),
     );
