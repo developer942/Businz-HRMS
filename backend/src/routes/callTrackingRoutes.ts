@@ -104,3 +104,14 @@ callTrackingRouter.get('/daily-report/preview', (req, res, next) =>
 callTrackingRouter.get('/daily-report/runs', (req, res, next) =>
   callTrackingController.listDailyReportRuns(req, res, next)
 );
+
+// PART C: Top Caller Ranking (Leaderboard & CEO Settings)
+callTrackingRouter.get('/ranking/settings', (req, res, next) =>
+  callTrackingController.getRankingSettings(req, res, next)
+);
+callTrackingRouter.put('/ranking/settings', (req, res, next) =>
+  callTrackingController.updateRankingSettings(req, res, next)
+);
+callTrackingRouter.get('/ranking', (req, res, next) =>
+  callTrackingController.getTopCallerRanking(req, res, next)
+);

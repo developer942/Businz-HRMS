@@ -355,3 +355,63 @@ export interface CallDailyReportRunRecord {
   sentAtIst: string | null;
   createdAt: string;
 }
+
+// ============================================================================
+// PART C: Top Caller Ranking Types
+// ============================================================================
+
+export type CallRankingPeriod = 'today' | 'week' | 'month';
+export type CallRankingSortBy = 'connected_calls' | 'talk_time' | 'target_pct';
+export type CallRankingEmployeeVisibility = 'full_ranking' | 'own_only';
+
+export interface CallRankingSettings {
+  companyId: string;
+  enabled: boolean;
+  minDurationSeconds: number;
+  excludeRepeatSameDay: boolean;
+  employeeVisibility: CallRankingEmployeeVisibility;
+  updatedByName: string | null;
+  updatedAt: string | null;
+}
+
+export interface CallRankingEntry {
+  rank: number;
+  employeeId: string;
+  employeeCode: string;
+  employeeName: string;
+  department: string;
+  connectedCalls: number;
+  talkTimeSeconds: number;
+  talkTimeFormatted: string;
+  periodTarget: number;
+  targetAchievementPct: number;
+  rawConnectedCalls: number;
+  excludedShortCalls: number;
+  excludedRepeatCalls: number;
+  isCurrentUser: boolean;
+}
+
+export interface CallRankingResponse {
+  enabled: boolean;
+  period: CallRankingPeriod;
+  dateFrom: string;
+  dateTo: string;
+  dateFromDisplay: string;
+  dateToDisplay: string;
+  workingDaysInPeriod: number;
+  dailyTarget: number;
+  periodTarget: number;
+  sortBy: CallRankingSortBy;
+  visibilityMode: 'company_full' | 'team_full' | 'employee_full' | 'employee_own_only';
+  settings: CallRankingSettings;
+  filterStats: {
+    minDurationSeconds: number;
+    excludeRepeatSameDay: boolean;
+    totalQualifiedCalls: number;
+    totalExcludedShortCalls: number;
+    totalExcludedRepeatCalls: number;
+  };
+  totalRanked: number;
+  myRank: CallRankingEntry | null;
+  rankings: CallRankingEntry[];
+}

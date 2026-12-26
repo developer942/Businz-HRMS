@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
 import { callTrackingRepository } from '../repositories/callTrackingRepository.js';
 import { callDailyReportService } from '../services/callDailyReportService.js';
+import { callRankingService } from '../services/callRankingService.js';
 import { previewCallTrackingRetention } from '../services/callTrackingRetentionService.js';
 import {
   buildCallReportCsvBuffer,
@@ -14,10 +15,12 @@ import {
   batchUploadCallsSchema,
   dailyReportPreviewQuerySchema,
   listCallsQuerySchema,
+  rankingQuerySchema,
   registerDeviceSchema,
   reportQuerySchema,
   summaryQuerySchema,
   updateDailyReportSettingsSchema,
+  updateRankingSettingsSchema,
   updateSettingsSchema,
   withdrawConsentSchema,
 } from '../validators/callTrackingValidators.js';
@@ -521,6 +524,64 @@ export class CallTrackingController {
       const limit = Number(req.query.limit || 50);
       const runs = await callDailyReportService.listRuns(scope, limit);
       res.json({ success: true, data: runs });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // ==========================================================================
+  // PART C: TOP CALLER RANKING (ANTI-GAMING FILTERED + ROLE/VISIBILITY SCOPED)
+  // ==========================================================================
+
+  // GET /api/v1/call-tracking/ranking/settings
+  async getRankingSettings(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const scope = await this.getScope(req);
+      const settings = await callRankingService.getSettings(scope.companyId);
+      res.json({
+        success: true,
+        data: settings,
+        meta: { canManageSettings: scope.canManageSettings },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // PUT /api/v1/call-tracking/ranking/settings
+  async updateRankingSettings(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const parsed = updateRankingSettingsSchema.safeParse(req.body || {});
+      if (!parsed.success) return sendZodError(res, parsed.error);
+
+      const scope = await this.getScope(req);
+      const updated = await callRankingService.updateSettings(
+        scope,
+        parsed.data,
+        req.user?.platformUserId || req.user?.id || null
+      );
+      res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // GET /api/v1/call-tracking/ranking?period=today|week|month&sortBy=connected_calls|talk_time|target_pct
+  async getTopCallerRanking(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const parsed = rankingQuerySchema.safeParse(req.query || {});
+      if (!parsed.success) return sendZodError(res, parsed.error);
+
+      const scope = await this.getScope(req);
+      const ranking = await callRankingService.getRankings(scope, parsed.data);
+      res.json({
+        success: true,
+        data: ranking,
+        meta: {
+          scope: scope.level,
+          canManageSettings: scope.canManageSettings,
+        },
+      });
     } catch (err) {
       next(err);
     }

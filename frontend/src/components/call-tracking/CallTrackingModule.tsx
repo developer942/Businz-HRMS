@@ -19,6 +19,7 @@ import {
   Settings,
   Shield,
   Timer,
+  Trophy,
   UserPlus,
   Users,
   X,
@@ -28,15 +29,18 @@ import {
   type CallAccessMeta,
   type CallLogItem,
   type CallNoteRecord,
+  type CallRankingSettings,
   type CallResult,
   type CallRetentionPreview,
   type CallSettingsRecord,
   type CallSummaryAnalytics,
 } from '../../services/callTrackingService';
 import { DailyReportSettingsPanel } from './DailyReportSettingsPanel';
+import { RankingSettingsPanel } from './RankingSettingsPanel';
+import { TopCallerRankingPanel } from './TopCallerRankingPanel';
 import './call-tracking.css';
 
-type TabKey = 'overview' | 'employees' | 'calls' | 'missed' | 'settings';
+type TabKey = 'overview' | 'employees' | 'ranking' | 'calls' | 'missed' | 'settings';
 type DatePreset = 'today' | '7d' | '30d' | 'month';
 
 const ALL_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -143,6 +147,7 @@ export const CallTrackingModule: React.FC = () => {
   const [settingsForm, setSettingsForm] = useState<CallSettingsRecord | null>(null);
   const [savingSettings, setSavingSettings] = useState<boolean>(false);
   const [retentionPreview, setRetentionPreview] = useState<CallRetentionPreview | null>(null);
+  const [rankingSettings, setRankingSettings] = useState<CallRankingSettings | null>(null);
 
   // Export & feedback banner
   const [exportBusy, setExportBusy] = useState<boolean>(false);
@@ -211,6 +216,10 @@ export const CallTrackingModule: React.FC = () => {
 
   useEffect(() => {
     void loadSummary();
+    callTrackingService
+      .getRankingSettings()
+      .then((res) => setRankingSettings(res.data))
+      .catch(() => {});
   }, [loadSummary]);
 
   useEffect(() => {
@@ -690,6 +699,18 @@ export const CallTrackingModule: React.FC = () => {
             >
               <Users size={16} /> Employee Table
             </button>
+            {(rankingSettings?.enabled || accessMeta.canManageSettings) && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'ranking'}
+                className={`ct-tab ${activeTab === 'ranking' ? 'active' : ''}`}
+                onClick={() => setActiveTab('ranking')}
+                data-testid="ct-ranking-tab"
+              >
+                <Trophy size={16} /> Top Callers
+              </button>
+            )}
             <button
               type="button"
               role="tab"
@@ -951,6 +972,14 @@ export const CallTrackingModule: React.FC = () => {
                 </div>
               )}
             </div>
+          )}
+
+          {/* TAB 2B: TOP CALLER RANKING (PART C) */}
+          {activeTab === 'ranking' && (
+            <TopCallerRankingPanel
+              canManageSettings={accessMeta.canManageSettings}
+              onOpenSettings={() => setActiveTab('settings')}
+            />
           )}
 
           {/* TAB 3: CALL LIST WITH FILTERS & PAGINATION */}
@@ -1456,6 +1485,12 @@ export const CallTrackingModule: React.FC = () => {
 
               {/* PART B: Daily Call Summary Report Settings & CEO Preview */}
               <DailyReportSettingsPanel onNotice={showNotice} />
+
+              {/* PART C: Top Caller Ranking Settings */}
+              <RankingSettingsPanel
+                onNotice={showNotice}
+                onSettingsChanged={(next) => setRankingSettings(next)}
+              />
             </div>
           )}
         </>

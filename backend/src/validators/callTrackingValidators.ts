@@ -127,3 +127,17 @@ export const updateDailyReportSettingsSchema = z.object({
 export const dailyReportPreviewQuerySchema = z.object({
   date: z.string().trim().regex(YYYY_MM_DD_REGEX, 'date must be YYYY-MM-DD').optional(),
 });
+
+// PART C: Top Caller Ranking Settings & Query
+export const updateRankingSettingsSchema = z.object({
+  enabled: z.boolean(),
+  minDurationSeconds: z.coerce.number().int().min(0, 'Minimum duration cannot be negative').max(3600, 'Minimum duration cannot exceed 3600 seconds'),
+  excludeRepeatSameDay: z.boolean(),
+  employeeVisibility: z.enum(['full_ranking', 'own_only']),
+});
+
+export const rankingQuerySchema = z.object({
+  period: z.enum(['today', 'week', 'month']).default('today'),
+  sortBy: z.enum(['connected_calls', 'talk_time', 'target_pct']).default('connected_calls'),
+  referenceDate: z.string().trim().regex(YYYY_MM_DD_REGEX, 'referenceDate must be YYYY-MM-DD').optional(),
+});

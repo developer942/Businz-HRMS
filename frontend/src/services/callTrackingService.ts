@@ -284,6 +284,62 @@ export interface CallDailyReportRunRecord {
   createdAt: string;
 }
 
+export type CallRankingPeriod = 'today' | 'week' | 'month';
+export type CallRankingSortBy = 'connected_calls' | 'talk_time' | 'target_pct';
+export type CallRankingEmployeeVisibility = 'full_ranking' | 'own_only';
+
+export interface CallRankingSettings {
+  companyId: string;
+  enabled: boolean;
+  minDurationSeconds: number;
+  excludeRepeatSameDay: boolean;
+  employeeVisibility: CallRankingEmployeeVisibility;
+  updatedByName: string | null;
+  updatedAt: string | null;
+}
+
+export interface CallRankingEntry {
+  rank: number;
+  employeeId: string;
+  employeeCode: string;
+  employeeName: string;
+  department: string;
+  connectedCalls: number;
+  talkTimeSeconds: number;
+  talkTimeFormatted: string;
+  periodTarget: number;
+  targetAchievementPct: number;
+  rawConnectedCalls: number;
+  excludedShortCalls: number;
+  excludedRepeatCalls: number;
+  isCurrentUser: boolean;
+}
+
+export interface CallRankingResponse {
+  enabled: boolean;
+  period: CallRankingPeriod;
+  dateFrom: string;
+  dateTo: string;
+  dateFromDisplay: string;
+  dateToDisplay: string;
+  workingDaysInPeriod: number;
+  dailyTarget: number;
+  periodTarget: number;
+  sortBy: CallRankingSortBy;
+  visibilityMode: 'company_full' | 'team_full' | 'employee_full' | 'employee_own_only';
+  settings: CallRankingSettings;
+  filterStats: {
+    minDurationSeconds: number;
+    excludeRepeatSameDay: boolean;
+    totalQualifiedCalls: number;
+    totalExcludedShortCalls: number;
+    totalExcludedRepeatCalls: number;
+  };
+  totalRanked: number;
+  myRank: CallRankingEntry | null;
+  rankings: CallRankingEntry[];
+}
+
 function toFriendlyError(raw: string, status?: number): string {
   const lower = String(raw || '').toLowerCase();
   if (
@@ -478,4 +534,32 @@ export const callTrackingService = {
 
   listDailyReportRuns: (limit = 25) =>
     ctRequest<CallDailyReportRunRecord[]>(`/daily-report/runs?limit=${limit}`),
+
+  // PART C: Top Caller Ranking
+  getRankingSettings: () =>
+    ctRequest<CallRankingSettings>('/ranking/settings'),
+
+  updateRankingSettings: (payload: {
+    enabled: boolean;
+    minDurationSeconds: number;
+    excludeRepeatSameDay: boolean;
+    employeeVisibility: CallRankingEmployeeVisibility;
+  }) =>
+    ctRequest<CallRankingSettings>('/ranking/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getTopCallerRanking: (params: {
+    period: CallRankingPeriod;
+    sortBy: CallRankingSortBy;
+    referenceDate?: string;
+  }) => {
+    const qs = new URLSearchParams({
+      period: params.period,
+      sortBy: params.sortBy,
+    });
+    if (params.referenceDate) qs.set('referenceDate', params.referenceDate);
+    return ctRequest<CallRankingResponse>(`/ranking?${qs.toString()}`);
+  },
 };
