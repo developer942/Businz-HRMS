@@ -297,8 +297,10 @@ class MainActivity : FlutterActivity() {
                     }.start()
                 }
                 "stopAndClearAll" -> {
-                    if (CallTrackingNativeStore.isTrackingActive(applicationContext)) {
-                        CallTrackingEngine.cancelPeriodicSync(applicationContext)
+                    val hadTracking = CallTrackingNativeStore.isTrackingActive(applicationContext)
+                    val hadPending = CallTrackingNativeStore.readPendingCalls(applicationContext).isNotEmpty()
+                    if (hadTracking || hadPending) {
+                        CallTrackingEngine.cancelAllSyncWork(applicationContext)
                     }
                     CallTrackingNativeStore.clearTrackingAndPendingQueue(applicationContext)
                     result.success(true)

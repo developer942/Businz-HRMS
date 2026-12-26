@@ -17,7 +17,8 @@ class CallTrackingScreen extends ConsumerStatefulWidget {
   ConsumerState<CallTrackingScreen> createState() => _CallTrackingScreenState();
 }
 
-class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen> {
+class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
+    with WidgetsBindingObserver {
   final TextEditingController _searchCtrl = TextEditingController();
   Timer? _searchDebounce;
   int? _selectedSimSlotDraft;
@@ -25,6 +26,7 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ref.read(callTrackingControllerProvider.notifier).initialize();
@@ -32,7 +34,15 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      ref.read(callTrackingControllerProvider.notifier).refreshOnAppResume();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _searchDebounce?.cancel();
     _searchCtrl.dispose();
     super.dispose();
@@ -618,13 +628,28 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                Text(
-                  'Last Sync: ${formatIstTimestamp(local.lastSyncAtMs)}',
-                  style: Theme.of(context).textTheme.bodySmall,
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.schedule_rounded,
+                      size: 15,
+                      color: AppTokens.brandPrimary,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Last synced: ${formatIstTimestamp(local.lastSyncAtMs)}',
+                        key: const ValueKey('call_tracking_last_synced_text'),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Auto-syncs every ~15 mins & resumes after phone restart. Offline calls stay saved until internet returns.',
+                  'Auto-syncs within seconds after every office SIM call (even when closed), with a 15-min backup. Offline calls upload automatically when internet returns.',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         fontSize: 11.8,
                       ),

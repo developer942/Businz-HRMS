@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:businz_hrms_mobile/app/app.dart';
 import 'package:businz_hrms_mobile/app/providers.dart';
@@ -1005,5 +1006,211 @@ void main() {
         );
       },
     );
+  });
+
+  group('Automatic post-call sync & Last synced UI', () {
+    testWidgets(
+      'displays Last synced time and refreshes automatically on app resume after a background post-call sync without tapping Sync now',
+      (tester) async {
+        final enrolledAt = DateTime.utc(2026, 12, 26, 4, 0, 0);
+        final firstSyncMs = DateTime.utc(2026, 12, 26, 4, 30, 0).millisecondsSinceEpoch;
+        final bgPostCallSyncMs = DateTime.utc(2026, 12, 26, 5, 15, 0).millisecondsSinceEpoch;
+
+        final bridge = _FakeCallTrackingBridge()
+          ..hasPermissions = true
+          ..localStatus = CallTrackingLocalStatus(
+            trackingActive: true,
+            companyId: 'company-a',
+            employeeId: 'emp-uuid-1',
+            deviceId: 'dev-1',
+            deviceIdentifier: 'android-test-dev-01',
+            selectedOfficeSim: 'SIM 1 · Airtel',
+            selectedSimSlot: 1,
+            selectedSimLabel: 'Airtel',
+            consentAcceptedAtMs: enrolledAt.millisecondsSinceEpoch,
+            lastSyncAtMs: firstSyncMs,
+            pendingCount: 0,
+            hasPermissions: true,
+          );
+        final store = _InMemorySessionStore();
+        final user = _makeUser(enabledModules: const ['dashboard', 'call_tracking']);
+        await store.save(accessToken: 'tok', refreshToken: 'ref', user: user.toJson());
+
+        int summaryCallsCount = 1;
+        final api = ApiClient(
+          sessionStore: store,
+          httpClient: MockClient((req) async {
+            final p = req.url.path;
+            if (p.endsWith('/call-tracking/consent')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'hasActiveConsent': true,
+                    'activeConsent': {
+                      'id': 'c-1',
+                      'consentVersion': '1.0',
+                      'acceptedAt': enrolledAt.toIso8601String(),
+                    },
+                    'devices': [
+                      {
+                        'id': 'dev-1',
+                        'deviceIdentifier': 'android-test-dev-01',
+                        'phoneModel': 'Samsung Galaxy',
+                        'selectedOfficeSim': 'SIM 1 · Airtel',
+                        'selectedSimSlot': 1,
+                        'selectedSimLabel': 'Airtel',
+                        'isActive': true,
+                        'createdAt': enrolledAt.toIso8601String(),
+                      },
+                    ],
+                  },
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/summary')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'kpis': {
+                      'totalCalls': summaryCallsCount,
+                      'incomingCalls': 0,
+                      'outgoingCalls': summaryCallsCount,
+                      'missedCalls': 0,
+                      'connectedCalls': summaryCallsCount,
+                      'totalTalkTimeSeconds': summaryCallsCount * 60,
+                    },
+                  },
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/calls')) {
+              return http.Response(jsonEncode({'success': true, 'data': []}), 200);
+            }
+            return http.Response(jsonEncode({'success': true, 'data': {}}), 200);
+          }),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              secureStoreProvider.overrideWithValue(store),
+              apiClientProvider.overrideWithValue(api),
+              callTrackingIsAndroidProvider.overrideWithValue(true),
+              callTrackingNativeBridgeProvider.overrideWithValue(bridge),
+              authControllerProvider.overrideWith(() => _FakeAuthController(user)),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const Scaffold(body: CallTrackingScreen()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Initial "Last synced" timestamp is visible
+        final lastSyncedFinder = find.byKey(const ValueKey('call_tracking_last_synced_text'));
+        expect(lastSyncedFinder, findsOneWidget);
+        expect((tester.widget<Text>(lastSyncedFinder)).data, contains('Last synced:'));
+        expect((tester.widget<Text>(lastSyncedFinder)).data, contains('10:00 AM IST'));
+
+        // Simulate background post-call sync completing while app was closed/backgrounded
+        bridge.localStatus = CallTrackingLocalStatus(
+          trackingActive: true,
+          companyId: 'company-a',
+          employeeId: 'emp-uuid-1',
+          deviceId: 'dev-1',
+          deviceIdentifier: 'android-test-dev-01',
+          selectedOfficeSim: 'SIM 1 · Airtel',
+          selectedSimSlot: 1,
+          selectedSimLabel: 'Airtel',
+          consentAcceptedAtMs: enrolledAt.millisecondsSinceEpoch,
+          lastSyncAtMs: bgPostCallSyncMs,
+          pendingCount: 0,
+          hasPermissions: true,
+        );
+        summaryCallsCount = 2;
+
+        // App returns to foreground -> refreshes Last synced automatically without tapping Sync Now
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pumpAndSettle();
+
+        expect((tester.widget<Text>(lastSyncedFinder)).data, contains('10:45 AM IST'));
+        expect(bridge.events.contains('syncNow'), isFalse);
+      },
+    );
+
+    test('disabling Call Tracking module stops background post-call sync and clears pending queue', () async {
+      final bridge = _FakeCallTrackingBridge()
+        ..localStatus = const CallTrackingLocalStatus(
+          trackingActive: true,
+          companyId: 'company-a',
+          employeeId: 'emp-uuid-1',
+          pendingCount: 2,
+          hasPermissions: true,
+        );
+      final store = _InMemorySessionStore();
+      final userModuleOff = _makeUser(enabledModules: const ['dashboard', 'tasks']);
+      final api = ApiClient(
+        sessionStore: store,
+        httpClient: MockClient((_) async => http.Response('{}', 200)),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          secureStoreProvider.overrideWithValue(store),
+          apiClientProvider.overrideWithValue(api),
+          callTrackingIsAndroidProvider.overrideWithValue(true),
+          callTrackingNativeBridgeProvider.overrideWithValue(bridge),
+          authControllerProvider.overrideWith(() => _FakeAuthController(userModuleOff)),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await container.read(callTrackingControllerProvider.notifier).initialize();
+      expect(bridge.events.contains('stopAndClearAll'), isTrue);
+      expect(bridge.localStatus.trackingActive, isFalse);
+      expect(bridge.localStatus.pendingCount, 0);
+    });
+
+    test('Android manifest, ProGuard rules, and post-call receiver follow zero-new-permission, 5s delay, offline flush, and active-consent rules', () {
+      final manifest = File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+      final proguard = File('android/app/proguard-rules.pro').readAsStringSync();
+      final receiver = File('android/app/src/main/kotlin/com/businz/hrms/CallTrackingPhoneStateReceiver.kt').readAsStringSync();
+      final engine = File('android/app/src/main/kotlin/com/businz/hrms/CallTrackingEngine.kt').readAsStringSync();
+
+      // Manifest registers PHONE_STATE receiver with NO new permissions, NO recording, NO Accessibility
+      expect(manifest, contains('CallTrackingPhoneStateReceiver'));
+      expect(manifest, contains('android.intent.action.PHONE_STATE'));
+      expect(manifest, contains('RECORD_AUDIO" tools:node="remove"'));
+      expect(manifest, isNot(contains('BIND_ACCESSIBILITY_SERVICE')));
+      expect(manifest, isNot(contains('PROCESS_OUTGOING_CALLS')));
+      expect(manifest, isNot(contains('MANAGE_EXTERNAL_STORAGE')));
+
+      // ProGuard keeps receiver & policy under R8 Full Mode
+      expect(proguard, contains('CallTrackingPhoneStateReceiver'));
+      expect(proguard, contains('CallTrackingPostCallPolicy'));
+
+      // Receiver triggers on RINGING/OFFHOOK -> IDLE, waits for dialer CallLog commit,
+      // runs bounded goAsync fast-path (with ANR watchdog) + WorkManager fallback, and exits immediately if inactive
+      expect(receiver, contains('EXTRA_STATE_IDLE'));
+      expect(receiver, contains('EXTRA_STATE_RINGING'));
+      expect(receiver, contains('EXTRA_STATE_OFFHOOK'));
+      expect(receiver, contains('isTrackingActive'));
+      expect(receiver, contains('schedulePostCallSync'));
+      expect(receiver, contains('goAsync()'));
+      expect(receiver, contains('FAST_PATH_WATCHDOG_MS'));
+
+      // Engine schedules offline flush on NetworkType.CONNECTED, caches uploaded keys to avoid
+      // redundant uploads, keeps 15m backup, and cancels all work on stop/module OFF
+      expect(engine, contains('scheduleOfflineFlushWhenConnected'));
+      expect(engine, contains('recordUploadedCallKeys'));
+      expect(engine, contains('PeriodicWorkRequestBuilder<CallTrackingSyncWorker>(15, TimeUnit.MINUTES)'));
+      expect(engine, contains('CALL_DEVICE_INACTIVE'));
+      expect(engine, contains('cancelAllSyncWork'));
+    });
   });
 }

@@ -47,11 +47,14 @@ internal object CallTrackingNativeStore {
     private const val KEY_LAST_SYNC_AT_MS = "last_sync_at_ms"
     private const val KEY_LAST_SYNC_ERROR = "last_sync_error"
     private const val KEY_PENDING_CALLS = "pending_calls_json"
+    private const val KEY_UPLOADED_CALL_KEYS = "uploaded_call_keys_json"
+    private const val KEY_LAST_PHONE_STATE = "last_phone_state"
     private const val KEY_STORE_SCHEMA_VERSION = "store_schema_version"
     // v2 (build 59+): clears any old pre-fix pending calls & stale cross-device
     // consent timestamps stored in earlier app versions upon update.
     private const val CURRENT_STORE_SCHEMA_VERSION = 2
     private const val MAX_PENDING_CALLS = 1000
+    private const val MAX_UPLOADED_CALL_KEYS = 500
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -79,8 +82,23 @@ internal object CallTrackingNativeStore {
             .putString(KEY_PENDING_CALLS, "[]")
             .putInt(KEY_STORE_SCHEMA_VERSION, CURRENT_STORE_SCHEMA_VERSION)
             .commit()
-        CallTrackingEngine.cancelPeriodicSync(context)
+        CallTrackingEngine.cancelAllSyncWork(context)
         return true
+    }
+
+    /**
+     * Atomically reads the previous telephony state and persists [newState].
+     * Survives Android killing the process between call start (RINGING/OFFHOOK)
+     * and call end (IDLE), and deduplicates Android's twin PHONE_STATE broadcasts.
+     */
+    @Synchronized
+    fun swapLastPhoneState(context: Context, newState: String): String {
+        val p = prefs(context)
+        val prev = p.getString(KEY_LAST_PHONE_STATE, "") ?: ""
+        if (prev != newState) {
+            p.edit().putString(KEY_LAST_PHONE_STATE, newState).commit()
+        }
+        return prev
     }
 
     @Synchronized
@@ -182,6 +200,7 @@ internal object CallTrackingNativeStore {
         }
         if (identityOrConsentChanged) {
             editor.putString(KEY_PENDING_CALLS, "[]")
+            editor.putString(KEY_UPLOADED_CALL_KEYS, "[]")
         }
         editor.commit()
     }
@@ -251,8 +270,42 @@ internal object CallTrackingNativeStore {
         return existing.size
     }
 
-    private fun callDedupKey(obj: JSONObject): String =
+    internal fun callDedupKey(obj: JSONObject): String =
         "${obj.optString("deviceCallId")}|${obj.optString("startedAt")}|${obj.optString("phoneNumber")}"
+
+    @Synchronized
+    fun readUploadedCallKeys(context: Context): Set<String> {
+        ensureMigratedToCurrentVersion(context)
+        val raw = prefs(context).getString(KEY_UPLOADED_CALL_KEYS, "[]") ?: "[]"
+        val out = LinkedHashSet<String>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val key = arr.optString(i, "")
+                if (key.isNotEmpty()) out.add(key)
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    @Synchronized
+    fun recordUploadedCallKeys(context: Context, uploaded: List<JSONObject>) {
+        if (uploaded.isEmpty()) return
+        val keys = LinkedHashSet(readUploadedCallKeys(context))
+        for (c in uploaded) {
+            keys.add(callDedupKey(c))
+        }
+        val list = keys.toList()
+        val trimmed = if (list.size > MAX_UPLOADED_CALL_KEYS) {
+            list.subList(list.size - MAX_UPLOADED_CALL_KEYS, list.size)
+        } else {
+            list
+        }
+        val arr = JSONArray()
+        for (k in trimmed) arr.put(k)
+        prefs(context).edit().putString(KEY_UPLOADED_CALL_KEYS, arr.toString()).commit()
+    }
 
     @Synchronized
     fun updateReadAndSyncState(

@@ -114,7 +114,7 @@ final callTrackingControllerProvider =
 
 class CallTrackingController extends Notifier<CallTrackingState> {
   static const String currentConsentVersion = '1.0';
-  static const String currentAppVersion = '1.2.46+59';
+  static const String currentAppVersion = '1.2.46+60';
 
   @override
   CallTrackingState build() {
@@ -566,6 +566,34 @@ class CallTrackingController extends Notifier<CallTrackingState> {
       );
     } catch (e) {
       state = state.copyWith(error: e.toString());
+    }
+  }
+
+  /// Called when the app returns to foreground so any automatic background
+  /// post-call sync immediately reflects its updated "Last synced" time & calls.
+  Future<void> refreshOnAppResume() async {
+    if (state.step != CallTrackingViewStep.active || state.isBusy || state.isStopping) {
+      return;
+    }
+    final user = ref.read(authControllerProvider).value;
+    if (user == null || !user.hasModule('call_tracking')) {
+      await stopForModuleDisabled();
+      return;
+    }
+    try {
+      final latestLocal = await _bridge.getLocalStatus();
+      if (!latestLocal.trackingActive) {
+        state = state.copyWith(
+          step: CallTrackingViewStep.consent,
+          localStatus: latestLocal,
+        );
+        return;
+      }
+      state = state.copyWith(localStatus: latestLocal);
+      await syncAuthTokensIfActive(user);
+      await refreshDashboardData();
+    } catch (_) {
+      // Non-blocking refresh on resume
     }
   }
 

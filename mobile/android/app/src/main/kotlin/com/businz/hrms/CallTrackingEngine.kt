@@ -11,9 +11,13 @@ import android.telephony.SubscriptionInfo
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
+import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import org.json.JSONArray
@@ -41,7 +45,13 @@ internal data class CallSyncOutcome(
 )
 
 internal object CallTrackingEngine {
-    private const val WORK_NAME = "businz_call_tracking_periodic_sync"
+    private const val WORK_NAME_PERIODIC = "businz_call_tracking_periodic_sync"
+    private const val WORK_NAME_POST_CALL = "businz_call_tracking_post_call_sync"
+    private const val WORK_NAME_OFFLINE_FLUSH = "businz_call_tracking_offline_flush"
+    const val INPUT_TRIGGER = "trigger"
+    const val TRIGGER_PERIODIC = "periodic"
+    const val TRIGGER_POST_CALL = "post_call"
+    const val TRIGGER_OFFLINE_FLUSH = "offline_flush"
     private const val MAX_BATCH_SIZE = 100
 
     fun hasCallPermissions(context: Context): Boolean {
@@ -106,19 +116,73 @@ internal object CallTrackingEngine {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
+        val input = Data.Builder().putString(INPUT_TRIGGER, TRIGGER_PERIODIC).build()
         val request = PeriodicWorkRequestBuilder<CallTrackingSyncWorker>(15, TimeUnit.MINUTES)
             .setConstraints(constraints)
+            .setInputData(input)
             .build()
         WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
-            WORK_NAME,
+            WORK_NAME_PERIODIC,
             ExistingPeriodicWorkPolicy.UPDATE,
             request
         )
     }
 
-    fun cancelPeriodicSync(context: Context) {
+    /**
+     * Schedules a one-shot sync [delaySeconds] after a call ends (even when offline or app closed).
+     * Runs without a network constraint so offline calls are read and saved to the local queue
+     * right away, then immediately triggers [scheduleOfflineFlushWhenConnected] if offline.
+     */
+    fun schedulePostCallSync(context: Context, delaySeconds: Long = 5L) {
         try {
-            WorkManager.getInstance(context.applicationContext).cancelUniqueWork(WORK_NAME)
+            val input = Data.Builder().putString(INPUT_TRIGGER, TRIGGER_POST_CALL).build()
+            val request = OneTimeWorkRequestBuilder<CallTrackingSyncWorker>()
+                .setInitialDelay(delaySeconds.coerceAtLeast(3L), TimeUnit.SECONDS)
+                .setInputData(input)
+                .build()
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                WORK_NAME_POST_CALL,
+                ExistingWorkPolicy.REPLACE,
+                request
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * Enqueues a network-constrained one-shot upload so saved offline calls upload
+     * automatically the moment internet returns without waiting for the 15-minute backup.
+     */
+    fun scheduleOfflineFlushWhenConnected(context: Context) {
+        try {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val input = Data.Builder().putString(INPUT_TRIGGER, TRIGGER_OFFLINE_FLUSH).build()
+            val request = OneTimeWorkRequestBuilder<CallTrackingSyncWorker>()
+                .setConstraints(constraints)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .setInputData(input)
+                .build()
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                WORK_NAME_OFFLINE_FLUSH,
+                ExistingWorkPolicy.KEEP,
+                request
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun cancelPeriodicSync(context: Context) {
+        cancelAllSyncWork(context)
+    }
+
+    fun cancelAllSyncWork(context: Context) {
+        try {
+            val wm = WorkManager.getInstance(context.applicationContext)
+            wm.cancelUniqueWork(WORK_NAME_PERIODIC)
+            wm.cancelUniqueWork(WORK_NAME_POST_CALL)
+            wm.cancelUniqueWork(WORK_NAME_OFFLINE_FLUSH)
         } catch (_: Throwable) {
         }
     }
@@ -192,10 +256,15 @@ internal object CallTrackingEngine {
         } catch (_: Exception) {
         }
 
+        // Look back up to 2 hours (always strictly clamped >= consentAcceptedAtMs) so even
+        // long calls overlapping with missed/call-waiting calls are never skipped, while
+        // filtering out already-uploaded keys locally to avoid redundant network uploads.
+        val overlapMs = 2L * 60L * 60L * 1000L
         val sinceMs = maxOf(
             config.consentAcceptedAtMs,
-            if (config.lastReadAtMs > config.consentAcceptedAtMs) config.lastReadAtMs - 2000L else config.consentAcceptedAtMs
+            if (config.lastReadAtMs > config.consentAcceptedAtMs) config.lastReadAtMs - overlapMs else config.consentAcceptedAtMs
         )
+        val alreadyUploadedKeys = CallTrackingNativeStore.readUploadedCallKeys(context)
 
         val collected = mutableListOf<JSONObject>()
         var skippedUnidentifiedSim = 0
@@ -278,6 +347,9 @@ internal object CallTrackingEngine {
                     put("durationSeconds", durationSec)
                     put("simSlot", "SIM ${config.selectedSimSlot}")
                 }
+                if (alreadyUploadedKeys.contains(CallTrackingNativeStore.callDedupKey(item))) {
+                    continue
+                }
                 collected.add(item)
             }
         }
@@ -330,7 +402,13 @@ internal object CallTrackingEngine {
     }
 
     @Synchronized
-    fun syncNow(context: Context): CallSyncOutcome {
+    fun syncNow(
+        context: Context,
+        updateLastSyncIfEmpty: Boolean = true,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 25_000,
+        maxBatches: Int = Int.MAX_VALUE
+    ): CallSyncOutcome {
         val config = CallTrackingNativeStore.readConfig(context)
         if (!config.trackingActive || config.employeeId.isBlank() || config.apiBaseUrl.isBlank()) {
             return CallSyncOutcome(
@@ -354,15 +432,20 @@ internal object CallTrackingEngine {
         }
 
         if (pending.isEmpty()) {
-            val nowMs = System.currentTimeMillis()
-            CallTrackingNativeStore.updateReadAndSyncState(context, lastSyncAtMs = nowMs, clearError = true)
+            val effectiveLastSync = if (updateLastSyncIfEmpty) {
+                val nowMs = System.currentTimeMillis()
+                CallTrackingNativeStore.updateReadAndSyncState(context, lastSyncAtMs = nowMs, clearError = true)
+                nowMs
+            } else {
+                config.lastSyncAtMs
+            }
             return CallSyncOutcome(
                 success = true,
                 uploadedCount = 0,
                 pendingCount = 0,
                 skippedUnidentifiedSim = skippedUnknown,
                 skippedOtherSim = skippedOther,
-                lastSyncAtMs = nowMs,
+                lastSyncAtMs = effectiveLastSync,
                 error = null
             )
         }
@@ -370,8 +453,9 @@ internal object CallTrackingEngine {
         // 2. Upload pending queue in safe chunks of MAX_BATCH_SIZE (100)
         var currentAccessToken = config.accessToken
         var uploadedTotal = 0
+        var batchesUploaded = 0
 
-        while (pending.isNotEmpty()) {
+        while (pending.isNotEmpty() && batchesUploaded < maxBatches) {
             val chunk = pending.take(MAX_BATCH_SIZE)
             val bodyObj = JSONObject().apply {
                 if (config.deviceId.isNotBlank()) put("deviceId", config.deviceId)
@@ -384,18 +468,22 @@ internal object CallTrackingEngine {
             var response = postJson(
                 urlStr = "${config.apiBaseUrl}/call-tracking/calls/batch",
                 jsonBody = bodyObj.toString(),
-                bearerToken = currentAccessToken
+                bearerToken = currentAccessToken,
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs
             )
 
             // If access token expired while in background, refresh once using stored refresh token
             if (response.first == 401 && config.refreshToken.isNotBlank()) {
-                val refreshed = tryRefreshToken(context, config)
+                val refreshed = tryRefreshToken(context, config, connectTimeoutMs, readTimeoutMs)
                 if (refreshed != null) {
                     currentAccessToken = refreshed
                     response = postJson(
                         urlStr = "${config.apiBaseUrl}/call-tracking/calls/batch",
                         jsonBody = bodyObj.toString(),
-                        bearerToken = currentAccessToken
+                        bearerToken = currentAccessToken,
+                        connectTimeoutMs = connectTimeoutMs,
+                        readTimeoutMs = readTimeoutMs
                     )
                 }
             }
@@ -405,13 +493,22 @@ internal object CallTrackingEngine {
 
             if (status in 200..299) {
                 uploadedTotal += chunk.size
+                batchesUploaded++
+                CallTrackingNativeStore.recordUploadedCallKeys(context, chunk)
                 pending = pending.drop(chunk.size).toMutableList()
                 CallTrackingNativeStore.writePendingCalls(context, pending)
                 continue
             }
 
-            if (status == 403 && (respBody.contains("CONSENT_REQUIRED") || respBody.contains("MODULE_NOT_ENABLED"))) {
-                cancelPeriodicSync(context)
+            if (
+                status == 403 &&
+                (
+                    respBody.contains("CONSENT_REQUIRED") ||
+                    respBody.contains("MODULE_NOT_ENABLED") ||
+                    respBody.contains("CALL_DEVICE_INACTIVE")
+                )
+            ) {
+                cancelAllSyncWork(context)
                 CallTrackingNativeStore.clearTrackingAndPendingQueue(context)
                 return CallSyncOutcome(
                     success = false,
@@ -425,7 +522,9 @@ internal object CallTrackingEngine {
                 )
             }
 
-            // Transient / offline failure: keep remaining calls safely in local offline queue!
+            // Transient / offline failure: keep remaining calls safely in local offline queue
+            // and arm automatic upload as soon as internet connectivity returns!
+            scheduleOfflineFlushWhenConnected(context)
             val friendlyErr = if (status <= 0) {
                 "Offline — ${pending.size} call(s) saved on phone and will upload when online."
             } else {
@@ -445,10 +544,13 @@ internal object CallTrackingEngine {
 
         val nowMs = System.currentTimeMillis()
         CallTrackingNativeStore.updateReadAndSyncState(context, lastSyncAtMs = nowMs, clearError = true)
+        if (pending.isNotEmpty()) {
+            scheduleOfflineFlushWhenConnected(context)
+        }
         return CallSyncOutcome(
-            success = true,
+            success = pending.isEmpty(),
             uploadedCount = uploadedTotal,
-            pendingCount = 0,
+            pendingCount = pending.size,
             skippedUnidentifiedSim = skippedUnknown,
             skippedOtherSim = skippedOther,
             lastSyncAtMs = nowMs,
@@ -456,10 +558,21 @@ internal object CallTrackingEngine {
         )
     }
 
-    private fun tryRefreshToken(context: Context, config: CallTrackingLocalConfig): String? {
+    private fun tryRefreshToken(
+        context: Context,
+        config: CallTrackingLocalConfig,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 25_000
+    ): String? {
         return try {
             val req = JSONObject().put("refreshToken", config.refreshToken).toString()
-            val (code, body) = postJson("${config.apiBaseUrl}/auth/refresh", req, null)
+            val (code, body) = postJson(
+                urlStr = "${config.apiBaseUrl}/auth/refresh",
+                jsonBody = req,
+                bearerToken = null,
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs
+            )
             if (code !in 200..299) return null
             val parsed = JSONObject(body)
             val data = parsed.optJSONObject("data") ?: return null
@@ -479,13 +592,19 @@ internal object CallTrackingEngine {
         }
     }
 
-    private fun postJson(urlStr: String, jsonBody: String, bearerToken: String?): Pair<Int, String> {
+    private fun postJson(
+        urlStr: String,
+        jsonBody: String,
+        bearerToken: String?,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 25_000
+    ): Pair<Int, String> {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 15_000
-                readTimeout = 25_000
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")

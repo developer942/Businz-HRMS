@@ -32,6 +32,8 @@
 -keep class androidx.startup.** { *; }
 -keep class com.businz.hrms.CallTrackingSyncWorker { *; }
 -keep class com.businz.hrms.CallTrackingBootReceiver { *; }
+-keep class com.businz.hrms.CallTrackingPhoneStateReceiver { *; }
+-keep class com.businz.hrms.CallTrackingPostCallPolicy { *; }
 -keep class com.businz.hrms.BusinzTestApplication { *; }
 -keep class com.businz.hrms.CrashReportActivity { *; }
 -keep class com.businz.hrms.TestCrashReporter { *; }

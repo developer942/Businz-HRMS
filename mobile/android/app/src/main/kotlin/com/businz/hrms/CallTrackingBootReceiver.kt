@@ -19,6 +19,9 @@ class CallTrackingBootReceiver : BroadcastReceiver() {
             CallTrackingNativeStore.ensureMigratedToCurrentVersion(context)
             if (CallTrackingNativeStore.isTrackingActive(context)) {
                 CallTrackingEngine.schedulePeriodicSync(context)
+                if (CallTrackingNativeStore.readPendingCalls(context).isNotEmpty()) {
+                    CallTrackingEngine.scheduleOfflineFlushWhenConnected(context)
+                }
             }
         }
     }
