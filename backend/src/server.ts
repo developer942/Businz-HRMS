@@ -6,6 +6,7 @@ import { migrateUnknownContactsToOptedIn } from './services/consentDefaultMigrat
 import { ensureGpsAlertSchemaAndConsolidate } from './services/gpsAlertEngine.js';
 import { saasSystemJobsService } from './services/saasSystemJobsService.js';
 import { settingsRepository } from './repositories/settingsRepository.js';
+import { callDailyReportService } from './services/callDailyReportService.js';
 
 const server = app.listen(env.PORT, () => {
   console.log(`=======================================================`);
@@ -85,6 +86,18 @@ const photoRetentionTimer = setInterval(() => {
 }, PHOTO_RETENTION_INTERVAL_MS);
 photoRetentionTimer.unref?.();
 
+// Automated Call Tracking Daily Summary Report Check (every 5 minutes):
+// Sends only for companies with Call Tracking ON and Notification/Email switch ON,
+// at/after configured IST time (default 19:00), respecting working days & holidays,
+// with hard DB unique lock so a report is NEVER sent twice even after a server restart.
+const CALL_DAILY_REPORT_INTERVAL_MS = 5 * 60 * 1000;
+const callDailyReportTimer = setInterval(() => {
+  callDailyReportService.processDueDailyReports(new Date(), { triggeredBy: 'scheduler' }).catch((err) => {
+    console.warn('[CallDailyReport] Scheduled check notice:', err?.message || err);
+  });
+}, CALL_DAILY_REPORT_INTERVAL_MS);
+callDailyReportTimer.unref?.();
+
 // Graceful shutdown handling
 const shutdown = () => {
   console.log('Shutting down server gracefully...');
@@ -94,6 +107,7 @@ const shutdown = () => {
   clearInterval(saasAlertsTimer);
   clearTimeout(photoRetentionStartupTimer);
   clearInterval(photoRetentionTimer);
+  clearInterval(callDailyReportTimer);
   server.close(() => {
     console.log('HTTP server closed.');
     process.exit(0);

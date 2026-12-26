@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from 'express';
 import { callTrackingRepository } from '../repositories/callTrackingRepository.js';
+import { callDailyReportService } from '../services/callDailyReportService.js';
 import { previewCallTrackingRetention } from '../services/callTrackingRetentionService.js';
 import {
   buildCallReportCsvBuffer,
@@ -11,10 +12,12 @@ import {
   addAsLeadSchema,
   addCallNoteSchema,
   batchUploadCallsSchema,
+  dailyReportPreviewQuerySchema,
   listCallsQuerySchema,
   registerDeviceSchema,
   reportQuerySchema,
   summaryQuerySchema,
+  updateDailyReportSettingsSchema,
   updateSettingsSchema,
   withdrawConsentSchema,
 } from '../validators/callTrackingValidators.js';
@@ -455,6 +458,69 @@ export class CallTrackingController {
       const limit = Number(req.query.limit || 50);
       const logs = await callTrackingRepository.listExportLogs(scope, limit);
       res.json({ success: true, data: logs });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // ==========================================================================
+  // PART B: DAILY SUMMARY REPORT (CEO CONFIGURES & PREVIEWS; RESTART-SAFE)
+  // ==========================================================================
+
+  // GET /api/v1/call-tracking/daily-report/settings
+  async getDailyReportSettings(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const scope = await this.getScope(req);
+      const settings = await callDailyReportService.getSettings(scope.companyId);
+      res.json({
+        success: true,
+        data: settings,
+        meta: { canManageSettings: scope.canManageSettings },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // PUT /api/v1/call-tracking/daily-report/settings
+  async updateDailyReportSettings(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const parsed = updateDailyReportSettingsSchema.safeParse(req.body || {});
+      if (!parsed.success) return sendZodError(res, parsed.error);
+
+      const scope = await this.getScope(req);
+      const updated = await callDailyReportService.updateSettings(
+        scope,
+        parsed.data,
+        req.user?.platformUserId || req.user?.id || null
+      );
+      res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // GET /api/v1/call-tracking/daily-report/preview?date=YYYY-MM-DD
+  async previewDailyReport(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const parsed = dailyReportPreviewQuerySchema.safeParse(req.query || {});
+      if (!parsed.success) return sendZodError(res, parsed.error);
+
+      const scope = await this.getScope(req);
+      const preview = await callDailyReportService.previewDailyReport(scope, parsed.data.date);
+      res.json({ success: true, data: preview });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // GET /api/v1/call-tracking/daily-report/runs
+  async listDailyReportRuns(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const scope = await this.getScope(req);
+      const limit = Number(req.query.limit || 50);
+      const runs = await callDailyReportService.listRuns(scope, limit);
+      res.json({ success: true, data: runs });
     } catch (err) {
       next(err);
     }

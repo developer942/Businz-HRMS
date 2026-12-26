@@ -90,3 +90,17 @@ callTrackingRouter.get('/reports/:type/export', callTrackingExportRateLimiter, (
 callTrackingRouter.get('/export-logs', (req, res, next) =>
   callTrackingController.listExportLogs(req, res, next)
 );
+
+// PART B: Daily Summary Report (Settings, CEO Preview, Delivery Log)
+callTrackingRouter.get('/daily-report/settings', (req, res, next) =>
+  callTrackingController.getDailyReportSettings(req, res, next)
+);
+callTrackingRouter.put('/daily-report/settings', (req, res, next) =>
+  callTrackingController.updateDailyReportSettings(req, res, next)
+);
+callTrackingRouter.get('/daily-report/preview', (req, res, next) =>
+  callTrackingController.previewDailyReport(req, res, next)
+);
+callTrackingRouter.get('/daily-report/runs', (req, res, next) =>
+  callTrackingController.listDailyReportRuns(req, res, next)
+);

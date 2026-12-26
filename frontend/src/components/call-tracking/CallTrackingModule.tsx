@@ -33,6 +33,7 @@ import {
   type CallSettingsRecord,
   type CallSummaryAnalytics,
 } from '../../services/callTrackingService';
+import { DailyReportSettingsPanel } from './DailyReportSettingsPanel';
 import './call-tracking.css';
 
 type TabKey = 'overview' | 'employees' | 'calls' | 'missed' | 'settings';
@@ -1452,6 +1453,9 @@ export const CallTrackingModule: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              {/* PART B: Daily Call Summary Report Settings & CEO Preview */}
+              <DailyReportSettingsPanel onNotice={showNotice} />
             </div>
           )}
         </>

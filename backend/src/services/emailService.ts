@@ -22,7 +22,7 @@ export interface CapturedLocalEmail {
   subject: string;
   text: string;
   html: string;
-  category: 'CREDENTIAL_INVITE' | 'PASSWORD_RESET_OTP' | 'EMAIL_LOGIN_OTP' | 'PASSWORD_CHANGED';
+  category: 'CREDENTIAL_INVITE' | 'PASSWORD_RESET_OTP' | 'EMAIL_LOGIN_OTP' | 'PASSWORD_CHANGED' | 'CALL_DAILY_REPORT';
   employeeCode?: string;
   companyId?: string;
   capturedAt: string;
@@ -1119,5 +1119,81 @@ export async function sendOfferLetterEmail(payload: OfferLetterEmailPayload): Pr
       sentAt,
       error: sanitizedError,
     };
+  }
+}
+
+export interface CallDailyReportEmailPayload {
+  companyId: string;
+  companyName: string;
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+  reportDate: string;
+}
+
+export interface CallDailyReportEmailResult {
+  status: 'SENT' | 'CAPTURED_LOCAL' | 'SKIPPED_OUTBOUND_DISABLED' | 'FAILED';
+  sentAt: string;
+  error?: string;
+}
+
+/**
+ * Dispatches a Call Tracking Daily Summary Report email via the company's existing
+ * SMTP configuration. Strictly suppresses real outbound email in local/non-production
+ * environments (`DISABLE_OUTBOUND_MESSAGES=true`), optionally capturing to local memory
+ * when `CAPTURE_LOCAL_EMAILS=true` for testing and preview verification.
+ */
+export async function sendCallDailyReportEmail(
+  payload: CallDailyReportEmailPayload
+): Promise<CallDailyReportEmailResult> {
+  const sentAt = new Date().toISOString();
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const recipient = String(payload.to || '').trim();
+
+  if (!recipient || !emailRegex.test(recipient)) {
+    return {
+      status: 'FAILED',
+      sentAt,
+      error: 'Recipient email address is missing or invalid.',
+    };
+  }
+
+  if (isOutboundDisabled()) {
+    if (isLocalEmailCaptureEnabled()) {
+      recordLocalCapturedEmail({
+        to: recipient,
+        subject: payload.subject,
+        text: payload.text,
+        html: payload.html,
+        category: 'CALL_DAILY_REPORT',
+        companyId: payload.companyId,
+      });
+      return { status: 'CAPTURED_LOCAL', sentAt };
+    }
+    return { status: 'SKIPPED_OUTBOUND_DISABLED', sentAt };
+  }
+
+  const smtpDetails = await getCompanySmtpTransporter(payload.companyId);
+  if (!smtpDetails) {
+    return {
+      status: 'FAILED',
+      sentAt,
+      error: 'Company SMTP email is not configured or disconnected.',
+    };
+  }
+
+  try {
+    await smtpDetails.transporter.sendMail({
+      from: `"${payload.companyName || smtpDetails.senderName || 'Businz HRMS'}" <${smtpDetails.senderEmail}>`,
+      to: recipient,
+      subject: payload.subject,
+      text: payload.text,
+      html: payload.html,
+    });
+    return { status: 'SENT', sentAt };
+  } catch (err: any) {
+    const cleanErr = String(err?.message || 'SMTP delivery failed');
+    return { status: 'FAILED', sentAt, error: cleanErr };
   }
 }

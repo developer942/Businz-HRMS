@@ -116,3 +116,14 @@ export const reportQuerySchema = z.object({
   (val) => !val.dateFrom || !val.dateTo || val.dateFrom <= val.dateTo,
   { message: 'dateFrom cannot be after dateTo', path: ['dateFrom'] }
 );
+
+// PART B: Daily Report Settings & Preview
+export const updateDailyReportSettingsSchema = z.object({
+  notifyEnabled: z.boolean(),
+  emailEnabled: z.boolean(),
+  sendTimeIst: z.string().trim().regex(HHMM_REGEX, 'sendTimeIst must be HH:MM in 24-hour IST format (e.g. 19:00)'),
+});
+
+export const dailyReportPreviewQuerySchema = z.object({
+  date: z.string().trim().regex(YYYY_MM_DD_REGEX, 'date must be YYYY-MM-DD').optional(),
+});

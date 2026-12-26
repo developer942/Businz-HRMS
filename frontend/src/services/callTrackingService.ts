@@ -174,6 +174,116 @@ export interface CallAccessMeta {
   pageSize?: number;
 }
 
+export interface CallDailyReportSettings {
+  companyId: string;
+  notifyEnabled: boolean;
+  emailEnabled: boolean;
+  sendTimeIst: string;
+  updatedByName: string | null;
+  updatedAt: string | null;
+}
+
+export interface CallDailyReportEmployeeRow {
+  employeeId: string;
+  employeeCode: string;
+  employeeName: string;
+  department: string;
+  totalCalls: number;
+  connectedCalls: number;
+  missedCalls: number;
+  missedNotCalledBack: number;
+  talkTimeSeconds: number;
+  talkTimeFormatted: string;
+  dailyTarget: number;
+  targetAchievementPct: number;
+  phoneSynced: boolean;
+  lastSyncAtIst: string | null;
+}
+
+export interface CallDailyReportPayload {
+  companyId: string;
+  companyName: string;
+  reportDate: string;
+  reportDateDisplay: string;
+  recipientEmployeeId: string;
+  recipientName: string;
+  recipientEmail: string | null;
+  recipientRole: 'CEO' | 'Manager';
+  scopeType: 'company' | 'team';
+  scopeLabel: string;
+  metrics: {
+    totalCalls: number;
+    connectedCalls: number;
+    missedCalls: number;
+    missedNotCalledBack: number;
+    talkTimeSeconds: number;
+    talkTimeFormatted: string;
+    targetCalls: number;
+    actualCalls: number;
+    targetAchievementPct: number;
+    trackedEmployeesCount: number;
+    phonesNotSyncedCount: number;
+  };
+  incompleteDataWarning: string | null;
+  phonesNotSynced: Array<{
+    employeeId: string;
+    employeeCode: string;
+    employeeName: string;
+    phoneModel: string;
+    lastSyncAtIst: string | null;
+  }>;
+  employeeBreakdown: CallDailyReportEmployeeRow[];
+  notificationSample: {
+    title: string;
+    message: string;
+  };
+  emailSample: {
+    to: string | null;
+    subject: string;
+    text: string;
+    html: string;
+  };
+}
+
+export interface CallDailyReportPreviewResponse {
+  reportDate: string;
+  reportDateDisplay: string;
+  schedule: {
+    sendTimeIst: string;
+    notifyEnabled: boolean;
+    emailEnabled: boolean;
+    workingDays: string[];
+    weekdayName: string;
+    isWorkingDay: boolean;
+    isHoliday: boolean;
+    holidayName: string | null;
+    wouldSendOnDate: boolean;
+    skipReason: string | null;
+  };
+  companyPreview: CallDailyReportPayload | null;
+  managerPreviews: CallDailyReportPayload[];
+}
+
+export interface CallDailyReportRunRecord {
+  id: string;
+  companyId: string;
+  reportDate: string;
+  reportDateDisplay: string;
+  recipientEmployeeId: string;
+  recipientRole: 'CEO' | 'Manager';
+  recipientName: string;
+  recipientEmail: string | null;
+  scopeType: 'company' | 'team';
+  channel: 'notification' | 'email';
+  status: string;
+  triggeredBy: string;
+  summary: Record<string, unknown>;
+  errorMessage: string | null;
+  sentAt: string | null;
+  sentAtIst: string | null;
+  createdAt: string;
+}
+
 function toFriendlyError(raw: string, status?: number): string {
   const lower = String(raw || '').toLowerCase();
   if (
@@ -346,4 +456,26 @@ export const callTrackingService = {
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 10000);
   },
+
+  // PART B: Daily Call Report
+  getDailyReportSettings: () =>
+    ctRequest<CallDailyReportSettings>('/daily-report/settings'),
+
+  updateDailyReportSettings: (payload: {
+    notifyEnabled: boolean;
+    emailEnabled: boolean;
+    sendTimeIst: string;
+  }) =>
+    ctRequest<CallDailyReportSettings>('/daily-report/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  previewDailyReport: (date?: string) => {
+    const qs = date ? `?date=${encodeURIComponent(date)}` : '';
+    return ctRequest<CallDailyReportPreviewResponse>(`/daily-report/preview${qs}`);
+  },
+
+  listDailyReportRuns: (limit = 25) =>
+    ctRequest<CallDailyReportRunRecord[]>(`/daily-report/runs?limit=${limit}`),
 };

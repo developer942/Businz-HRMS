@@ -239,3 +239,119 @@ export interface SuperAdminCallTrackingUsage {
     cutoffUtc: string;
   };
 }
+
+// ============================================================================
+// PART B: Daily Call Report Types
+// ============================================================================
+
+export interface CallDailyReportSettings {
+  companyId: string;
+  notifyEnabled: boolean;
+  emailEnabled: boolean;
+  sendTimeIst: string; // HH:MM (24h, default '19:00')
+  updatedByName: string | null;
+  updatedAt: string | null;
+}
+
+export interface CallDailyReportEmployeeRow {
+  employeeId: string;
+  employeeCode: string;
+  employeeName: string;
+  department: string;
+  totalCalls: number;
+  connectedCalls: number;
+  missedCalls: number;
+  missedNotCalledBack: number;
+  talkTimeSeconds: number;
+  talkTimeFormatted: string;
+  dailyTarget: number;
+  targetAchievementPct: number;
+  phoneSynced: boolean;
+  lastSyncAtIst: string | null;
+}
+
+export interface CallDailyReportUnsyncedPhone {
+  employeeId: string;
+  employeeCode: string;
+  employeeName: string;
+  phoneModel: string;
+  lastSyncAtIst: string | null;
+}
+
+export interface CallDailyReportPayload {
+  companyId: string;
+  companyName: string;
+  reportDate: string; // YYYY-MM-DD (IST)
+  reportDateDisplay: string; // DD-MM-YYYY
+  recipientEmployeeId: string;
+  recipientName: string;
+  recipientEmail: string | null;
+  recipientRole: 'CEO' | 'Manager';
+  scopeType: 'company' | 'team';
+  scopeLabel: string;
+  metrics: {
+    totalCalls: number;
+    connectedCalls: number;
+    missedCalls: number;
+    missedNotCalledBack: number;
+    talkTimeSeconds: number;
+    talkTimeFormatted: string;
+    targetCalls: number;
+    actualCalls: number;
+    targetAchievementPct: number;
+    trackedEmployeesCount: number;
+    phonesNotSyncedCount: number;
+  };
+  incompleteDataWarning: string | null;
+  phonesNotSynced: CallDailyReportUnsyncedPhone[];
+  employeeBreakdown: CallDailyReportEmployeeRow[];
+  notificationSample: {
+    title: string;
+    message: string;
+  };
+  emailSample: {
+    to: string | null;
+    subject: string;
+    text: string;
+    html: string;
+  };
+}
+
+export interface CallDailyReportPreviewResponse {
+  reportDate: string;
+  reportDateDisplay: string;
+  schedule: {
+    sendTimeIst: string;
+    notifyEnabled: boolean;
+    emailEnabled: boolean;
+    workingDays: string[];
+    weekdayName: string;
+    isWorkingDay: boolean;
+    isHoliday: boolean;
+    holidayName: string | null;
+    wouldSendOnDate: boolean;
+    skipReason: string | null;
+  };
+  companyPreview: CallDailyReportPayload | null;
+  managerPreviews: CallDailyReportPayload[];
+}
+
+export interface CallDailyReportRunRecord {
+  id: string;
+  companyId: string;
+  reportDate: string;
+  reportDateDisplay: string;
+  recipientEmployeeId: string;
+  recipientRole: 'CEO' | 'Manager';
+  recipientName: string;
+  recipientEmail: string | null;
+  scopeType: 'company' | 'team';
+  channel: 'notification' | 'email';
+  status: 'pending' | 'sent' | 'captured_local' | 'skipped_outbound_disabled' | 'failed';
+  triggeredBy: string;
+  summary: Record<string, unknown>;
+  errorMessage: string | null;
+  sentAt: string | null;
+  sentAtIst: string | null;
+  createdAt: string;
+}
