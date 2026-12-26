@@ -74,6 +74,19 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
     await ref.read(callTrackingControllerProvider.notifier).stopTracking();
   }
 
+  Future<void> _confirmAndStopRecordingSync() async {
+    final confirmed = await showAdaptiveConfirmDialog(
+      context: context,
+      title: 'Stop Recording Sync?',
+      message:
+          'Recording consent will be withdrawn and pending recording uploads will be cleared. Audio files already on your phone will NEVER be deleted.',
+      confirmLabel: 'Stop Recording Sync',
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    await ref.read(callTrackingControllerProvider.notifier).stopRecordingSync();
+  }
+
   Future<void> _openNoteSheet(CallLogEntryModel entry) async {
     await showModalBottomSheet<void>(
       context: context,
@@ -746,7 +759,25 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
             ),
           ),
 
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
+
+          // 1B. PART D: Call Recording Sync Card (shown when enabled by company CEO)
+          if (state.recordingConsent.companyEnabled) ...[
+            _CallRecordingSyncCard(
+              consent: state.recordingConsent,
+              local: state.recordingLocal,
+              isBusy: state.isRecordingBusy,
+              isSyncing: state.isRecordingSyncing,
+              onAgreeAndPickFolder: () =>
+                  ctrl.acceptRecordingConsentAndPickFolder(),
+              onToggleWifiOnly: (v) => ctrl.toggleRecordingWifiOnly(v),
+              onSyncRecordingsNow: () => ctrl.syncRecordingsNow(),
+              onStopRecordingSync: _confirmAndStopRecordingSync,
+            ),
+            const SizedBox(height: 18),
+          ] else ...[
+            const SizedBox(height: 4),
+          ],
 
           // 2. Today's Summary — intrinsic-height rows so full labels never clip
           const Padding(
@@ -893,6 +924,9 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
             for (final entry in state.myCalls) ...[
               _CallRowCard(
                 entry: entry,
+                isPlaying: state.playingCallId == entry.id,
+                isLoadingPlay: state.loadingPlayCallId == entry.id,
+                onTogglePlay: () => ctrl.togglePlayRecording(entry),
                 onAddNote: () => _openNoteSheet(entry),
               ),
               const SizedBox(height: 10),
@@ -1117,10 +1151,16 @@ class _CallRowCard extends StatelessWidget {
   const _CallRowCard({
     required this.entry,
     required this.onAddNote,
+    this.isPlaying = false,
+    this.isLoadingPlay = false,
+    this.onTogglePlay,
   });
 
   final CallLogEntryModel entry;
   final VoidCallback onAddNote;
+  final bool isPlaying;
+  final bool isLoadingPlay;
+  final VoidCallback? onTogglePlay;
 
   @override
   Widget build(BuildContext context) {
@@ -1295,22 +1335,282 @@ class _CallRowCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton.icon(
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
+          Row(
+            children: [
+              Expanded(
+                child: entry.hasRecording
+                    ? Align(
+                        alignment: Alignment.centerLeft,
+                        child: OutlinedButton.icon(
+                          key: ValueKey('call_row_play_btn_${entry.id}'),
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            foregroundColor: isPlaying
+                                ? AppTokens.danger
+                                : AppTokens.brandPrimary,
+                            side: BorderSide(
+                              color: (isPlaying
+                                      ? AppTokens.danger
+                                      : AppTokens.brandPrimary)
+                                  .withValues(alpha: 0.45),
+                            ),
+                          ),
+                          onPressed: isLoadingPlay ? null : onTogglePlay,
+                          icon: isLoadingPlay
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : Icon(
+                                  isPlaying
+                                      ? Icons.stop_rounded
+                                      : Icons.play_arrow_rounded,
+                                  size: 17,
+                                ),
+                          label: Text(
+                            isLoadingPlay
+                                ? 'Loading…'
+                                : (isPlaying ? 'Stop' : 'Play Recording'),
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      )
+                    : Text(
+                        'Recording not available',
+                        key: ValueKey('call_row_no_rec_${entry.id}'),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              fontSize: 11.5,
+                              color: AppTokens.textSecondaryLight,
+                            ),
+                      ),
               ),
-              onPressed: onAddNote,
-              icon: const Icon(Icons.edit_note_rounded, size: 17),
-              label: Text(
-                entry.latestNote != null || resultLabel.isNotEmpty
-                    ? 'Update Note / Follow-Up'
-                    : 'Add Note / Result',
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                onPressed: onAddNote,
+                icon: const Icon(Icons.edit_note_rounded, size: 17),
+                label: Text(
+                  entry.latestNote != null || resultLabel.isNotEmpty
+                      ? 'Update Note'
+                      : 'Add Note',
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CallRecordingSyncCard extends StatelessWidget {
+  const _CallRecordingSyncCard({
+    required this.consent,
+    required this.local,
+    required this.isBusy,
+    required this.isSyncing,
+    required this.onAgreeAndPickFolder,
+    required this.onToggleWifiOnly,
+    required this.onSyncRecordingsNow,
+    required this.onStopRecordingSync,
+  });
+
+  final CallRecordingConsentStatusModel consent;
+  final CallRecordingLocalStatus local;
+  final bool isBusy;
+  final bool isSyncing;
+  final VoidCallback onAgreeAndPickFolder;
+  final ValueChanged<bool> onToggleWifiOnly;
+  final VoidCallback onSyncRecordingsNow;
+  final VoidCallback onStopRecordingSync;
+
+  @override
+  Widget build(BuildContext context) {
+    final isActive =
+        consent.hasActiveRecordingConsent &&
+        local.enabled &&
+        local.folderTreeUri.isNotEmpty;
+    final folderDisplay = local.folderLabel.isNotEmpty
+        ? local.folderLabel
+        : (consent.folderLabel ?? 'Selected Folder');
+
+    return BusinzGlossCard(
+      key: const ValueKey('call_recording_sync_card'),
+      borderRadius: AppTokens.radiusCard,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.graphic_eq_rounded,
+                size: 18,
+                color: isActive ? AppTokens.brandPrimary : AppTokens.warning,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Call Recording Sync',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                decoration: BoxDecoration(
+                  color: isActive
+                      ? AppTokens.pastelFor(context, AppTokens.pastelMint)
+                      : AppTokens.pastelFor(context, AppTokens.pastelAmber),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  isActive ? 'Active' : 'Consent Needed',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: isActive ? AppTokens.brandDeep : AppTokens.warning,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (!isActive) ...[
+            Text(
+              'BUSINZ HRMS does NOT record calls. If your phone\'s dialer saves call recordings (for example Internal storage/Recordings/Call), you can pick that folder to automatically upload recordings of synced Office SIM calls made after this consent.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(height: 1.38),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '• Uses Android\'s folder picker (no microphone, Accessibility, or All files access)\n'
+              '• Wi-Fi only by default · Never deletes files from your phone\n'
+              '• Older, personal SIM, and ambiguous recordings are never uploaded',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    fontSize: 11.8,
+                    height: 1.4,
+                  ),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                key: const ValueKey('call_recording_consent_pick_btn'),
+                onPressed: isBusy ? null : onAgreeAndPickFolder,
+                icon: isBusy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.folder_open_rounded, size: 18),
+                label: const Text('I Agree & Pick Recording Folder'),
               ),
             ),
-          ),
+          ] else ...[
+            Text(
+              'Folder: $folderDisplay · Brand matcher: ${local.brandParserKey.toUpperCase()}',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Uploads existing dialer recordings automatically after each office SIM call. Phone files are never deleted.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11.8),
+            ),
+            if (!local.hasFolderPermission) ...[
+              const SizedBox(height: 6),
+              const Text(
+                'Recording not available — folder permission needs to be selected again.',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppTokens.danger,
+                ),
+              ),
+            ],
+            if (local.pendingCount > 0) ...[
+              const SizedBox(height: 6),
+              Text(
+                '${local.pendingCount} recording(s) waiting to upload${local.wifiOnly ? ' on Wi-Fi' : ''}.',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppTokens.warning,
+                ),
+              ),
+            ],
+            SwitchListTile.adaptive(
+              key: const ValueKey('call_recording_wifi_switch'),
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text(
+                'Wi-Fi only upload',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+              ),
+              subtitle: const Text(
+                'Recommended to save mobile data',
+                style: TextStyle(fontSize: 11.5),
+              ),
+              value: local.wifiOnly,
+              onChanged: isBusy ? null : onToggleWifiOnly,
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    key: const ValueKey('call_recording_sync_now_btn'),
+                    onPressed: isSyncing ? null : onSyncRecordingsNow,
+                    icon: isSyncing
+                        ? const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.cloud_upload_outlined, size: 17),
+                    label: Text(isSyncing ? 'Syncing…' : 'Sync Recordings'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  onPressed: isBusy ? null : onAgreeAndPickFolder,
+                  child: const Text('Folder'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                key: const ValueKey('call_recording_stop_btn'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTokens.danger,
+                  side: BorderSide(
+                    color: AppTokens.danger.withValues(alpha: 0.45),
+                  ),
+                ),
+                onPressed: isBusy ? null : onStopRecordingSync,
+                icon: const Icon(Icons.stop_circle_outlined, size: 17),
+                label: const Text('Stop Recording Sync'),
+              ),
+            ),
+          ],
         ],
       ),
     );

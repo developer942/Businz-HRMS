@@ -281,6 +281,10 @@ class CallLogEntryModel {
     this.latestNote,
     this.latestResult,
     this.latestFollowUpDate,
+    this.hasRecording = false,
+    this.recordingFileName,
+    this.recordingDurationSeconds,
+    this.recordingSizeBytes,
   });
 
   final String id;
@@ -296,6 +300,10 @@ class CallLogEntryModel {
   final String? latestNote;
   final String? latestResult;
   final String? latestFollowUpDate;
+  final bool hasRecording;
+  final String? recordingFileName;
+  final int? recordingDurationSeconds;
+  final int? recordingSizeBytes;
 
   String get displayName =>
       (contactName != null && contactName!.trim().isNotEmpty)
@@ -305,6 +313,9 @@ class CallLogEntryModel {
               : phoneNumber;
 
   factory CallLogEntryModel.fromJson(Map<String, dynamic> json) {
+    final recRaw = json['recording'];
+    final rec = recRaw is Map ? Map<String, dynamic>.from(recRaw) : null;
+    final hasRec = json['hasRecording'] == true || rec != null;
     return CallLogEntryModel(
       id: (json['id'] ?? '').toString(),
       phoneNumber: (json['phoneNumber'] ?? '').toString(),
@@ -319,6 +330,14 @@ class CallLogEntryModel {
       latestNote: json['latestNote']?.toString(),
       latestResult: json['latestResult']?.toString(),
       latestFollowUpDate: json['latestFollowUpDate']?.toString(),
+      hasRecording: hasRec,
+      recordingFileName: rec?['originalFileName']?.toString(),
+      recordingDurationSeconds: rec?['durationSeconds'] is num
+          ? (rec!['durationSeconds'] as num).toInt()
+          : int.tryParse('${rec?['durationSeconds'] ?? ''}'),
+      recordingSizeBytes: rec?['fileSizeBytes'] is num
+          ? (rec!['fileSizeBytes'] as num).toInt()
+          : int.tryParse('${rec?['fileSizeBytes'] ?? ''}'),
     );
   }
 
@@ -326,6 +345,7 @@ class CallLogEntryModel {
     String? latestNote,
     String? latestResult,
     String? latestFollowUpDate,
+    bool? hasRecording,
   }) {
     return CallLogEntryModel(
       id: id,
@@ -341,6 +361,147 @@ class CallLogEntryModel {
       latestNote: latestNote ?? this.latestNote,
       latestResult: latestResult ?? this.latestResult,
       latestFollowUpDate: latestFollowUpDate ?? this.latestFollowUpDate,
+      hasRecording: hasRecording ?? this.hasRecording,
+      recordingFileName: recordingFileName,
+      recordingDurationSeconds: recordingDurationSeconds,
+      recordingSizeBytes: recordingSizeBytes,
+    );
+  }
+}
+
+class PickedRecordingFolder {
+  const PickedRecordingFolder({
+    required this.treeUri,
+    required this.folderLabel,
+  });
+
+  final String treeUri;
+  final String folderLabel;
+
+  factory PickedRecordingFolder.fromMap(Map<dynamic, dynamic> map) {
+    return PickedRecordingFolder(
+      treeUri: (map['treeUri'] ?? '').toString().trim(),
+      folderLabel: (map['folderLabel'] ?? 'Selected Folder').toString().trim(),
+    );
+  }
+}
+
+class CallRecordingConsentStatusModel {
+  const CallRecordingConsentStatusModel({
+    this.companyEnabled = false,
+    this.wifiOnlyDefault = true,
+    this.retentionDays = 30,
+    this.hasActiveRecordingConsent = false,
+    this.acceptedAt,
+    this.folderLabel,
+    this.wifiOnly = true,
+  });
+
+  final bool companyEnabled;
+  final bool wifiOnlyDefault;
+  final int retentionDays;
+  final bool hasActiveRecordingConsent;
+  final DateTime? acceptedAt;
+  final String? folderLabel;
+  final bool wifiOnly;
+
+  factory CallRecordingConsentStatusModel.fromJson(Map<String, dynamic> json) {
+    final activeRaw = json['activeConsent'];
+    final active = activeRaw is Map ? Map<String, dynamic>.from(activeRaw) : null;
+    final acceptedRaw = active?['acceptedAt']?.toString();
+    final wifiDef = json['wifiOnlyDefault'] == null
+        ? true
+        : json['wifiOnlyDefault'] == true;
+    return CallRecordingConsentStatusModel(
+      companyEnabled: json['companyEnabled'] == true,
+      wifiOnlyDefault: wifiDef,
+      retentionDays: int.tryParse('${json['retentionDays'] ?? 30}') ?? 30,
+      hasActiveRecordingConsent:
+          json['hasActiveRecordingConsent'] == true && active != null,
+      acceptedAt: acceptedRaw != null ? DateTime.tryParse(acceptedRaw) : null,
+      folderLabel: active?['folderLabel']?.toString(),
+      wifiOnly: active?['wifiOnly'] == null ? wifiDef : active!['wifiOnly'] == true,
+    );
+  }
+}
+
+class CallRecordingLocalStatus {
+  const CallRecordingLocalStatus({
+    this.enabled = false,
+    this.consentAcceptedAtMs = 0,
+    this.folderTreeUri = '',
+    this.folderLabel = '',
+    this.wifiOnly = true,
+    this.lastSyncAtMs = 0,
+    this.lastError,
+    this.pendingCount = 0,
+    this.hasFolderPermission = false,
+    this.isOnWifi = false,
+    this.brandParserKey = 'generic',
+  });
+
+  final bool enabled;
+  final int consentAcceptedAtMs;
+  final String folderTreeUri;
+  final String folderLabel;
+  final bool wifiOnly;
+  final int lastSyncAtMs;
+  final String? lastError;
+  final int pendingCount;
+  final bool hasFolderPermission;
+  final bool isOnWifi;
+  final String brandParserKey;
+
+  factory CallRecordingLocalStatus.fromMap(Map<dynamic, dynamic> map) {
+    return CallRecordingLocalStatus(
+      enabled: map['enabled'] == true,
+      consentAcceptedAtMs:
+          int.tryParse('${map['consentAcceptedAtMs'] ?? 0}') ?? 0,
+      folderTreeUri: (map['folderTreeUri'] ?? '').toString().trim(),
+      folderLabel: (map['folderLabel'] ?? '').toString().trim(),
+      wifiOnly: map['wifiOnly'] == null ? true : map['wifiOnly'] == true,
+      lastSyncAtMs: int.tryParse('${map['lastSyncAtMs'] ?? 0}') ?? 0,
+      lastError: map['lastError']?.toString().trim().isEmpty == true
+          ? null
+          : map['lastError']?.toString(),
+      pendingCount: int.tryParse('${map['pendingCount'] ?? 0}') ?? 0,
+      hasFolderPermission: map['hasFolderPermission'] == true,
+      isOnWifi: map['isOnWifi'] == true,
+      brandParserKey: (map['brandParserKey'] ?? 'generic').toString().trim(),
+    );
+  }
+}
+
+class CallRecordingSyncResult {
+  const CallRecordingSyncResult({
+    required this.success,
+    required this.uploadedCount,
+    required this.pendingCount,
+    required this.skippedAmbiguous,
+    required this.waitingForWifi,
+    required this.stoppedByServer,
+    this.error,
+  });
+
+  final bool success;
+  final int uploadedCount;
+  final int pendingCount;
+  final int skippedAmbiguous;
+  final bool waitingForWifi;
+  final bool stoppedByServer;
+  final String? error;
+
+  factory CallRecordingSyncResult.fromMap(Map<dynamic, dynamic> map) {
+    return CallRecordingSyncResult(
+      success: map['success'] == true,
+      uploadedCount: int.tryParse('${map['uploadedCount'] ?? 0}') ?? 0,
+      pendingCount: int.tryParse('${map['pendingCount'] ?? 0}') ?? 0,
+      skippedAmbiguous: int.tryParse('${map['skippedAmbiguous'] ?? 0}') ?? 0,
+      waitingForWifi: map['waitingForWifi'] == true,
+      stoppedByServer: map['stoppedByServer'] == true,
+      error: map['error']?.toString().trim().isEmpty == true
+          ? null
+          : map['error']?.toString(),
     );
   }
 }

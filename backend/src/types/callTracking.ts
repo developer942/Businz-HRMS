@@ -87,6 +87,8 @@ export interface CallLogItem {
   latestNote: string | null;
   latestResult: CallResult | null;
   latestFollowUpDate: string | null;
+  hasRecording?: boolean;
+  recording?: CallRecordingSummary | null;
 }
 
 export interface CallSettingsRecord {
@@ -414,4 +416,92 @@ export interface CallRankingResponse {
   totalRanked: number;
   myRank: CallRankingEntry | null;
   rankings: CallRankingEntry[];
+}
+
+// ============================================================================
+// PART D: Call Recording Sync Types
+// ============================================================================
+
+export interface CallRecordingSummary {
+  id: string;
+  callLogId: string;
+  originalFileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  durationSeconds: number | null;
+  phoneBrand: string;
+  recordedAt: string | null;
+  uploadedAt: string;
+  uploadedAtIst: string;
+}
+
+export interface CallRecordingSettings {
+  companyId: string;
+  enabled: boolean;
+  wifiOnlyDefault: boolean;
+  retentionDays: number;
+  autoDeleteEnabled: boolean; // Always false until explicitly approved
+  maxFileSizeMb: number;
+  updatedByName: string | null;
+  updatedAt: string | null;
+}
+
+export interface CallRecordingStorageSummary {
+  totalRecordings: number;
+  totalStorageBytes: number;
+  totalStorageMb: number;
+  retentionPreview: {
+    autoDeleteEnabled: boolean;
+    mode: 'DRY_RUN_ONLY';
+    retentionDays: number;
+    cutoffUtc: string;
+    wouldDeleteRecordings: number;
+    wouldFreeBytes: number;
+  };
+}
+
+export interface CallRecordingConsentRecord {
+  id: string;
+  companyId: string;
+  employeeId: string;
+  deviceId: string | null;
+  consentVersion: string;
+  folderLabel: string | null;
+  wifiOnly: boolean;
+  acceptedAt: string;
+  withdrawnAt: string | null;
+}
+
+export interface CallRecordingAccessLogRecord {
+  id: string;
+  recordingId: string;
+  callLogId: string;
+  accessedByName: string;
+  accessedByRole: string;
+  accessType: 'play_link' | 'stream';
+  accessedAt: string;
+  accessedAtIst: string;
+}
+
+export interface CallRecordingPlayLinkResult {
+  recordingId: string;
+  callLogId: string;
+  playUrl: string;
+  mimeType: string;
+  durationSeconds: number | null;
+  fileSizeBytes: number;
+  originalFileName: string;
+  expiresAt: string;
+  expiresInSeconds: number;
+}
+
+export interface EligibleCallForRecording {
+  id: string;
+  deviceCallId: string;
+  phoneNumber: string;
+  contactName: string | null;
+  callType: 'incoming' | 'outgoing';
+  startedAt: string;
+  durationSeconds: number;
+  simSlot: string;
 }

@@ -1,7 +1,9 @@
+import fs from 'fs';
 import { NextFunction, Request, Response } from 'express';
 import { callTrackingRepository } from '../repositories/callTrackingRepository.js';
 import { callDailyReportService } from '../services/callDailyReportService.js';
 import { callRankingService } from '../services/callRankingService.js';
+import { callRecordingService } from '../services/callRecordingService.js';
 import { previewCallTrackingRetention } from '../services/callTrackingRetentionService.js';
 import {
   buildCallReportCsvBuffer,
@@ -10,6 +12,7 @@ import {
 } from '../services/callTrackingExportService.js';
 import {
   acceptConsentSchema,
+  acceptRecordingConsentSchema,
   addAsLeadSchema,
   addCallNoteSchema,
   batchUploadCallsSchema,
@@ -21,7 +24,9 @@ import {
   summaryQuerySchema,
   updateDailyReportSettingsSchema,
   updateRankingSettingsSchema,
+  updateRecordingSettingsSchema,
   updateSettingsSchema,
+  uploadRecordingMetaSchema,
   withdrawConsentSchema,
 } from '../validators/callTrackingValidators.js';
 import type { CallExportFormat, CallReportType } from '../types/callTracking.js';
@@ -582,6 +587,262 @@ export class CallTrackingController {
           canManageSettings: scope.canManageSettings,
         },
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // ==========================================================================
+  // PART D: CALL RECORDING SYNC (PRIVATE STORAGE, SHORT-LIVED PLAY LINKS, AUDIT)
+  // ==========================================================================
+
+  // GET /api/v1/call-tracking/recordings/settings
+  async getRecordingSettings(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const scope = await this.getScope(req);
+      const data = await callRecordingService.getSettingsAndStorage(scope);
+      res.json({
+        success: true,
+        data,
+        meta: { canManageSettings: scope.canManageSettings },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // PUT /api/v1/call-tracking/recordings/settings
+  async updateRecordingSettings(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const parsed = updateRecordingSettingsSchema.safeParse(req.body || {});
+      if (!parsed.success) return sendZodError(res, parsed.error);
+
+      const scope = await this.getScope(req);
+      const data = await callRecordingService.updateSettings(
+        scope,
+        req.user?.platformUserId || req.user?.id,
+        parsed.data
+      );
+      res.json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // GET /api/v1/call-tracking/recordings/consent
+  async getRecordingConsent(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const scope = await this.getScope(req);
+      const data = await callRecordingService.getConsentStatus(scope);
+      res.json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // POST /api/v1/call-tracking/recordings/consent/accept
+  async acceptRecordingConsent(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const parsed = acceptRecordingConsentSchema.safeParse(req.body || {});
+      if (!parsed.success) return sendZodError(res, parsed.error);
+
+      const scope = await this.getScope(req);
+      const consent = await callRecordingService.acceptConsent(scope, {
+        ...parsed.data,
+        ipAddress: extractIp(req),
+        userAgent: String(req.headers['user-agent'] || '').slice(0, 250) || null,
+      });
+      res.status(201).json({ success: true, data: consent });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // POST /api/v1/call-tracking/recordings/consent/withdraw
+  async withdrawRecordingConsent(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const scope = await this.getScope(req);
+      const result = await callRecordingService.withdrawConsent(scope);
+      res.json({
+        success: true,
+        message: result.withdrawn
+          ? 'Call recording sync consent withdrawn. No phone files were deleted.'
+          : 'No active call recording consent was found.',
+        data: result,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // GET /api/v1/call-tracking/recordings/eligible-calls
+  async listEligibleCallsForRecording(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const scope = await this.getScope(req);
+      const deviceIdentifier = String(req.query.deviceIdentifier || '').trim() || undefined;
+      const data = await callRecordingService.listEligibleCallsForEmployee(
+        scope,
+        deviceIdentifier
+      );
+      res.json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // POST /api/v1/call-tracking/recordings/upload
+  // Supports raw binary audio (audio/* or application/octet-stream) with headers OR JSON audioBase64
+  async uploadRecording(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const scope = await this.getScope(req);
+      let audioBuffer: Buffer;
+      let rawMeta: Record<string, unknown>;
+
+      if (Buffer.isBuffer(req.body)) {
+        audioBuffer = req.body;
+        let parsedMatchDetails: Record<string, unknown> | undefined;
+        const matchHdr = String(req.headers['x-match-details'] || '').trim();
+        if (matchHdr) {
+          try {
+            parsedMatchDetails = JSON.parse(matchHdr);
+          } catch {
+            parsedMatchDetails = undefined;
+          }
+        }
+        const rawFileNameHdr = String(req.headers['x-original-file-name'] || '').trim();
+        let decodedFileName = rawFileNameHdr;
+        try {
+          decodedFileName = decodeURIComponent(rawFileNameHdr);
+        } catch {
+          decodedFileName = rawFileNameHdr;
+        }
+        const durHdr = String(req.headers['x-duration-seconds'] || '').trim();
+        rawMeta = {
+          callLogId: String(req.headers['x-call-log-id'] || '').trim(),
+          deviceId: String(req.headers['x-device-id'] || '').trim() || undefined,
+          deviceIdentifier: String(req.headers['x-device-identifier'] || '').trim() || undefined,
+          originalFileName: decodedFileName,
+          mimeType: String(req.headers['content-type'] || '').split(';')[0].trim() || undefined,
+          durationSeconds: durHdr !== '' ? Number(durHdr) : undefined,
+          phoneBrand: String(req.headers['x-phone-brand'] || 'unknown').trim() || 'unknown',
+          recordedAt: String(req.headers['x-recorded-at'] || '').trim() || undefined,
+          matchDetails: parsedMatchDetails,
+        };
+      } else {
+        const body = req.body || {};
+        const b64 = String(body.audioBase64 || '').trim();
+        if (!b64) {
+          res.status(400).json({
+            success: false,
+            error: {
+              code: 'EMPTY_AUDIO_FILE',
+              message: 'Audio file bytes or audioBase64 payload is required.',
+              details: [],
+            },
+          });
+          return;
+        }
+        audioBuffer = Buffer.from(b64, 'base64');
+        rawMeta = {
+          callLogId: body.callLogId,
+          deviceId: body.deviceId,
+          deviceIdentifier: body.deviceIdentifier,
+          originalFileName: body.originalFileName,
+          mimeType: body.mimeType,
+          durationSeconds: body.durationSeconds,
+          phoneBrand: body.phoneBrand || 'unknown',
+          recordedAt: body.recordedAt,
+          matchDetails: body.matchDetails,
+        };
+      }
+
+      const parsed = uploadRecordingMetaSchema.safeParse(rawMeta);
+      if (!parsed.success) return sendZodError(res, parsed.error);
+
+      const result = await callRecordingService.uploadRecording(scope, parsed.data, audioBuffer);
+      res.status(result.duplicate ? 200 : 201).json({
+        success: true,
+        data: result.recording,
+        meta: { duplicate: result.duplicate },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // POST /api/v1/call-tracking/recordings/:callLogId/play-link
+  async createRecordingPlayLink(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const scope = await this.getScope(req);
+      const callLogId = String(req.params.callLogId || '').trim();
+      const result = await callRecordingService.createPlayLink(scope, callLogId, {
+        userId: req.user?.platformUserId || req.user?.id,
+        ipAddress: extractIp(req),
+        userAgent: String(req.headers['user-agent'] || '').slice(0, 250) || null,
+      });
+      res.json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // GET /api/v1/call-tracking/recordings/:callLogId/access-logs
+  async listRecordingAccessLogs(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const scope = await this.getScope(req);
+      const callLogId = String(req.params.callLogId || '').trim();
+      const logs = await callRecordingService.listAccessLogs(scope, callLogId);
+      res.json({ success: true, data: logs });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // GET /api/v1/call-tracking/recordings/stream/:token
+  // Short-lived HMAC-signed private audio stream with Range support for browser & mobile players
+  async streamRecordingByToken(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const token = String(req.params.token || '').trim();
+      const resolved = await callRecordingService.resolveStreamByToken(token);
+      const totalSize = resolved.fileSizeBytes;
+      const safeName = resolved.originalFileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+
+      res.setHeader('Content-Type', resolved.mimeType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
+
+      const rangeHeader = String(req.headers.range || '').trim();
+      if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+        const [rawStart, rawEnd] = rangeHeader.replace(/^bytes=/, '').split('-');
+        const start = rawStart ? parseInt(rawStart, 10) : 0;
+        const end = rawEnd ? parseInt(rawEnd, 10) : totalSize - 1;
+        if (
+          Number.isNaN(start) ||
+          Number.isNaN(end) ||
+          start < 0 ||
+          end >= totalSize ||
+          start > end
+        ) {
+          res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+          return;
+        }
+        const chunkSize = end - start + 1;
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+        res.setHeader('Content-Length', String(chunkSize));
+        fs.createReadStream(resolved.filePath, { start, end }).pipe(res);
+        return;
+      }
+
+      res.status(200);
+      res.setHeader('Content-Length', String(totalSize));
+      fs.createReadStream(resolved.filePath).pipe(res);
     } catch (err) {
       next(err);
     }

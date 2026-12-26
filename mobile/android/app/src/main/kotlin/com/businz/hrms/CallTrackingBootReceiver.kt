@@ -22,6 +22,9 @@ class CallTrackingBootReceiver : BroadcastReceiver() {
                 if (CallTrackingNativeStore.readPendingCalls(context).isNotEmpty()) {
                     CallTrackingEngine.scheduleOfflineFlushWhenConnected(context)
                 }
+                if (CallRecordingNativeStore.isRecordingActive(context)) {
+                    CallRecordingEngine.scheduleRecordingSync(context, delaySeconds = 15L)
+                }
             }
         }
     }

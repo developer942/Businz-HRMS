@@ -38,6 +38,8 @@ import {
 import { DailyReportSettingsPanel } from './DailyReportSettingsPanel';
 import { RankingSettingsPanel } from './RankingSettingsPanel';
 import { TopCallerRankingPanel } from './TopCallerRankingPanel';
+import { CallRecordingPlayer } from './CallRecordingPlayer';
+import { CallRecordingSettingsPanel } from './CallRecordingSettingsPanel';
 import './call-tracking.css';
 
 type TabKey = 'overview' | 'employees' | 'ranking' | 'calls' | 'missed' | 'settings';
@@ -1132,6 +1134,7 @@ export const CallTrackingModule: React.FC = () => {
                           <th>Type</th>
                           <th>Duration</th>
                           <th>SIM</th>
+                          <th>Recording</th>
                           <th>CRM Lead</th>
                           <th>Result / Note</th>
                           <th>Actions</th>
@@ -1158,6 +1161,14 @@ export const CallTrackingModule: React.FC = () => {
                             </td>
                             <td style={{ whiteSpace: 'nowrap' }}>{formatDuration(c.durationSeconds)}</td>
                             <td style={{ whiteSpace: 'nowrap', fontSize: '0.8rem', color: '#475569' }}>{c.simSlot}</td>
+                            <td style={{ minWidth: 130 }}>
+                              <CallRecordingPlayer
+                                callLogId={c.id}
+                                hasRecording={c.hasRecording}
+                                recording={c.recording}
+                                compact
+                              />
+                            </td>
                             <td>
                               {c.leadId ? (
                                 <span className="ct-pill ct-pill-ok">{c.leadName || 'Linked Lead'}</span>
@@ -1491,6 +1502,9 @@ export const CallTrackingModule: React.FC = () => {
                 onNotice={showNotice}
                 onSettingsChanged={(next) => setRankingSettings(next)}
               />
+
+              {/* PART D: Call Recording Sync Settings & Storage Used */}
+              <CallRecordingSettingsPanel onNotice={showNotice} />
             </div>
           )}
         </>
@@ -1539,6 +1553,13 @@ export const CallTrackingModule: React.FC = () => {
                 </button>
               )}
             </div>
+
+            {/* PART D: Call Recording Player & Who Listened Audit Log */}
+            <CallRecordingPlayer
+              callLogId={detailModal.call.id}
+              hasRecording={detailModal.call.hasRecording}
+              recording={detailModal.call.recording}
+            />
 
             <form onSubmit={handleSaveNote} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="ct-form-grid">

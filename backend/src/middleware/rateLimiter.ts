@@ -161,3 +161,31 @@ export const callTrackingExportRateLimiter = rateLimit({
     req.headers['x-enforce-rate-limit-test'] !== 'true' &&
     (env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test' || process.env.VITEST === 'true'),
 });
+
+/**
+ * Per-employee rate limiter for Call Recording Sync uploads (office Wi-Fi safe).
+ * Allows up to 60 recording uploads per 15-minute window per authenticated employee.
+ */
+export const callTrackingRecordingUploadRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const companyId = (req as any).tenant?.companyId || (req as any).user?.company_id || 'unknown';
+    const userId = (req as any).user?.id || (req as any).user?.employeeId || (req as any).user?.email;
+    return userId ? `ct-rec-up:${companyId}:${userId}` : `ct-rec-up-ip:${req.ip || 'unknown'}`;
+  },
+  validate: false,
+  message: {
+    success: false,
+    error: {
+      code: 'TOO_MANY_REQUESTS',
+      message: 'Too many recording upload requests. Please wait a few minutes before retrying.',
+      details: [],
+    },
+  },
+  skip: (req) =>
+    req.headers['x-enforce-rate-limit-test'] !== 'true' &&
+    (env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test' || process.env.VITEST === 'true'),
+});

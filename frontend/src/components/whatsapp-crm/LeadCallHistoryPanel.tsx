@@ -11,6 +11,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { callTrackingService, type CallLogItem } from '../../services/callTrackingService';
+import { CallRecordingPlayer } from '../call-tracking/CallRecordingPlayer';
 import { useHRMS } from '../../context/HRMSContext';
 import { isModuleEntitledForUser } from '../../utils/roleAccess';
 
@@ -426,6 +427,15 @@ export const LeadCallHistoryPanel: React.FC<LeadCallHistoryPanelProps> = ({
                     {c.latestNote}
                   </div>
                 )}
+
+                <div style={{ marginTop: '6px' }}>
+                  <CallRecordingPlayer
+                    callLogId={c.id}
+                    hasRecording={c.hasRecording}
+                    recording={c.recording}
+                    compact
+                  />
+                </div>
               </div>
             );
           })}

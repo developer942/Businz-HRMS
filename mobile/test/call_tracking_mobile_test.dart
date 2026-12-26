@@ -106,6 +106,11 @@ class _FakeCallTrackingBridge implements CallTrackingNativeBridge {
     ),
   ];
   CallTrackingLocalStatus localStatus = const CallTrackingLocalStatus();
+  CallRecordingLocalStatus recordingStatus = const CallRecordingLocalStatus();
+  PickedRecordingFolder? nextPickedFolder = const PickedRecordingFolder(
+    treeUri: 'content://com.android.externalstorage.documents/tree/primary%3ARecordings%2FCall',
+    folderLabel: 'Recordings/Call',
+  );
   int nextSyncUploaded = 2;
 
   @override
@@ -233,6 +238,66 @@ class _FakeCallTrackingBridge implements CallTrackingNativeBridge {
   @override
   Future<void> openAppSettings() async {
     events.add('openAppSettings');
+  }
+
+  @override
+  Future<PickedRecordingFolder?> pickRecordingFolder() async {
+    events.add('pickRecordingFolder');
+    return nextPickedFolder;
+  }
+
+  @override
+  Future<bool> configureRecordingSync({
+    required int consentAcceptedAtMs,
+    required String folderTreeUri,
+    required String folderLabel,
+    required bool wifiOnly,
+  }) async {
+    events.add('configureRecordingSync:$folderLabel:wifi=$wifiOnly');
+    recordingStatus = CallRecordingLocalStatus(
+      enabled: true,
+      consentAcceptedAtMs: consentAcceptedAtMs,
+      folderTreeUri: folderTreeUri,
+      folderLabel: folderLabel,
+      wifiOnly: wifiOnly,
+      hasFolderPermission: true,
+      isOnWifi: true,
+      brandParserKey: 'samsung',
+    );
+    return true;
+  }
+
+  @override
+  Future<void> stopRecordingSync() async {
+    events.add('stopRecordingSync');
+    recordingStatus = const CallRecordingLocalStatus(enabled: false);
+  }
+
+  @override
+  Future<CallRecordingSyncResult> syncRecordingsNow() async {
+    events.add('syncRecordingsNow');
+    return const CallRecordingSyncResult(
+      success: true,
+      uploadedCount: 1,
+      pendingCount: 0,
+      skippedAmbiguous: 0,
+      waitingForWifi: false,
+      stoppedByServer: false,
+    );
+  }
+
+  @override
+  Future<CallRecordingLocalStatus> getRecordingStatus() async => recordingStatus;
+
+  @override
+  Future<bool> playRecordingUrl(String url) async {
+    events.add('playRecordingUrl:$url');
+    return true;
+  }
+
+  @override
+  Future<void> stopRecordingPlayback() async {
+    events.add('stopRecordingPlayback');
   }
 }
 
@@ -1412,5 +1477,253 @@ void main() {
         expect(appSource, contains('removeTop: true'));
       },
     );
+  });
+
+  group('Job 2 (Part D): Call Recording Sync mobile flow, playback & matcher contract', () {
+    testWidgets(
+      'shows separate recording consent + SAF folder picker when enabled by company, plays available recording, shows Recording not available when absent, and stops without deleting files',
+      (tester) async {
+        final enrolledAt = DateTime.utc(2026, 12, 26, 4, 0);
+        final bridge = _FakeCallTrackingBridge()
+          ..hasPermissions = true
+          ..localStatus = CallTrackingLocalStatus(
+            trackingActive: true,
+            companyId: 'company-a',
+            employeeId: 'emp-uuid-1',
+            deviceId: 'dev-1',
+            deviceIdentifier: 'android-test-dev-01',
+            selectedOfficeSim: 'SIM 1 · Airtel',
+            selectedSimSlot: 1,
+            selectedSimLabel: 'Airtel',
+            consentAcceptedAtMs: enrolledAt.millisecondsSinceEpoch,
+            lastSyncAtMs: DateTime.utc(2026, 12, 26, 6, 45).millisecondsSinceEpoch,
+            pendingCount: 0,
+            hasPermissions: true,
+          );
+        final store = _InMemorySessionStore();
+        final user = _makeUser(enabledModules: const ['dashboard', 'call_tracking']);
+        await store.save(accessToken: 'tok', refreshToken: 'ref', user: user.toJson());
+
+        bool hasRecConsent = false;
+        final api = ApiClient(
+          sessionStore: store,
+          httpClient: MockClient((req) async {
+            final p = req.url.path;
+            if (p.endsWith('/call-tracking/consent')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'hasActiveConsent': true,
+                    'activeConsent': {
+                      'id': 'c-1',
+                      'consentVersion': '1.0',
+                      'acceptedAt': enrolledAt.toIso8601String(),
+                    },
+                    'devices': [
+                      {
+                        'id': 'dev-1',
+                        'deviceIdentifier': 'android-test-dev-01',
+                        'phoneModel': 'Samsung SM-S931B',
+                        'selectedOfficeSim': 'SIM 1 · Airtel',
+                        'selectedSimSlot': 1,
+                        'selectedSimLabel': 'Airtel',
+                        'isActive': true,
+                        'createdAt': enrolledAt.toIso8601String(),
+                      },
+                    ],
+                  },
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/recordings/consent')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'companyEnabled': true,
+                    'wifiOnlyDefault': true,
+                    'retentionDays': 30,
+                    'hasActiveRecordingConsent': hasRecConsent,
+                    'activeConsent': hasRecConsent
+                        ? {
+                            'id': 'rc-1',
+                            'acceptedAt': DateTime.utc(2026, 12, 26, 6, 30).toIso8601String(),
+                            'folderLabel': 'Recordings/Call',
+                            'wifiOnly': true,
+                          }
+                        : null,
+                  },
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/recordings/consent/accept')) {
+              hasRecConsent = true;
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'id': 'rc-1',
+                    'acceptedAt': DateTime.utc(2026, 12, 26, 6, 30).toIso8601String(),
+                    'wifiOnly': true,
+                  },
+                }),
+                201,
+              );
+            }
+            if (p.endsWith('/call-tracking/recordings/consent/withdraw')) {
+              hasRecConsent = false;
+              return http.Response(jsonEncode({'success': true, 'data': {'withdrawn': true}}), 200);
+            }
+            if (p.endsWith('/recordings/call-rec-1/play-link')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'recordingId': 'rec-1',
+                    'callLogId': 'call-rec-1',
+                    'playUrl': '/api/v1/call-tracking/recordings/stream/short-lived-token-123',
+                  },
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/summary')) {
+              return http.Response(
+                jsonEncode({'success': true, 'data': {'kpis': {'totalCalls': 2, 'connectedCalls': 2}}}),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/calls')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': [
+                    {
+                      'id': 'call-rec-1',
+                      'phoneNumber': '+91 98400 77889',
+                      'contactName': 'Bilali',
+                      'callType': 'outgoing',
+                      'startedAt': '2026-12-26T06:40:54.000Z',
+                      'startedAtIst': '26-12-2026 12:10 PM IST',
+                      'durationSeconds': 124,
+                      'simSlot': 'SIM 1',
+                      'hasRecording': true,
+                      'recording': {
+                        'id': 'rec-1',
+                        'originalFileName': 'Call Bilali_261226_121054.m4a',
+                        'durationSeconds': 124,
+                        'fileSizeBytes': 245000,
+                      },
+                    },
+                    {
+                      'id': 'call-rec-none',
+                      'phoneNumber': '+91 98400 11111',
+                      'contactName': 'No File Contact',
+                      'callType': 'incoming',
+                      'startedAt': '2026-12-26T06:45:00.000Z',
+                      'startedAtIst': '26-12-2026 12:15 PM IST',
+                      'durationSeconds': 40,
+                      'simSlot': 'SIM 1',
+                      'hasRecording': false,
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            return http.Response(jsonEncode({'success': true, 'data': {}}), 200);
+          }),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              secureStoreProvider.overrideWithValue(store),
+              apiClientProvider.overrideWithValue(api),
+              callTrackingIsAndroidProvider.overrideWithValue(true),
+              callTrackingNativeBridgeProvider.overrideWithValue(bridge),
+              authControllerProvider.overrideWith(() => _FakeAuthController(user)),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const Scaffold(body: CallTrackingScreen()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final verticalScroll = find.byType(Scrollable).first;
+
+        // 1. Separate consent & SAF folder pick button visible
+        final consentPickBtn = find.byKey(const ValueKey('call_recording_consent_pick_btn'));
+        await tester.scrollUntilVisible(consentPickBtn, 200, scrollable: verticalScroll);
+        await tester.pumpAndSettle();
+        await tester.tap(consentPickBtn);
+        await tester.pumpAndSettle();
+
+        expect(bridge.events, contains('pickRecordingFolder'));
+        expect(
+          bridge.events.any((e) => e.startsWith('configureRecordingSync:Recordings/Call:wifi=true')),
+          isTrue,
+        );
+        expect(find.textContaining('Folder: Recordings/Call'), findsOneWidget);
+
+        // 2. Call with recording shows Play Recording button; tapping requests short-lived link & plays
+        final playBtn = find.byKey(const ValueKey('call_row_play_btn_call-rec-1'));
+        await tester.scrollUntilVisible(playBtn, 250, scrollable: verticalScroll);
+        await tester.pumpAndSettle();
+        await tester.tap(playBtn);
+        await tester.pumpAndSettle();
+        expect(
+          bridge.events.any((e) => e.contains('/recordings/stream/short-lived-token-123')),
+          isTrue,
+        );
+
+        // 3. Call without recording displays "Recording not available"
+        final noRecFinder = find.byKey(const ValueKey('call_row_no_rec_call-rec-none'));
+        await tester.scrollUntilVisible(noRecFinder, 250, scrollable: verticalScroll);
+        await tester.pumpAndSettle();
+        expect(find.text('Recording not available'), findsOneWidget);
+      },
+    );
+
+    test('Android native recording matcher enforces Samsung YYMMDD_HHMMSS parsing, per-brand registry, ambiguity skip, read-only SAF, Wi-Fi default, and zero new permissions', () {
+      final manifest = File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+      final matcher = File('android/app/src/main/kotlin/com/businz/hrms/CallRecordingMatcher.kt').readAsStringSync();
+      final engine = File('android/app/src/main/kotlin/com/businz/hrms/CallRecordingEngine.kt').readAsStringSync();
+      final mainAct = File('android/app/src/main/kotlin/com/businz/hrms/MainActivity.kt').readAsStringSync();
+      final proguard = File('android/app/proguard-rules.pro').readAsStringSync();
+
+      // Zero new permissions: no microphone, no All files access, no Accessibility
+      expect(manifest, contains('RECORD_AUDIO" tools:node="remove"'));
+      expect(manifest, isNot(contains('MANAGE_EXTERNAL_STORAGE')));
+      expect(manifest, isNot(contains('BIND_ACCESSIBILITY_SERVICE')));
+
+      // Uses Android SAF folder picker (read-only persistable permission)
+      expect(mainAct, contains('ACTION_OPEN_DOCUMENT_TREE'));
+      expect(mainAct, contains('FLAG_GRANT_READ_URI_PERMISSION'));
+      expect(mainAct, isNot(contains('FLAG_GRANT_WRITE_URI_PERMISSION')));
+
+      // Per-brand modular parsers + Samsung real filename pattern + strict ambiguity guard
+      expect(matcher, contains('interface BrandRecordingFilenameParser'));
+      expect(matcher, contains('object SamsungRecordingFilenameParser'));
+      expect(matcher, contains('object CallRecordingParserRegistry'));
+      expect(matcher, contains('RecordingMatchResult.Ambiguous'));
+      expect(matcher, contains('if (matchedCandidates.size > 1)'));
+      expect(matcher, contains('isUnsavedPhoneNumber'));
+
+      // Wi-Fi only default (NetworkType.UNMETERED) + never deletes phone files
+      expect(engine, contains('NetworkType.UNMETERED'));
+      expect(engine, isNot(contains('deleteDocument')));
+      expect(engine, isNot(contains('.delete()')));
+
+      // ProGuard keeps recording worker & brand matcher intact under R8 Full Mode
+      expect(proguard, contains('CallRecordingSyncWorker'));
+      expect(proguard, contains('SamsungRecordingFilenameParser'));
+      expect(proguard, contains('CallRecordingMatcher'));
+    });
   });
 }

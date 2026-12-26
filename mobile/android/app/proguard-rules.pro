@@ -34,6 +34,14 @@
 -keep class com.businz.hrms.CallTrackingBootReceiver { *; }
 -keep class com.businz.hrms.CallTrackingPhoneStateReceiver { *; }
 -keep class com.businz.hrms.CallTrackingPostCallPolicy { *; }
+-keep class com.businz.hrms.CallRecordingSyncWorker { *; }
+-keep class com.businz.hrms.CallRecordingEngine { *; }
+-keep class com.businz.hrms.CallRecordingNativeStore { *; }
+-keep class com.businz.hrms.CallRecordingMatcher { *; }
+-keep class com.businz.hrms.CallRecordingParserRegistry { *; }
+-keep class com.businz.hrms.BrandRecordingFilenameParser { *; }
+-keep class com.businz.hrms.SamsungRecordingFilenameParser { *; }
+-keep class com.businz.hrms.GenericRecordingFilenameParser { *; }
 -keep class com.businz.hrms.BusinzTestApplication { *; }
 -keep class com.businz.hrms.CrashReportActivity { *; }
 -keep class com.businz.hrms.TestCrashReporter { *; }

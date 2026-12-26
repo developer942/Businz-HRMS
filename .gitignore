@@ -65,3 +65,4 @@ releases/
 backend/tests/results-*.json
 .local-staging-runtime/
 .staging*.env
+backend/private_storage/

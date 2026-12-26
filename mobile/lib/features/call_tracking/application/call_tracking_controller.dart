@@ -37,6 +37,12 @@ class CallTrackingState {
     this.myCalls = const <CallLogEntryModel>[],
     this.callTypeFilter = 'all',
     this.searchQuery = '',
+    this.recordingConsent = const CallRecordingConsentStatusModel(),
+    this.recordingLocal = const CallRecordingLocalStatus(),
+    this.isRecordingBusy = false,
+    this.isRecordingSyncing = false,
+    this.playingCallId,
+    this.loadingPlayCallId,
   });
 
   final CallTrackingViewStep step;
@@ -54,6 +60,12 @@ class CallTrackingState {
   final List<CallLogEntryModel> myCalls;
   final String callTypeFilter;
   final String searchQuery;
+  final CallRecordingConsentStatusModel recordingConsent;
+  final CallRecordingLocalStatus recordingLocal;
+  final bool isRecordingBusy;
+  final bool isRecordingSyncing;
+  final String? playingCallId;
+  final String? loadingPlayCallId;
 
   CallTrackingState copyWith({
     CallTrackingViewStep? step,
@@ -73,6 +85,14 @@ class CallTrackingState {
     List<CallLogEntryModel>? myCalls,
     String? callTypeFilter,
     String? searchQuery,
+    CallRecordingConsentStatusModel? recordingConsent,
+    CallRecordingLocalStatus? recordingLocal,
+    bool? isRecordingBusy,
+    bool? isRecordingSyncing,
+    String? playingCallId,
+    bool clearPlayingCallId = false,
+    String? loadingPlayCallId,
+    bool clearLoadingPlayCallId = false,
   }) {
     return CallTrackingState(
       step: step ?? this.step,
@@ -90,6 +110,15 @@ class CallTrackingState {
       myCalls: myCalls ?? this.myCalls,
       callTypeFilter: callTypeFilter ?? this.callTypeFilter,
       searchQuery: searchQuery ?? this.searchQuery,
+      recordingConsent: recordingConsent ?? this.recordingConsent,
+      recordingLocal: recordingLocal ?? this.recordingLocal,
+      isRecordingBusy: isRecordingBusy ?? this.isRecordingBusy,
+      isRecordingSyncing: isRecordingSyncing ?? this.isRecordingSyncing,
+      playingCallId:
+          clearPlayingCallId ? null : (playingCallId ?? this.playingCallId),
+      loadingPlayCallId: clearLoadingPlayCallId
+          ? null
+          : (loadingPlayCallId ?? this.loadingPlayCallId),
     );
   }
 }
@@ -114,7 +143,7 @@ final callTrackingControllerProvider =
 
 class CallTrackingController extends Notifier<CallTrackingState> {
   static const String currentConsentVersion = '1.0';
-  static const String currentAppVersion = '1.2.46+60';
+  static const String currentAppVersion = '1.2.46+61';
 
   @override
   CallTrackingState build() {
@@ -556,12 +585,29 @@ class CallTrackingController extends Notifier<CallTrackingState> {
           search: state.searchQuery,
         ),
         _bridge.getLocalStatus(),
+        _repo
+            .getRecordingConsentStatus()
+            .catchError((_) => const CallRecordingConsentStatusModel()),
+        _bridge.getRecordingStatus(),
       ]);
+
+      final recConsent = results[3] as CallRecordingConsentStatusModel;
+      var recLocal = results[4] as CallRecordingLocalStatus;
+
+      // If company turned OFF recording sync or consent was withdrawn on server,
+      // stop local recording sync immediately without deleting any phone files.
+      if ((!recConsent.companyEnabled || !recConsent.hasActiveRecordingConsent) &&
+          recLocal.enabled) {
+        await _bridge.stopRecordingSync();
+        recLocal = await _bridge.getRecordingStatus();
+      }
 
       state = state.copyWith(
         todaySummary: results[0] as CallTodaySummaryModel,
         myCalls: results[1] as List<CallLogEntryModel>,
         localStatus: results[2] as CallTrackingLocalStatus,
+        recordingConsent: recConsent,
+        recordingLocal: recLocal,
         clearError: true,
       );
     } catch (e) {
@@ -717,4 +763,222 @@ class CallTrackingController extends Notifier<CallTrackingState> {
 
   Future<void> openBatterySettings() => _bridge.openBatterySettings();
   Future<void> openAppSettings() => _bridge.openAppSettings();
+
+  // ===========================================================================
+  // PART D: CALL RECORDING SYNC (SEPARATE CONSENT + SAF FOLDER + PLAYBACK)
+  // ===========================================================================
+
+  /// Separate employee consent flow for uploading existing dialer audio files.
+  /// Opens Android's Storage Access Framework folder picker (no All files access),
+  /// saves separate recording consent on the server, and starts Wi-Fi-only auto sync.
+  Future<void> acceptRecordingConsentAndPickFolder({bool? wifiOnly}) async {
+    if (state.isRecordingBusy) return;
+    state = state.copyWith(
+      isRecordingBusy: true,
+      clearError: true,
+      clearNotice: true,
+    );
+    try {
+      final picked = await _bridge.pickRecordingFolder();
+      if (picked == null || picked.treeUri.isEmpty) {
+        state = state.copyWith(
+          isRecordingBusy: false,
+          notice: 'Recording folder selection cancelled. Recording sync remains off.',
+        );
+        return;
+      }
+
+      final devInfo = state.deviceInfo ?? await _bridge.getDeviceInfo();
+      final effectiveWifiOnly = wifiOnly ?? state.recordingConsent.wifiOnlyDefault;
+      final accepted = await _repo.acceptRecordingConsent(
+        consentVersion: currentConsentVersion,
+        deviceIdentifier: devInfo.deviceIdentifier,
+        folderLabel: picked.folderLabel,
+        wifiOnly: effectiveWifiOnly,
+      );
+
+      await _bridge.configureRecordingSync(
+        consentAcceptedAtMs: accepted.acceptedAt.millisecondsSinceEpoch,
+        folderTreeUri: picked.treeUri,
+        folderLabel: picked.folderLabel,
+        wifiOnly: accepted.wifiOnly,
+      );
+
+      final recConsent = await _repo.getRecordingConsentStatus();
+      final recLocal = await _bridge.getRecordingStatus();
+      state = state.copyWith(
+        isRecordingBusy: false,
+        recordingConsent: recConsent,
+        recordingLocal: recLocal,
+        notice:
+            'Call Recording Sync enabled for "${picked.folderLabel}" (${accepted.wifiOnly ? 'Wi-Fi only' : 'Wi-Fi & Mobile Data'}). Only new office SIM calls made after now will upload. Files are never deleted from your phone.',
+      );
+    } catch (e) {
+      state = state.copyWith(
+        isRecordingBusy: false,
+        error: e.toString(),
+      );
+    }
+  }
+
+  Future<void> toggleRecordingWifiOnly(bool wifiOnly) async {
+    if (state.isRecordingBusy) return;
+    final local = state.recordingLocal;
+    if (!local.enabled || local.folderTreeUri.isEmpty) return;
+    state = state.copyWith(isRecordingBusy: true, clearError: true);
+    try {
+      final devInfo = state.deviceInfo ?? await _bridge.getDeviceInfo();
+      final accepted = await _repo.acceptRecordingConsent(
+        consentVersion: currentConsentVersion,
+        deviceIdentifier: devInfo.deviceIdentifier,
+        folderLabel: local.folderLabel,
+        wifiOnly: wifiOnly,
+      );
+      await _bridge.configureRecordingSync(
+        consentAcceptedAtMs: local.consentAcceptedAtMs > 0
+            ? local.consentAcceptedAtMs
+            : accepted.acceptedAt.millisecondsSinceEpoch,
+        folderTreeUri: local.folderTreeUri,
+        folderLabel: local.folderLabel,
+        wifiOnly: wifiOnly,
+      );
+      final recConsent = await _repo.getRecordingConsentStatus();
+      final recLocal = await _bridge.getRecordingStatus();
+      state = state.copyWith(
+        isRecordingBusy: false,
+        recordingConsent: recConsent,
+        recordingLocal: recLocal,
+        notice: wifiOnly
+            ? 'Recordings will upload on Wi-Fi only.'
+            : 'Recordings will upload on Wi-Fi or mobile data.',
+      );
+    } catch (e) {
+      state = state.copyWith(isRecordingBusy: false, error: e.toString());
+    }
+  }
+
+  Future<void> syncRecordingsNow() async {
+    if (state.isRecordingSyncing) return;
+    state = state.copyWith(
+      isRecordingSyncing: true,
+      clearError: true,
+      clearNotice: true,
+    );
+    try {
+      final user = ref.read(authControllerProvider).value;
+      if (user != null) {
+        await syncAuthTokensIfActive(user);
+      }
+      final result = await _bridge.syncRecordingsNow();
+      final recLocal = await _bridge.getRecordingStatus();
+
+      String? notice;
+      if (result.stoppedByServer) {
+        notice = 'Call recording sync was turned off by your company or withdrawn.';
+      } else if (result.waitingForWifi) {
+        notice = 'Waiting for Wi-Fi to upload call recordings.';
+      } else if (result.success) {
+        notice = result.uploadedCount > 0
+            ? 'Uploaded ${result.uploadedCount} call recording(s).'
+            : (result.skippedAmbiguous > 0
+                ? 'Skipped ${result.skippedAmbiguous} ambiguous recording(s) to prevent wrong attachment.'
+                : 'No new matched office SIM call recordings to upload.');
+      }
+
+      state = state.copyWith(
+        isRecordingSyncing: false,
+        recordingLocal: recLocal,
+        notice: notice,
+        error: result.success || result.waitingForWifi ? null : result.error,
+        clearError: result.success || result.waitingForWifi,
+      );
+      await refreshDashboardData();
+    } catch (e) {
+      state = state.copyWith(isRecordingSyncing: false, error: e.toString());
+    }
+  }
+
+  Future<void> stopRecordingSync() async {
+    if (state.isRecordingBusy) return;
+    state = state.copyWith(
+      isRecordingBusy: true,
+      clearError: true,
+      clearNotice: true,
+    );
+    try {
+      try {
+        await _repo.withdrawRecordingConsent();
+      } catch (_) {}
+      await _bridge.stopRecordingSync();
+      await _bridge.stopRecordingPlayback();
+      final recConsent = await _repo
+          .getRecordingConsentStatus()
+          .catchError((_) => const CallRecordingConsentStatusModel());
+      final recLocal = await _bridge.getRecordingStatus();
+      state = state.copyWith(
+        isRecordingBusy: false,
+        recordingConsent: recConsent,
+        recordingLocal: recLocal,
+        clearPlayingCallId: true,
+        notice: 'Call recording sync stopped. No files were deleted from your phone.',
+      );
+    } catch (e) {
+      state = state.copyWith(isRecordingBusy: false, error: e.toString());
+    }
+  }
+
+  String _resolveStreamUrl(String playPath) {
+    if (playPath.startsWith('http://') || playPath.startsWith('https://')) {
+      return playPath;
+    }
+    final parsed = Uri.tryParse(AppConfig.apiBaseUrl);
+    if (parsed == null || parsed.host.isEmpty) return playPath;
+    final origin =
+        '${parsed.scheme}://${parsed.host}${parsed.hasPort ? ':${parsed.port}' : ''}';
+    return '$origin$playPath';
+  }
+
+  Future<void> togglePlayRecording(CallLogEntryModel entry) async {
+    if (!entry.hasRecording) return;
+    if (state.playingCallId == entry.id) {
+      await _bridge.stopRecordingPlayback();
+      state = state.copyWith(clearPlayingCallId: true);
+      return;
+    }
+
+    state = state.copyWith(
+      loadingPlayCallId: entry.id,
+      clearError: true,
+    );
+    try {
+      final playPath = await _repo.createRecordingPlayLink(entry.id);
+      final fullUrl = _resolveStreamUrl(playPath);
+      final ok = await _bridge.playRecordingUrl(fullUrl);
+      if (!ok) {
+        state = state.copyWith(
+          clearLoadingPlayCallId: true,
+          clearPlayingCallId: true,
+          error: 'Recording not available',
+        );
+        return;
+      }
+      state = state.copyWith(
+        clearLoadingPlayCallId: true,
+        playingCallId: entry.id,
+      );
+    } catch (e) {
+      state = state.copyWith(
+        clearLoadingPlayCallId: true,
+        clearPlayingCallId: true,
+        error: e.toString().contains('Recording not available')
+            ? 'Recording not available'
+            : e.toString(),
+      );
+    }
+  }
+
+  Future<void> stopRecordingPlayback() async {
+    await _bridge.stopRecordingPlayback();
+    state = state.copyWith(clearPlayingCallId: true);
+  }
 }

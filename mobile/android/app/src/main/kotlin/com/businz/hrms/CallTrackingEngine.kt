@@ -183,6 +183,7 @@ internal object CallTrackingEngine {
             wm.cancelUniqueWork(WORK_NAME_PERIODIC)
             wm.cancelUniqueWork(WORK_NAME_POST_CALL)
             wm.cancelUniqueWork(WORK_NAME_OFFLINE_FLUSH)
+            CallRecordingEngine.cancelRecordingSyncWork(context)
         } catch (_: Throwable) {
         }
     }
@@ -547,6 +548,10 @@ internal object CallTrackingEngine {
         if (pending.isNotEmpty()) {
             scheduleOfflineFlushWhenConnected(context)
         }
+        // Automatically trigger dialer recording sync right after new office SIM calls upload
+        if (uploadedTotal > 0 && CallRecordingNativeStore.isRecordingActive(context)) {
+            CallRecordingEngine.scheduleRecordingSync(context, delaySeconds = 6L)
+        }
         return CallSyncOutcome(
             success = pending.isEmpty(),
             uploadedCount = uploadedTotal,
@@ -558,7 +563,7 @@ internal object CallTrackingEngine {
         )
     }
 
-    private fun tryRefreshToken(
+    internal fun tryRefreshToken(
         context: Context,
         config: CallTrackingLocalConfig,
         connectTimeoutMs: Int = 15_000,

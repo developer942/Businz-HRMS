@@ -30,6 +30,69 @@ export interface CallLogItem {
   latestNote: string | null;
   latestResult: CallResult | null;
   latestFollowUpDate: string | null;
+  hasRecording?: boolean;
+  recording?: CallRecordingSummary | null;
+}
+
+export interface CallRecordingSummary {
+  id: string;
+  callLogId: string;
+  originalFileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  durationSeconds: number | null;
+  phoneBrand: string;
+  recordedAt: string | null;
+  uploadedAt: string;
+  uploadedAtIst: string;
+}
+
+export interface CallRecordingSettings {
+  companyId: string;
+  enabled: boolean;
+  wifiOnlyDefault: boolean;
+  retentionDays: number;
+  autoDeleteEnabled: boolean;
+  maxFileSizeMb: number;
+  updatedByName: string | null;
+  updatedAt: string | null;
+}
+
+export interface CallRecordingStorageSummary {
+  totalRecordings: number;
+  totalStorageBytes: number;
+  totalStorageMb: number;
+  retentionPreview: {
+    autoDeleteEnabled: boolean;
+    mode: 'DRY_RUN_ONLY';
+    retentionDays: number;
+    cutoffUtc: string;
+    wouldDeleteRecordings: number;
+    wouldFreeBytes: number;
+  };
+}
+
+export interface CallRecordingPlayLinkResult {
+  recordingId: string;
+  callLogId: string;
+  playUrl: string;
+  mimeType: string;
+  durationSeconds: number | null;
+  fileSizeBytes: number;
+  originalFileName: string;
+  expiresAt: string;
+  expiresInSeconds: number;
+}
+
+export interface CallRecordingAccessLogRecord {
+  id: string;
+  recordingId: string;
+  callLogId: string;
+  accessedByName: string;
+  accessedByRole: string;
+  accessType: 'play_link' | 'stream';
+  accessedAt: string;
+  accessedAtIst: string;
 }
 
 export interface CallNoteRecord {
@@ -562,4 +625,34 @@ export const callTrackingService = {
     if (params.referenceDate) qs.set('referenceDate', params.referenceDate);
     return ctRequest<CallRankingResponse>(`/ranking?${qs.toString()}`);
   },
+
+  // PART D: Call Recording Sync
+  getRecordingSettings: () =>
+    ctRequest<{ settings: CallRecordingSettings; storage: CallRecordingStorageSummary }>(
+      '/recordings/settings'
+    ),
+
+  updateRecordingSettings: (payload: {
+    enabled: boolean;
+    wifiOnlyDefault: boolean;
+    retentionDays: number;
+  }) =>
+    ctRequest<{ settings: CallRecordingSettings; storage: CallRecordingStorageSummary }>(
+      '/recordings/settings',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  createRecordingPlayLink: (callLogId: string) =>
+    ctRequest<CallRecordingPlayLinkResult>(
+      `/recordings/${encodeURIComponent(callLogId)}/play-link`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
+  getRecordingAccessLogs: (callLogId: string) =>
+    ctRequest<CallRecordingAccessLogRecord[]>(
+      `/recordings/${encodeURIComponent(callLogId)}/access-logs`
+    ),
 };

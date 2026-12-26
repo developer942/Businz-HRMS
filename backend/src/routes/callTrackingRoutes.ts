@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 import {
   requireActiveSubscription,
@@ -8,10 +8,17 @@ import {
 import {
   callTrackingBatchRateLimiter,
   callTrackingExportRateLimiter,
+  callTrackingRecordingUploadRateLimiter,
 } from '../middleware/rateLimiter.js';
 import { callTrackingController } from '../controllers/callTrackingController.js';
 
 export const callTrackingRouter = Router();
+
+// Short-lived (120s) HMAC-signed private audio stream for HTML5 <audio> and Android MediaPlayer.
+// Strictly verifies HMAC signature, expiry, company module entitlement, and tenant RLS inside handler.
+callTrackingRouter.get('/recordings/stream/:token', (req, res, next) =>
+  callTrackingController.streamRecordingByToken(req, res, next)
+);
 
 // Every Call Tracking API strictly requires:
 // 1) Valid HRMS JWT login (never accepts company_id/employee_id from body)
@@ -114,4 +121,36 @@ callTrackingRouter.put('/ranking/settings', (req, res, next) =>
 );
 callTrackingRouter.get('/ranking', (req, res, next) =>
   callTrackingController.getTopCallerRanking(req, res, next)
+);
+
+// PART D: Call Recording Sync (Company Settings, Employee Consent, Upload, Short-Lived Play Links, Audit)
+callTrackingRouter.get('/recordings/settings', (req, res, next) =>
+  callTrackingController.getRecordingSettings(req, res, next)
+);
+callTrackingRouter.put('/recordings/settings', (req, res, next) =>
+  callTrackingController.updateRecordingSettings(req, res, next)
+);
+callTrackingRouter.get('/recordings/consent', (req, res, next) =>
+  callTrackingController.getRecordingConsent(req, res, next)
+);
+callTrackingRouter.post('/recordings/consent/accept', (req, res, next) =>
+  callTrackingController.acceptRecordingConsent(req, res, next)
+);
+callTrackingRouter.post('/recordings/consent/withdraw', (req, res, next) =>
+  callTrackingController.withdrawRecordingConsent(req, res, next)
+);
+callTrackingRouter.get('/recordings/eligible-calls', (req, res, next) =>
+  callTrackingController.listEligibleCallsForRecording(req, res, next)
+);
+callTrackingRouter.post(
+  '/recordings/upload',
+  callTrackingRecordingUploadRateLimiter,
+  express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '26mb' }),
+  (req, res, next) => callTrackingController.uploadRecording(req, res, next)
+);
+callTrackingRouter.post('/recordings/:callLogId/play-link', (req, res, next) =>
+  callTrackingController.createRecordingPlayLink(req, res, next)
+);
+callTrackingRouter.get('/recordings/:callLogId/access-logs', (req, res, next) =>
+  callTrackingController.listRecordingAccessLogs(req, res, next)
 );

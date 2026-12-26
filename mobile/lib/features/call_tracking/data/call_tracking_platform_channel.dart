@@ -36,6 +36,20 @@ abstract class CallTrackingNativeBridge {
   Future<CallTrackingLocalStatus> getLocalStatus();
   Future<void> openBatterySettings();
   Future<void> openAppSettings();
+
+  // PART D: Call Recording Sync (Android SAF folder picker + native playback)
+  Future<PickedRecordingFolder?> pickRecordingFolder();
+  Future<bool> configureRecordingSync({
+    required int consentAcceptedAtMs,
+    required String folderTreeUri,
+    required String folderLabel,
+    required bool wifiOnly,
+  });
+  Future<void> stopRecordingSync();
+  Future<CallRecordingSyncResult> syncRecordingsNow();
+  Future<CallRecordingLocalStatus> getRecordingStatus();
+  Future<bool> playRecordingUrl(String url);
+  Future<void> stopRecordingPlayback();
 }
 
 class MethodChannelCallTrackingBridge implements CallTrackingNativeBridge {
@@ -228,6 +242,112 @@ class MethodChannelCallTrackingBridge implements CallTrackingNativeBridge {
   Future<void> openAppSettings() async {
     try {
       await _channel.invokeMethod<void>('openAppSettings');
+    } catch (_) {}
+  }
+
+  @override
+  Future<PickedRecordingFolder?> pickRecordingFolder() async {
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'pickRecordingFolder',
+      );
+      if (raw == null) return null;
+      final picked = PickedRecordingFolder.fromMap(raw);
+      return picked.treeUri.isEmpty ? null : picked;
+    } on MissingPluginException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> configureRecordingSync({
+    required int consentAcceptedAtMs,
+    required String folderTreeUri,
+    required String folderLabel,
+    required bool wifiOnly,
+  }) async {
+    try {
+      final res = await _channel.invokeMethod<bool>(
+        'configureRecordingSync',
+        <String, dynamic>{
+          'consentAcceptedAtMs': consentAcceptedAtMs,
+          'folderTreeUri': folderTreeUri,
+          'folderLabel': folderLabel,
+          'wifiOnly': wifiOnly,
+        },
+      );
+      return res == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> stopRecordingSync() async {
+    try {
+      await _channel.invokeMethod<void>('stopRecordingSync');
+    } catch (_) {}
+  }
+
+  @override
+  Future<CallRecordingSyncResult> syncRecordingsNow() async {
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'syncRecordingsNow',
+      );
+      if (raw != null) return CallRecordingSyncResult.fromMap(raw);
+    } catch (e) {
+      return CallRecordingSyncResult(
+        success: false,
+        uploadedCount: 0,
+        pendingCount: 0,
+        skippedAmbiguous: 0,
+        waitingForWifi: false,
+        stoppedByServer: false,
+        error: e.toString(),
+      );
+    }
+    return const CallRecordingSyncResult(
+      success: false,
+      uploadedCount: 0,
+      pendingCount: 0,
+      skippedAmbiguous: 0,
+      waitingForWifi: false,
+      stoppedByServer: false,
+      error: 'Recording not available',
+    );
+  }
+
+  @override
+  Future<CallRecordingLocalStatus> getRecordingStatus() async {
+    try {
+      final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>(
+        'getRecordingStatus',
+      );
+      if (raw != null) return CallRecordingLocalStatus.fromMap(raw);
+    } catch (_) {}
+    return const CallRecordingLocalStatus();
+  }
+
+  @override
+  Future<bool> playRecordingUrl(String url) async {
+    try {
+      final res = await _channel.invokeMethod<bool>(
+        'playRecordingUrl',
+        <String, dynamic>{'url': url},
+      );
+      return res == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> stopRecordingPlayback() async {
+    try {
+      await _channel.invokeMethod<void>('stopRecordingPlayback');
     } catch (_) {}
   }
 }

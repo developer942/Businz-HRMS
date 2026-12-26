@@ -141,3 +141,41 @@ export const rankingQuerySchema = z.object({
   sortBy: z.enum(['connected_calls', 'talk_time', 'target_pct']).default('connected_calls'),
   referenceDate: z.string().trim().regex(YYYY_MM_DD_REGEX, 'referenceDate must be YYYY-MM-DD').optional(),
 });
+
+// PART D: Call Recording Sync Settings, Consent & Upload
+export const updateRecordingSettingsSchema = z.object({
+  enabled: z.boolean(),
+  wifiOnlyDefault: z.boolean(),
+  retentionDays: z.coerce
+    .number()
+    .int()
+    .min(1, 'Retention days must be at least 1')
+    .max(3650, 'Retention days cannot exceed 3650'),
+});
+
+export const acceptRecordingConsentSchema = z.object({
+  consentVersion: z.string().trim().min(1).max(40).default('1.0'),
+  deviceId: z.string().uuid().optional().nullable(),
+  deviceIdentifier: z.string().trim().min(2).max(180).optional().nullable(),
+  folderLabel: z.string().trim().max(255).optional().nullable(),
+  wifiOnly: z.boolean().optional(),
+});
+
+export const uploadRecordingMetaSchema = z.object({
+  callLogId: z.string().uuid('callLogId must be a valid UUID'),
+  deviceId: z.string().uuid().optional().nullable(),
+  deviceIdentifier: z.string().trim().min(2).max(180).optional().nullable(),
+  originalFileName: z.string().trim().min(1, 'originalFileName is required').max(255),
+  mimeType: z.string().trim().max(100).optional(),
+  durationSeconds: z.coerce.number().int().min(0).max(86400).optional().nullable(),
+  phoneBrand: z.string().trim().max(64).default('unknown'),
+  recordedAt: z
+    .string()
+    .trim()
+    .refine((val) => !val || !Number.isNaN(Date.parse(val)), {
+      message: 'recordedAt must be a valid ISO timestamp',
+    })
+    .optional()
+    .nullable(),
+  matchDetails: z.record(z.unknown()).optional(),
+});

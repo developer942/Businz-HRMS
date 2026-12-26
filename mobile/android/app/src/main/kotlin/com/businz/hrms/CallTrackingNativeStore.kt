@@ -83,6 +83,7 @@ internal object CallTrackingNativeStore {
             .putInt(KEY_STORE_SCHEMA_VERSION, CURRENT_STORE_SCHEMA_VERSION)
             .commit()
         CallTrackingEngine.cancelAllSyncWork(context)
+        CallRecordingNativeStore.clearRecordingConfigAndPending(context)
         return true
     }
 
@@ -201,6 +202,7 @@ internal object CallTrackingNativeStore {
         if (identityOrConsentChanged) {
             editor.putString(KEY_PENDING_CALLS, "[]")
             editor.putString(KEY_UPLOADED_CALL_KEYS, "[]")
+            CallRecordingNativeStore.clearRecordingConfigAndPending(context)
         }
         editor.commit()
     }
@@ -345,5 +347,6 @@ internal object CallTrackingNativeStore {
             .putString(KEY_PENDING_CALLS, "[]")
             .putInt(KEY_STORE_SCHEMA_VERSION, CURRENT_STORE_SCHEMA_VERSION)
             .commit()
+        CallRecordingNativeStore.clearRecordingConfigAndPending(context)
     }
 }

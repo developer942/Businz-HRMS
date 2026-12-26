@@ -135,4 +135,53 @@ class CallTrackingRepository {
       },
     );
   }
+
+  // PART D: Call Recording Sync
+  Future<CallRecordingConsentStatusModel> getRecordingConsentStatus() async {
+    final res = await _api.get('/call-tracking/recordings/consent');
+    return CallRecordingConsentStatusModel.fromJson(_dataMap(res));
+  }
+
+  Future<({String id, DateTime acceptedAt, bool wifiOnly})> acceptRecordingConsent({
+    String consentVersion = '1.0',
+    String? deviceIdentifier,
+    String? folderLabel,
+    bool wifiOnly = true,
+  }) async {
+    final res = await _api.post(
+      '/call-tracking/recordings/consent/accept',
+      body: <String, dynamic>{
+        'consentVersion': consentVersion,
+        if (deviceIdentifier != null && deviceIdentifier.isNotEmpty)
+          'deviceIdentifier': deviceIdentifier,
+        if (folderLabel != null && folderLabel.isNotEmpty)
+          'folderLabel': folderLabel,
+        'wifiOnly': wifiOnly,
+      },
+    );
+    final data = _dataMap(res);
+    return (
+      id: (data['id'] ?? '').toString(),
+      acceptedAt: DateTime.tryParse('${data['acceptedAt'] ?? ''}') ??
+          DateTime.now().toUtc(),
+      wifiOnly: data['wifiOnly'] == null ? wifiOnly : data['wifiOnly'] == true,
+    );
+  }
+
+  Future<void> withdrawRecordingConsent() async {
+    await _api.post('/call-tracking/recordings/consent/withdraw', body: const {});
+  }
+
+  Future<String> createRecordingPlayLink(String callLogId) async {
+    final res = await _api.post(
+      '/call-tracking/recordings/$callLogId/play-link',
+      body: const {},
+    );
+    final data = _dataMap(res);
+    final playUrl = (data['playUrl'] ?? '').toString().trim();
+    if (playUrl.isEmpty) {
+      throw Exception('Recording not available');
+    }
+    return playUrl;
+  }
 }

@@ -10,7 +10,9 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.media.AudioAttributes
 import android.media.ExifInterface
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -41,12 +43,15 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_CODE_CAMERA_PERMISSION = 9422
         private const val REQUEST_CODE_NOTIFICATION_PERMISSION = 9423
         private const val REQUEST_CODE_CALL_TRACKING_PERMISSIONS = 9424
+        private const val REQUEST_CODE_PICK_RECORDING_FOLDER = 9425
     }
 
     private var pendingPickerResult: MethodChannel.Result? = null
     private var pendingCameraPermissionResult: MethodChannel.Result? = null
     private var pendingNotificationPermissionResult: MethodChannel.Result? = null
     private var pendingCallTrackingPermissionResult: MethodChannel.Result? = null
+    private var pendingRecordingFolderResult: MethodChannel.Result? = null
+    private var recordingMediaPlayer: MediaPlayer? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -355,6 +360,136 @@ class MainActivity : FlutterActivity() {
                     } catch (e: Exception) {
                         result.error("SETTINGS_ERROR", e.localizedMessage ?: "Unable to open app settings.", null)
                     }
+                }
+                "pickRecordingFolder" -> {
+                    if (pendingRecordingFolderResult != null) {
+                        result.error("ALREADY_ACTIVE", "Folder picker is already open.", null)
+                        return@setMethodCallHandler
+                    }
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                        addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        )
+                    }
+                    pendingRecordingFolderResult = result
+                    try {
+                        startActivityForResult(intent, REQUEST_CODE_PICK_RECORDING_FOLDER)
+                    } catch (_: Exception) {
+                        pendingRecordingFolderResult = null
+                        // Device does not support SAF folder picker -> UI shows "Recording not available"
+                        result.success(null)
+                    }
+                }
+                "configureRecordingSync" -> {
+                    val consentMs = (call.argument<Number>("consentAcceptedAtMs")?.toLong()) ?: 0L
+                    val folderTreeUri = (call.argument<String>("folderTreeUri") ?: "").trim()
+                    val folderLabel = (call.argument<String>("folderLabel") ?: "").trim()
+                    val wifiOnly = call.argument<Boolean>("wifiOnly") ?: true
+                    if (consentMs <= 0L || folderTreeUri.isEmpty()) {
+                        result.error("INVALID_ARGS", "Incomplete recording sync configuration.", null)
+                        return@setMethodCallHandler
+                    }
+                    CallRecordingNativeStore.saveConfig(
+                        context = applicationContext,
+                        consentAcceptedAtMs = consentMs,
+                        folderTreeUri = folderTreeUri,
+                        folderLabel = folderLabel,
+                        wifiOnly = wifiOnly
+                    )
+                    CallRecordingEngine.scheduleRecordingSync(
+                        context = applicationContext,
+                        delaySeconds = 5L,
+                        wifiOnly = wifiOnly
+                    )
+                    result.success(true)
+                }
+                "stopRecordingSync" -> {
+                    CallRecordingEngine.cancelRecordingSyncWork(applicationContext)
+                    CallRecordingNativeStore.clearRecordingConfigAndPending(applicationContext)
+                    result.success(true)
+                }
+                "syncRecordingsNow" -> {
+                    Thread {
+                        val outcome = CallRecordingEngine.syncRecordingsNow(applicationContext)
+                        runOnUiThread {
+                            result.success(
+                                mapOf(
+                                    "success" to outcome.success,
+                                    "uploadedCount" to outcome.uploadedCount,
+                                    "pendingCount" to outcome.pendingCount,
+                                    "skippedAmbiguous" to outcome.skippedAmbiguous,
+                                    "waitingForWifi" to outcome.waitingForWifi,
+                                    "stoppedByServer" to outcome.stoppedByServer,
+                                    "error" to outcome.error
+                                )
+                            )
+                        }
+                    }.start()
+                }
+                "getRecordingStatus" -> {
+                    val cfg = CallRecordingNativeStore.readConfig(applicationContext)
+                    val manufacturer = Build.MANUFACTURER?.trim().orEmpty()
+                    val parser = CallRecordingParserRegistry.parserForManufacturer(manufacturer)
+                    result.success(
+                        mapOf(
+                            "enabled" to cfg.enabled,
+                            "consentAcceptedAtMs" to cfg.consentAcceptedAtMs,
+                            "folderTreeUri" to cfg.folderTreeUri,
+                            "folderLabel" to cfg.folderLabel,
+                            "wifiOnly" to cfg.wifiOnly,
+                            "lastSyncAtMs" to cfg.lastSyncAtMs,
+                            "lastError" to cfg.lastError,
+                            "pendingCount" to cfg.pendingCount,
+                            "hasFolderPermission" to CallRecordingEngine.hasPersistedFolderPermission(
+                                applicationContext,
+                                cfg.folderTreeUri
+                            ),
+                            "isOnWifi" to CallRecordingEngine.isOnWifi(applicationContext),
+                            "brandParserKey" to parser.brandKey
+                        )
+                    )
+                }
+                "playRecordingUrl" -> {
+                    val url = (call.argument<String>("url") ?: "").trim()
+                    if (url.isEmpty()) {
+                        result.error("INVALID_ARGS", "Missing recording URL.", null)
+                        return@setMethodCallHandler
+                    }
+                    stopAndReleaseMediaPlayer()
+                    Thread {
+                        try {
+                            val mp = MediaPlayer().apply {
+                                setAudioAttributes(
+                                    AudioAttributes.Builder()
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                                        .build()
+                                )
+                                setDataSource(url)
+                                setOnCompletionListener {
+                                    stopAndReleaseMediaPlayer()
+                                }
+                                prepare()
+                                start()
+                            }
+                            recordingMediaPlayer = mp
+                            runOnUiThread { result.success(true) }
+                        } catch (e: Exception) {
+                            stopAndReleaseMediaPlayer()
+                            runOnUiThread {
+                                result.error(
+                                    "PLAYBACK_ERROR",
+                                    e.localizedMessage ?: "Unable to play call recording.",
+                                    null
+                                )
+                            }
+                        }
+                    }.start()
+                }
+                "stopRecordingPlayback" -> {
+                    stopAndReleaseMediaPlayer()
+                    result.success(true)
                 }
                 else -> result.notImplemented()
             }
@@ -669,7 +804,56 @@ class MainActivity : FlutterActivity() {
             }.start()
             return
         }
+        if (requestCode == REQUEST_CODE_PICK_RECORDING_FOLDER) {
+            val result = pendingRecordingFolderResult
+            pendingRecordingFolderResult = null
+            if (result == null) return
+            val treeUri = data?.data
+            if (resultCode != Activity.RESULT_OK || treeUri == null) {
+                result.success(null)
+                return
+            }
+            try {
+                // Persist read-only SAF tree permission (NEVER write/delete permission)
+                contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+                val label = CallRecordingEngine.extractFriendlyFolderLabel(treeUri)
+                result.success(
+                    mapOf(
+                        "treeUri" to treeUri.toString(),
+                        "folderLabel" to label
+                    )
+                )
+            } catch (e: Exception) {
+                result.error(
+                    "FOLDER_PERMISSION_ERROR",
+                    e.localizedMessage ?: "Could not access selected recording folder.",
+                    null
+                )
+            }
+            return
+        }
         super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun stopAndReleaseMediaPlayer() {
+        try {
+            recordingMediaPlayer?.let { mp ->
+                if (mp.isPlaying) mp.stop()
+                mp.reset()
+                mp.release()
+            }
+        } catch (_: Exception) {
+        } finally {
+            recordingMediaPlayer = null
+        }
+    }
+
+    override fun onDestroy() {
+        stopAndReleaseMediaPlayer()
+        super.onDestroy()
     }
 
     private fun sanitizeFileName(raw: String): String {

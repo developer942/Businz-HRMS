@@ -199,6 +199,8 @@ function mapNoteRow(r: any): CallNoteRecord {
 
 function mapCallLogRow(r: any): CallLogItem {
   const startedAtIso = new Date(r.started_at).toISOString();
+  const hasRec = Boolean(r.rec_id);
+  const recUploadedIso = r.rec_uploaded_at ? new Date(r.rec_uploaded_at).toISOString() : '';
   return {
     id: String(r.id),
     companyId: String(r.company_id),
@@ -223,6 +225,24 @@ function mapCallLogRow(r: any): CallLogItem {
     latestNote: r.latest_note ? String(r.latest_note) : null,
     latestResult: (r.latest_result || null) as CallResult | null,
     latestFollowUpDate: r.latest_follow_up_date ? new Date(r.latest_follow_up_date).toISOString() : null,
+    hasRecording: hasRec,
+    recording: hasRec
+      ? {
+          id: String(r.rec_id),
+          callLogId: String(r.id),
+          originalFileName: String(r.rec_file_name || ''),
+          mimeType: String(r.rec_mime_type || 'audio/mp4'),
+          fileSizeBytes: Number(r.rec_file_size_bytes || 0),
+          durationSeconds:
+            r.rec_duration_seconds === null || r.rec_duration_seconds === undefined
+              ? null
+              : Number(r.rec_duration_seconds),
+          phoneBrand: String(r.rec_phone_brand || 'unknown'),
+          recordedAt: r.rec_recorded_at ? new Date(r.rec_recorded_at).toISOString() : null,
+          uploadedAt: recUploadedIso,
+          uploadedAtIst: recUploadedIso ? formatUtcToIstDisplay(recUploadedIso) : '',
+        }
+      : null,
   };
 }
 
@@ -648,6 +668,16 @@ export class CallTrackingRepository {
         [scope.companyId, scope.employeeUuid]
       );
 
+      // Also withdraw any active Call Recording Sync consent when stopping Call Tracking
+      if (await hasDatabaseTable('call_recording_consents').catch(() => false)) {
+        await client.query(
+          `UPDATE public.call_recording_consents
+           SET withdrawn_at = NOW(), updated_at = NOW()
+           WHERE company_id = $1 AND employee_id = $2::uuid AND withdrawn_at IS NULL`,
+          [scope.companyId, scope.employeeUuid]
+        );
+      }
+
       return {
         withdrawn: upd.rows.length > 0,
         consent: upd.rows[0] ? mapConsentRow(upd.rows[0]) : null,
@@ -939,6 +969,7 @@ export class CallTrackingRepository {
     const offset = (page - 1) * pageSize;
 
     const hasCrmContacts = await hasDatabaseTable('crm_contacts').catch(() => false);
+    const hasRecordings = await hasDatabaseTable('call_recordings').catch(() => false);
     const values: unknown[] = [scope.companyId];
     let where = `WHERE cl.company_id = $1`;
 
@@ -1029,6 +1060,12 @@ export class CallTrackingRepository {
     const crmJoin = hasCrmContacts
       ? `LEFT JOIN public.crm_contacts cc ON cc.id = cl.lead_id AND cc.company_id = cl.company_id`
       : '';
+    const recJoin = hasRecordings
+      ? `LEFT JOIN public.call_recordings cr ON cr.call_log_id = cl.id AND cr.company_id = cl.company_id AND cr.deleted_at IS NULL`
+      : '';
+    const recCols = hasRecordings
+      ? `cr.id AS rec_id, cr.original_file_name AS rec_file_name, cr.mime_type AS rec_mime_type, cr.file_size_bytes AS rec_file_size_bytes, cr.duration_seconds AS rec_duration_seconds, cr.phone_brand AS rec_phone_brand, cr.recorded_at AS rec_recorded_at, cr.uploaded_at AS rec_uploaded_at,`
+      : `NULL::uuid AS rec_id, NULL::text AS rec_file_name, NULL::text AS rec_mime_type, NULL::bigint AS rec_file_size_bytes, NULL::int AS rec_duration_seconds, NULL::text AS rec_phone_brand, NULL::timestamptz AS rec_recorded_at, NULL::timestamptz AS rec_uploaded_at,`;
 
     const countRes = await query<{ cnt: string }>(
       `SELECT COUNT(*)::text AS cnt
@@ -1052,6 +1089,7 @@ export class CallTrackingRepository {
          TRIM(CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, ''))) AS employee_name,
          d.name AS department_name,
          ${hasCrmContacts ? 'cc.name AS lead_name,' : 'NULL::text AS lead_name,'}
+         ${recCols}
          ln.note AS latest_note,
          ln.call_result AS latest_result,
          ln.follow_up_date AS latest_follow_up_date
@@ -1059,6 +1097,7 @@ export class CallTrackingRepository {
        LEFT JOIN public.employees e ON e.id = cl.employee_id AND e.company_id = cl.company_id
        LEFT JOIN public.departments d ON d.id = e.department_id
        ${crmJoin}
+       ${recJoin}
        ${latestNoteJoin}
        ${where}
        ORDER BY cl.started_at DESC
@@ -1083,6 +1122,7 @@ export class CallTrackingRepository {
   ): Promise<{ call: CallLogItem; notes: CallNoteRecord[] } | null> {
     if (!UUID_REGEX.test(callId)) return null;
     const hasCrmContacts = await hasDatabaseTable('crm_contacts').catch(() => false);
+    const hasRecordings = await hasDatabaseTable('call_recordings').catch(() => false);
     const values: unknown[] = [scope.companyId, callId];
     const empScope = this.buildEmployeeScopeFilter(scope, undefined, 'cl', values);
     if (empScope.emptyResult) return null;
@@ -1090,6 +1130,12 @@ export class CallTrackingRepository {
     const crmJoin = hasCrmContacts
       ? `LEFT JOIN public.crm_contacts cc ON cc.id = cl.lead_id AND cc.company_id = cl.company_id`
       : '';
+    const recJoin = hasRecordings
+      ? `LEFT JOIN public.call_recordings cr ON cr.call_log_id = cl.id AND cr.company_id = cl.company_id AND cr.deleted_at IS NULL`
+      : '';
+    const recCols = hasRecordings
+      ? `cr.id AS rec_id, cr.original_file_name AS rec_file_name, cr.mime_type AS rec_mime_type, cr.file_size_bytes AS rec_file_size_bytes, cr.duration_seconds AS rec_duration_seconds, cr.phone_brand AS rec_phone_brand, cr.recorded_at AS rec_recorded_at, cr.uploaded_at AS rec_uploaded_at,`
+      : `NULL::uuid AS rec_id, NULL::text AS rec_file_name, NULL::text AS rec_mime_type, NULL::bigint AS rec_file_size_bytes, NULL::int AS rec_duration_seconds, NULL::text AS rec_phone_brand, NULL::timestamptz AS rec_recorded_at, NULL::timestamptz AS rec_uploaded_at,`;
 
     const callRes = await query(
       `SELECT
@@ -1098,6 +1144,7 @@ export class CallTrackingRepository {
          TRIM(CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, ''))) AS employee_name,
          d.name AS department_name,
          ${hasCrmContacts ? 'cc.name AS lead_name,' : 'NULL::text AS lead_name,'}
+         ${recCols}
          NULL::text AS latest_note,
          NULL::text AS latest_result,
          NULL::timestamptz AS latest_follow_up_date
@@ -1105,6 +1152,7 @@ export class CallTrackingRepository {
        LEFT JOIN public.employees e ON e.id = cl.employee_id AND e.company_id = cl.company_id
        LEFT JOIN public.departments d ON d.id = e.department_id
        ${crmJoin}
+       ${recJoin}
        WHERE cl.company_id = $1 AND cl.id = $2::uuid
        ${empScope.clause}
        LIMIT 1`,
@@ -1469,6 +1517,14 @@ export class CallTrackingRepository {
       };
     }
 
+    const hasRecordings = await hasDatabaseTable('call_recordings').catch(() => false);
+    const recJoin = hasRecordings
+      ? `LEFT JOIN public.call_recordings cr ON cr.call_log_id = cl.id AND cr.company_id = cl.company_id AND cr.deleted_at IS NULL`
+      : '';
+    const recCols = hasRecordings
+      ? `cr.id AS rec_id, cr.original_file_name AS rec_file_name, cr.mime_type AS rec_mime_type, cr.file_size_bytes AS rec_file_size_bytes, cr.duration_seconds AS rec_duration_seconds, cr.phone_brand AS rec_phone_brand, cr.recorded_at AS rec_recorded_at, cr.uploaded_at AS rec_uploaded_at,`
+      : `NULL::uuid AS rec_id, NULL::text AS rec_file_name, NULL::text AS rec_mime_type, NULL::bigint AS rec_file_size_bytes, NULL::int AS rec_duration_seconds, NULL::text AS rec_phone_brand, NULL::timestamptz AS rec_recorded_at, NULL::timestamptz AS rec_uploaded_at,`;
+
     const res = await query(
       `SELECT
          cl.*,
@@ -1476,12 +1532,14 @@ export class CallTrackingRepository {
          TRIM(CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, ''))) AS employee_name,
          d.name AS department_name,
          $4::text AS lead_name,
+         ${recCols}
          ln.note AS latest_note,
          ln.call_result AS latest_result,
          ln.follow_up_date AS latest_follow_up_date
        FROM public.call_logs cl
        LEFT JOIN public.employees e ON e.id = cl.employee_id AND e.company_id = cl.company_id
        LEFT JOIN public.departments d ON d.id = e.department_id
+       ${recJoin}
        LEFT JOIN LATERAL (
          SELECT cn.note, cn.call_result, cn.follow_up_date
          FROM public.call_notes cn
