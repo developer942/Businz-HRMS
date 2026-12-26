@@ -114,7 +114,7 @@ final callTrackingControllerProvider =
 
 class CallTrackingController extends Notifier<CallTrackingState> {
   static const String currentConsentVersion = '1.0';
-  static const String currentAppVersion = '1.2.46+58';
+  static const String currentAppVersion = '1.2.46+59';
 
   @override
   CallTrackingState build() {
@@ -167,25 +167,31 @@ class CallTrackingController extends Notifier<CallTrackingState> {
       final local = await _bridge.getLocalStatus();
       final devInfo = await _bridge.getDeviceInfo();
 
-      // Account safety: if local native store holds another user/company's data,
-      // wipe it immediately so calls can never leak across logins.
+      // Account safety: if local native store holds ANY data belonging to a
+      // different employee or company (even if paused), wipe it immediately so
+      // Employee B on a phone used earlier by Employee A NEVER inherits A's
+      // consent, SIM selection, or pending offline calls.
       final curComp = _companyKey(user);
       final curEmp = _employeeKey(user);
-      if (local.trackingActive &&
-          ((local.companyId.isNotEmpty &&
-                  curComp.isNotEmpty &&
-                  local.companyId != curComp) ||
-              (local.employeeId.isNotEmpty &&
-                  curEmp.isNotEmpty &&
-                  local.employeeId != curEmp))) {
+      final mismatchedLocalOwner =
+          (local.companyId.isNotEmpty &&
+              curComp.isNotEmpty &&
+              local.companyId != curComp) ||
+          (local.employeeId.isNotEmpty &&
+              curEmp.isNotEmpty &&
+              local.employeeId != curEmp);
+      var effectiveLocal = local;
+      if (mismatchedLocalOwner) {
         await _bridge.stopAndClearAll();
+        effectiveLocal = await _bridge.getLocalStatus();
       }
 
       final consent = await _repo.getConsentStatus();
-      // Check whether THIS specific phone has already been registered on the server
+      // Check whether THIS specific phone is ACTIVELY enrolled for THIS employee
       CallDeviceRecordModel? matchingDevice;
       for (final d in consent.devices) {
         if (d.deviceIdentifier == devInfo.deviceIdentifier &&
+            d.isActive &&
             d.selectedSimSlot != null &&
             (d.selectedSimSlot == 1 || d.selectedSimSlot == 2)) {
           matchingDevice = d;
@@ -193,12 +199,13 @@ class CallTrackingController extends Notifier<CallTrackingState> {
         }
       }
 
-      // If there is no active consent OR this is a brand-new phone not yet enrolled
-      // locally or on the server, ALWAYS show the Consent Screen first on this phone
-      // so old call history from before this phone's setup can never be pulled.
-      if (!consent.hasActiveConsent ||
-          (!local.trackingActive && matchingDevice == null)) {
-        if (!consent.hasActiveConsent && local.trackingActive) {
+      // Enrolment is strictly per employee AND per phone:
+      // If there is no active consent OR this phone is not actively enrolled on the
+      // server for this employee (e.g., new phone, deactivated device, or phone
+      // previously used by another employee), ALWAYS clear stale local state and
+      // show the Consent Screen first.
+      if (!consent.hasActiveConsent || matchingDevice == null) {
+        if (effectiveLocal.trackingActive || effectiveLocal.pendingCount > 0) {
           await _bridge.stopAndClearAll();
         }
         state = state.copyWith(
@@ -229,24 +236,10 @@ class CallTrackingController extends Notifier<CallTrackingState> {
       final sims = await _bridge.getActiveSims();
       final refreshedLocal = await _bridge.getLocalStatus();
 
-      if (!refreshedLocal.trackingActive && matchingDevice == null) {
-        state = state.copyWith(
-          step: CallTrackingViewStep.simPicker,
-          isBusy: false,
-          consentStatus: consent,
-          localStatus: refreshedLocal,
-          deviceInfo: devInfo,
-          permissionState: 'granted',
-          availableSims: sims,
-          clearError: true,
-        );
-        return;
-      }
-
-      // If server knows THIS phone & SIM (e.g. after reinstall), re-arm native sync
-      // strictly from max(consent.acceptedAt, thisDevice.createdAt) so pre-enrollment
-      // call history can never be uploaded.
-      if (!refreshedLocal.trackingActive && matchingDevice != null) {
+      // If server knows THIS active phone & SIM (e.g. after reinstall or app update),
+      // re-arm native sync strictly from max(consent.acceptedAt, thisDevice.createdAt)
+      // so pre-enrolment call history can never be uploaded.
+      if (!refreshedLocal.trackingActive) {
         SimOption? simMatch;
         for (final s in sims) {
           if (s.slot == matchingDevice.selectedSimSlot) {

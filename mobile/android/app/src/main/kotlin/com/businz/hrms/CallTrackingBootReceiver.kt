@@ -16,6 +16,7 @@ class CallTrackingBootReceiver : BroadcastReceiver() {
             action == Intent.ACTION_MY_PACKAGE_REPLACED ||
             action == "android.intent.action.QUICKBOOT_POWERON"
         ) {
+            CallTrackingNativeStore.ensureMigratedToCurrentVersion(context)
             if (CallTrackingNativeStore.isTrackingActive(context)) {
                 CallTrackingEngine.schedulePeriodicSync(context)
             }

@@ -444,37 +444,57 @@ export class CallTrackingRepository {
       );
     }
 
-    const res = await query(
-      `INSERT INTO public.call_devices (
-         company_id, employee_id, device_identifier, phone_model, android_version,
-         app_version, selected_office_sim, selected_sim_slot, selected_sim_label,
-         is_active, updated_at
-       )
-       VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, TRUE, NOW())
-       ON CONFLICT (company_id, employee_id, device_identifier)
-       DO UPDATE SET
-         phone_model = EXCLUDED.phone_model,
-         android_version = EXCLUDED.android_version,
-         app_version = EXCLUDED.app_version,
-         selected_office_sim = COALESCE(EXCLUDED.selected_office_sim, public.call_devices.selected_office_sim),
-         selected_sim_slot = COALESCE(EXCLUDED.selected_sim_slot, public.call_devices.selected_sim_slot),
-         selected_sim_label = COALESCE(EXCLUDED.selected_sim_label, public.call_devices.selected_sim_label),
-         is_active = TRUE,
-         updated_at = NOW()
-       RETURNING *`,
-      [
-        scope.companyId,
-        scope.employeeUuid,
-        input.deviceIdentifier,
-        input.phoneModel || '',
-        input.androidVersion || '',
-        input.appVersion || '',
-        input.selectedOfficeSim ?? null,
-        input.selectedSimSlot ?? null,
-        input.selectedSimLabel ?? null,
-      ]
-    );
-    return mapDeviceRow(res.rows[0]);
+    return withTransaction(async (client) => {
+      // Enrolment is strictly per employee AND per phone:
+      // If another employee previously used this same physical phone (device_identifier),
+      // deactivate that previous employee's active device row so stale tokens cannot upload
+      // and so returning to this phone later always requires fresh enrolment.
+      await client.query(
+        `UPDATE public.call_devices
+         SET is_active = FALSE, updated_at = NOW()
+         WHERE company_id = $1
+           AND device_identifier = $2
+           AND employee_id <> $3::uuid
+           AND is_active = TRUE`,
+        [scope.companyId, input.deviceIdentifier, scope.employeeUuid]
+      );
+
+      const res = await client.query(
+        `INSERT INTO public.call_devices (
+           company_id, employee_id, device_identifier, phone_model, android_version,
+           app_version, selected_office_sim, selected_sim_slot, selected_sim_label,
+           is_active, updated_at
+         )
+         VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, TRUE, NOW())
+         ON CONFLICT (company_id, employee_id, device_identifier)
+         DO UPDATE SET
+           phone_model = EXCLUDED.phone_model,
+           android_version = EXCLUDED.android_version,
+           app_version = EXCLUDED.app_version,
+           selected_office_sim = COALESCE(EXCLUDED.selected_office_sim, public.call_devices.selected_office_sim),
+           selected_sim_slot = COALESCE(EXCLUDED.selected_sim_slot, public.call_devices.selected_sim_slot),
+           selected_sim_label = COALESCE(EXCLUDED.selected_sim_label, public.call_devices.selected_sim_label),
+           created_at = CASE
+             WHEN public.call_devices.is_active = FALSE THEN NOW()
+             ELSE public.call_devices.created_at
+           END,
+           is_active = TRUE,
+           updated_at = NOW()
+         RETURNING *`,
+        [
+          scope.companyId,
+          scope.employeeUuid,
+          input.deviceIdentifier,
+          input.phoneModel || '',
+          input.androidVersion || '',
+          input.appVersion || '',
+          input.selectedOfficeSim ?? null,
+          input.selectedSimSlot ?? null,
+          input.selectedSimLabel ?? null,
+        ]
+      );
+      return mapDeviceRow(res.rows[0]);
+    });
   }
 
   async getMyDevices(scope: CallTrackingAccessScope): Promise<CallDeviceRecord[]> {
@@ -705,6 +725,13 @@ export class CallTrackingRepository {
         );
       }
 
+      if (!device.is_active) {
+        throw Object.assign(
+          new Error('This phone is not currently active for your Call Tracking enrolment. Please re-enable Call Tracking on this phone.'),
+          { statusCode: 403, code: 'CALL_DEVICE_INACTIVE' }
+        );
+      }
+
       if (!device.selected_office_sim && !device.selected_sim_slot) {
         throw Object.assign(
           new Error('Office SIM is not selected on this device. Calls cannot be uploaded until an office SIM is selected.'),
@@ -712,15 +739,30 @@ export class CallTrackingRepository {
         );
       }
 
-      // A newly registered phone must NEVER upload historical calls made before
-      // THIS specific device was enrolled (device.created_at), even if the employee
-      // already had an older active consent from a previous/different phone.
+      // Per-employee AND per-phone enrolment cutoff:
+      // 1) Never allow calls before activeConsent.accepted_at.
+      // 2) Never allow calls before THIS employee's enrolment on THIS phone (device.created_at).
+      // 3) If another employee previously used this same physical phone (device_identifier),
+      //    never allow calls from before that other employee's last activity on this phone.
       const deviceCreatedMs = device.created_at
         ? new Date(device.created_at).getTime()
         : activeAcceptedMs;
-      const effectiveStartMs = Number.isNaN(deviceCreatedMs)
-        ? activeAcceptedMs
-        : Math.max(activeAcceptedMs, deviceCreatedMs);
+      const otherEmpRes = await client.query<{ latest_ts: string | null }>(
+        `SELECT MAX(GREATEST(created_at, updated_at, COALESCE(last_sync_at, created_at))) AS latest_ts
+         FROM public.call_devices
+         WHERE company_id = $1
+           AND device_identifier = $2
+           AND employee_id <> $3::uuid`,
+        [scope.companyId, String(device.device_identifier), scope.employeeUuid]
+      );
+      const otherEmpLatestMs = otherEmpRes.rows[0]?.latest_ts
+        ? new Date(otherEmpRes.rows[0].latest_ts).getTime()
+        : 0;
+      const effectiveStartMs = Math.max(
+        activeAcceptedMs,
+        Number.isNaN(deviceCreatedMs) ? activeAcceptedMs : deviceCreatedMs,
+        Number.isNaN(otherEmpLatestMs) ? 0 : otherEmpLatestMs
+      );
 
       // 3. Pre-match WhatsApp CRM leads strictly within the SAME company using Indian last-10 digits
       const crmLeadByLast10 = new Map<string, string>();

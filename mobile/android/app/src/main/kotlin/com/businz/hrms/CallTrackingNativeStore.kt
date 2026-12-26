@@ -47,13 +47,45 @@ internal object CallTrackingNativeStore {
     private const val KEY_LAST_SYNC_AT_MS = "last_sync_at_ms"
     private const val KEY_LAST_SYNC_ERROR = "last_sync_error"
     private const val KEY_PENDING_CALLS = "pending_calls_json"
+    private const val KEY_STORE_SCHEMA_VERSION = "store_schema_version"
+    // v2 (build 59+): clears any old pre-fix pending calls & stale cross-device
+    // consent timestamps stored in earlier app versions upon update.
+    private const val CURRENT_STORE_SCHEMA_VERSION = 2
     private const val MAX_PENDING_CALLS = 1000
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    /**
+     * One-time upgrade migration on update to build 59+:
+     * Immediately clears any old pending calls and stale pre-fix tracking state
+     * stored inside the app by earlier versions, while preserving the stable
+     * device identifier and leaving the user's HRMS login session untouched.
+     */
+    @Synchronized
+    fun ensureMigratedToCurrentVersion(context: Context): Boolean {
+        val p = prefs(context)
+        val storedVersion = p.getInt(KEY_STORE_SCHEMA_VERSION, 0)
+        if (storedVersion >= CURRENT_STORE_SCHEMA_VERSION) {
+            return false
+        }
+        val stableId = p.getString(KEY_DEVICE_IDENTIFIER, null)
+            ?.takeIf { it.isNotBlank() }
+            ?: "android-${UUID.randomUUID()}"
+        p.edit()
+            .clear()
+            .putString(KEY_DEVICE_IDENTIFIER, stableId)
+            .putBoolean(KEY_TRACKING_ACTIVE, false)
+            .putString(KEY_PENDING_CALLS, "[]")
+            .putInt(KEY_STORE_SCHEMA_VERSION, CURRENT_STORE_SCHEMA_VERSION)
+            .commit()
+        CallTrackingEngine.cancelPeriodicSync(context)
+        return true
+    }
+
     @Synchronized
     fun getOrCreateDeviceIdentifier(context: Context): String {
+        ensureMigratedToCurrentVersion(context)
         val p = prefs(context)
         val existing = p.getString(KEY_DEVICE_IDENTIFIER, null)
         if (!existing.isNullOrBlank()) return existing
@@ -64,6 +96,7 @@ internal object CallTrackingNativeStore {
 
     @Synchronized
     fun readConfig(context: Context): CallTrackingLocalConfig {
+        ensureMigratedToCurrentVersion(context)
         val p = prefs(context)
         return CallTrackingLocalConfig(
             trackingActive = p.getBoolean(KEY_TRACKING_ACTIVE, false),
@@ -88,8 +121,10 @@ internal object CallTrackingNativeStore {
     }
 
     @Synchronized
-    fun isTrackingActive(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_TRACKING_ACTIVE, false)
+    fun isTrackingActive(context: Context): Boolean {
+        ensureMigratedToCurrentVersion(context)
+        return prefs(context).getBoolean(KEY_TRACKING_ACTIVE, false)
+    }
 
     @Synchronized
     fun saveConfig(
@@ -108,19 +143,24 @@ internal object CallTrackingNativeStore {
         selectedSimLabel: String,
         consentAcceptedAtMs: Long
     ) {
+        ensureMigratedToCurrentVersion(context)
         val p = prefs(context)
+        val wasActive = p.getBoolean(KEY_TRACKING_ACTIVE, false)
         val prevEmp = p.getString(KEY_EMPLOYEE_ID, "") ?: ""
         val prevComp = p.getString(KEY_COMPANY_ID, "") ?: ""
         val prevConsent = p.getLong(KEY_CONSENT_ACCEPTED_AT_MS, 0L)
 
-        // Strict account & consent isolation: if employee, company, or consent window changed,
-        // wipe any pending offline calls so no call from another user or stopped gap is ever uploaded.
+        // Strict account, device & consent isolation: if starting fresh, switching employee/company,
+        // or moving to a newer consent window, wipe any pending offline calls so no call from
+        // another employee or before enrolment on this phone is ever uploaded.
         val identityOrConsentChanged =
+            !wasActive ||
             (prevEmp.isNotEmpty() && prevEmp != employeeId) ||
             (prevComp.isNotEmpty() && prevComp != companyId) ||
             (prevConsent > 0L && consentAcceptedAtMs > prevConsent)
 
         val editor = p.edit()
+            .putInt(KEY_STORE_SCHEMA_VERSION, CURRENT_STORE_SCHEMA_VERSION)
             .putBoolean(KEY_TRACKING_ACTIVE, true)
             .putString(KEY_COMPANY_ID, companyId)
             .putString(KEY_EMPLOYEE_ID, employeeId)
@@ -167,6 +207,7 @@ internal object CallTrackingNativeStore {
 
     @Synchronized
     fun readPendingCalls(context: Context): MutableList<JSONObject> {
+        ensureMigratedToCurrentVersion(context)
         val raw = prefs(context).getString(KEY_PENDING_CALLS, "[]") ?: "[]"
         val out = mutableListOf<JSONObject>()
         try {
@@ -249,6 +290,7 @@ internal object CallTrackingNativeStore {
             .putString(KEY_DEVICE_IDENTIFIER, stableId)
             .putBoolean(KEY_TRACKING_ACTIVE, false)
             .putString(KEY_PENDING_CALLS, "[]")
+            .putInt(KEY_STORE_SCHEMA_VERSION, CURRENT_STORE_SCHEMA_VERSION)
             .commit()
     }
 }

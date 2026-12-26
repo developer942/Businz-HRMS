@@ -50,6 +50,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Clear any old pending calls & stale pre-fix tracking state immediately on app update
+        CallTrackingNativeStore.ensureMigratedToCurrentVersion(applicationContext)
         try {
             if (!flutterEngine.plugins.has(FlutterSecureStoragePlugin::class.java)) {
                 flutterEngine.plugins.add(FlutterSecureStoragePlugin())

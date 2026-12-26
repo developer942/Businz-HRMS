@@ -843,5 +843,167 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'Employee B logging in on a phone used earlier by Employee A wipes A pending calls, shows Consent screen to B, and arms strictly from B enrolment time',
+      (tester) async {
+        final empAConsentMs = DateTime.now()
+            .toUtc()
+            .subtract(const Duration(days: 10))
+            .millisecondsSinceEpoch;
+        final bridge = _FakeCallTrackingBridge()
+          ..localStatus = CallTrackingLocalStatus(
+            trackingActive: true,
+            companyId: 'company-a',
+            employeeId: 'emp-uuid-A',
+            deviceId: 'emp-a-device-db-id',
+            deviceIdentifier: 'android-test-device-1',
+            selectedOfficeSim: 'SIM 1 · Airtel',
+            selectedSimSlot: 1,
+            selectedSimLabel: 'Airtel',
+            consentAcceptedAtMs: empAConsentMs,
+            pendingCount: 4,
+            hasPermissions: true,
+          );
+        final store = _InMemorySessionStore();
+        final employeeB = AppUser(
+          id: 'emp-uuid-B',
+          employeeId: 'VRM-020',
+          name: 'Deepa B',
+          email: 'empb@vrm.local',
+          role: 'Employee',
+          companyId: 'company-a',
+          enabledModules: const ['dashboard', 'call_tracking'],
+          entitlementsLoaded: true,
+        );
+        await store.save(
+          accessToken: 'tok-emp-b',
+          refreshToken: 'ref-emp-b',
+          user: employeeB.toJson(),
+        );
+
+        final empBConsentAt = DateTime.now().toUtc();
+        final empBDeviceCreatedAt = empBConsentAt.add(const Duration(seconds: 2));
+
+        final api = ApiClient(
+          sessionStore: store,
+          httpClient: MockClient((req) async {
+            final path = req.url.path;
+            if (path.endsWith('/call-tracking/consent')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'hasActiveConsent': false,
+                    'activeConsent': null,
+                    'devices': [],
+                  },
+                }),
+                200,
+              );
+            }
+            if (path.endsWith('/call-tracking/consent/accept')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'id': 'emp-b-consent-id',
+                    'consentVersion': '1.0',
+                    'acceptedAt': empBConsentAt.toIso8601String(),
+                  },
+                }),
+                201,
+              );
+            }
+            if (path.endsWith('/call-tracking/devices/register')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'id': 'emp-b-shared-phone-db-id',
+                    'deviceIdentifier': 'android-test-device-1',
+                    'phoneModel': 'Samsung Galaxy',
+                    'selectedOfficeSim': 'SIM 1 · Airtel',
+                    'selectedSimSlot': 1,
+                    'selectedSimLabel': 'Airtel (Office)',
+                    'isActive': true,
+                    'createdAt': empBDeviceCreatedAt.toIso8601String(),
+                  },
+                }),
+                200,
+              );
+            }
+            if (path.endsWith('/call-tracking/summary')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'kpis': {
+                      'totalCalls': 0,
+                      'incomingCalls': 0,
+                      'outgoingCalls': 0,
+                      'missedCalls': 0,
+                      'connectedCalls': 0,
+                      'totalTalkTimeSeconds': 0,
+                    },
+                  },
+                }),
+                200,
+              );
+            }
+            if (path.endsWith('/call-tracking/calls')) {
+              return http.Response(jsonEncode({'success': true, 'data': []}), 200);
+            }
+            return http.Response(jsonEncode({'success': true, 'data': {}}), 200);
+          }),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              secureStoreProvider.overrideWithValue(store),
+              apiClientProvider.overrideWithValue(api),
+              callTrackingIsAndroidProvider.overrideWithValue(true),
+              callTrackingNativeBridgeProvider.overrideWithValue(bridge),
+              authControllerProvider.overrideWith(() => _FakeAuthController(employeeB)),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const Scaffold(body: CallTrackingScreen()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Employee A's tracking & 4 pending calls MUST be cleared immediately
+        expect(bridge.events.contains('stopAndClearAll'), isTrue);
+        expect(bridge.localStatus.pendingCount, 0);
+        expect(bridge.localStatus.trackingActive, isFalse);
+
+        // 2. Employee B MUST see the Consent Screen before any sync can start
+        expect(find.text('Call Tracking Consent'), findsOneWidget);
+        expect(bridge.events.contains('configureAndStartSync'), isFalse);
+
+        // 3. Employee B accepts consent & selects SIM 1
+        final acceptBtn = find.byKey(const ValueKey('call_tracking_accept_consent_btn'));
+        await tester.ensureVisible(acceptBtn);
+        await tester.tap(acceptBtn);
+        await tester.pumpAndSettle();
+
+        final simBtn = find.byKey(const ValueKey('call_tracking_confirm_sim_btn'));
+        await tester.ensureVisible(simBtn);
+        await tester.tap(simBtn);
+        await tester.pumpAndSettle();
+
+        // 4. Native sync is armed ONLY for Employee B starting >= empBDeviceCreatedAt
+        expect(bridge.localStatus.trackingActive, isTrue);
+        expect(bridge.localStatus.employeeId, 'emp-uuid-B');
+        expect(bridge.localStatus.pendingCount, 0);
+        expect(
+          bridge.localStatus.consentAcceptedAtMs,
+          greaterThanOrEqualTo(empBDeviceCreatedAt.millisecondsSinceEpoch),
+        );
+      },
+    );
   });
 }

@@ -1290,4 +1290,155 @@ describe('Call Tracking Step 1: Migration 060, VRM Safety, Consent Gap, Phone-Re
     expect(batchRes.body.data.rejectedPreConsent).toBe(2);
     expect(batchRes.body.data.rejectedWrongSim).toBe(0);
   });
+
+  // ==========================================================================
+  // 10. SHARED PHONE HANDOVER (EMPLOYEE A -> EMPLOYEE B ON SAME PHONE):
+  //     ENROLMENT IS STRICTLY PER EMPLOYEE AND PER PHONE
+  // ==========================================================================
+  it('10. enforces per-employee per-phone enrolment when Employee B logs in on a phone used earlier by Employee A', async () => {
+    const sharedPhoneId = 'samsung-shared-office-phone-99';
+
+    // 1. Employee A (Arun) enrols on the shared phone and uploads 1 call
+    const empAReg = await callApi(app, 'POST', '/api/v1/call-tracking/devices/register', {
+      headers: { Authorization: `Bearer ${vrmEmpTeamToken}` },
+      body: {
+        deviceIdentifier: sharedPhoneId,
+        phoneModel: 'samsung SM-S931B',
+        androidVersion: 'Android 17',
+        appVersion: '1.2.46+59',
+        selectedOfficeSim: 'SIM 1',
+        selectedSimSlot: 1,
+      },
+    });
+    expect(empAReg.status).toBe(200);
+    const empADeviceId = empAReg.body.data.id;
+    // Simulate Employee A enrolling and making a call 1 hour earlier
+    const oneHourAgoMs = Date.now() - 60 * 60 * 1000;
+    await db.query(
+      `UPDATE public.call_devices SET created_at = $1::timestamptz, updated_at = $1::timestamptz WHERE id = $2::uuid`,
+      [new Date(oneHourAgoMs).toISOString(), empADeviceId]
+    );
+    await db.query(
+      `UPDATE public.call_consents SET accepted_at = $1::timestamptz WHERE company_id = 'company-a' AND employee_id = $2::uuid AND withdrawn_at IS NULL`,
+      [new Date(oneHourAgoMs - 60_000).toISOString(), VRM_TEAM_EMP_UUID]
+    );
+
+    const empACallTime = new Date(oneHourAgoMs + 60_000).toISOString();
+    const empAUpload = await callApi(app, 'POST', '/api/v1/call-tracking/calls/batch', {
+      headers: { Authorization: `Bearer ${vrmEmpTeamToken}` },
+      body: {
+        deviceId: empADeviceId,
+        calls: [
+          {
+            deviceCallId: '7001',
+            phoneNumber: '+91 97777 11111',
+            callType: 'outgoing',
+            startedAt: empACallTime,
+            durationSeconds: 65,
+            simSlot: 'SIM 1',
+          },
+        ],
+      },
+    });
+    expect(empAUpload.status).toBe(200);
+    expect(empAUpload.body.data.inserted).toBe(1);
+
+    // 2. Employee B (Divya) logs into the EXACT SAME physical phone.
+    //    First confirm Employee B's GET /consent does NOT list this shared phone yet!
+    const empBConsentBefore = await callApi(app, 'GET', '/api/v1/call-tracking/consent', {
+      headers: { Authorization: `Bearer ${vrmEmpOtherToken}` },
+    });
+    expect(empBConsentBefore.status).toBe(200);
+    const empBHasShared = (empBConsentBefore.body.data.devices || []).some(
+      (d: any) => d.deviceIdentifier === sharedPhoneId && d.isActive
+    );
+    expect(empBHasShared).toBe(false);
+
+    // Even if Employee B tries to pass Employee A's deviceId directly -> 404 CALL_DEVICE_NOT_FOUND
+    const hijackRes = await callApi(app, 'POST', '/api/v1/call-tracking/calls/batch', {
+      headers: { Authorization: `Bearer ${vrmEmpOtherToken}` },
+      body: {
+        deviceId: empADeviceId,
+        calls: [
+          {
+            deviceCallId: '7002',
+            phoneNumber: '+91 97777 22222',
+            callType: 'outgoing',
+            startedAt: new Date().toISOString(),
+            durationSeconds: 30,
+            simSlot: 'SIM 1',
+          },
+        ],
+      },
+    });
+    expect(hijackRes.status).toBe(404);
+
+    // 3. Employee B accepts consent & registers the shared phone under Employee B
+    await new Promise((r) => setTimeout(r, 15));
+    const empBReg = await callApi(app, 'POST', '/api/v1/call-tracking/devices/register', {
+      headers: { Authorization: `Bearer ${vrmEmpOtherToken}` },
+      body: {
+        deviceIdentifier: sharedPhoneId,
+        phoneModel: 'samsung SM-S931B',
+        androidVersion: 'Android 17',
+        appVersion: '1.2.46+59',
+        selectedOfficeSim: 'SIM 1',
+        selectedSimSlot: 1,
+      },
+    });
+    expect(empBReg.status).toBe(200);
+    const empBDeviceId = empBReg.body.data.id;
+    expect(empBDeviceId).not.toBe(empADeviceId);
+    const empBEnrolledMs = new Date(empBReg.body.data.createdAt).getTime();
+
+    // 4. Employee A's old device row for the shared phone is now INACTIVE -> stale upload blocked (403)!
+    const staleEmpAUpload = await callApi(app, 'POST', '/api/v1/call-tracking/calls/batch', {
+      headers: { Authorization: `Bearer ${vrmEmpTeamToken}` },
+      body: {
+        deviceId: empADeviceId,
+        calls: [
+          {
+            deviceCallId: '7003',
+            phoneNumber: '+91 97777 33333',
+            callType: 'outgoing',
+            startedAt: new Date(empBEnrolledMs + 1_000).toISOString(),
+            durationSeconds: 45,
+            simSlot: 'SIM 1',
+          },
+        ],
+      },
+    });
+    expect(staleEmpAUpload.status).toBe(403);
+    expect(staleEmpAUpload.body.error.code).toBe('CALL_DEVICE_INACTIVE');
+
+    // 5. Employee B tries uploading a call from BEFORE B's enrolment (Employee A's time)
+    //    plus 1 call AFTER B's enrolment -> ONLY the post-enrolment call may upload!
+    const empBUpload = await callApi(app, 'POST', '/api/v1/call-tracking/calls/batch', {
+      headers: { Authorization: `Bearer ${vrmEmpOtherToken}` },
+      body: {
+        deviceId: empBDeviceId,
+        calls: [
+          {
+            deviceCallId: '7001',
+            phoneNumber: '+91 97777 11111',
+            callType: 'outgoing',
+            startedAt: empACallTime, // made before Employee B enrolled on this phone!
+            durationSeconds: 65,
+            simSlot: 'SIM 1',
+          },
+          {
+            deviceCallId: '7010',
+            phoneNumber: '+91 97777 44444',
+            callType: 'incoming',
+            startedAt: new Date(empBEnrolledMs + 2_000).toISOString(),
+            durationSeconds: 80,
+            simSlot: 'SIM 1',
+          },
+        ],
+      },
+    });
+    expect(empBUpload.status).toBe(200);
+    expect(empBUpload.body.data.inserted).toBe(1);
+    expect(empBUpload.body.data.rejectedPreConsent).toBe(1);
+  });
 });

@@ -10,6 +10,7 @@ class CallTrackingSyncWorker(
 ) : Worker(appContext, workerParams) {
 
     override fun doWork(): Result {
+        CallTrackingNativeStore.ensureMigratedToCurrentVersion(applicationContext)
         if (!CallTrackingNativeStore.isTrackingActive(applicationContext)) {
             CallTrackingEngine.cancelPeriodicSync(applicationContext)
             return Result.success()
