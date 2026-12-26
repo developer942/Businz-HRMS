@@ -121,6 +121,7 @@ export interface CallBatchUploadResult {
   rejectedMissingSim: number;
   rejectedWrongSim: number;
   rejectedInvalidTime: number;
+  rejectedExcludedNumber?: number;
   matchedLeadsCount: number;
   syncedAt: string;
 }
@@ -522,4 +523,34 @@ export interface EligibleCallForRecording {
   startedAt: string;
   durationSeconds: number;
   simSlot: string;
+}
+
+// ============================================================================
+// Excluded Numbers (Company Internal + Employee Personal)
+// ============================================================================
+
+export interface CallExcludedNumberRecord {
+  id: string;
+  companyId: string;
+  scope: 'company' | 'personal';
+  employeeId: string | null;
+  phoneNumber: string;
+  phoneLast10: string;
+  label: string | null;
+  createdByName: string | null;
+  createdAt: string;
+  createdAtIst: string;
+}
+
+export interface CallExcludedNumbersResponse {
+  canManageCompanyNumbers: boolean;
+  companyNumbers: CallExcludedNumberRecord[];
+  myPersonalNumbers: CallExcludedNumberRecord[];
+  teamPersonalCounts: Array<{
+    employeeId: string;
+    employeeCode: string;
+    employeeName: string;
+    department: string;
+    personalExcludedCount: number;
+  }>;
 }

@@ -48,6 +48,7 @@ internal object CallTrackingNativeStore {
     private const val KEY_LAST_SYNC_ERROR = "last_sync_error"
     private const val KEY_PENDING_CALLS = "pending_calls_json"
     private const val KEY_UPLOADED_CALL_KEYS = "uploaded_call_keys_json"
+    private const val KEY_EXCLUDED_LAST10 = "excluded_phone_last10_json"
     private const val KEY_LAST_PHONE_STATE = "last_phone_state"
     private const val KEY_STORE_SCHEMA_VERSION = "store_schema_version"
     // v2 (build 59+): clears any old pre-fix pending calls & stale cross-device
@@ -202,6 +203,7 @@ internal object CallTrackingNativeStore {
         if (identityOrConsentChanged) {
             editor.putString(KEY_PENDING_CALLS, "[]")
             editor.putString(KEY_UPLOADED_CALL_KEYS, "[]")
+            editor.putString(KEY_EXCLUDED_LAST10, "[]")
             CallRecordingNativeStore.clearRecordingConfigAndPending(context)
         }
         editor.commit()
@@ -289,6 +291,38 @@ internal object CallTrackingNativeStore {
         } catch (_: Exception) {
         }
         return out
+    }
+
+    @Synchronized
+    fun readExcludedLast10(context: Context): Set<String> {
+        ensureMigratedToCurrentVersion(context)
+        val raw = prefs(context).getString(KEY_EXCLUDED_LAST10, "[]") ?: "[]"
+        val out = HashSet<String>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val digits = arr.optString(i, "").replace(Regex("\\D"), "")
+                val last10 = if (digits.length >= 10) digits.takeLast(10) else digits
+                if (last10.length >= 7) out.add(last10)
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    @Synchronized
+    fun saveExcludedLast10(context: Context, numbers: Collection<String>) {
+        ensureMigratedToCurrentVersion(context)
+        val arr = JSONArray()
+        val seen = HashSet<String>()
+        for (raw in numbers) {
+            val digits = raw.replace(Regex("\\D"), "")
+            val last10 = if (digits.length >= 10) digits.takeLast(10) else digits
+            if (last10.length >= 7 && seen.add(last10)) {
+                arr.put(last10)
+            }
+        }
+        prefs(context).edit().putString(KEY_EXCLUDED_LAST10, arr.toString()).commit()
     }
 
     @Synchronized

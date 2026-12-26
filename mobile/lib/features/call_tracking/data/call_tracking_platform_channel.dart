@@ -50,6 +50,9 @@ abstract class CallTrackingNativeBridge {
   Future<CallRecordingLocalStatus> getRecordingStatus();
   Future<bool> playRecordingUrl(String url);
   Future<void> stopRecordingPlayback();
+
+  // Excluded Numbers: push company + own personal last-10 list to phone-side filter
+  Future<void> setExcludedNumbers(List<String> numbers);
 }
 
 class MethodChannelCallTrackingBridge implements CallTrackingNativeBridge {
@@ -348,6 +351,16 @@ class MethodChannelCallTrackingBridge implements CallTrackingNativeBridge {
   Future<void> stopRecordingPlayback() async {
     try {
       await _channel.invokeMethod<void>('stopRecordingPlayback');
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> setExcludedNumbers(List<String> numbers) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'setExcludedNumbers',
+        <String, dynamic>{'numbers': numbers},
+      );
     } catch (_) {}
   }
 }

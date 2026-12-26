@@ -526,6 +526,116 @@ class CallRecordingSyncResult {
   }
 }
 
+class CallExcludedNumberModel {
+  const CallExcludedNumberModel({
+    required this.id,
+    required this.scope,
+    required this.phoneNumber,
+    required this.phoneLast10,
+    this.label,
+    this.createdByName,
+    this.createdAtIst = '',
+  });
+
+  final String id;
+  final String scope; // 'company' | 'personal'
+  final String phoneNumber;
+  final String phoneLast10;
+  final String? label;
+  final String? createdByName;
+  final String createdAtIst;
+
+  factory CallExcludedNumberModel.fromJson(Map<String, dynamic> json) {
+    return CallExcludedNumberModel(
+      id: (json['id'] ?? '').toString(),
+      scope: (json['scope'] ?? 'personal').toString(),
+      phoneNumber: (json['phoneNumber'] ?? '').toString(),
+      phoneLast10: (json['phoneLast10'] ?? '').toString(),
+      label: json['label']?.toString(),
+      createdByName: json['createdByName']?.toString(),
+      createdAtIst: (json['createdAtIst'] ?? '').toString(),
+    );
+  }
+}
+
+class CallTeamPersonalExcludeCountModel {
+  const CallTeamPersonalExcludeCountModel({
+    required this.employeeId,
+    required this.employeeCode,
+    required this.employeeName,
+    required this.department,
+    required this.personalExcludedCount,
+  });
+
+  final String employeeId;
+  final String employeeCode;
+  final String employeeName;
+  final String department;
+  final int personalExcludedCount;
+
+  factory CallTeamPersonalExcludeCountModel.fromJson(
+    Map<String, dynamic> json,
+  ) {
+    return CallTeamPersonalExcludeCountModel(
+      employeeId: (json['employeeId'] ?? '').toString(),
+      employeeCode: (json['employeeCode'] ?? '').toString(),
+      employeeName: (json['employeeName'] ?? 'Employee').toString(),
+      department: (json['department'] ?? 'General').toString(),
+      personalExcludedCount:
+          int.tryParse('${json['personalExcludedCount'] ?? 0}') ?? 0,
+    );
+  }
+}
+
+class CallExcludedNumbersData {
+  const CallExcludedNumbersData({
+    this.canManageCompanyNumbers = false,
+    this.companyNumbers = const <CallExcludedNumberModel>[],
+    this.myPersonalNumbers = const <CallExcludedNumberModel>[],
+    this.teamPersonalCounts = const <CallTeamPersonalExcludeCountModel>[],
+  });
+
+  final bool canManageCompanyNumbers;
+  final List<CallExcludedNumberModel> companyNumbers;
+  final List<CallExcludedNumberModel> myPersonalNumbers;
+  final List<CallTeamPersonalExcludeCountModel> teamPersonalCounts;
+
+  List<String> get effectiveLast10List {
+    final set = <String>{};
+    for (final item in companyNumbers) {
+      if (item.phoneLast10.isNotEmpty) set.add(item.phoneLast10);
+    }
+    for (final item in myPersonalNumbers) {
+      if (item.phoneLast10.isNotEmpty) set.add(item.phoneLast10);
+    }
+    return set.toList(growable: false);
+  }
+
+  factory CallExcludedNumbersData.fromJson(Map<String, dynamic> json) {
+    List<T> parseList<T>(dynamic raw, T Function(Map<String, dynamic>) fn) {
+      if (raw is! List) return const [];
+      return raw
+          .whereType<Map>()
+          .map((e) => fn(Map<String, dynamic>.from(e)))
+          .toList(growable: false);
+    }
+
+    return CallExcludedNumbersData(
+      canManageCompanyNumbers: json['canManageCompanyNumbers'] == true,
+      companyNumbers:
+          parseList(json['companyNumbers'], CallExcludedNumberModel.fromJson),
+      myPersonalNumbers: parseList(
+        json['myPersonalNumbers'],
+        CallExcludedNumberModel.fromJson,
+      ),
+      teamPersonalCounts: parseList(
+        json['teamPersonalCounts'],
+        CallTeamPersonalExcludeCountModel.fromJson,
+      ),
+    );
+  }
+}
+
 String formatCallDuration(int seconds) {
   if (seconds <= 0) return '0s';
   final hrs = seconds ~/ 3600;

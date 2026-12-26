@@ -95,6 +95,32 @@ export interface CallRecordingAccessLogRecord {
   accessedAtIst: string;
 }
 
+export interface CallExcludedNumberRecord {
+  id: string;
+  companyId: string;
+  scope: 'company' | 'personal';
+  employeeId: string | null;
+  phoneNumber: string;
+  phoneLast10: string;
+  label: string | null;
+  createdByName: string | null;
+  createdAt: string;
+  createdAtIst: string;
+}
+
+export interface CallExcludedNumbersResponse {
+  canManageCompanyNumbers: boolean;
+  companyNumbers: CallExcludedNumberRecord[];
+  myPersonalNumbers: CallExcludedNumberRecord[];
+  teamPersonalCounts: Array<{
+    employeeId: string;
+    employeeCode: string;
+    employeeName: string;
+    department: string;
+    personalExcludedCount: number;
+  }>;
+}
+
 export interface CallNoteRecord {
   id: string;
   callLogId: string;
@@ -673,4 +699,23 @@ export const callTrackingService = {
     ctRequest<CallRecordingAccessLogRecord[]>(
       `/recordings/${encodeURIComponent(callLogId)}/access-logs`
     ),
+
+  // Excluded Numbers (Company Internal + Personal)
+  getExcludedNumbers: () =>
+    ctRequest<CallExcludedNumbersResponse>('/excluded-numbers'),
+
+  addExcludedNumber: (payload: {
+    scope: 'company' | 'personal';
+    phoneNumber: string;
+    label?: string;
+  }) =>
+    ctRequest<CallExcludedNumberRecord>('/excluded-numbers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteExcludedNumber: (id: string) =>
+    ctRequest<{ deleted: boolean }>(`/excluded-numbers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 };

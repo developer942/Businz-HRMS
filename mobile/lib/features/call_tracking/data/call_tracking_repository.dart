@@ -184,4 +184,30 @@ class CallTrackingRepository {
     }
     return playUrl;
   }
+
+  // Excluded Numbers (Company Internal + Employee Personal)
+  Future<CallExcludedNumbersData> getExcludedNumbers() async {
+    final res = await _api.get('/call-tracking/excluded-numbers');
+    return CallExcludedNumbersData.fromJson(_dataMap(res));
+  }
+
+  Future<CallExcludedNumberModel> addExcludedNumber({
+    required String scope,
+    required String phoneNumber,
+    String? label,
+  }) async {
+    final res = await _api.post(
+      '/call-tracking/excluded-numbers',
+      body: <String, dynamic>{
+        'scope': scope,
+        'phoneNumber': phoneNumber.trim(),
+        if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
+      },
+    );
+    return CallExcludedNumberModel.fromJson(_dataMap(res));
+  }
+
+  Future<void> deleteExcludedNumber(String id) async {
+    await _api.delete('/call-tracking/excluded-numbers/$id');
+  }
 }

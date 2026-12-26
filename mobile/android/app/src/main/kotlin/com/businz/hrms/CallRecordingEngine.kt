@@ -599,6 +599,10 @@ internal object CallRecordingEngine {
             }
         }
 
+        // Refresh excluded numbers cache when online so phone never uploads excluded recordings
+        CallTrackingEngine.refreshExcludedNumbersBestEffort(context, ctConfig)
+        val excludedLast10 = CallTrackingNativeStore.readExcludedLast10(context)
+
         val uploadedKeys = CallRecordingNativeStore.readUploadedFileKeys(context)
         val scan = if (effectiveConsentMs > recConfig.consentAcceptedAtMs) {
             scanAudioFilesInTree(context, recConfig.folderTreeUri, effectiveConsentMs)
@@ -615,6 +619,7 @@ internal object CallRecordingEngine {
         var skippedPreConsent = scan.preConsentCount
         var skippedNoMatch = 0
         var skippedAmbiguous = 0
+        var skippedExcluded = 0
         var failedCount = 0
 
         for (file in candidateFiles) {
@@ -622,6 +627,18 @@ internal object CallRecordingEngine {
             if (uploadedKeys.contains(fileKey)) {
                 skippedAlreadyUploaded++
                 continue
+            }
+
+            // Phone-side excluded number check on unsaved-number filenames before matching
+            val parsedPreview = CallRecordingParserRegistry
+                .parserForManufacturer(manufacturer)
+                .parseFilename(file.fileName, TimeZone.getDefault())
+            if (parsedPreview != null && parsedPreview.isUnsavedPhoneNumber) {
+                val fileLast10 = CallRecordingMatcher.phoneLastDigits(parsedPreview.digitsInLabel)
+                if (fileLast10.length >= 7 && excludedLast10.contains(fileLast10)) {
+                    skippedExcluded++
+                    continue
+                }
             }
 
             val remainingCalls = eligibleCalls.filter {
@@ -653,6 +670,12 @@ internal object CallRecordingEngine {
                     }
                 }
                 is RecordingMatchResult.Matched -> {
+                    // Phone-side excluded check on matched call's phone number
+                    val matchedLast10 = CallRecordingMatcher.phoneLastDigits(match.call.phoneNumber)
+                    if (matchedLast10.length >= 7 && excludedLast10.contains(matchedLast10)) {
+                        skippedExcluded++
+                        continue
+                    }
                     val bytes = readBytesFromDocumentUri(context, file.documentUri) ?: continue
                     val matchDetailsJson = JSONObject().apply {
                         put("parserBrand", match.brandParserKey)
@@ -700,6 +723,9 @@ internal object CallRecordingEngine {
                         uploadedCount++
                         matchedCallIdsInPass.add(match.call.callLogId)
                         CallRecordingNativeStore.recordUploadedKey(context, fileKey, match.call.callLogId)
+                    } else if (upResp.first == 403 && upResp.second.contains("CALL_NUMBER_EXCLUDED")) {
+                        skippedExcluded++
+                        CallRecordingNativeStore.recordUploadedKey(context, fileKey, match.call.callLogId)
                     } else if (upResp.first == 403 &&
                         (upResp.second.contains("RECORDING_SYNC_DISABLED") ||
                             upResp.second.contains("RECORDING_CONSENT_REQUIRED") ||
@@ -737,14 +763,15 @@ internal object CallRecordingEngine {
         }
 
         val totalSkipped =
-            skippedAlreadyUploaded + skippedPreConsent + skippedNoMatch + skippedAmbiguous
+            skippedAlreadyUploaded + skippedPreConsent + skippedNoMatch + skippedAmbiguous + skippedExcluded
         val summary = buildSyncSummary(
             foundCount = foundCount,
             uploadedCount = uploadedCount,
             skippedAlreadyUploaded = skippedAlreadyUploaded,
             skippedPreConsent = skippedPreConsent,
             skippedNoMatch = skippedNoMatch,
-            skippedAmbiguous = skippedAmbiguous
+            skippedAmbiguous = skippedAmbiguous,
+            skippedExcluded = skippedExcluded
         )
 
         if (failedCount > 0) {

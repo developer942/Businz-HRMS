@@ -154,3 +154,17 @@ callTrackingRouter.post('/recordings/:callLogId/play-link', (req, res, next) =>
 callTrackingRouter.get('/recordings/:callLogId/access-logs', (req, res, next) =>
   callTrackingController.listRecordingAccessLogs(req, res, next)
 );
+
+// Excluded Numbers (Company Internal by CEO/HR + Personal by Employee; Managers see counts only)
+callTrackingRouter.get('/excluded-numbers', (req, res, next) =>
+  callTrackingController.listExcludedNumbers(req, res, next)
+);
+callTrackingRouter.get('/excluded-numbers/sync-list', (req, res, next) =>
+  callTrackingController.getExcludedNumbersSyncList(req, res, next)
+);
+callTrackingRouter.post('/excluded-numbers', (req, res, next) =>
+  callTrackingController.addExcludedNumber(req, res, next)
+);
+callTrackingRouter.delete('/excluded-numbers/:id', (req, res, next) =>
+  callTrackingController.deleteExcludedNumber(req, res, next)
+);

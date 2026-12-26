@@ -10,8 +10,10 @@ import {
 import { env } from '../config/env.js';
 import {
   callTrackingRepository,
+  extractPhoneLast10,
   formatUtcToIstDisplay,
 } from '../repositories/callTrackingRepository.js';
+import { callExcludedNumbersService } from './callExcludedNumbersService.js';
 import { tenantRepository } from '../repositories/tenantRepository.js';
 import type {
   CallRecordingAccessLogRecord,
@@ -693,21 +695,30 @@ class CallRecordingService {
       params
     );
 
+    const excludedLast10 = await callExcludedNumbersService.getEffectiveExcludedLast10Set(
+      scope.companyId,
+      scope.employeeUuid
+    );
+
+    const eligibleFiltered = res.rows
+      .filter((r: any) => !excludedLast10.has(extractPhoneLast10(String(r.phone_number || ''))))
+      .map((r: any) => ({
+        id: String(r.id),
+        deviceCallId: String(r.device_call_id),
+        phoneNumber: String(r.phone_number),
+        contactName: r.contact_name ? String(r.contact_name) : null,
+        callType: r.call_type === 'incoming' ? ('incoming' as const) : ('outgoing' as const),
+        startedAt: new Date(r.started_at).toISOString(),
+        durationSeconds: Number(r.duration_seconds || 0),
+        simSlot: String(r.sim_slot || ''),
+      }));
+
     return {
       companyEnabled: true,
       hasActiveRecordingConsent: true,
       recordingConsentAcceptedAt: status.activeConsent.acceptedAt,
       wifiOnly: status.activeConsent.wifiOnly,
-      calls: res.rows.map((r: any) => ({
-        id: String(r.id),
-        deviceCallId: String(r.device_call_id),
-        phoneNumber: String(r.phone_number),
-        contactName: r.contact_name ? String(r.contact_name) : null,
-        callType: r.call_type === 'incoming' ? 'incoming' : 'outgoing',
-        startedAt: new Date(r.started_at).toISOString(),
-        durationSeconds: Number(r.duration_seconds || 0),
-        simSlot: String(r.sim_slot || ''),
-      })),
+      calls: eligibleFiltered,
     };
   }
 
@@ -849,6 +860,30 @@ class CallRecordingService {
           new Error('Recordings of calls made before recording consent cannot be uploaded.'),
           { statusCode: 403, code: 'RECORDING_BEFORE_CONSENT' }
         );
+      }
+
+      // Block recording upload if this call's phone number is in company or employee personal excluded list
+      if (await hasDatabaseTable('call_excluded_numbers').catch(() => false)) {
+        const callLast10 = extractPhoneLast10(String(callRow.phone_last10 || callRow.phone_number || ''));
+        if (callLast10) {
+          const exclCheck = await client.query(
+            `SELECT 1 FROM public.call_excluded_numbers
+             WHERE company_id = $1
+               AND phone_last10 = $2
+               AND (
+                 scope = 'company'
+                 OR (scope = 'personal' AND employee_id = $3::uuid)
+               )
+             LIMIT 1`,
+            [scope.companyId, callLast10, scope.employeeUuid]
+          );
+          if (exclCheck.rows[0]) {
+            throw Object.assign(
+              new Error('Recordings for excluded internal or personal numbers cannot be uploaded.'),
+              { statusCode: 403, code: 'CALL_NUMBER_EXCLUDED' }
+            );
+          }
+        }
       }
 
       // 5. Check if this call or exact file hash was already uploaded (idempotent)

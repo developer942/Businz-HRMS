@@ -4,6 +4,7 @@ import { callTrackingRepository } from '../repositories/callTrackingRepository.j
 import { callDailyReportService } from '../services/callDailyReportService.js';
 import { callRankingService } from '../services/callRankingService.js';
 import { callRecordingService } from '../services/callRecordingService.js';
+import { callExcludedNumbersService } from '../services/callExcludedNumbersService.js';
 import { previewCallTrackingRetention } from '../services/callTrackingRetentionService.js';
 import {
   buildCallReportCsvBuffer,
@@ -15,6 +16,7 @@ import {
   acceptRecordingConsentSchema,
   addAsLeadSchema,
   addCallNoteSchema,
+  addExcludedNumberSchema,
   batchUploadCallsSchema,
   dailyReportPreviewQuerySchema,
   listCallsQuerySchema,
@@ -843,6 +845,70 @@ export class CallTrackingController {
       res.status(200);
       res.setHeader('Content-Length', String(totalSize));
       fs.createReadStream(resolved.filePath).pipe(res);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // ==========================================================================
+  // EXCLUDED NUMBERS (COMPANY INTERNAL + EMPLOYEE PERSONAL)
+  // ==========================================================================
+
+  // GET /api/v1/call-tracking/excluded-numbers
+  async listExcludedNumbers(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const scope = await this.getScope(req);
+      const data = await callExcludedNumbersService.listExcludedNumbers(scope);
+      res.json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // GET /api/v1/call-tracking/excluded-numbers/sync-list
+  async getExcludedNumbersSyncList(
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const scope = await this.getScope(req);
+      const set = scope.employeeUuid
+        ? await callExcludedNumbersService.getEffectiveExcludedLast10Set(
+            scope.companyId,
+            scope.employeeUuid
+          )
+        : new Set<string>();
+      res.json({ success: true, data: { excludedLast10: Array.from(set) } });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // POST /api/v1/call-tracking/excluded-numbers
+  async addExcludedNumber(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const parsed = addExcludedNumberSchema.safeParse(req.body || {});
+      if (!parsed.success) return sendZodError(res, parsed.error);
+      const scope = await this.getScope(req);
+      const created = await callExcludedNumbersService.addExcludedNumber(
+        scope,
+        req.user?.platformUserId || req.user?.id,
+        parsed.data
+      );
+      res.status(201).json({ success: true, data: created });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // DELETE /api/v1/call-tracking/excluded-numbers/:id
+  async deleteExcludedNumber(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const scope = await this.getScope(req);
+      const id = String(req.params.id || '').trim();
+      const result = await callExcludedNumbersService.deleteExcludedNumber(scope, id);
+      res.json({ success: true, data: result });
     } catch (err) {
       next(err);
     }

@@ -43,6 +43,8 @@ class CallTrackingState {
     this.isRecordingSyncing = false,
     this.playingCallId,
     this.loadingPlayCallId,
+    this.excludedNumbers = const CallExcludedNumbersData(),
+    this.isExcludedBusy = false,
   });
 
   final CallTrackingViewStep step;
@@ -66,6 +68,8 @@ class CallTrackingState {
   final bool isRecordingSyncing;
   final String? playingCallId;
   final String? loadingPlayCallId;
+  final CallExcludedNumbersData excludedNumbers;
+  final bool isExcludedBusy;
 
   CallTrackingState copyWith({
     CallTrackingViewStep? step,
@@ -93,6 +97,8 @@ class CallTrackingState {
     bool clearPlayingCallId = false,
     String? loadingPlayCallId,
     bool clearLoadingPlayCallId = false,
+    CallExcludedNumbersData? excludedNumbers,
+    bool? isExcludedBusy,
   }) {
     return CallTrackingState(
       step: step ?? this.step,
@@ -119,6 +125,8 @@ class CallTrackingState {
       loadingPlayCallId: clearLoadingPlayCallId
           ? null
           : (loadingPlayCallId ?? this.loadingPlayCallId),
+      excludedNumbers: excludedNumbers ?? this.excludedNumbers,
+      isExcludedBusy: isExcludedBusy ?? this.isExcludedBusy,
     );
   }
 }
@@ -589,10 +597,19 @@ class CallTrackingController extends Notifier<CallTrackingState> {
             .getRecordingConsentStatus()
             .catchError((_) => const CallRecordingConsentStatusModel()),
         _bridge.getRecordingStatus(),
+        _repo
+            .getExcludedNumbers()
+            .catchError((_) => const CallExcludedNumbersData()),
       ]);
 
       final recConsent = results[3] as CallRecordingConsentStatusModel;
       var recLocal = results[4] as CallRecordingLocalStatus;
+      final exclData = results[5] as CallExcludedNumbersData;
+
+      // Keep phone-side excluded number cache synchronized for offline & post-call filtering
+      if (ref.read(callTrackingIsAndroidProvider)) {
+        await _bridge.setExcludedNumbers(exclData.effectiveLast10List);
+      }
 
       // If company turned OFF recording sync or consent was withdrawn on server,
       // stop local recording sync immediately without deleting any phone files.
@@ -608,6 +625,7 @@ class CallTrackingController extends Notifier<CallTrackingState> {
         localStatus: results[2] as CallTrackingLocalStatus,
         recordingConsent: recConsent,
         recordingLocal: recLocal,
+        excludedNumbers: exclData,
         clearError: true,
       );
     } catch (e) {
@@ -991,5 +1009,69 @@ class CallTrackingController extends Notifier<CallTrackingState> {
   Future<void> stopRecordingPlayback() async {
     await _bridge.stopRecordingPlayback();
     state = state.copyWith(clearPlayingCallId: true);
+  }
+
+  // ===========================================================================
+  // EXCLUDED NUMBERS (COMPANY INTERNAL + EMPLOYEE PERSONAL)
+  // ===========================================================================
+
+  Future<void> refreshExcludedNumbers() async {
+    try {
+      final data = await _repo.getExcludedNumbers();
+      if (ref.read(callTrackingIsAndroidProvider)) {
+        await _bridge.setExcludedNumbers(data.effectiveLast10List);
+      }
+      state = state.copyWith(excludedNumbers: data);
+    } catch (e) {
+      state = state.copyWith(error: e.toString());
+    }
+  }
+
+  Future<void> addExcludedNumber({
+    required String scope,
+    required String phoneNumber,
+    String? label,
+  }) async {
+    state = state.copyWith(isExcludedBusy: true, clearError: true);
+    try {
+      await _repo.addExcludedNumber(
+        scope: scope,
+        phoneNumber: phoneNumber,
+        label: label,
+      );
+      final data = await _repo.getExcludedNumbers();
+      if (ref.read(callTrackingIsAndroidProvider)) {
+        await _bridge.setExcludedNumbers(data.effectiveLast10List);
+      }
+      state = state.copyWith(
+        isExcludedBusy: false,
+        excludedNumbers: data,
+        notice: scope == 'company'
+            ? 'Company internal number excluded from calls and recordings.'
+            : 'Personal number excluded. Its calls and recordings will never upload.',
+      );
+    } catch (e) {
+      state = state.copyWith(isExcludedBusy: false, error: e.toString());
+      rethrow;
+    }
+  }
+
+  Future<void> deleteExcludedNumber(String id) async {
+    state = state.copyWith(isExcludedBusy: true, clearError: true);
+    try {
+      await _repo.deleteExcludedNumber(id);
+      final data = await _repo.getExcludedNumbers();
+      if (ref.read(callTrackingIsAndroidProvider)) {
+        await _bridge.setExcludedNumbers(data.effectiveLast10List);
+      }
+      state = state.copyWith(
+        isExcludedBusy: false,
+        excludedNumbers: data,
+        notice: 'Excluded number removed.',
+      );
+    } catch (e) {
+      state = state.copyWith(isExcludedBusy: false, error: e.toString());
+      rethrow;
+    }
   }
 }

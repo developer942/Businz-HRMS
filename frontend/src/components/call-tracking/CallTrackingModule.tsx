@@ -40,9 +40,10 @@ import { RankingSettingsPanel } from './RankingSettingsPanel';
 import { TopCallerRankingPanel } from './TopCallerRankingPanel';
 import { CallRecordingPlayer } from './CallRecordingPlayer';
 import { CallRecordingSettingsPanel } from './CallRecordingSettingsPanel';
+import { ExcludedNumbersPanel } from './ExcludedNumbersPanel';
 import './call-tracking.css';
 
-type TabKey = 'overview' | 'employees' | 'ranking' | 'calls' | 'missed' | 'settings';
+type TabKey = 'overview' | 'employees' | 'ranking' | 'calls' | 'missed' | 'excluded' | 'settings';
 type DatePreset = 'today' | '7d' | '30d' | 'month';
 
 const ALL_WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -734,6 +735,16 @@ export const CallTrackingModule: React.FC = () => {
                 <span className="ct-tab-badge">{summary?.missedNotCalledBack.length}</span>
               )}
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'excluded'}
+              className={`ct-tab ${activeTab === 'excluded' ? 'active' : ''}`}
+              onClick={() => setActiveTab('excluded')}
+              data-testid="ct-excluded-tab"
+            >
+              <Shield size={16} /> Excluded Numbers
+            </button>
             {accessMeta.canManageSettings && (
               <button
                 type="button"
@@ -1409,6 +1420,9 @@ export const CallTrackingModule: React.FC = () => {
               )}
             </div>
           )}
+
+          {/* TAB 4B: EXCLUDED NUMBERS (COMPANY INTERNAL + PERSONAL) */}
+          {activeTab === 'excluded' && <ExcludedNumbersPanel onNotice={showNotice} />}
 
           {/* TAB 5: SETTINGS (CEO ONLY) */}
           {activeTab === 'settings' && accessMeta.canManageSettings && settingsForm && (

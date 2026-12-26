@@ -112,6 +112,21 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
     );
   }
 
+  Future<void> _openExcludedNumbersSheet() async {
+    unawaited(
+      ref.read(callTrackingControllerProvider.notifier).refreshExcludedNumbers(),
+    );
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => const _ExcludedNumbersBottomSheet(),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(callTrackingControllerProvider);
@@ -736,31 +751,44 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
                     const SizedBox(width: 10),
                     Expanded(
                       child: OutlinedButton.icon(
-                        key: const ValueKey('call_tracking_stop_btn'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppTokens.danger,
-                          side: BorderSide(
-                            color: AppTokens.danger.withValues(alpha: 0.45),
-                          ),
-                        ),
-                        onPressed:
-                            state.isStopping ? null : _confirmAndStopTracking,
-                        icon: state.isStopping
-                            ? const SizedBox(
-                                width: 15,
-                                height: 15,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: AppTokens.danger,
-                                ),
-                              )
-                            : const Icon(Icons.stop_circle_outlined, size: 18),
+                        key: const ValueKey('call_tracking_excluded_numbers_btn'),
+                        onPressed: _openExcludedNumbersSheet,
+                        icon: const Icon(Icons.phone_disabled_outlined, size: 17),
                         label: Text(
-                          state.isStopping ? 'Stopping…' : 'Stop Tracking',
+                          'Excluded (${state.excludedNumbers.companyNumbers.length + state.excludedNumbers.myPersonalNumbers.length})',
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('call_tracking_stop_btn'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTokens.danger,
+                      side: BorderSide(
+                        color: AppTokens.danger.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    onPressed:
+                        state.isStopping ? null : _confirmAndStopTracking,
+                    icon: state.isStopping
+                        ? const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppTokens.danger,
+                            ),
+                          )
+                        : const Icon(Icons.stop_circle_outlined, size: 18),
+                    label: Text(
+                      state.isStopping ? 'Stopping…' : 'Stop Tracking',
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -1888,6 +1916,302 @@ class _BannerMessage extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ExcludedNumbersBottomSheet extends ConsumerStatefulWidget {
+  const _ExcludedNumbersBottomSheet();
+
+  @override
+  ConsumerState<_ExcludedNumbersBottomSheet> createState() =>
+      _ExcludedNumbersBottomSheetState();
+}
+
+class _ExcludedNumbersBottomSheetState
+    extends ConsumerState<_ExcludedNumbersBottomSheet> {
+  final TextEditingController _phoneCtrl = TextEditingController();
+  final TextEditingController _labelCtrl = TextEditingController();
+  String _selectedScope = 'personal';
+  String? _sheetError;
+
+  @override
+  void dispose() {
+    _phoneCtrl.dispose();
+    _labelCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final phone = _phoneCtrl.text.trim();
+    if (phone.replaceAll(RegExp(r'\D'), '').length < 7) {
+      setState(() {
+        _sheetError = 'Enter a valid phone number (at least 7 digits).';
+      });
+      return;
+    }
+    setState(() => _sheetError = null);
+    try {
+      await ref.read(callTrackingControllerProvider.notifier).addExcludedNumber(
+            scope: _selectedScope,
+            phoneNumber: phone,
+            label: _labelCtrl.text.trim().isEmpty ? null : _labelCtrl.text.trim(),
+          );
+      _phoneCtrl.clear();
+      _labelCtrl.clear();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _sheetError = e.toString());
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.watch(callTrackingControllerProvider);
+    final data = state.excludedNumbers;
+    final ctrl = ref.read(callTrackingControllerProvider.notifier);
+    final viewInsets = MediaQuery.of(context).viewInsets.bottom;
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(18, 4, 18, 18 + viewInsets),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.82,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Excluded Numbers',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Calls and recordings of these numbers are blocked on your phone and on the server — they are never uploaded. Managers see only the count of your personal numbers, never the numbers.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(height: 1.35),
+                ),
+                const SizedBox(height: 14),
+                if (data.canManageCompanyNumbers) ...[
+                  Row(
+                    children: [
+                      ChoiceChip(
+                        key: const ValueKey('excluded_scope_personal_chip'),
+                        label: const Text('My Personal'),
+                        selected: _selectedScope == 'personal',
+                        onSelected: (_) =>
+                            setState(() => _selectedScope = 'personal'),
+                      ),
+                      const SizedBox(width: 8),
+                      ChoiceChip(
+                        key: const ValueKey('excluded_scope_company_chip'),
+                        label: const Text('Company Internal'),
+                        selected: _selectedScope == 'company',
+                        onSelected: (_) =>
+                            setState(() => _selectedScope = 'company'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                TextField(
+                  key: const ValueKey('excluded_phone_input'),
+                  controller: _phoneCtrl,
+                  keyboardType: TextInputType.phone,
+                  decoration: InputDecoration(
+                    labelText: _selectedScope == 'company'
+                        ? 'Company internal number'
+                        : 'Personal number to exclude',
+                    hintText: 'e.g. +91 98400 12345',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  key: const ValueKey('excluded_label_input'),
+                  controller: _labelCtrl,
+                  decoration: InputDecoration(
+                    labelText: 'Label (optional)',
+                    hintText: _selectedScope == 'company'
+                        ? 'e.g. Office Reception'
+                        : 'e.g. Family (private)',
+                  ),
+                ),
+                if (_sheetError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _sheetError!,
+                    style: const TextStyle(
+                      color: AppTokens.danger,
+                      fontSize: 12.2,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    key: const ValueKey('excluded_add_submit_btn'),
+                    onPressed: state.isExcludedBusy ? null : _submit,
+                    icon: state.isExcludedBusy
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.add_rounded, size: 18),
+                    label: Text(
+                      _selectedScope == 'company'
+                          ? 'Add Company Excluded Number'
+                          : 'Add Personal Excluded Number',
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'MY PERSONAL EXCLUDED NUMBERS (PRIVATE)',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.6,
+                    color: AppTokens.textSecondaryLight,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                if (data.myPersonalNumbers.isEmpty)
+                  Text(
+                    'No personal excluded numbers added yet.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else
+                  for (final item in data.myPersonalNumbers)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      leading: const Icon(
+                        Icons.lock_outline_rounded,
+                        size: 19,
+                        color: AppTokens.brandPrimary,
+                      ),
+                      title: Text(
+                        item.phoneNumber,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                      subtitle: item.label != null && item.label!.isNotEmpty
+                          ? Text(item.label!)
+                          : null,
+                      trailing: IconButton(
+                        key: ValueKey('excluded_delete_${item.id}'),
+                        tooltip: 'Remove',
+                        onPressed: state.isExcludedBusy
+                            ? null
+                            : () => ctrl.deleteExcludedNumber(item.id),
+                        icon: const Icon(
+                          Icons.delete_outline_rounded,
+                          color: AppTokens.danger,
+                          size: 20,
+                        ),
+                      ),
+                    ),
+                const SizedBox(height: 14),
+                const Text(
+                  'COMPANY INTERNAL NUMBERS',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.6,
+                    color: AppTokens.textSecondaryLight,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                if (data.companyNumbers.isEmpty)
+                  Text(
+                    'No company internal numbers added by CEO/HR.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else
+                  for (final item in data.companyNumbers)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      leading: const Icon(
+                        Icons.business_outlined,
+                        size: 19,
+                        color: AppTokens.brandSecondary,
+                      ),
+                      title: Text(
+                        item.phoneNumber,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                      subtitle: item.label != null && item.label!.isNotEmpty
+                          ? Text(item.label!)
+                          : null,
+                      trailing: data.canManageCompanyNumbers
+                          ? IconButton(
+                              key: ValueKey('excluded_delete_${item.id}'),
+                              tooltip: 'Remove',
+                              onPressed: state.isExcludedBusy
+                                  ? null
+                                  : () => ctrl.deleteExcludedNumber(item.id),
+                              icon: const Icon(
+                                Icons.delete_outline_rounded,
+                                color: AppTokens.danger,
+                                size: 20,
+                              ),
+                            )
+                          : null,
+                    ),
+                if (data.teamPersonalCounts.isNotEmpty) ...[
+                  const SizedBox(height: 14),
+                  const Text(
+                    'STAFF PERSONAL EXCLUSIONS (COUNTS ONLY)',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.6,
+                      color: AppTokens.textSecondaryLight,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  for (final row in data.teamPersonalCounts)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text(
+                        row.employeeName,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
+                      subtitle: Text(
+                        '${row.employeeCode.isNotEmpty ? '${row.employeeCode} · ' : ''}${row.department}',
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                      trailing: _TinyPill(
+                        label: '${row.personalExcludedCount} personal',
+                        bg: AppTokens.pastelFor(context, AppTokens.pastelMint),
+                        fg: AppTokens.brandDeep,
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

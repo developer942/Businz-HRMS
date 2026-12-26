@@ -1060,6 +1060,25 @@ export class CallTrackingRepository {
         }
       }
 
+      // Load Excluded Numbers (company internal + this employee's personal) so calls
+      // to/from excluded numbers are NEVER uploaded even if the phone cache is stale.
+      const excludedLast10Set = new Set<string>();
+      if (await hasDatabaseTable('call_excluded_numbers').catch(() => false)) {
+        const exclRes = await client.query<{ phone_last10: string }>(
+          `SELECT phone_last10
+           FROM public.call_excluded_numbers
+           WHERE company_id = $1
+             AND (
+               scope = 'company'
+               OR (scope = 'personal' AND employee_id = $2::uuid)
+             )`,
+          [scope.companyId, scope.employeeUuid]
+        );
+        for (const row of exclRes.rows) {
+          if (row.phone_last10) excludedLast10Set.add(String(row.phone_last10));
+        }
+      }
+
       const nowMs = Date.now();
       const maxFutureMs = nowMs + 5 * 60 * 1000;
 
@@ -1070,6 +1089,7 @@ export class CallTrackingRepository {
       let rejectedMissingSim = 0;
       let rejectedWrongSim = 0;
       let rejectedInvalidTime = 0;
+      let rejectedExcludedNumber = 0;
       let matchedLeadsCount = 0;
 
       for (const item of input.calls) {
@@ -1122,6 +1142,10 @@ export class CallTrackingRepository {
         const phoneLast10 = extractPhoneLast10(item.phoneNumber);
         if (phoneNormalized.length < 3) {
           rejectedInvalidTime++;
+          continue;
+        }
+        if (excludedLast10Set.has(phoneLast10)) {
+          rejectedExcludedNumber++;
           continue;
         }
 
@@ -1184,6 +1208,7 @@ export class CallTrackingRepository {
         rejectedMissingSim,
         rejectedWrongSim,
         rejectedInvalidTime,
+        rejectedExcludedNumber,
         matchedLeadsCount,
         syncedAt,
       };

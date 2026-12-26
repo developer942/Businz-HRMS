@@ -266,6 +266,7 @@ internal object CallTrackingEngine {
             if (config.lastReadAtMs > config.consentAcceptedAtMs) config.lastReadAtMs - overlapMs else config.consentAcceptedAtMs
         )
         val alreadyUploadedKeys = CallTrackingNativeStore.readUploadedCallKeys(context)
+        val excludedLast10 = CallTrackingNativeStore.readExcludedLast10(context)
 
         val collected = mutableListOf<JSONObject>()
         var skippedUnidentifiedSim = 0
@@ -303,7 +304,11 @@ internal object CallTrackingEngine {
                 if (dateMs > maxSeenDateMs) maxSeenDateMs = dateMs
 
                 val rawNumber = c.getString(idxNumber)?.trim().orEmpty()
-                if (rawNumber.replace(Regex("\\D"), "").length < 3) continue
+                val digitsOnly = rawNumber.replace(Regex("\\D"), "")
+                if (digitsOnly.length < 3) continue
+                val last10 = if (digitsOnly.length >= 10) digitsOnly.takeLast(10) else digitsOnly
+                // Strictly skip company internal & employee personal excluded numbers on the phone
+                if (last10.length >= 7 && excludedLast10.contains(last10)) continue
 
                 val callType = when (c.getInt(idxType)) {
                     CallLog.Calls.INCOMING_TYPE -> "incoming"
@@ -422,6 +427,9 @@ internal object CallTrackingEngine {
                 error = "Call tracking is not active."
             )
         }
+
+        // 0. Refresh excluded numbers list from server (best-effort when online)
+        refreshExcludedNumbersBestEffort(context, config, connectTimeoutMs, readTimeoutMs)
 
         // 1. Read any newly completed office-SIM calls & save into local offline queue first
         val (newCalls, skippedUnknown, skippedOther) = readNewOfficeSimCalls(context, config)
@@ -561,6 +569,42 @@ internal object CallTrackingEngine {
             lastSyncAtMs = nowMs,
             error = null
         )
+    }
+
+    internal fun refreshExcludedNumbersBestEffort(
+        context: Context,
+        config: CallTrackingLocalConfig,
+        connectTimeoutMs: Int = 5_000,
+        readTimeoutMs: Int = 5_000
+    ) {
+        if (config.apiBaseUrl.isBlank() || config.accessToken.isBlank()) return
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL("${config.apiBaseUrl}/call-tracking/excluded-numbers/sync-list").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = connectTimeoutMs.coerceAtMost(6_000)
+                readTimeout = readTimeoutMs.coerceAtMost(6_000)
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("X-Client-Platform", "mobile")
+                setRequestProperty("Authorization", "Bearer ${config.accessToken}")
+            }
+            if (conn.responseCode in 200..299) {
+                val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                val arr = JSONObject(body).optJSONObject("data")?.optJSONArray("excludedLast10")
+                if (arr != null) {
+                    val items = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i, "")
+                        if (s.isNotBlank()) items.add(s)
+                    }
+                    CallTrackingNativeStore.saveExcludedLast10(context, items)
+                }
+            }
+        } catch (_: Exception) {
+            // Keep previously cached excluded numbers when offline
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     internal fun tryRefreshToken(

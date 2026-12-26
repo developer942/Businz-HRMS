@@ -497,6 +497,11 @@ class MainActivity : FlutterActivity() {
                     stopAndReleaseMediaPlayer()
                     result.success(true)
                 }
+                "setExcludedNumbers" -> {
+                    val nums = call.argument<List<String>>("numbers") ?: emptyList()
+                    CallTrackingNativeStore.saveExcludedLast10(applicationContext, nums)
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
         }

@@ -320,6 +320,14 @@ class _FakeCallTrackingBridge implements CallTrackingNativeBridge {
   Future<void> stopRecordingPlayback() async {
     events.add('stopRecordingPlayback');
   }
+
+  List<String> syncedExcludedLast10 = <String>[];
+
+  @override
+  Future<void> setExcludedNumbers(List<String> numbers) async {
+    syncedExcludedLast10 = List<String>.from(numbers);
+    events.add('setExcludedNumbers:${numbers.length}');
+  }
 }
 
 AppUser _makeUser({
@@ -465,7 +473,12 @@ void main() {
       expect(find.text('Call Tracking Consent'), findsOneWidget);
       expect(bridge.events.contains('requestPermissions'), isFalse);
 
-      await tester.ensureVisible(find.byKey(const ValueKey('call_tracking_decline_consent_btn')));
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('call_tracking_decline_consent_btn')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('call_tracking_decline_consent_btn')));
       await tester.pumpAndSettle();
 
@@ -1878,6 +1891,153 @@ void main() {
           find.textContaining('Found 3 · Uploaded 1 · Skipped 2 (1 before consent, 1 no matching office SIM call)'),
           findsWidgets,
         );
+      },
+    );
+
+    testWidgets(
+      'Job 3: Exclude Numbers sheet adds/removes personal numbers and syncs company + personal last10 to native phone filter',
+      (tester) async {
+        final enrolledAt = DateTime.utc(2026, 12, 26, 4, 0);
+        final bridge = _FakeCallTrackingBridge()
+          ..hasPermissions = true
+          ..localStatus = CallTrackingLocalStatus(
+            trackingActive: true,
+            companyId: 'company-a',
+            employeeId: 'emp-uuid-1',
+            deviceId: 'dev-1',
+            deviceIdentifier: 'android-test-dev-01',
+            selectedOfficeSim: 'SIM 1 · Airtel',
+            selectedSimSlot: 1,
+            selectedSimLabel: 'Airtel',
+            consentAcceptedAtMs: enrolledAt.millisecondsSinceEpoch,
+            lastSyncAtMs: DateTime.utc(2026, 12, 26, 6, 45).millisecondsSinceEpoch,
+            pendingCount: 0,
+            hasPermissions: true,
+          );
+        final store = _InMemorySessionStore();
+        final user = _makeUser(enabledModules: const ['dashboard', 'call_tracking']);
+        await store.save(accessToken: 'tok', refreshToken: 'ref', user: user.toJson());
+
+        final personalItems = <Map<String, dynamic>>[];
+
+        final api = ApiClient(
+          sessionStore: store,
+          httpClient: MockClient((req) async {
+            final p = req.url.path;
+            if (p.endsWith('/call-tracking/consent')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'hasActiveConsent': true,
+                    'activeConsent': {'id': 'c-1', 'acceptedAt': enrolledAt.toIso8601String()},
+                    'devices': [
+                      {
+                        'id': 'dev-1',
+                        'deviceIdentifier': 'android-test-dev-01',
+                        'selectedOfficeSim': 'SIM 1',
+                        'selectedSimSlot': 1,
+                        'isActive': true,
+                        'createdAt': enrolledAt.toIso8601String(),
+                      },
+                    ],
+                  },
+                }),
+                200,
+              );
+            }
+            if (req.method == 'GET' && p.endsWith('/call-tracking/excluded-numbers')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'canManageCompanyNumbers': false,
+                    'companyNumbers': [
+                      {
+                        'id': 'comp-ex-1',
+                        'scope': 'company',
+                        'phoneNumber': '+91 98400 00001',
+                        'phoneLast10': '9840000001',
+                        'label': 'Office Reception',
+                      },
+                    ],
+                    'myPersonalNumbers': personalItems,
+                    'teamPersonalCounts': [],
+                  },
+                }),
+                200,
+              );
+            }
+            if (req.method == 'POST' && p.endsWith('/call-tracking/excluded-numbers')) {
+              final body = jsonDecode(req.body) as Map<String, dynamic>;
+              final digits = '${body['phoneNumber']}'.replaceAll(RegExp(r'\D'), '');
+              final last10 = digits.length > 10 ? digits.substring(digits.length - 10) : digits;
+              final item = {
+                'id': 'pers-ex-1',
+                'scope': 'personal',
+                'phoneNumber': body['phoneNumber'],
+                'phoneLast10': last10,
+                'label': body['label'],
+              };
+              personalItems.add(item);
+              return http.Response(jsonEncode({'success': true, 'data': item}), 201);
+            }
+            if (req.method == 'DELETE' && p.contains('/call-tracking/excluded-numbers/pers-ex-1')) {
+              personalItems.clear();
+              return http.Response(jsonEncode({'success': true, 'data': {'deleted': true}}), 200);
+            }
+            if (p.endsWith('/call-tracking/summary')) {
+              return http.Response(jsonEncode({'success': true, 'data': {'kpis': {}}}), 200);
+            }
+            return http.Response(jsonEncode({'success': true, 'data': []}), 200);
+          }),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              secureStoreProvider.overrideWithValue(store),
+              apiClientProvider.overrideWithValue(api),
+              callTrackingIsAndroidProvider.overrideWithValue(true),
+              callTrackingNativeBridgeProvider.overrideWithValue(bridge),
+              authControllerProvider.overrideWith(() => _FakeAuthController(user)),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const Scaffold(body: CallTrackingScreen()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Initial load pushes company internal excluded number to native filter
+        expect(bridge.syncedExcludedLast10, contains('9840000001'));
+
+        // Open Excluded Numbers bottom sheet and add a personal number
+        await tester.tap(find.byKey(const ValueKey('call_tracking_excluded_numbers_btn')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Excluded Numbers'), findsOneWidget);
+        expect(find.text('+91 98400 00001'), findsOneWidget);
+
+        await tester.enterText(find.byKey(const ValueKey('excluded_phone_input')), '+91 90001 55566');
+        await tester.enterText(find.byKey(const ValueKey('excluded_label_input')), 'Home');
+        await tester.tap(find.byKey(const ValueKey('excluded_add_submit_btn')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('+91 90001 55566'), findsOneWidget);
+        expect(bridge.syncedExcludedLast10, containsAll(['9840000001', '9000155566']));
+
+        // Verify Android native files filter excluded numbers for BOTH calls and recordings
+        final storeKt = File('android/app/src/main/kotlin/com/businz/hrms/CallTrackingNativeStore.kt').readAsStringSync();
+        final callEngineKt = File('android/app/src/main/kotlin/com/businz/hrms/CallTrackingEngine.kt').readAsStringSync();
+        final recEngineKt = File('android/app/src/main/kotlin/com/businz/hrms/CallRecordingEngine.kt').readAsStringSync();
+        expect(storeKt, contains('readExcludedLast10'));
+        expect(storeKt, contains('saveExcludedLast10'));
+        expect(callEngineKt, contains('refreshExcludedNumbersBestEffort'));
+        expect(callEngineKt, contains('excludedLast10.contains'));
+        expect(recEngineKt, contains('CALL_NUMBER_EXCLUDED'));
+        expect(recEngineKt, contains('skippedExcluded'));
       },
     );
   });

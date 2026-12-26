@@ -179,3 +179,10 @@ export const uploadRecordingMetaSchema = z.object({
     .nullable(),
   matchDetails: z.record(z.unknown()).optional(),
 });
+
+// Excluded Numbers (Company Internal + Employee Personal)
+export const addExcludedNumberSchema = z.object({
+  scope: z.enum(['company', 'personal']),
+  phoneNumber: z.string().trim().min(7, 'Phone number must be at least 7 digits').max(40),
+  label: z.string().trim().max(120).optional().nullable(),
+});
