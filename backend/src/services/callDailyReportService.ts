@@ -23,6 +23,7 @@ import type {
   CallDailyReportSettings,
   CallDailyReportUnsyncedPhone,
   CallTrackingAccessScope,
+  CallTrackingOffPeriodRecord,
 } from '../types/callTracking.js';
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
@@ -658,6 +659,66 @@ export class CallDailyReportService {
     const targetAchievementPct = targetCalls > 0 ? Math.round((totalCalls / targetCalls) * 100) : 0;
     const phonesNotSyncedCount = phonesNotSynced.length;
 
+    // Query Tracking OFF periods overlapping this report date (or still OFF), scoped to CEO/Manager
+    let trackingOffPeriods: CallTrackingOffPeriodRecord[] = [];
+    if (await hasDatabaseTable('call_tracking_off_periods').catch(() => false)) {
+      const offParams: unknown[] = [companyId, bounds.startUtc, bounds.endUtcExclusive];
+      let offTeamClause = '';
+      if (hasTeamFilter) {
+        if (teamIds.length === 0) {
+          offTeamClause = ' AND 1 = 0';
+        } else {
+          offParams.push(teamIds);
+          offTeamClause = ` AND op.employee_id = ANY($${offParams.length}::uuid[])`;
+        }
+      }
+      const offRes = await query(
+        `SELECT
+           op.id,
+           op.employee_id,
+           COALESCE(e.employee_id, '') AS employee_code,
+           TRIM(CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, ''))) AS employee_name,
+           COALESCE(d.name, 'General') AS department_name,
+           op.stopped_at,
+           op.restarted_at,
+           op.reason
+         FROM public.call_tracking_off_periods op
+         LEFT JOIN public.employees e ON e.id = op.employee_id AND e.company_id = op.company_id
+         LEFT JOIN public.departments d ON d.id = e.department_id
+         WHERE op.company_id = $1
+           AND (
+             op.restarted_at IS NULL
+             OR (op.stopped_at < $3::timestamptz AND op.restarted_at >= $2::timestamptz)
+           )
+           ${offTeamClause}
+         ORDER BY op.stopped_at DESC
+         LIMIT 50`,
+        offParams
+      );
+      trackingOffPeriods = offRes.rows.map((r: any) => {
+        const stoppedIso = new Date(r.stopped_at).toISOString();
+        const restartedIso = r.restarted_at ? new Date(r.restarted_at).toISOString() : null;
+        const endMs = restartedIso ? new Date(restartedIso).getTime() : Date.now();
+        const mins = Math.max(0, Math.round((endMs - new Date(stoppedIso).getTime()) / 60_000));
+        const durFmt = mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`;
+        return {
+          id: String(r.id),
+          employeeId: String(r.employee_id),
+          employeeCode: String(r.employee_code || ''),
+          employeeName: String(r.employee_name || 'Employee').trim(),
+          department: String(r.department_name || 'General'),
+          stoppedAt: stoppedIso,
+          stoppedAtIst: formatUtcToIstDisplay(stoppedIso),
+          restartedAt: restartedIso,
+          restartedAtIst: restartedIso ? formatUtcToIstDisplay(restartedIso) : null,
+          durationMinutes: mins,
+          durationFormatted: durFmt,
+          isCurrentlyOff: restartedIso === null,
+          reason: r.reason ? String(r.reason) : null,
+        };
+      });
+    }
+
     const unsyncedNames = phonesNotSynced
       .slice(0, 5)
       .map((p) => p.employeeName)
@@ -680,6 +741,9 @@ export class CallDailyReportService {
       phonesNotSyncedCount > 0
         ? `Phones not synced: ${phonesNotSyncedCount}. Numbers may be incomplete.`
         : 'All tracked phones synced today.',
+      ...(trackingOffPeriods.length > 0
+        ? [`Tracking OFF periods: ${trackingOffPeriods.length} (calls while OFF are not collected).`]
+        : []),
     ];
     const notificationMessage = notificationLines.join(' • ');
 
@@ -698,6 +762,7 @@ export class CallDailyReportService {
       targetAchievementPct,
       phonesNotSyncedCount,
       incompleteDataWarning,
+      trackingOffPeriods,
       employeeBreakdown,
     });
     const emailHtml = this.renderHtmlEmail({
@@ -714,6 +779,7 @@ export class CallDailyReportService {
       targetAchievementPct,
       phonesNotSyncedCount,
       incompleteDataWarning,
+      trackingOffPeriods,
       employeeBreakdown,
     });
 
@@ -743,6 +809,7 @@ export class CallDailyReportService {
       },
       incompleteDataWarning,
       phonesNotSynced,
+      trackingOffPeriods,
       employeeBreakdown,
       notificationSample: {
         title: notificationTitle,
@@ -771,6 +838,7 @@ export class CallDailyReportService {
     targetAchievementPct: number;
     phonesNotSyncedCount: number;
     incompleteDataWarning: string | null;
+    trackingOffPeriods: CallTrackingOffPeriodRecord[];
     employeeBreakdown: CallDailyReportEmployeeRow[];
   }): string {
     const lines: string[] = [
@@ -789,6 +857,15 @@ export class CallDailyReportService {
 
     if (p.incompleteDataWarning) {
       lines.push('', p.incompleteDataWarning);
+    }
+
+    if (p.trackingOffPeriods.length > 0) {
+      lines.push('', 'Tracking OFF Periods (calls during OFF periods are never collected):');
+      for (const off of p.trackingOffPeriods) {
+        lines.push(
+          `  * ${off.employeeName}: OFF ${off.stoppedAtIst} -> ${off.restartedAtIst || 'Still OFF'} (${off.durationFormatted})`
+        );
+      }
     }
 
     if (p.employeeBreakdown.length > 0) {
@@ -825,6 +902,7 @@ export class CallDailyReportService {
     targetAchievementPct: number;
     phonesNotSyncedCount: number;
     incompleteDataWarning: string | null;
+    trackingOffPeriods: CallTrackingOffPeriodRecord[];
     employeeBreakdown: CallDailyReportEmployeeRow[];
   }): string {
     const rowsHtml =
@@ -912,6 +990,23 @@ export class CallDailyReportService {
             </thead>
             <tbody>${rowsHtml}</tbody>
           </table>
+
+          ${
+            p.trackingOffPeriods.length > 0
+              ? `<div style="margin-top:16px;padding:12px 14px;border-radius:10px;background:#FFF7ED;border:1px solid #FED7AA;">
+                  <div style="font-size:13px;font-weight:700;color:#9A3412;margin-bottom:6px;">Tracking OFF Periods (${p.trackingOffPeriods.length})</div>
+                  <div style="font-size:11.5px;color:#7C2D12;margin-bottom:8px;">Calls made while Call Tracking is OFF are never collected or shown.</div>
+                  <ul style="margin:0;padding-left:18px;font-size:12px;color:#7C2D12;">
+                    ${p.trackingOffPeriods
+                      .map(
+                        (off) =>
+                          `<li style="margin-bottom:4px;"><strong>${escapeHtml(off.employeeName)}</strong>: OFF ${escapeHtml(off.stoppedAtIst)} → ${escapeHtml(off.restartedAtIst || 'Still OFF')} (${escapeHtml(off.durationFormatted)})</li>`
+                      )
+                      .join('')}
+                  </ul>
+                </div>`
+              : ''
+          }
 
           <div style="margin-top:18px;padding-top:12px;border-top:1px solid #E7ECF3;font-size:11.5px;color:#94A3B8;">
             No customer or staff phone numbers are included in this summary email. Open Call Tracking in BUSINZ HRMS for detailed logs.

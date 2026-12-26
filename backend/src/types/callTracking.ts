@@ -202,7 +202,24 @@ export interface CallSummaryAnalytics {
     lastSyncAt: string | null;
     hoursSinceSync: number | null;
   }>;
+  trackingOffPeriods?: CallTrackingOffPeriodRecord[];
   settings: CallSettingsRecord;
+}
+
+export interface CallTrackingOffPeriodRecord {
+  id: string;
+  employeeId: string;
+  employeeCode: string;
+  employeeName: string;
+  department: string;
+  stoppedAt: string;
+  stoppedAtIst: string;
+  restartedAt: string | null;
+  restartedAtIst: string | null;
+  durationMinutes: number;
+  durationFormatted: string;
+  isCurrentlyOff: boolean;
+  reason: string | null;
 }
 
 export interface CallRetentionPreviewCompany {
@@ -306,6 +323,7 @@ export interface CallDailyReportPayload {
   };
   incompleteDataWarning: string | null;
   phonesNotSynced: CallDailyReportUnsyncedPhone[];
+  trackingOffPeriods?: CallTrackingOffPeriodRecord[];
   employeeBreakdown: CallDailyReportEmployeeRow[];
   notificationSample: {
     title: string;

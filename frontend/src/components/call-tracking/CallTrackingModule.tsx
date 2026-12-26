@@ -833,6 +833,58 @@ export const CallTrackingModule: React.FC = () => {
                 </div>
               </div>
 
+              {/* Tracking OFF Periods Alert Table */}
+              {(summary?.trackingOffPeriods?.length || 0) > 0 && (
+                <div className="ct-card" data-testid="ct-tracking-off-periods">
+                  <div className="ct-card-header">
+                    <div>
+                      <h3 className="ct-card-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: '#9A3412' }}>
+                        <AlertTriangle size={16} color="#EA580C" />
+                        Tracking OFF Periods ({summary?.trackingOffPeriods?.length})
+                      </h3>
+                      <p className="ct-card-subtitle">
+                        Managers are notified when Call Tracking is stopped or restarted. Calls made during OFF periods are never collected or shown.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="ct-table-wrap">
+                    <table className="ct-table">
+                      <thead>
+                        <tr>
+                          <th>Employee</th>
+                          <th>Turned OFF (IST)</th>
+                          <th>Restarted (IST)</th>
+                          <th>Duration OFF</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {summary?.trackingOffPeriods?.map((off) => (
+                          <tr key={off.id}>
+                            <td>
+                              <div style={{ fontWeight: 600 }}>{off.employeeName}</div>
+                              <div style={{ fontSize: '0.74rem', color: '#64748B' }}>
+                                {off.employeeCode || '—'} · {off.department}
+                              </div>
+                            </td>
+                            <td style={{ whiteSpace: 'nowrap' }}>{off.stoppedAtIst}</td>
+                            <td style={{ whiteSpace: 'nowrap' }}>{off.restartedAtIst || 'Still OFF'}</td>
+                            <td style={{ fontWeight: 600 }}>{off.durationFormatted}</td>
+                            <td>
+                              {off.isCurrentlyOff ? (
+                                <span className="ct-pill ct-pill-missed">Tracking OFF</span>
+                              ) : (
+                                <span className="ct-pill ct-pill-ok">Restarted</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
               {/* Chart 3: Employee Comparison */}
               <div className="ct-card">
                 <div className="ct-card-header">

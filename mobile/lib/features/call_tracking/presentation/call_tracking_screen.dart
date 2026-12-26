@@ -66,7 +66,7 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
       context: context,
       title: 'Stop Call Tracking?',
       message:
-          'We will first try to upload any office SIM calls made before now, then stop tracking, withdraw consent, and clear the pending list on this phone. Calls made while stopped will never be uploaded.',
+          'We will first try to upload office SIM calls made before now, then stop tracking and clear the pending list. Your manager will be notified in the app when you turn tracking OFF or restart it, and the OFF period will appear in the dashboard and daily report. Calls made while tracking is OFF are never collected or shown.',
       confirmLabel: 'Stop Tracking',
       destructive: true,
     );
@@ -250,6 +250,13 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
                 title: 'Privacy guarantees',
                 body:
                     'No call recording, no Accessibility service, and no hidden tracking. You can tap "Stop Tracking" anytime to withdraw consent.',
+              ),
+              const SizedBox(height: 12),
+              const _ConsentPoint(
+                icon: Icons.notifications_active_outlined,
+                title: 'Tracking OFF alerts & transparency',
+                body:
+                    'If you turn Call Tracking OFF or restart it later, your manager is notified in the app and the OFF period appears in the dashboard and daily report. Calls made while tracking is OFF are never collected or shown.',
               ),
               const SizedBox(height: 22),
               SizedBox(

@@ -23,6 +23,7 @@ import type {
   CallSettingsRecord,
   CallSummaryAnalytics,
   CallTrackingAccessScope,
+  CallTrackingOffPeriodRecord,
   CallType,
   SuperAdminCallTrackingUsage,
 } from '../types/callTracking.js';
@@ -636,11 +637,190 @@ export class CallTrackingRepository {
         );
       }
 
+      // Close any open Tracking OFF period & notify the employee's reporting Manager
+      if (await hasDatabaseTable('call_tracking_off_periods').catch(() => false)) {
+        const closedRes = await client.query<{
+          id: string;
+          stopped_at: string;
+          restarted_at: string;
+        }>(
+          `UPDATE public.call_tracking_off_periods
+           SET restarted_at = NOW(), updated_at = NOW()
+           WHERE company_id = $1 AND employee_id = $2::uuid AND restarted_at IS NULL
+           RETURNING id, stopped_at, restarted_at`,
+          [scope.companyId, scope.employeeUuid]
+        );
+        const closedPeriod = closedRes.rows[0];
+        if (closedPeriod) {
+          const offMins = Math.max(
+            0,
+            Math.round(
+              (new Date(closedPeriod.restarted_at).getTime() -
+                new Date(closedPeriod.stopped_at).getTime()) /
+                60_000
+            )
+          );
+          const offLabel =
+            offMins >= 60
+              ? `${Math.floor(offMins / 60)}h ${offMins % 60}m`
+              : `${offMins}m`;
+          const restartNotifId = await this.notifyManagerOfTrackingToggle({
+            companyId: scope.companyId,
+            employeeUuid: scope.employeeUuid!,
+            employeeCode: scope.employeeCode,
+            employeeName: scope.employeeName,
+            eventType: 'restarted',
+            periodId: closedPeriod.id,
+            eventIso: closedPeriod.restarted_at,
+            offDurationLabel: offLabel,
+          });
+          if (restartNotifId) {
+            await client.query(
+              `UPDATE public.call_tracking_off_periods
+               SET restart_notification_id = $1::uuid, updated_at = NOW()
+               WHERE id = $2::uuid`,
+              [restartNotifId, closedPeriod.id]
+            );
+          }
+        }
+      }
+
       return mapConsentRow(inserted.rows[0]);
     });
   }
 
-  async withdrawConsent(scope: CallTrackingAccessScope): Promise<{
+  private async notifyManagerOfTrackingToggle(params: {
+    companyId: string;
+    employeeUuid: string;
+    employeeCode: string | null;
+    employeeName: string;
+    eventType: 'stopped' | 'restarted';
+    periodId: string;
+    eventIso: string;
+    offDurationLabel?: string;
+  }): Promise<string | null> {
+    try {
+      if (!(await hasDatabaseTable('notifications').catch(() => false))) return null;
+
+      // Resolve the employee's reporting Manager in the SAME company (fallback to Company CEO)
+      const empRes = await query<{
+        reporting_manager_id: string | null;
+        profile_data: any;
+      }>(
+        `SELECT reporting_manager_id::text AS reporting_manager_id, profile_data
+         FROM public.employees
+         WHERE company_id = $1 AND id = $2::uuid
+         LIMIT 1`,
+        [params.companyId, params.employeeUuid]
+      );
+      const rawMgr = String(
+        empRes.rows[0]?.reporting_manager_id ||
+          (empRes.rows[0]?.profile_data && typeof empRes.rows[0].profile_data === 'object'
+            ? empRes.rows[0].profile_data.reportingManagerId || ''
+            : '')
+      ).trim();
+
+      const targetIds = new Set<string>();
+      if (rawMgr) {
+        if (UUID_REGEX.test(rawMgr)) {
+          const mgrCheck = await query<{ id: string }>(
+            `SELECT id FROM public.employees
+             WHERE company_id = $1 AND id = $2::uuid AND LOWER(COALESCE(status::text, 'active')) = 'active'
+             LIMIT 1`,
+            [params.companyId, rawMgr]
+          );
+          if (mgrCheck.rows[0]?.id && mgrCheck.rows[0].id !== params.employeeUuid) {
+            targetIds.add(String(mgrCheck.rows[0].id));
+          }
+        } else {
+          const mgrCheck = await query<{ id: string }>(
+            `SELECT id FROM public.employees
+             WHERE company_id = $1 AND LOWER(employee_id) = LOWER($2) AND LOWER(COALESCE(status::text, 'active')) = 'active'
+             LIMIT 1`,
+            [params.companyId, rawMgr]
+          );
+          if (mgrCheck.rows[0]?.id && mgrCheck.rows[0].id !== params.employeeUuid) {
+            targetIds.add(String(mgrCheck.rows[0].id));
+          }
+        }
+      }
+
+      // Fallback to Company CEO if no active reporting manager is assigned
+      if (targetIds.size === 0) {
+        const hasRoles = await hasDatabaseTable('roles').catch(() => false);
+        const ceoRes = await query<{ id: string }>(
+          `SELECT e.id
+           FROM public.employees e
+           ${hasRoles ? 'LEFT JOIN public.roles r ON r.id = e.role_id' : ''}
+           WHERE e.company_id = $1
+             AND e.id <> $2::uuid
+             AND LOWER(COALESCE(e.status::text, 'active')) = 'active'
+             AND (
+               ${hasRoles ? "LOWER(COALESCE(r.name, '')) IN ('ceo', 'admin', 'management')" : 'FALSE'}
+               OR LOWER(COALESCE(e.designation, '')) IN ('ceo', 'chief executive officer', 'admin')
+             )
+           LIMIT 3`,
+          [params.companyId, params.employeeUuid]
+        );
+        for (const r of ceoRes.rows) {
+          if (r.id) targetIds.add(String(r.id));
+        }
+      }
+
+      if (targetIds.size === 0) return null;
+
+      const istTime = formatUtcToIstDisplay(params.eventIso);
+      const staffLabel = params.employeeCode
+        ? `${params.employeeName} (${params.employeeCode})`
+        : params.employeeName;
+
+      const title =
+        params.eventType === 'stopped'
+          ? `Call Tracking Turned OFF — ${params.employeeName}`
+          : `Call Tracking Restarted — ${params.employeeName}`;
+      const message =
+        params.eventType === 'stopped'
+          ? `${staffLabel} turned Call Tracking OFF at ${istTime}. Calls made during the OFF period are never collected or shown.`
+          : `${staffLabel} restarted Call Tracking at ${istTime}${params.offDurationLabel ? ` (was OFF for ${params.offDurationLabel})` : ''}. Calls made during the OFF period were not collected.`;
+
+      const notif = await notificationRepository.createNotification({
+        companyId: params.companyId,
+        title,
+        message,
+        priority: params.eventType === 'stopped' ? 'Important' : 'Normal',
+        category: 'Call Tracking',
+        module: 'call_tracking',
+        recordId: params.periodId,
+        eventType:
+          params.eventType === 'stopped'
+            ? 'CALL_TRACKING_OFF'
+            : 'CALL_TRACKING_RESTARTED',
+        dedupKey: `ct_toggle:${params.companyId}:${params.periodId}:${params.eventType}`,
+        link: '/call-tracking',
+        actionRequired: false,
+        actionStatus: 'None',
+        senderName: 'Call Tracking Alert',
+        targetEmployeeIds: Array.from(targetIds),
+        metadata: {
+          employeeId: params.employeeUuid,
+          employeeCode: params.employeeCode,
+          employeeName: params.employeeName,
+          eventType: params.eventType,
+          periodId: params.periodId,
+          eventTimeIst: istTime,
+          offDurationLabel: params.offDurationLabel || null,
+        },
+      });
+      return notif.id;
+    } catch {
+      return null;
+    }
+  }
+
+  async withdrawConsent(
+    scope: CallTrackingAccessScope,
+    reason?: string
+  ): Promise<{
     withdrawn: boolean;
     consent: CallConsentRecord | null;
   }> {
@@ -676,6 +856,49 @@ export class CallTrackingRepository {
            WHERE company_id = $1 AND employee_id = $2::uuid AND withdrawn_at IS NULL`,
           [scope.companyId, scope.employeeUuid]
         );
+      }
+
+      // Record Tracking OFF period & notify the employee's Manager in the app
+      if (
+        upd.rows.length > 0 &&
+        (await hasDatabaseTable('call_tracking_off_periods').catch(() => false))
+      ) {
+        const existingOpen = await client.query<{ id: string }>(
+          `SELECT id FROM public.call_tracking_off_periods
+           WHERE company_id = $1 AND employee_id = $2::uuid AND restarted_at IS NULL
+           LIMIT 1`,
+          [scope.companyId, scope.employeeUuid]
+        );
+        if (!existingOpen.rows[0]) {
+          const offIns = await client.query<{ id: string; stopped_at: string }>(
+            `INSERT INTO public.call_tracking_off_periods (
+               company_id, employee_id, stopped_at, reason
+             )
+             VALUES ($1, $2::uuid, NOW(), $3)
+             RETURNING id, stopped_at`,
+            [scope.companyId, scope.employeeUuid, reason?.trim() || null]
+          );
+          const offRow = offIns.rows[0];
+          if (offRow) {
+            const stopNotifId = await this.notifyManagerOfTrackingToggle({
+              companyId: scope.companyId,
+              employeeUuid: scope.employeeUuid!,
+              employeeCode: scope.employeeCode,
+              employeeName: scope.employeeName,
+              eventType: 'stopped',
+              periodId: offRow.id,
+              eventIso: offRow.stopped_at,
+            });
+            if (stopNotifId) {
+              await client.query(
+                `UPDATE public.call_tracking_off_periods
+                 SET stop_notification_id = $1::uuid, updated_at = NOW()
+                 WHERE id = $2::uuid`,
+                [stopNotifId, offRow.id]
+              );
+            }
+          }
+        }
       }
 
       return {
@@ -731,6 +954,21 @@ export class CallTrackingRepository {
       const activeAcceptedMs = new Date(activeConsent.accepted_at).getTime();
       const firstConsentMs = allConsents.length > 0 ? new Date(allConsents[0].accepted_at).getTime() : activeAcceptedMs;
       const priorWithdrawnConsents = allConsents.filter((c) => c.withdrawn_at !== null);
+
+      // Load Tracking OFF periods so calls made during any OFF period are NEVER collected
+      let offWindows: Array<{ startMs: number; endMs: number | null }> = [];
+      if (await hasDatabaseTable('call_tracking_off_periods').catch(() => false)) {
+        const offRes = await client.query<{ stopped_at: string; restarted_at: string | null }>(
+          `SELECT stopped_at, restarted_at
+           FROM public.call_tracking_off_periods
+           WHERE company_id = $1 AND employee_id = $2::uuid`,
+          [scope.companyId, scope.employeeUuid]
+        );
+        offWindows = offRes.rows.map((w) => ({
+          startMs: new Date(w.stopped_at).getTime(),
+          endMs: w.restarted_at ? new Date(w.restarted_at).getTime() : null,
+        }));
+      }
 
       // 2. Resolve caller's registered device (strictly scoped to company + employee)
       const deviceRes = input.deviceId
@@ -858,6 +1096,14 @@ export class CallTrackingRepository {
           } else {
             rejectedPreConsent++;
           }
+          continue;
+        }
+
+        const fellInOffPeriod = offWindows.some(
+          (w) => startedMs >= w.startMs && (w.endMs === null || startedMs < w.endMs)
+        );
+        if (fellInOffPeriod) {
+          rejectedConsentGap++;
           continue;
         }
 
@@ -1683,6 +1929,7 @@ export class CallTrackingRepository {
       employeeComparison: [],
       missedNotCalledBack: [],
       staleDevices: [],
+      trackingOffPeriods: [],
       settings,
     };
 
@@ -1862,6 +2109,60 @@ export class CallTrackingRepository {
           staleValues
         );
 
+    // 7. Tracking OFF periods overlapping selected date range or currently OFF (RBAC-scoped)
+    let trackingOffPeriods: CallTrackingOffPeriodRecord[] = [];
+    if (await hasDatabaseTable('call_tracking_off_periods').catch(() => false)) {
+      const offValues: unknown[] = [scope.companyId, bounds.startUtc, bounds.endUtcExclusive];
+      const offEmpScope = this.buildEmployeeScopeFilter(scope, filters.employeeId, 'op', offValues);
+      if (!offEmpScope.emptyResult) {
+        const offRows = await query(
+          `SELECT
+             op.id,
+             op.employee_id,
+             COALESCE(e.employee_id, '') AS employee_code,
+             TRIM(CONCAT(COALESCE(e.first_name, ''), ' ', COALESCE(e.last_name, ''))) AS employee_name,
+             COALESCE(d.name, 'General') AS department_name,
+             op.stopped_at,
+             op.restarted_at,
+             op.reason
+           FROM public.call_tracking_off_periods op
+           LEFT JOIN public.employees e ON e.id = op.employee_id AND e.company_id = op.company_id
+           LEFT JOIN public.departments d ON d.id = e.department_id
+           WHERE op.company_id = $1
+             AND (
+               op.restarted_at IS NULL
+               OR (op.stopped_at < $3::timestamptz AND op.restarted_at >= $2::timestamptz)
+             )
+             ${offEmpScope.clause}
+           ORDER BY op.stopped_at DESC
+           LIMIT 100`,
+          offValues
+        );
+        trackingOffPeriods = offRows.rows.map((r: any) => {
+          const stoppedIso = new Date(r.stopped_at).toISOString();
+          const restartedIso = r.restarted_at ? new Date(r.restarted_at).toISOString() : null;
+          const endMs = restartedIso ? new Date(restartedIso).getTime() : Date.now();
+          const mins = Math.max(0, Math.round((endMs - new Date(stoppedIso).getTime()) / 60_000));
+          const durFmt = mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`;
+          return {
+            id: String(r.id),
+            employeeId: String(r.employee_id),
+            employeeCode: String(r.employee_code || ''),
+            employeeName: String(r.employee_name || 'Employee').trim(),
+            department: String(r.department_name || 'General'),
+            stoppedAt: stoppedIso,
+            stoppedAtIst: formatUtcToIstDisplay(stoppedIso),
+            restartedAt: restartedIso,
+            restartedAtIst: restartedIso ? formatUtcToIstDisplay(restartedIso) : null,
+            durationMinutes: mins,
+            durationFormatted: durFmt,
+            isCurrentlyOff: restartedIso === null,
+            reason: r.reason ? String(r.reason) : null,
+          };
+        });
+      }
+    }
+
     return {
       period: { dateFrom: bounds.dateFrom, dateTo: bounds.dateTo, timezone: 'Asia/Kolkata' },
       kpis: {
@@ -1930,6 +2231,7 @@ export class CallTrackingRepository {
           hoursSinceSync,
         };
       }),
+      trackingOffPeriods,
       settings,
     };
   }

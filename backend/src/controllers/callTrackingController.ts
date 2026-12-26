@@ -135,7 +135,7 @@ export class CallTrackingController {
       if (!parsed.success) return sendZodError(res, parsed.error);
 
       const scope = await this.getScope(req);
-      const result = await callTrackingRepository.withdrawConsent(scope);
+      const result = await callTrackingRepository.withdrawConsent(scope, parsed.data.reason);
       res.json({
         success: true,
         message: result.withdrawn
