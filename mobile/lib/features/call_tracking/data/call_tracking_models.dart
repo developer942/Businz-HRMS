@@ -434,6 +434,8 @@ class CallRecordingLocalStatus {
     this.wifiOnly = true,
     this.lastSyncAtMs = 0,
     this.lastError,
+    this.lastSyncSummary,
+    this.wrongFolder = false,
     this.pendingCount = 0,
     this.hasFolderPermission = false,
     this.isOnWifi = false,
@@ -447,6 +449,8 @@ class CallRecordingLocalStatus {
   final bool wifiOnly;
   final int lastSyncAtMs;
   final String? lastError;
+  final String? lastSyncSummary;
+  final bool wrongFolder;
   final int pendingCount;
   final bool hasFolderPermission;
   final bool isOnWifi;
@@ -464,6 +468,10 @@ class CallRecordingLocalStatus {
       lastError: map['lastError']?.toString().trim().isEmpty == true
           ? null
           : map['lastError']?.toString(),
+      lastSyncSummary: map['lastSyncSummary']?.toString().trim().isEmpty == true
+          ? null
+          : map['lastSyncSummary']?.toString(),
+      wrongFolder: map['wrongFolder'] == true,
       pendingCount: int.tryParse('${map['pendingCount'] ?? 0}') ?? 0,
       hasFolderPermission: map['hasFolderPermission'] == true,
       isOnWifi: map['isOnWifi'] == true,
@@ -475,30 +483,42 @@ class CallRecordingLocalStatus {
 class CallRecordingSyncResult {
   const CallRecordingSyncResult({
     required this.success,
+    this.foundCount = 0,
     required this.uploadedCount,
+    this.skippedCount = 0,
     required this.pendingCount,
     required this.skippedAmbiguous,
+    this.wrongFolder = false,
     required this.waitingForWifi,
     required this.stoppedByServer,
+    this.summary = '',
     this.error,
   });
 
   final bool success;
+  final int foundCount;
   final int uploadedCount;
+  final int skippedCount;
   final int pendingCount;
   final int skippedAmbiguous;
+  final bool wrongFolder;
   final bool waitingForWifi;
   final bool stoppedByServer;
+  final String summary;
   final String? error;
 
   factory CallRecordingSyncResult.fromMap(Map<dynamic, dynamic> map) {
     return CallRecordingSyncResult(
       success: map['success'] == true,
+      foundCount: int.tryParse('${map['foundCount'] ?? 0}') ?? 0,
       uploadedCount: int.tryParse('${map['uploadedCount'] ?? 0}') ?? 0,
+      skippedCount: int.tryParse('${map['skippedCount'] ?? 0}') ?? 0,
       pendingCount: int.tryParse('${map['pendingCount'] ?? 0}') ?? 0,
       skippedAmbiguous: int.tryParse('${map['skippedAmbiguous'] ?? 0}') ?? 0,
+      wrongFolder: map['wrongFolder'] == true,
       waitingForWifi: map['waitingForWifi'] == true,
       stoppedByServer: map['stoppedByServer'] == true,
+      summary: (map['summary'] ?? '').toString().trim(),
       error: map['error']?.toString().trim().isEmpty == true
           ? null
           : map['error']?.toString(),

@@ -273,17 +273,38 @@ class _FakeCallTrackingBridge implements CallTrackingNativeBridge {
     recordingStatus = const CallRecordingLocalStatus(enabled: false);
   }
 
+  CallRecordingSyncResult nextRecordingSyncResult = const CallRecordingSyncResult(
+    success: true,
+    foundCount: 3,
+    uploadedCount: 1,
+    skippedCount: 2,
+    pendingCount: 0,
+    skippedAmbiguous: 0,
+    wrongFolder: false,
+    waitingForWifi: false,
+    stoppedByServer: false,
+    summary: 'Found 3 · Uploaded 1 · Skipped 2 (1 before consent, 1 no matching office SIM call)',
+  );
+
   @override
   Future<CallRecordingSyncResult> syncRecordingsNow() async {
     events.add('syncRecordingsNow');
-    return const CallRecordingSyncResult(
-      success: true,
-      uploadedCount: 1,
-      pendingCount: 0,
-      skippedAmbiguous: 0,
-      waitingForWifi: false,
-      stoppedByServer: false,
+    recordingStatus = CallRecordingLocalStatus(
+      enabled: recordingStatus.enabled,
+      consentAcceptedAtMs: recordingStatus.consentAcceptedAtMs,
+      folderTreeUri: recordingStatus.folderTreeUri,
+      folderLabel: recordingStatus.folderLabel,
+      wifiOnly: recordingStatus.wifiOnly,
+      lastSyncAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+      lastError: nextRecordingSyncResult.error,
+      lastSyncSummary: nextRecordingSyncResult.summary,
+      wrongFolder: nextRecordingSyncResult.wrongFolder,
+      pendingCount: nextRecordingSyncResult.pendingCount,
+      hasFolderPermission: recordingStatus.hasFolderPermission,
+      isOnWifi: recordingStatus.isOnWifi,
+      brandParserKey: recordingStatus.brandParserKey,
     );
+    return nextRecordingSyncResult;
   }
 
   @override
@@ -1724,6 +1745,140 @@ void main() {
       expect(proguard, contains('CallRecordingSyncWorker'));
       expect(proguard, contains('SamsungRecordingFilenameParser'));
       expect(proguard, contains('CallRecordingMatcher'));
+
+      // Job 1: Parent Recordings -> Call subfolder auto-detect, Wrong folder message & simple sync summary
+      expect(engine, contains('findCallSubfolderDocId'));
+      expect(engine, contains('Wrong folder, please select Recordings/Call'));
+      expect(engine, contains('buildSyncSummary'));
+      expect(mainAct, contains('resolveEffectiveFolderLabel'));
     });
+
+    testWidgets(
+      'Job 1: displays Wrong folder warning when no recordings found and plain-English Found/Uploaded/Skipped summary on valid folder',
+      (tester) async {
+        final enrolledAt = DateTime.utc(2026, 12, 26, 4, 0);
+        final bridge = _FakeCallTrackingBridge()
+          ..hasPermissions = true
+          ..localStatus = CallTrackingLocalStatus(
+            trackingActive: true,
+            companyId: 'company-a',
+            employeeId: 'emp-uuid-1',
+            deviceId: 'dev-1',
+            deviceIdentifier: 'android-test-dev-01',
+            selectedOfficeSim: 'SIM 1 · Airtel',
+            selectedSimSlot: 1,
+            selectedSimLabel: 'Airtel',
+            consentAcceptedAtMs: enrolledAt.millisecondsSinceEpoch,
+            lastSyncAtMs: DateTime.utc(2026, 12, 26, 6, 45).millisecondsSinceEpoch,
+            pendingCount: 0,
+            hasPermissions: true,
+          )
+          ..recordingStatus = CallRecordingLocalStatus(
+            enabled: true,
+            consentAcceptedAtMs: enrolledAt.millisecondsSinceEpoch,
+            folderTreeUri: 'content://tree/Downloads',
+            folderLabel: 'Downloads',
+            wifiOnly: true,
+            hasFolderPermission: true,
+            isOnWifi: true,
+            brandParserKey: 'samsung',
+            wrongFolder: true,
+            lastSyncSummary: 'Wrong folder, please select Recordings/Call',
+          );
+        final store = _InMemorySessionStore();
+        final user = _makeUser(enabledModules: const ['dashboard', 'call_tracking']);
+        await store.save(accessToken: 'tok', refreshToken: 'ref', user: user.toJson());
+
+        final api = ApiClient(
+          sessionStore: store,
+          httpClient: MockClient((req) async {
+            final p = req.url.path;
+            if (p.endsWith('/call-tracking/consent')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'hasActiveConsent': true,
+                    'activeConsent': {'id': 'c-1', 'acceptedAt': enrolledAt.toIso8601String()},
+                    'devices': [
+                      {
+                        'id': 'dev-1',
+                        'deviceIdentifier': 'android-test-dev-01',
+                        'selectedOfficeSim': 'SIM 1',
+                        'selectedSimSlot': 1,
+                        'isActive': true,
+                        'createdAt': enrolledAt.toIso8601String(),
+                      },
+                    ],
+                  },
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/recordings/consent')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'companyEnabled': true,
+                    'wifiOnlyDefault': true,
+                    'retentionDays': 30,
+                    'hasActiveRecordingConsent': true,
+                    'activeConsent': {
+                      'id': 'rc-1',
+                      'acceptedAt': enrolledAt.toIso8601String(),
+                      'folderLabel': 'Recordings/Call',
+                      'wifiOnly': true,
+                    },
+                  },
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/summary')) {
+              return http.Response(jsonEncode({'success': true, 'data': {'kpis': {}}}), 200);
+            }
+            return http.Response(jsonEncode({'success': true, 'data': []}), 200);
+          }),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              secureStoreProvider.overrideWithValue(store),
+              apiClientProvider.overrideWithValue(api),
+              callTrackingIsAndroidProvider.overrideWithValue(true),
+              callTrackingNativeBridgeProvider.overrideWithValue(bridge),
+              authControllerProvider.overrideWith(() => _FakeAuthController(user)),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const Scaffold(body: CallTrackingScreen()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final verticalScroll = find.byType(Scrollable).first;
+
+        // 1. Wrong folder shows exact required message
+        final wrongBanner = find.byKey(const ValueKey('call_recording_wrong_folder_banner'));
+        await tester.scrollUntilVisible(wrongBanner, 200, scrollable: verticalScroll);
+        await tester.pumpAndSettle();
+        expect(find.text('Wrong folder, please select Recordings/Call'), findsOneWidget);
+
+        // 2. Sync on valid folder displays simple Found / Uploaded / Skipped & why summary
+        final syncBtn = find.byKey(const ValueKey('call_recording_sync_now_btn'));
+        await tester.scrollUntilVisible(syncBtn, 200, scrollable: verticalScroll);
+        await tester.pumpAndSettle();
+        await tester.tap(syncBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.textContaining('Found 3 · Uploaded 1 · Skipped 2 (1 before consent, 1 no matching office SIM call)'),
+          findsWidgets,
+        );
+      },
+    );
   });
 }

@@ -805,13 +805,21 @@ class CallTrackingController extends Notifier<CallTrackingState> {
       );
 
       final recConsent = await _repo.getRecordingConsentStatus();
+      // Immediately scan the newly selected folder so wrong-folder warnings or
+      // simple found/uploaded/skipped status appear right away.
+      final scanOutcome = await _bridge.syncRecordingsNow();
       final recLocal = await _bridge.getRecordingStatus();
       state = state.copyWith(
         isRecordingBusy: false,
         recordingConsent: recConsent,
         recordingLocal: recLocal,
-        notice:
-            'Call Recording Sync enabled for "${picked.folderLabel}" (${accepted.wifiOnly ? 'Wi-Fi only' : 'Wi-Fi & Mobile Data'}). Only new office SIM calls made after now will upload. Files are never deleted from your phone.',
+        notice: scanOutcome.wrongFolder
+            ? null
+            : 'Call Recording Sync enabled for "${recLocal.folderLabel.isNotEmpty ? recLocal.folderLabel : picked.folderLabel}" (${accepted.wifiOnly ? 'Wi-Fi only' : 'Wi-Fi & Mobile Data'}).',
+        error: scanOutcome.wrongFolder
+            ? 'Wrong folder, please select Recordings/Call'
+            : null,
+        clearError: !scanOutcome.wrongFolder,
       );
     } catch (e) {
       state = state.copyWith(
@@ -873,24 +881,27 @@ class CallTrackingController extends Notifier<CallTrackingState> {
       final recLocal = await _bridge.getRecordingStatus();
 
       String? notice;
-      if (result.stoppedByServer) {
+      if (result.wrongFolder) {
+        notice = null;
+      } else if (result.stoppedByServer) {
         notice = 'Call recording sync was turned off by your company or withdrawn.';
+      } else if (result.summary.isNotEmpty) {
+        notice = result.summary;
       } else if (result.waitingForWifi) {
         notice = 'Waiting for Wi-Fi to upload call recordings.';
       } else if (result.success) {
-        notice = result.uploadedCount > 0
-            ? 'Uploaded ${result.uploadedCount} call recording(s).'
-            : (result.skippedAmbiguous > 0
-                ? 'Skipped ${result.skippedAmbiguous} ambiguous recording(s) to prevent wrong attachment.'
-                : 'No new matched office SIM call recordings to upload.');
+        notice =
+            'Found ${result.foundCount} · Uploaded ${result.uploadedCount} · Skipped ${result.skippedCount}';
       }
 
       state = state.copyWith(
         isRecordingSyncing: false,
         recordingLocal: recLocal,
         notice: notice,
-        error: result.success || result.waitingForWifi ? null : result.error,
-        clearError: result.success || result.waitingForWifi,
+        error: result.wrongFolder
+            ? 'Wrong folder, please select Recordings/Call'
+            : (result.success || result.waitingForWifi ? null : result.error),
+        clearError: !result.wrongFolder && (result.success || result.waitingForWifi),
       );
       await refreshDashboardData();
     } catch (e) {

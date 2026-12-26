@@ -12,6 +12,8 @@ internal data class CallRecordingLocalConfig(
     val wifiOnly: Boolean,
     val lastSyncAtMs: Long,
     val lastError: String?,
+    val lastSyncSummary: String?,
+    val wrongFolder: Boolean,
     val pendingCount: Int
 )
 
@@ -24,6 +26,8 @@ internal object CallRecordingNativeStore {
     private const val KEY_WIFI_ONLY = "rec_wifi_only"
     private const val KEY_LAST_SYNC_AT_MS = "rec_last_sync_at_ms"
     private const val KEY_LAST_ERROR = "rec_last_error"
+    private const val KEY_LAST_SYNC_SUMMARY = "rec_last_sync_summary"
+    private const val KEY_WRONG_FOLDER = "rec_wrong_folder"
     private const val KEY_UPLOADED_FILE_KEYS = "rec_uploaded_file_keys"
     private const val KEY_PENDING_RECORDINGS = "rec_pending_recordings"
     private const val MAX_UPLOADED_KEYS = 500
@@ -51,6 +55,8 @@ internal object CallRecordingNativeStore {
             wifiOnly = p.getBoolean(KEY_WIFI_ONLY, true),
             lastSyncAtMs = p.getLong(KEY_LAST_SYNC_AT_MS, 0L),
             lastError = p.getString(KEY_LAST_ERROR, null),
+            lastSyncSummary = p.getString(KEY_LAST_SYNC_SUMMARY, null),
+            wrongFolder = p.getBoolean(KEY_WRONG_FOLDER, false),
             pendingCount = readPendingRecordings(context).size
         )
     }
@@ -71,7 +77,9 @@ internal object CallRecordingNativeStore {
             .putString(KEY_FOLDER_TREE_URI, folderTreeUri.trim())
             .putString(KEY_FOLDER_LABEL, folderLabel.trim())
             .putBoolean(KEY_WIFI_ONLY, wifiOnly)
+            .putBoolean(KEY_WRONG_FOLDER, false)
             .remove(KEY_LAST_ERROR)
+            .remove(KEY_LAST_SYNC_SUMMARY)
         if (prevConsent > 0L && consentAcceptedAtMs > prevConsent) {
             ed.putString(KEY_PENDING_RECORDINGS, "[]")
         }
@@ -83,7 +91,10 @@ internal object CallRecordingNativeStore {
         context: Context,
         lastSyncAtMs: Long? = null,
         lastError: String? = null,
-        clearError: Boolean = false
+        clearError: Boolean = false,
+        lastSyncSummary: String? = null,
+        wrongFolder: Boolean? = null,
+        resolvedFolderLabel: String? = null
     ) {
         val ed = prefs(context).edit()
         if (lastSyncAtMs != null && lastSyncAtMs > 0L) {
@@ -93,6 +104,15 @@ internal object CallRecordingNativeStore {
             ed.remove(KEY_LAST_ERROR)
         } else if (lastError != null) {
             ed.putString(KEY_LAST_ERROR, lastError)
+        }
+        if (lastSyncSummary != null) {
+            ed.putString(KEY_LAST_SYNC_SUMMARY, lastSyncSummary)
+        }
+        if (wrongFolder != null) {
+            ed.putBoolean(KEY_WRONG_FOLDER, wrongFolder)
+        }
+        if (!resolvedFolderLabel.isNullOrBlank()) {
+            ed.putString(KEY_FOLDER_LABEL, resolvedFolderLabel.trim())
         }
         ed.commit()
     }

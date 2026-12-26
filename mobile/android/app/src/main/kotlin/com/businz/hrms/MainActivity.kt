@@ -416,11 +416,15 @@ class MainActivity : FlutterActivity() {
                             result.success(
                                 mapOf(
                                     "success" to outcome.success,
+                                    "foundCount" to outcome.foundCount,
                                     "uploadedCount" to outcome.uploadedCount,
+                                    "skippedCount" to outcome.skippedCount,
                                     "pendingCount" to outcome.pendingCount,
                                     "skippedAmbiguous" to outcome.skippedAmbiguous,
+                                    "wrongFolder" to outcome.wrongFolder,
                                     "waitingForWifi" to outcome.waitingForWifi,
                                     "stoppedByServer" to outcome.stoppedByServer,
+                                    "summary" to outcome.summary,
                                     "error" to outcome.error
                                 )
                             )
@@ -440,6 +444,8 @@ class MainActivity : FlutterActivity() {
                             "wifiOnly" to cfg.wifiOnly,
                             "lastSyncAtMs" to cfg.lastSyncAtMs,
                             "lastError" to cfg.lastError,
+                            "lastSyncSummary" to cfg.lastSyncSummary,
+                            "wrongFolder" to cfg.wrongFolder,
                             "pendingCount" to cfg.pendingCount,
                             "hasFolderPermission" to CallRecordingEngine.hasPersistedFolderPermission(
                                 applicationContext,
@@ -819,7 +825,7 @@ class MainActivity : FlutterActivity() {
                     treeUri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
-                val label = CallRecordingEngine.extractFriendlyFolderLabel(treeUri)
+                val label = CallRecordingEngine.resolveEffectiveFolderLabel(applicationContext, treeUri)
                 result.success(
                     mapOf(
                         "treeUri" to treeUri.toString(),

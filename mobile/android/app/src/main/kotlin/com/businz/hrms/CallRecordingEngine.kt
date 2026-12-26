@@ -27,12 +27,24 @@ import java.util.concurrent.TimeUnit
 
 internal data class CallRecordingSyncOutcome(
     val success: Boolean,
+    val foundCount: Int,
     val uploadedCount: Int,
+    val skippedCount: Int,
     val pendingCount: Int,
     val skippedAmbiguous: Int,
+    val wrongFolder: Boolean,
     val waitingForWifi: Boolean,
     val stoppedByServer: Boolean,
+    val summary: String,
     val error: String?
+)
+
+internal data class FolderScanResult(
+    val effectiveFolderLabel: String,
+    val usedCallSubfolder: Boolean,
+    val totalAudioFilesInFolder: Int,
+    val preConsentCount: Int,
+    val candidateFiles: List<CandidateRecordingFile>
 )
 
 /**
@@ -45,11 +57,48 @@ internal data class CallRecordingSyncOutcome(
  * - Wi-Fi only by default (auto-queues with WorkManager NetworkType.UNMETERED retry).
  */
 internal object CallRecordingEngine {
+    const val WRONG_FOLDER_MESSAGE = "Wrong folder, please select Recordings/Call"
     private const val WORK_NAME_RECORDING_SYNC = "businz_call_recording_sync"
     private const val MAX_FILE_BYTES = 25L * 1024L * 1024L
     private val ALLOWED_EXTS = setOf(
         "m4a", "mp4", "mp3", "aac", "amr", "awb", "3gp", "3gpp", "ogg", "opus", "wav", "flac"
     )
+    private val CALL_SUBFOLDER_NAMES = setOf(
+        "call", "calls", "call recordings", "call_recordings", "callrecording", "call record"
+    )
+
+    internal fun buildSyncSummary(
+        foundCount: Int,
+        uploadedCount: Int,
+        skippedAlreadyUploaded: Int = 0,
+        skippedPreConsent: Int = 0,
+        skippedNoMatch: Int = 0,
+        skippedAmbiguous: Int = 0,
+        skippedExcluded: Int = 0,
+        wrongFolder: Boolean = false,
+        waitingForWifi: Boolean = false
+    ): String {
+        if (wrongFolder) return WRONG_FOLDER_MESSAGE
+        if (waitingForWifi) {
+            return if (foundCount > 0) {
+                "Found $foundCount · Waiting for Wi-Fi to upload"
+            } else {
+                "Waiting for Wi-Fi to check and upload recordings"
+            }
+        }
+        val totalSkipped =
+            skippedAlreadyUploaded + skippedPreConsent + skippedNoMatch + skippedAmbiguous + skippedExcluded
+        if (totalSkipped <= 0) {
+            return "Found $foundCount · Uploaded $uploadedCount · Skipped 0"
+        }
+        val reasons = mutableListOf<String>()
+        if (skippedAlreadyUploaded > 0) reasons.add("$skippedAlreadyUploaded already uploaded")
+        if (skippedPreConsent > 0) reasons.add("$skippedPreConsent before consent")
+        if (skippedExcluded > 0) reasons.add("$skippedExcluded excluded number")
+        if (skippedAmbiguous > 0) reasons.add("$skippedAmbiguous matched 2+ calls")
+        if (skippedNoMatch > 0) reasons.add("$skippedNoMatch no matching office SIM call")
+        return "Found $foundCount · Uploaded $uploadedCount · Skipped $totalSkipped (${reasons.joinToString(", ")})"
+    }
 
     fun isOnWifi(context: Context): Boolean {
         return try {
@@ -82,6 +131,66 @@ internal object CallRecordingEngine {
             if (afterColon.isNotEmpty()) afterColon else "Selected Recording Folder"
         } catch (_: Exception) {
             treeUri.lastPathSegment?.substringAfter(':') ?: "Selected Recording Folder"
+        }
+    }
+
+    /**
+     * If the employee picked the parent "Recordings" folder, detects its "Call"
+     * subfolder automatically (read-only) and returns "Recordings/Call".
+     */
+    fun resolveEffectiveFolderLabel(context: Context, treeUri: Uri): String {
+        val baseLabel = extractFriendlyFolderLabel(treeUri)
+        val sub = findCallSubfolderDocId(context, treeUri)
+        return if (sub != null) {
+            val baseTrim = baseLabel.trimEnd('/')
+            if (baseTrim.lowercase(Locale.US).endsWith("/${sub.second.lowercase(Locale.US)}")) {
+                baseTrim
+            } else {
+                "$baseTrim/${sub.second}"
+            }
+        } else {
+            baseLabel
+        }
+    }
+
+    private fun findCallSubfolderDocId(context: Context, treeUri: Uri): Pair<String, String>? {
+        return try {
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val rootLabelLower = extractFriendlyFolderLabel(treeUri).trimEnd('/').lowercase(Locale.US)
+            // Already inside a Call folder -> scan directly
+            if (rootLabelLower == "call" || rootLabelLower.endsWith("/call")) {
+                return null
+            }
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootDocId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            )
+            var exactCall: Pair<String, String>? = null
+            var fallbackCall: Pair<String, String>? = null
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+                val idxId = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val idxName = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val idxMime = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                while (c.moveToNext()) {
+                    if (idxId < 0 || idxName < 0 || idxMime < 0) continue
+                    val mime = c.getString(idxMime) ?: ""
+                    if (mime != DocumentsContract.Document.MIME_TYPE_DIR) continue
+                    val name = c.getString(idxName)?.trim().orEmpty()
+                    val docId = c.getString(idxId) ?: continue
+                    val lower = name.lowercase(Locale.US)
+                    if (lower == "call") {
+                        exactCall = Pair(docId, name)
+                        break
+                    } else if (CALL_SUBFOLDER_NAMES.contains(lower) && fallbackCall == null) {
+                        fallbackCall = Pair(docId, name)
+                    }
+                }
+            }
+            exactCall ?: fallbackCall
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -139,16 +248,34 @@ internal object CallRecordingEngine {
         return 0L
     }
 
-    private fun listAudioFilesInTree(
+    private fun scanAudioFilesInTree(
         context: Context,
         treeUriStr: String,
         minTimestampMs: Long
-    ): List<CandidateRecordingFile> {
+    ): FolderScanResult {
         val results = mutableListOf<CandidateRecordingFile>()
+        var totalAudioFilesInFolder = 0
+        var preConsentCount = 0
+        var effectiveLabel = "Selected Recording Folder"
+        var usedSubfolder = false
+
         try {
             val treeUri = Uri.parse(treeUriStr)
-            val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
-            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val baseLabel = extractFriendlyFolderLabel(treeUri)
+            effectiveLabel = baseLabel
+
+            // Auto-descend into "Call" subfolder when employee picked parent "Recordings" folder
+            val callSubfolder = findCallSubfolderDocId(context, treeUri)
+            val targetDocId = if (callSubfolder != null) {
+                usedSubfolder = true
+                effectiveLabel = "${baseLabel.trimEnd('/')}/${callSubfolder.second}"
+                callSubfolder.first
+            } else {
+                rootDocId
+            }
+
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, targetDocId)
             val projection = arrayOf(
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -178,8 +305,13 @@ internal object CallRecordingEngine {
                     val size = if (idxSize >= 0) c.getLong(idxSize) else 0L
                     if (size <= 0L || size > MAX_FILE_BYTES) continue
 
+                    totalAudioFilesInFolder++
+
                     val lastMod = if (idxMod >= 0) c.getLong(idxMod) else 0L
-                    if (lastMod > 0L && lastMod < minTimestampMs - 120_000L) continue
+                    if (lastMod > 0L && lastMod < minTimestampMs - 120_000L) {
+                        preConsentCount++
+                        continue
+                    }
 
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                     val durationSec = readAudioDurationSeconds(context, docUri)
@@ -197,7 +329,13 @@ internal object CallRecordingEngine {
             }
         } catch (_: Exception) {
         }
-        return results.sortedBy { it.lastModifiedMs }
+        return FolderScanResult(
+            effectiveFolderLabel = effectiveLabel,
+            usedCallSubfolder = usedSubfolder,
+            totalAudioFilesInFolder = totalAudioFilesInFolder,
+            preConsentCount = preConsentCount,
+            candidateFiles = results.sortedBy { it.lastModifiedMs }
+        )
     }
 
     private fun resolveAudioMime(ext: String, detected: String): String {
@@ -242,42 +380,106 @@ internal object CallRecordingEngine {
         if (!ctConfig.trackingActive || !recConfig.enabled || recConfig.folderTreeUri.isBlank()) {
             return CallRecordingSyncOutcome(
                 success = false,
+                foundCount = 0,
                 uploadedCount = 0,
+                skippedCount = 0,
                 pendingCount = recConfig.pendingCount,
                 skippedAmbiguous = 0,
+                wrongFolder = false,
                 waitingForWifi = false,
                 stoppedByServer = false,
+                summary = "Call recording sync is turned off.",
                 error = "Call recording sync is not enabled."
             )
         }
 
         if (!hasPersistedFolderPermission(context, recConfig.folderTreeUri)) {
-            val err = "Recording folder permission expired. Please pick your dialer folder again."
-            CallRecordingNativeStore.updateSyncState(context, lastError = err)
+            val err = "Recording folder permission expired. Please pick Recordings/Call again."
+            CallRecordingNativeStore.updateSyncState(
+                context,
+                lastError = err,
+                lastSyncSummary = err,
+                wrongFolder = true
+            )
             return CallRecordingSyncOutcome(
                 success = false,
+                foundCount = 0,
                 uploadedCount = 0,
+                skippedCount = 0,
                 pendingCount = recConfig.pendingCount,
                 skippedAmbiguous = 0,
+                wrongFolder = true,
                 waitingForWifi = false,
                 stoppedByServer = false,
+                summary = err,
                 error = err
+            )
+        }
+
+        // First scan folder (read-only, works offline too!) so we can auto-detect
+        // Recordings/Call and warn immediately if the wrong folder was selected.
+        val initialScan = scanAudioFilesInTree(
+            context = context,
+            treeUriStr = recConfig.folderTreeUri,
+            minTimestampMs = recConfig.consentAcceptedAtMs
+        )
+        if (initialScan.usedCallSubfolder && initialScan.effectiveFolderLabel.isNotBlank()) {
+            CallRecordingNativeStore.updateSyncState(
+                context,
+                resolvedFolderLabel = initialScan.effectiveFolderLabel
+            )
+        }
+
+        if (initialScan.totalAudioFilesInFolder == 0) {
+            CallRecordingNativeStore.updateSyncState(
+                context,
+                lastSyncAtMs = System.currentTimeMillis(),
+                lastError = WRONG_FOLDER_MESSAGE,
+                lastSyncSummary = WRONG_FOLDER_MESSAGE,
+                wrongFolder = true,
+                resolvedFolderLabel = initialScan.effectiveFolderLabel
+            )
+            return CallRecordingSyncOutcome(
+                success = false,
+                foundCount = 0,
+                uploadedCount = 0,
+                skippedCount = 0,
+                pendingCount = 0,
+                skippedAmbiguous = 0,
+                wrongFolder = true,
+                waitingForWifi = false,
+                stoppedByServer = false,
+                summary = WRONG_FOLDER_MESSAGE,
+                error = WRONG_FOLDER_MESSAGE
             )
         }
 
         // Enforce Wi-Fi only upload by default
         if (recConfig.wifiOnly && !isOnWifi(context)) {
             scheduleRecordingSync(context, delaySeconds = 15L, wifiOnly = true)
-            val msg = "Waiting for Wi-Fi to upload call recordings."
-            CallRecordingNativeStore.updateSyncState(context, lastError = msg)
+            val summary = buildSyncSummary(
+                foundCount = initialScan.candidateFiles.size,
+                uploadedCount = 0,
+                waitingForWifi = true
+            )
+            CallRecordingNativeStore.updateSyncState(
+                context,
+                lastError = summary,
+                lastSyncSummary = summary,
+                wrongFolder = false
+            )
             return CallRecordingSyncOutcome(
                 success = false,
+                foundCount = initialScan.candidateFiles.size,
                 uploadedCount = 0,
-                pendingCount = recConfig.pendingCount,
+                skippedCount = 0,
+                pendingCount = initialScan.candidateFiles.size,
                 skippedAmbiguous = 0,
+                wrongFolder = false,
                 waitingForWifi = true,
                 stoppedByServer = false,
-                error = msg
+                summary = summary,
+                error = summary
             )
         }
 
@@ -302,28 +504,42 @@ internal object CallRecordingEngine {
         ) {
             cancelRecordingSyncWork(context)
             CallRecordingNativeStore.clearRecordingConfigAndPending(context)
+            val msg = "Recording sync disabled by company policy or consent withdrawal."
             return CallRecordingSyncOutcome(
                 success = false,
+                foundCount = 0,
                 uploadedCount = 0,
+                skippedCount = 0,
                 pendingCount = 0,
                 skippedAmbiguous = 0,
+                wrongFolder = false,
                 waitingForWifi = false,
                 stoppedByServer = true,
-                error = "Recording sync disabled by company policy or consent withdrawal."
+                summary = msg,
+                error = msg
             )
         }
 
         if (eligibleResp.first !in 200..299) {
             scheduleRecordingSync(context, delaySeconds = 30L, wifiOnly = recConfig.wifiOnly)
             val err = "Recording sync delayed — will retry automatically."
-            CallRecordingNativeStore.updateSyncState(context, lastError = err)
+            CallRecordingNativeStore.updateSyncState(
+                context,
+                lastError = err,
+                lastSyncSummary = err,
+                wrongFolder = false
+            )
             return CallRecordingSyncOutcome(
                 success = false,
+                foundCount = initialScan.candidateFiles.size,
                 uploadedCount = 0,
+                skippedCount = 0,
                 pendingCount = recConfig.pendingCount,
                 skippedAmbiguous = 0,
+                wrongFolder = false,
                 waitingForWifi = false,
                 stoppedByServer = false,
+                summary = err,
                 error = err
             )
         }
@@ -332,21 +548,29 @@ internal object CallRecordingEngine {
             JSONObject(eligibleResp.second).optJSONObject("data")
         } catch (_: Exception) {
             null
-        } ?: return CallRecordingSyncOutcome(false, 0, recConfig.pendingCount, 0, false, false, "Invalid server response")
+        } ?: return CallRecordingSyncOutcome(
+            false, 0, 0, 0, recConfig.pendingCount, 0, false, false, false,
+            "Invalid server response", "Invalid server response"
+        )
 
         val companyEnabled = parsedJson.optBoolean("companyEnabled", false)
         val hasServerConsent = parsedJson.optBoolean("hasActiveRecordingConsent", false)
         if (!companyEnabled || !hasServerConsent) {
             cancelRecordingSyncWork(context)
             CallRecordingNativeStore.clearRecordingConfigAndPending(context)
+            val msg = "Call recording sync is turned off."
             return CallRecordingSyncOutcome(
                 success = false,
+                foundCount = 0,
                 uploadedCount = 0,
+                skippedCount = 0,
                 pendingCount = 0,
                 skippedAmbiguous = 0,
+                wrongFolder = false,
                 waitingForWifi = false,
                 stoppedByServer = true,
-                error = "Call recording sync is turned off."
+                summary = msg,
+                error = msg
             )
         }
 
@@ -375,30 +599,39 @@ internal object CallRecordingEngine {
             }
         }
 
-        if (eligibleCalls.isEmpty()) {
-            val nowMs = System.currentTimeMillis()
-            CallRecordingNativeStore.updateSyncState(context, lastSyncAtMs = nowMs, clearError = true)
-            return CallRecordingSyncOutcome(true, 0, 0, 0, false, false, null)
-        }
-
         val uploadedKeys = CallRecordingNativeStore.readUploadedFileKeys(context)
-        val candidateFiles = listAudioFilesInTree(context, recConfig.folderTreeUri, effectiveConsentMs)
+        val scan = if (effectiveConsentMs > recConfig.consentAcceptedAtMs) {
+            scanAudioFilesInTree(context, recConfig.folderTreeUri, effectiveConsentMs)
+        } else {
+            initialScan
+        }
+        val candidateFiles = scan.candidateFiles
         val manufacturer = Build.MANUFACTURER?.trim().orEmpty()
         val matchedCallIdsInPass = HashSet<String>()
 
+        val foundCount = scan.totalAudioFilesInFolder
         var uploadedCount = 0
+        var skippedAlreadyUploaded = 0
+        var skippedPreConsent = scan.preConsentCount
+        var skippedNoMatch = 0
         var skippedAmbiguous = 0
         var failedCount = 0
 
         for (file in candidateFiles) {
             val fileKey = "${file.documentUri}|${file.sizeBytes}|${file.lastModifiedMs}"
-            if (uploadedKeys.contains(fileKey)) continue
+            if (uploadedKeys.contains(fileKey)) {
+                skippedAlreadyUploaded++
+                continue
+            }
 
             val remainingCalls = eligibleCalls.filter {
                 !matchedCallIdsInPass.contains(it.callLogId) &&
                     !uploadedKeys.contains("call:${it.callLogId}")
             }
-            if (remainingCalls.isEmpty()) break
+            if (remainingCalls.isEmpty()) {
+                skippedNoMatch++
+                continue
+            }
 
             when (
                 val match = CallRecordingMatcher.matchRecordingToCalls(
@@ -413,7 +646,11 @@ internal object CallRecordingEngine {
                     skippedAmbiguous++
                 }
                 is RecordingMatchResult.NoMatch -> {
-                    // Not a matched post-consent office SIM call — ignore cleanly
+                    if (match.reason.contains("pre-dates", ignoreCase = true)) {
+                        skippedPreConsent++
+                    } else {
+                        skippedNoMatch++
+                    }
                 }
                 is RecordingMatchResult.Matched -> {
                     val bytes = readBytesFromDocumentUri(context, file.documentUri) ?: continue
@@ -470,14 +707,19 @@ internal object CallRecordingEngine {
                     ) {
                         cancelRecordingSyncWork(context)
                         CallRecordingNativeStore.clearRecordingConfigAndPending(context)
+                        val msg = "Recording sync stopped by server policy."
                         return CallRecordingSyncOutcome(
                             success = false,
+                            foundCount = foundCount,
                             uploadedCount = uploadedCount,
+                            skippedCount = skippedAlreadyUploaded + skippedPreConsent + skippedNoMatch + skippedAmbiguous,
                             pendingCount = 0,
                             skippedAmbiguous = skippedAmbiguous,
+                            wrongFolder = false,
                             waitingForWifi = false,
                             stoppedByServer = true,
-                            error = "Recording sync stopped by server policy."
+                            summary = msg,
+                            error = msg
                         )
                     } else {
                         failedCount++
@@ -494,17 +736,37 @@ internal object CallRecordingEngine {
             }
         }
 
+        val totalSkipped =
+            skippedAlreadyUploaded + skippedPreConsent + skippedNoMatch + skippedAmbiguous
+        val summary = buildSyncSummary(
+            foundCount = foundCount,
+            uploadedCount = uploadedCount,
+            skippedAlreadyUploaded = skippedAlreadyUploaded,
+            skippedPreConsent = skippedPreConsent,
+            skippedNoMatch = skippedNoMatch,
+            skippedAmbiguous = skippedAmbiguous
+        )
+
         if (failedCount > 0) {
             scheduleRecordingSync(context, delaySeconds = 45L, wifiOnly = recConfig.wifiOnly)
-            val err = "$failedCount recording(s) waiting to retry."
-            CallRecordingNativeStore.updateSyncState(context, lastError = err)
+            val err = "$summary · $failedCount waiting to retry."
+            CallRecordingNativeStore.updateSyncState(
+                context,
+                lastError = err,
+                lastSyncSummary = err,
+                wrongFolder = false
+            )
             return CallRecordingSyncOutcome(
                 success = false,
+                foundCount = foundCount,
                 uploadedCount = uploadedCount,
+                skippedCount = totalSkipped,
                 pendingCount = failedCount,
                 skippedAmbiguous = skippedAmbiguous,
+                wrongFolder = false,
                 waitingForWifi = false,
                 stoppedByServer = false,
+                summary = err,
                 error = err
             )
         }
@@ -513,15 +775,22 @@ internal object CallRecordingEngine {
         CallRecordingNativeStore.updateSyncState(
             context,
             lastSyncAtMs = System.currentTimeMillis(),
-            clearError = true
+            clearError = true,
+            lastSyncSummary = summary,
+            wrongFolder = false,
+            resolvedFolderLabel = scan.effectiveFolderLabel
         )
         return CallRecordingSyncOutcome(
             success = true,
+            foundCount = foundCount,
             uploadedCount = uploadedCount,
+            skippedCount = totalSkipped,
             pendingCount = 0,
             skippedAmbiguous = skippedAmbiguous,
+            wrongFolder = false,
             waitingForWifi = false,
             stoppedByServer = false,
+            summary = summary,
             error = null
         )
     }

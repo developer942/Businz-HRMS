@@ -1533,6 +1533,60 @@ class _CallRecordingSyncCard extends StatelessWidget {
               'Uploads existing dialer recordings automatically after each office SIM call. Phone files are never deleted.',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11.8),
             ),
+            if (local.wrongFolder) ...[
+              const SizedBox(height: 8),
+              Container(
+                key: const ValueKey('call_recording_wrong_folder_banner'),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: AppTokens.dangerBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: AppTokens.danger.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: const Row(
+                  children: [
+                    Icon(
+                      Icons.folder_off_outlined,
+                      size: 16,
+                      color: AppTokens.danger,
+                    ),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Wrong folder, please select Recordings/Call',
+                        style: TextStyle(
+                          fontSize: 12.2,
+                          fontWeight: FontWeight.w700,
+                          color: AppTokens.danger,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ] else if (local.lastSyncSummary != null &&
+                local.lastSyncSummary!.trim().isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Container(
+                key: const ValueKey('call_recording_last_sync_summary'),
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: AppTokens.pastelFor(context, AppTokens.pastelBlue),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  'Last sync: ${local.lastSyncSummary!.trim()}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: AppTokens.brandDeep,
+                  ),
+                ),
+              ),
+            ],
             if (!local.hasFolderPermission) ...[
               const SizedBox(height: 6),
               const Text(
