@@ -712,6 +712,16 @@ export class CallTrackingRepository {
         );
       }
 
+      // A newly registered phone must NEVER upload historical calls made before
+      // THIS specific device was enrolled (device.created_at), even if the employee
+      // already had an older active consent from a previous/different phone.
+      const deviceCreatedMs = device.created_at
+        ? new Date(device.created_at).getTime()
+        : activeAcceptedMs;
+      const effectiveStartMs = Number.isNaN(deviceCreatedMs)
+        ? activeAcceptedMs
+        : Math.max(activeAcceptedMs, deviceCreatedMs);
+
       // 3. Pre-match WhatsApp CRM leads strictly within the SAME company using Indian last-10 digits
       const crmLeadByLast10 = new Map<string, string>();
       if (hasCrmContacts) {
@@ -760,13 +770,17 @@ export class CallTrackingRepository {
           continue;
         }
 
-        // Strict consent & gap check:
-        // NEVER accept any call started before the CURRENT active consent's accepted_at.
-        // If employee stopped tracking and re-enabled later, calls made during the stopped gap
-        // have startedMs < activeAcceptedMs and are strictly blocked here.
-        if (startedMs < activeAcceptedMs) {
+        // Strict consent, gap, and per-device enrollment check:
+        // NEVER accept any call started before max(activeConsent.accepted_at, device.created_at).
+        // 1) If employee stopped tracking and re-enabled later, calls during the stopped gap
+        //    have startedMs < activeAcceptedMs and are strictly blocked (rejectedConsentGap).
+        // 2) If employee switched to a brand-new phone, calls from before this phone was
+        //    registered have startedMs < deviceCreatedMs and are strictly blocked (rejectedPreConsent).
+        if (startedMs < effectiveStartMs) {
           const fellInStoppedGap =
-            priorWithdrawnConsents.length > 0 && startedMs >= firstConsentMs;
+            startedMs < activeAcceptedMs &&
+            priorWithdrawnConsents.length > 0 &&
+            startedMs >= firstConsentMs;
           if (fellInStoppedGap) {
             rejectedConsentGap++;
           } else {

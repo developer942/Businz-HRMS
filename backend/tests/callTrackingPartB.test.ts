@@ -433,8 +433,13 @@ describe('Call Tracking Part B — Daily Summary Report', () => {
     expect(ceo.metrics.targetCalls).toBe(20); // 2 tracked employees * 10/day
     expect(ceo.metrics.actualCalls).toBe(4);
     expect(ceo.metrics.phonesNotSyncedCount).toBe(1);
+    expect(ceo.incompleteDataWarning).toContain('Note:');
     expect(ceo.incompleteDataWarning).toContain('may be incomplete');
     expect(ceo.incompleteDataWarning).toContain('Bala SalesTwo');
+    expect(ceo.emailSample.text).toContain('Note: 1 phone has not synced today');
+    expect(ceo.emailSample.text).not.toContain('WARNING: Notice:');
+    expect(ceo.emailSample.html).toContain('Note: 1 phone has not synced today');
+    expect(ceo.emailSample.html).not.toContain('WARNING: Notice:');
 
     // Manager 1 gets ONLY team 1 (Arun SalesOne -> 3 calls, 0 unsynced phones, NO Bala data)
     const m1 = data.managerPreviews.find((m: any) => m.recipientEmployeeId === ids.mgr1A);

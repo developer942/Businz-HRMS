@@ -1217,4 +1217,77 @@ describe('Call Tracking Step 1: Migration 060, VRM Safety, Consent Gap, Phone-Re
     expect(exportLogsRes.status).toBe(200);
     expect(exportLogsRes.body.data.length).toBeGreaterThanOrEqual(8);
   }, 60_000);
+
+  // ==========================================================================
+  // 9. NEW PHONE SWITCH PROTECTION: NEVER UPLOAD HISTORICAL CALLS OLDER THAN
+  //    THE NEW DEVICE'S REGISTRATION TIME EVEN IF EMPLOYEE CONSENTED EARLIER
+  // ==========================================================================
+  it('9. blocks historical calls from before a new phone was registered even when employee already had an older active consent on another phone', async () => {
+    // Backdate Arun's active consent to 30 days ago (simulating an older phone or seeded consent)
+    const thirtyDaysAgoIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    await db.query(
+      `UPDATE public.call_consents
+       SET accepted_at = $1::timestamptz
+       WHERE company_id = 'company-a' AND employee_id = $2::uuid AND withdrawn_at IS NULL`,
+      [thirtyDaysAgoIso, VRM_TEAM_EMP_UUID]
+    );
+
+    // Employee now logs in on a BRAND-NEW phone and registers it today
+    const newPhoneReg = await callApi(app, 'POST', '/api/v1/call-tracking/devices/register', {
+      headers: { Authorization: `Bearer ${vrmEmpTeamToken}` },
+      body: {
+        deviceIdentifier: 'samsung-brand-new-phone-02',
+        phoneModel: 'samsung SM-S931B',
+        androidVersion: 'Android 17',
+        appVersion: '1.2.46+58',
+        selectedOfficeSim: 'SIM 1 · Jio True5G',
+        selectedSimSlot: 1,
+        selectedSimLabel: 'Jio True5G',
+      },
+    });
+    expect(newPhoneReg.status).toBe(200);
+    const newDeviceId = newPhoneReg.body.data.id;
+    const newDeviceCreatedMs = new Date(newPhoneReg.body.data.createdAt).getTime();
+
+    // Try uploading:
+    //  - 1 historical call from 5 days ago (after 30-day-old consent, BEFORE new phone registration!)
+    //  - 1 historical call from 22 minutes ago (still BEFORE new phone registration!)
+    //  - 1 genuine new call made AFTER new phone registration
+    const batchRes = await callApi(app, 'POST', '/api/v1/call-tracking/calls/batch', {
+      headers: { Authorization: `Bearer ${vrmEmpTeamToken}` },
+      body: {
+        deviceId: newDeviceId,
+        calls: [
+          {
+            deviceCallId: '9001',
+            phoneNumber: '+91 90001 11111',
+            callType: 'outgoing',
+            startedAt: new Date(newDeviceCreatedMs - 5 * 24 * 60 * 60 * 1000).toISOString(),
+            durationSeconds: 75,
+            simSlot: 'SIM 1',
+          },
+          {
+            deviceCallId: '9002',
+            phoneNumber: '+91 90002 22222',
+            callType: 'incoming',
+            startedAt: new Date(newDeviceCreatedMs - 22 * 60 * 1000).toISOString(),
+            durationSeconds: 40,
+            simSlot: 'SIM 1',
+          },
+          {
+            deviceCallId: '9003',
+            phoneNumber: '+91 90003 33333',
+            callType: 'outgoing',
+            startedAt: new Date(newDeviceCreatedMs + 1_500).toISOString(),
+            durationSeconds: 55,
+            simSlot: 'SIM 1',
+          },
+        ],
+      },
+    });
+    expect(batchRes.status).toBe(200);
+    expect(batchRes.body.data.inserted).toBe(1);
+    expect(batchRes.body.data.rejectedPreConsent).toBe(2);
+    expect(batchRes.body.data.rejectedWrongSim).toBe(0);
+  });
 });

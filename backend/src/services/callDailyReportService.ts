@@ -665,7 +665,7 @@ export class CallDailyReportService {
     const moreCount = phonesNotSyncedCount > 5 ? ` +${phonesNotSyncedCount - 5} more` : '';
     const incompleteDataWarning =
       phonesNotSyncedCount > 0
-        ? `Notice: ${phonesNotSyncedCount} phone${phonesNotSyncedCount > 1 ? 's have' : ' has'} not synced today (${unsyncedNames}${moreCount}). Call numbers in this report may be incomplete.`
+        ? `Note: ${phonesNotSyncedCount} phone${phonesNotSyncedCount > 1 ? 's have' : ' has'} not synced today (${unsyncedNames}${moreCount}). Call numbers in this report may be incomplete.`
         : null;
 
     const scopeLabel =
@@ -788,7 +788,7 @@ export class CallDailyReportService {
     ];
 
     if (p.incompleteDataWarning) {
-      lines.push('', `WARNING: ${p.incompleteDataWarning}`);
+      lines.push('', p.incompleteDataWarning);
     }
 
     if (p.employeeBreakdown.length > 0) {
@@ -861,7 +861,7 @@ export class CallDailyReportService {
           ${
             p.incompleteDataWarning
               ? `<div style="margin-bottom:16px;padding:12px 14px;border-radius:10px;background:#FFFBEB;border:1px solid #FDE68A;color:#92400E;font-size:13px;font-weight:600;">
-                  ⚠️ ${escapeHtml(p.incompleteDataWarning)}
+                  ${escapeHtml(p.incompleteDataWarning)}
                 </div>`
               : ''
           }

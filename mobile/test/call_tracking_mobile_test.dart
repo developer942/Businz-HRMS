@@ -696,4 +696,152 @@ void main() {
       }
     });
   });
+
+  group('New phone privacy guard — never pull pre-enrollment call history', () {
+    testWidgets(
+      'shows Consent screen on a new phone and arms sync from new device createdAt instead of an older consent from another device',
+      (tester) async {
+        final bridge = _FakeCallTrackingBridge();
+        final store = _InMemorySessionStore();
+        final user = _makeUser(enabledModules: const ['dashboard', 'call_tracking']);
+        await store.save(accessToken: 'tok-new', refreshToken: 'ref-new', user: user.toJson());
+
+        final oldConsentDate = DateTime.now().toUtc().subtract(const Duration(days: 30));
+        final newDeviceCreatedAt = DateTime.now().toUtc();
+
+        final api = ApiClient(
+          sessionStore: store,
+          httpClient: MockClient((req) async {
+            final path = req.url.path;
+            if (path.endsWith('/call-tracking/consent')) {
+              // Server already has a 30-day-old consent from a DIFFERENT phone
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'hasActiveConsent': true,
+                    'activeConsent': {
+                      'id': 'old-consent-id',
+                      'consentVersion': '1.0',
+                      'acceptedAt': oldConsentDate.toIso8601String(),
+                      'deviceId': 'other-phone-db-id',
+                    },
+                    'devices': [
+                      {
+                        'id': 'other-phone-db-id',
+                        'deviceIdentifier': 'local-demo-other-phone',
+                        'phoneModel': 'Old Demo Phone',
+                        'selectedOfficeSim': 'SIM 1',
+                        'selectedSimSlot': 1,
+                        'selectedSimLabel': 'Airtel',
+                        'isActive': true,
+                        'createdAt': oldConsentDate.toIso8601String(),
+                      },
+                    ],
+                  },
+                }),
+                200,
+              );
+            }
+            if (path.endsWith('/call-tracking/consent/accept')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'id': 'old-consent-id',
+                    'consentVersion': '1.0',
+                    'acceptedAt': oldConsentDate.toIso8601String(),
+                  },
+                }),
+                201,
+              );
+            }
+            if (path.endsWith('/call-tracking/devices/register')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'id': 'brand-new-samsung-db-id',
+                    'deviceIdentifier': 'android-test-device-1',
+                    'phoneModel': 'Samsung Galaxy',
+                    'selectedOfficeSim': 'SIM 1 · Airtel',
+                    'selectedSimSlot': 1,
+                    'selectedSimLabel': 'Airtel (Office)',
+                    'isActive': true,
+                    'createdAt': newDeviceCreatedAt.toIso8601String(),
+                  },
+                }),
+                200,
+              );
+            }
+            if (path.endsWith('/call-tracking/summary')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'kpis': {
+                      'totalCalls': 0,
+                      'incomingCalls': 0,
+                      'outgoingCalls': 0,
+                      'missedCalls': 0,
+                      'connectedCalls': 0,
+                      'totalTalkTimeSeconds': 0,
+                    },
+                  },
+                }),
+                200,
+              );
+            }
+            if (path.endsWith('/call-tracking/calls')) {
+              return http.Response(jsonEncode({'success': true, 'data': []}), 200);
+            }
+            return http.Response(jsonEncode({'success': true, 'data': {}}), 200);
+          }),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              secureStoreProvider.overrideWithValue(store),
+              apiClientProvider.overrideWithValue(api),
+              callTrackingIsAndroidProvider.overrideWithValue(true),
+              callTrackingNativeBridgeProvider.overrideWithValue(bridge),
+              authControllerProvider.overrideWith(() => _FakeAuthController(user)),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const Scaffold(body: CallTrackingScreen()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Brand-new phone MUST show Consent screen first (must NOT skip past consent!)
+        expect(find.text('Call Tracking Consent'), findsOneWidget);
+        expect(bridge.events.contains('configureAndStartSync'), isFalse);
+
+        // 2. Accept consent -> SIM picker -> Confirm SIM 1
+        final acceptBtn = find.byKey(const ValueKey('call_tracking_accept_consent_btn'));
+        await tester.ensureVisible(acceptBtn);
+        await tester.tap(acceptBtn);
+        await tester.pumpAndSettle();
+
+        final simBtn = find.byKey(const ValueKey('call_tracking_confirm_sim_btn'));
+        await tester.ensureVisible(simBtn);
+        await tester.tap(simBtn);
+        await tester.pumpAndSettle();
+
+        // 3. Native engine MUST be armed with >= newDeviceCreatedAt (NEVER the 30-day-old consent!)
+        expect(bridge.localStatus.trackingActive, isTrue);
+        expect(
+          bridge.localStatus.consentAcceptedAtMs,
+          greaterThanOrEqualTo(newDeviceCreatedAt.millisecondsSinceEpoch),
+        );
+        expect(
+          bridge.localStatus.consentAcceptedAtMs,
+          greaterThan(oldConsentDate.millisecondsSinceEpoch),
+        );
+      },
+    );
+  });
 }

@@ -157,6 +157,7 @@ class CallDeviceRecordModel {
     required this.selectedSimLabel,
     required this.lastSyncAt,
     required this.isActive,
+    this.createdAt,
   });
 
   final String id;
@@ -167,8 +168,10 @@ class CallDeviceRecordModel {
   final String? selectedSimLabel;
   final String? lastSyncAt;
   final bool isActive;
+  final DateTime? createdAt;
 
   factory CallDeviceRecordModel.fromJson(Map<String, dynamic> json) {
+    final createdRaw = json['createdAt']?.toString();
     return CallDeviceRecordModel(
       id: (json['id'] ?? '').toString(),
       deviceIdentifier: (json['deviceIdentifier'] ?? '').toString(),
@@ -180,6 +183,7 @@ class CallDeviceRecordModel {
       selectedSimLabel: json['selectedSimLabel']?.toString(),
       lastSyncAt: json['lastSyncAt']?.toString(),
       isActive: json['isActive'] == true,
+      createdAt: createdRaw != null ? DateTime.tryParse(createdRaw) : null,
     );
   }
 }

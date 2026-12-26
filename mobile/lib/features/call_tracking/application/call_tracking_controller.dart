@@ -182,8 +182,23 @@ class CallTrackingController extends Notifier<CallTrackingState> {
       }
 
       final consent = await _repo.getConsentStatus();
-      if (!consent.hasActiveConsent) {
-        if (local.trackingActive) {
+      // Check whether THIS specific phone has already been registered on the server
+      CallDeviceRecordModel? matchingDevice;
+      for (final d in consent.devices) {
+        if (d.deviceIdentifier == devInfo.deviceIdentifier &&
+            d.selectedSimSlot != null &&
+            (d.selectedSimSlot == 1 || d.selectedSimSlot == 2)) {
+          matchingDevice = d;
+          break;
+        }
+      }
+
+      // If there is no active consent OR this is a brand-new phone not yet enrolled
+      // locally or on the server, ALWAYS show the Consent Screen first on this phone
+      // so old call history from before this phone's setup can never be pulled.
+      if (!consent.hasActiveConsent ||
+          (!local.trackingActive && matchingDevice == null)) {
+        if (!consent.hasActiveConsent && local.trackingActive) {
           await _bridge.stopAndClearAll();
         }
         state = state.copyWith(
@@ -214,17 +229,6 @@ class CallTrackingController extends Notifier<CallTrackingState> {
       final sims = await _bridge.getActiveSims();
       final refreshedLocal = await _bridge.getLocalStatus();
 
-      // Check if an office SIM is already selected locally or on this server device
-      CallDeviceRecordModel? matchingDevice;
-      for (final d in consent.devices) {
-        if (d.deviceIdentifier == devInfo.deviceIdentifier &&
-            d.selectedSimSlot != null &&
-            (d.selectedSimSlot == 1 || d.selectedSimSlot == 2)) {
-          matchingDevice = d;
-          break;
-        }
-      }
-
       if (!refreshedLocal.trackingActive && matchingDevice == null) {
         state = state.copyWith(
           step: CallTrackingViewStep.simPicker,
@@ -239,7 +243,9 @@ class CallTrackingController extends Notifier<CallTrackingState> {
         return;
       }
 
-      // If server knows the device & SIM (e.g. after reinstall), re-arm native sync
+      // If server knows THIS phone & SIM (e.g. after reinstall), re-arm native sync
+      // strictly from max(consent.acceptedAt, thisDevice.createdAt) so pre-enrollment
+      // call history can never be uploaded.
       if (!refreshedLocal.trackingActive && matchingDevice != null) {
         SimOption? simMatch;
         for (final s in sims) {
@@ -248,6 +254,14 @@ class CallTrackingController extends Notifier<CallTrackingState> {
             break;
           }
         }
+        final consentMs = consent.acceptedAt?.millisecondsSinceEpoch ?? 0;
+        final deviceCreatedMs =
+            matchingDevice.createdAt?.millisecondsSinceEpoch ?? 0;
+        final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+        final effectiveStartMs = deviceCreatedMs > 0
+            ? (consentMs > deviceCreatedMs ? consentMs : deviceCreatedMs)
+            : (consentMs > nowMs ? consentMs : nowMs);
+
         await _armNativeSync(
           user: user,
           deviceId: matchingDevice.id,
@@ -260,9 +274,7 @@ class CallTrackingController extends Notifier<CallTrackingState> {
           selectedSimLabel: matchingDevice.selectedSimLabel ??
               simMatch?.displayName ??
               'SIM ${matchingDevice.selectedSimSlot}',
-          consentAcceptedAtMs:
-              consent.acceptedAt?.millisecondsSinceEpoch ??
-                  DateTime.now().toUtc().millisecondsSinceEpoch,
+          consentAcceptedAtMs: effectiveStartMs,
         );
       } else {
         await syncAuthTokensIfActive(user);
@@ -403,9 +415,15 @@ class CallTrackingController extends Notifier<CallTrackingState> {
         selectedSimLabel: sim.displayName,
       );
 
-      final acceptedAtMs =
-          state.consentStatus.acceptedAt?.millisecondsSinceEpoch ??
-              DateTime.now().toUtc().millisecondsSinceEpoch;
+      final consentMs =
+          state.consentStatus.acceptedAt?.millisecondsSinceEpoch ?? 0;
+      final deviceCreatedMs = registered.createdAt?.millisecondsSinceEpoch ?? 0;
+      final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+      // Never pull historical calls made before THIS phone was enrolled, even if
+      // the account had an older consent from another device.
+      final effectiveStartMs = deviceCreatedMs > 0
+          ? (consentMs > deviceCreatedMs ? consentMs : deviceCreatedMs)
+          : (consentMs > nowMs ? consentMs : nowMs);
 
       await _armNativeSync(
         user: user,
@@ -415,7 +433,7 @@ class CallTrackingController extends Notifier<CallTrackingState> {
         selectedSimSubId: sim.subscriptionId,
         selectedSimIccId: sim.iccId,
         selectedSimLabel: sim.displayName,
-        consentAcceptedAtMs: acceptedAtMs,
+        consentAcceptedAtMs: effectiveStartMs,
       );
 
       final local = await _bridge.getLocalStatus();
