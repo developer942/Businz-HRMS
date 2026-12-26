@@ -73,12 +73,23 @@ class CallTrackingRepository {
   Future<CallTodaySummaryModel> getTodaySummary({
     required String istDate,
     String? employeeId,
+  }) =>
+      getSummaryRange(
+        dateFrom: istDate,
+        dateTo: istDate,
+        employeeId: employeeId,
+      );
+
+  Future<CallTodaySummaryModel> getSummaryRange({
+    required String dateFrom,
+    required String dateTo,
+    String? employeeId,
   }) async {
     final res = await _api.get(
       '/call-tracking/summary',
       query: <String, dynamic>{
-        'dateFrom': istDate,
-        'dateTo': istDate,
+        'dateFrom': dateFrom,
+        'dateTo': dateTo,
         if (employeeId != null && employeeId.trim().isNotEmpty)
           'employeeId': employeeId.trim(),
       },

@@ -225,6 +225,86 @@ class CallConsentStatusModel {
   }
 }
 
+class CallStaffMemberSummary {
+  const CallStaffMemberSummary({
+    required this.employeeId,
+    required this.employeeCode,
+    required this.employeeName,
+    required this.department,
+    this.totalCalls = 0,
+    this.connectedCalls = 0,
+    this.missedCalls = 0,
+    this.talkTimeSeconds = 0,
+    this.targetAchievementPct = 0,
+    this.syncStale24h = false,
+  });
+
+  final String employeeId;
+  final String employeeCode;
+  final String employeeName;
+  final String department;
+  final int totalCalls;
+  final int connectedCalls;
+  final int missedCalls;
+  final int talkTimeSeconds;
+  final int targetAchievementPct;
+  final bool syncStale24h;
+
+  factory CallStaffMemberSummary.fromJson(Map<String, dynamic> json) {
+    return CallStaffMemberSummary(
+      employeeId: (json['employeeId'] ?? '').toString(),
+      employeeCode: (json['employeeCode'] ?? '').toString(),
+      employeeName: (json['employeeName'] ?? 'Employee').toString(),
+      department: (json['department'] ?? 'General').toString(),
+      totalCalls: int.tryParse('${json['totalCalls'] ?? 0}') ?? 0,
+      connectedCalls: int.tryParse('${json['connectedCalls'] ?? 0}') ?? 0,
+      missedCalls: int.tryParse('${json['missedCalls'] ?? 0}') ?? 0,
+      talkTimeSeconds: int.tryParse('${json['talkTimeSeconds'] ?? 0}') ?? 0,
+      targetAchievementPct:
+          int.tryParse('${json['targetAchievementPct'] ?? 0}') ?? 0,
+      syncStale24h: json['syncStale24h'] == true,
+    );
+  }
+}
+
+class CallTrackingOffPeriodModel {
+  const CallTrackingOffPeriodModel({
+    required this.id,
+    required this.employeeId,
+    required this.employeeCode,
+    required this.employeeName,
+    required this.department,
+    required this.stoppedAtIst,
+    this.restartedAtIst,
+    this.durationFormatted = '',
+    this.isCurrentlyOff = false,
+  });
+
+  final String id;
+  final String employeeId;
+  final String employeeCode;
+  final String employeeName;
+  final String department;
+  final String stoppedAtIst;
+  final String? restartedAtIst;
+  final String durationFormatted;
+  final bool isCurrentlyOff;
+
+  factory CallTrackingOffPeriodModel.fromJson(Map<String, dynamic> json) {
+    return CallTrackingOffPeriodModel(
+      id: (json['id'] ?? '').toString(),
+      employeeId: (json['employeeId'] ?? '').toString(),
+      employeeCode: (json['employeeCode'] ?? '').toString(),
+      employeeName: (json['employeeName'] ?? 'Employee').toString(),
+      department: (json['department'] ?? 'General').toString(),
+      stoppedAtIst: (json['stoppedAtIst'] ?? '').toString(),
+      restartedAtIst: json['restartedAtIst']?.toString(),
+      durationFormatted: (json['durationFormatted'] ?? '').toString(),
+      isCurrentlyOff: json['isCurrentlyOff'] == true,
+    );
+  }
+}
+
 class CallTodaySummaryModel {
   const CallTodaySummaryModel({
     this.totalCalls = 0,
@@ -236,6 +316,8 @@ class CallTodaySummaryModel {
     this.totalTalkTimeSeconds = 0,
     this.avgDurationSeconds = 0,
     this.uniqueNumbersCalled = 0,
+    this.employeeComparison = const <CallStaffMemberSummary>[],
+    this.trackingOffPeriods = const <CallTrackingOffPeriodModel>[],
   });
 
   final int totalCalls;
@@ -247,11 +329,30 @@ class CallTodaySummaryModel {
   final int totalTalkTimeSeconds;
   final int avgDurationSeconds;
   final int uniqueNumbersCalled;
+  final List<CallStaffMemberSummary> employeeComparison;
+  final List<CallTrackingOffPeriodModel> trackingOffPeriods;
 
   factory CallTodaySummaryModel.fromJson(Map<String, dynamic> json) {
     final kpisRaw = json['kpis'];
     final kpis = kpisRaw is Map ? Map<String, dynamic>.from(kpisRaw) : json;
     int readInt(String key) => int.tryParse('${kpis[key] ?? 0}') ?? 0;
+
+    final empRaw = json['employeeComparison'];
+    final emps = empRaw is List
+        ? empRaw
+            .whereType<Map>()
+            .map((e) => CallStaffMemberSummary.fromJson(Map<String, dynamic>.from(e)))
+            .toList(growable: false)
+        : const <CallStaffMemberSummary>[];
+
+    final offRaw = json['trackingOffPeriods'];
+    final offs = offRaw is List
+        ? offRaw
+            .whereType<Map>()
+            .map((e) => CallTrackingOffPeriodModel.fromJson(Map<String, dynamic>.from(e)))
+            .toList(growable: false)
+        : const <CallTrackingOffPeriodModel>[];
+
     return CallTodaySummaryModel(
       totalCalls: readInt('totalCalls'),
       incomingCalls: readInt('incomingCalls'),
@@ -262,6 +363,8 @@ class CallTodaySummaryModel {
       totalTalkTimeSeconds: readInt('totalTalkTimeSeconds'),
       avgDurationSeconds: readInt('avgDurationSeconds'),
       uniqueNumbersCalled: readInt('uniqueNumbersCalled'),
+      employeeComparison: emps,
+      trackingOffPeriods: offs,
     );
   }
 }
@@ -269,6 +372,10 @@ class CallTodaySummaryModel {
 class CallLogEntryModel {
   const CallLogEntryModel({
     required this.id,
+    this.employeeId = '',
+    this.employeeCode,
+    this.employeeName,
+    this.department,
     required this.phoneNumber,
     this.contactName,
     required this.callType,
@@ -288,6 +395,10 @@ class CallLogEntryModel {
   });
 
   final String id;
+  final String employeeId;
+  final String? employeeCode;
+  final String? employeeName;
+  final String? department;
   final String phoneNumber;
   final String? contactName;
   final String callType;
@@ -318,6 +429,10 @@ class CallLogEntryModel {
     final hasRec = json['hasRecording'] == true || rec != null;
     return CallLogEntryModel(
       id: (json['id'] ?? '').toString(),
+      employeeId: (json['employeeId'] ?? '').toString(),
+      employeeCode: json['employeeCode']?.toString(),
+      employeeName: json['employeeName']?.toString(),
+      department: json['department']?.toString(),
       phoneNumber: (json['phoneNumber'] ?? '').toString(),
       contactName: json['contactName']?.toString(),
       callType: (json['callType'] ?? 'outgoing').toString().toLowerCase(),
@@ -349,6 +464,10 @@ class CallLogEntryModel {
   }) {
     return CallLogEntryModel(
       id: id,
+      employeeId: employeeId,
+      employeeCode: employeeCode,
+      employeeName: employeeName,
+      department: department,
       phoneNumber: phoneNumber,
       contactName: contactName,
       callType: callType,

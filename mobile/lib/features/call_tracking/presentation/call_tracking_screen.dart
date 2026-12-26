@@ -20,7 +20,9 @@ class CallTrackingScreen extends ConsumerStatefulWidget {
 class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
     with WidgetsBindingObserver {
   final TextEditingController _searchCtrl = TextEditingController();
+  final TextEditingController _staffSearchCtrl = TextEditingController();
   Timer? _searchDebounce;
+  Timer? _staffSearchDebounce;
   int? _selectedSimSlotDraft;
 
   @override
@@ -44,7 +46,9 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _searchDebounce?.cancel();
+    _staffSearchDebounce?.cancel();
     _searchCtrl.dispose();
+    _staffSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -131,6 +135,73 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
   Widget build(BuildContext context) {
     final state = ref.watch(callTrackingControllerProvider);
 
+    if (state.step == CallTrackingViewStep.loading &&
+        !state.canViewStaffCalls) {
+      return const Center(
+        child: Padding(
+          padding: EdgeInsets.all(32),
+          child: CircularProgressIndicator(),
+        ),
+      );
+    }
+
+    if (state.canViewStaffCalls) {
+      final ctrl = ref.read(callTrackingControllerProvider.notifier);
+      final staffTabLabel =
+          state.isCompanyWideScope ? 'Company Calls' : 'Team Calls';
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: ChoiceChip(
+                    key: const ValueKey('call_tracking_tab_staff'),
+                    label: SizedBox(
+                      width: double.infinity,
+                      child: Text(
+                        staffTabLabel,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    selected: state.activeTab == 'staff',
+                    onSelected: (_) => ctrl.setActiveTab('staff'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ChoiceChip(
+                    key: const ValueKey('call_tracking_tab_my_phone'),
+                    label: const SizedBox(
+                      width: double.infinity,
+                      child: Text(
+                        'My Phone Sync',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    selected: state.activeTab == 'my_phone',
+                    onSelected: (_) => ctrl.setActiveTab('my_phone'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: state.activeTab == 'staff'
+                ? _buildStaffOversightView(context, state)
+                : _buildPersonalStepView(context, state),
+          ),
+        ],
+      );
+    }
+
+    return _buildPersonalStepView(context, state);
+  }
+
+  Widget _buildPersonalStepView(BuildContext context, CallTrackingState state) {
     return switch (state.step) {
       CallTrackingViewStep.loading => const Center(
           child: Padding(
@@ -144,6 +215,409 @@ class _CallTrackingScreenState extends ConsumerState<CallTrackingScreen>
       CallTrackingViewStep.simPicker => _buildSimPickerView(context, state),
       CallTrackingViewStep.active => _buildActiveDashboard(context, state),
     };
+  }
+
+  Widget _buildStaffOversightView(
+    BuildContext context,
+    CallTrackingState state,
+  ) {
+    final ctrl = ref.read(callTrackingControllerProvider.notifier);
+    final summary = state.staffSummary;
+    final staffList = summary.employeeComparison;
+    final offPeriods = summary.trackingOffPeriods;
+    final scopeTitle = state.isCompanyWideScope
+        ? 'All Company Staff'
+        : 'My Reporting Team';
+
+    return RefreshIndicator(
+      onRefresh: ctrl.refreshStaffView,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+        children: [
+          if (state.notice != null) _BannerMessage(message: state.notice!),
+          if (state.error != null)
+            _BannerMessage(message: state.error!, isError: true),
+
+          // Scope & Quick Actions Card
+          BusinzGlossCard(
+            key: const ValueKey('call_tracking_staff_scope_card'),
+            borderRadius: AppTokens.radiusCard,
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    BusinzGlossIconBadge(
+                      icon: Icons.groups_outlined,
+                      iconColor: AppTokens.brandPrimary,
+                      tintColor:
+                          AppTokens.pastelFor(context, AppTokens.pastelMint),
+                      size: 36,
+                      iconSize: 19,
+                      radius: 11,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            scopeTitle,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            state.isCompanyWideScope
+                                ? 'View & play allowed company staff calls'
+                                : 'View & play calls for your assigned team only',
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(fontSize: 11.8),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Refresh staff calls',
+                      onPressed:
+                          state.isStaffLoading ? null : ctrl.refreshStaffView,
+                      icon: state.isStaffLoading
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh_rounded),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    for (final opt in const [
+                      ('today', 'Today'),
+                      ('7d', '7 Days'),
+                      ('30d', '30 Days'),
+                    ])
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          key: ValueKey('staff_range_${opt.$1}'),
+                          visualDensity: VisualDensity.compact,
+                          label: Text(opt.$2),
+                          selected: state.staffDateRange == opt.$1,
+                          onSelected: (_) => ctrl.setStaffDateRange(opt.$1),
+                        ),
+                      ),
+                    const Spacer(),
+                    OutlinedButton.icon(
+                      key: const ValueKey('call_tracking_excluded_numbers_btn'),
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                      ),
+                      onPressed: _openExcludedNumbersSheet,
+                      icon: const Icon(Icons.phone_disabled_outlined, size: 15),
+                      label: const Text(
+                        'Excluded',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          // Staff Filter Chips (when multiple staff members have call activity)
+          if (staffList.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            const Padding(
+              padding: EdgeInsets.only(left: 4, bottom: 6),
+              child: Text(
+                'FILTER BY EMPLOYEE',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.7,
+                  color: AppTokens.textSecondaryLight,
+                ),
+              ),
+            ),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      key: const ValueKey('staff_filter_all'),
+                      label: Text('All Staff (${staffList.length})'),
+                      selected: state.selectedStaffEmployeeId == null,
+                      onSelected: (_) => ctrl.setSelectedStaffEmployee(null),
+                    ),
+                  ),
+                  for (final emp in staffList)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        key: ValueKey('staff_filter_${emp.employeeId}'),
+                        label: Text(
+                          '${emp.employeeName} (${emp.totalCalls})',
+                        ),
+                        selected:
+                            state.selectedStaffEmployeeId == emp.employeeId,
+                        onSelected: (_) =>
+                            ctrl.setSelectedStaffEmployee(emp.employeeId),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+
+          // Tracking OFF Periods Alert Card
+          if (offPeriods.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            BusinzGlossCard(
+              key: const ValueKey('staff_tracking_off_periods_card'),
+              borderRadius: AppTokens.radiusCard,
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.warning_amber_rounded,
+                        size: 18,
+                        color: AppTokens.danger,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Tracking OFF Periods (${offPeriods.length})',
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                            color: AppTokens.danger,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Calls made while tracking is OFF are never collected or shown.',
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(fontSize: 11.5),
+                  ),
+                  const SizedBox(height: 8),
+                  for (final p in offPeriods.take(5))
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${p.employeeName} · OFF ${p.stoppedAtIst}${p.isCurrentlyOff ? ' (Still OFF)' : ' → ${p.restartedAtIst ?? ''}'}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          _TinyPill(
+                            label: p.isCurrentlyOff
+                                ? 'OFF Now'
+                                : p.durationFormatted,
+                            bg: p.isCurrentlyOff
+                                ? AppTokens.dangerBg
+                                : AppTokens.warningBg,
+                            fg: p.isCurrentlyOff
+                                ? AppTokens.danger
+                                : AppTokens.warning,
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 14),
+
+          // Summary KPI Cards
+          Padding(
+            padding: const EdgeInsets.only(left: 4, bottom: 8),
+            child: Text(
+              state.staffDateRange == 'today'
+                  ? "TODAY'S STAFF SUMMARY (IST)"
+                  : state.staffDateRange == '30d'
+                      ? 'STAFF SUMMARY (LAST 30 DAYS)'
+                      : 'STAFF SUMMARY (LAST 7 DAYS)',
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.7,
+                color: AppTokens.textSecondaryLight,
+              ),
+            ),
+          ),
+          _SummaryStatRow(
+            left: _CallSummaryStatCard(
+              label: 'Total Calls',
+              value: '${summary.totalCalls}',
+              subtitle: '${summary.uniqueNumbersCalled} unique numbers',
+              icon: Icons.call_rounded,
+              accentColor: AppTokens.brandPrimary,
+            ),
+            right: _CallSummaryStatCard(
+              label: 'Connected',
+              value: '${summary.connectedCalls}',
+              subtitle: 'Avg ${formatCallDuration(summary.avgDurationSeconds)}',
+              icon: Icons.phone_in_talk_rounded,
+              accentColor: AppTokens.success,
+            ),
+          ),
+          const SizedBox(height: 10),
+          _SummaryStatRow(
+            left: _CallSummaryStatCard(
+              label: 'Incoming',
+              value: '${summary.incomingCalls}',
+              icon: Icons.call_received_rounded,
+              accentColor: AppTokens.info,
+            ),
+            right: _CallSummaryStatCard(
+              label: 'Outgoing',
+              value: '${summary.outgoingCalls}',
+              icon: Icons.call_made_rounded,
+              accentColor: AppTokens.brandSecondary,
+            ),
+          ),
+          const SizedBox(height: 10),
+          _SummaryStatRow(
+            left: _CallSummaryStatCard(
+              label: 'Missed',
+              value: '${summary.missedCalls}',
+              icon: Icons.call_missed_rounded,
+              accentColor: AppTokens.danger,
+            ),
+            right: _CallSummaryStatCard(
+              label: 'Talk Time',
+              value: formatCallDuration(summary.totalTalkTimeSeconds),
+              icon: Icons.timer_outlined,
+              accentColor: AppTokens.solarAccent,
+            ),
+          ),
+
+          const SizedBox(height: 18),
+
+          // Staff Calls List + Search & Type Filter
+          const Padding(
+            padding: EdgeInsets.only(left: 4, bottom: 8),
+            child: Text(
+              'STAFF CALLS & RECORDINGS',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.7,
+                color: AppTokens.textSecondaryLight,
+              ),
+            ),
+          ),
+          BusinzSearchBar(
+            controller: _staffSearchCtrl,
+            hintText: 'Search number, contact or lead…',
+            onChanged: (val) {
+              _staffSearchDebounce?.cancel();
+              _staffSearchDebounce = Timer(
+                const Duration(milliseconds: 300),
+                () => ctrl.setStaffSearchQuery(val),
+              );
+            },
+          ),
+          const SizedBox(height: 10),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final chip in const [
+                  ('all', 'All'),
+                  ('incoming', 'Incoming'),
+                  ('outgoing', 'Outgoing'),
+                  ('missed', 'Missed'),
+                  ('rejected', 'Rejected'),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(chip.$2),
+                      selected: state.staffCallTypeFilter == chip.$1,
+                      onSelected: (_) => ctrl.setStaffCallTypeFilter(chip.$1),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (state.isStaffLoading && state.staffCalls.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 32),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (state.staffCalls.isEmpty)
+            BusinzGlossCard(
+              borderRadius: AppTokens.radiusCard,
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.call_outlined,
+                    size: 38,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'No staff calls found for this filter',
+                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Calls synced by employees in your scope will appear here along with recording playback when available.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
+            )
+          else
+            for (final entry in state.staffCalls) ...[
+              _CallRowCard(
+                entry: entry,
+                showEmployeeBadge: true,
+                isPlaying: state.playingCallId == entry.id,
+                isLoadingPlay: state.loadingPlayCallId == entry.id,
+                onTogglePlay: () => ctrl.togglePlayRecording(entry),
+                onAddNote: () => _openNoteSheet(entry),
+              ),
+              const SizedBox(height: 10),
+            ],
+        ],
+      ),
+    );
   }
 
   Widget _buildIosUnsupported(BuildContext context) {
@@ -1186,6 +1660,7 @@ class _CallRowCard extends StatelessWidget {
   const _CallRowCard({
     required this.entry,
     required this.onAddNote,
+    this.showEmployeeBadge = false,
     this.isPlaying = false,
     this.isLoadingPlay = false,
     this.onTogglePlay,
@@ -1193,6 +1668,7 @@ class _CallRowCard extends StatelessWidget {
 
   final CallLogEntryModel entry;
   final VoidCallback onAddNote;
+  final bool showEmployeeBadge;
   final bool isPlaying;
   final bool isLoadingPlay;
   final VoidCallback? onTogglePlay;
@@ -1215,6 +1691,37 @@ class _CallRowCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (showEmployeeBadge &&
+              entry.employeeName != null &&
+              entry.employeeName!.trim().isNotEmpty) ...[
+            Row(
+              key: ValueKey('call_row_employee_badge_${entry.id}'),
+              children: [
+                const Icon(
+                  Icons.person_outline_rounded,
+                  size: 14,
+                  color: AppTokens.brandPrimary,
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    entry.employeeCode != null &&
+                            entry.employeeCode!.trim().isNotEmpty
+                        ? '${entry.employeeName!.trim()} (${entry.employeeCode!.trim()})'
+                        : entry.employeeName!.trim(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: AppTokens.brandPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+          ],
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

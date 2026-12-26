@@ -45,6 +45,16 @@ class CallTrackingState {
     this.loadingPlayCallId,
     this.excludedNumbers = const CallExcludedNumbersData(),
     this.isExcludedBusy = false,
+    this.canViewStaffCalls = false,
+    this.isCompanyWideScope = false,
+    this.activeTab = 'staff',
+    this.staffDateRange = '7d',
+    this.selectedStaffEmployeeId,
+    this.staffSummary = const CallTodaySummaryModel(),
+    this.staffCalls = const <CallLogEntryModel>[],
+    this.staffCallTypeFilter = 'all',
+    this.staffSearchQuery = '',
+    this.isStaffLoading = false,
   });
 
   final CallTrackingViewStep step;
@@ -70,6 +80,16 @@ class CallTrackingState {
   final String? loadingPlayCallId;
   final CallExcludedNumbersData excludedNumbers;
   final bool isExcludedBusy;
+  final bool canViewStaffCalls;
+  final bool isCompanyWideScope;
+  final String activeTab; // 'staff' | 'my_phone'
+  final String staffDateRange; // 'today' | '7d' | '30d'
+  final String? selectedStaffEmployeeId;
+  final CallTodaySummaryModel staffSummary;
+  final List<CallLogEntryModel> staffCalls;
+  final String staffCallTypeFilter;
+  final String staffSearchQuery;
+  final bool isStaffLoading;
 
   CallTrackingState copyWith({
     CallTrackingViewStep? step,
@@ -99,6 +119,17 @@ class CallTrackingState {
     bool clearLoadingPlayCallId = false,
     CallExcludedNumbersData? excludedNumbers,
     bool? isExcludedBusy,
+    bool? canViewStaffCalls,
+    bool? isCompanyWideScope,
+    String? activeTab,
+    String? staffDateRange,
+    String? selectedStaffEmployeeId,
+    bool clearSelectedStaffEmployeeId = false,
+    CallTodaySummaryModel? staffSummary,
+    List<CallLogEntryModel>? staffCalls,
+    String? staffCallTypeFilter,
+    String? staffSearchQuery,
+    bool? isStaffLoading,
   }) {
     return CallTrackingState(
       step: step ?? this.step,
@@ -127,6 +158,18 @@ class CallTrackingState {
           : (loadingPlayCallId ?? this.loadingPlayCallId),
       excludedNumbers: excludedNumbers ?? this.excludedNumbers,
       isExcludedBusy: isExcludedBusy ?? this.isExcludedBusy,
+      canViewStaffCalls: canViewStaffCalls ?? this.canViewStaffCalls,
+      isCompanyWideScope: isCompanyWideScope ?? this.isCompanyWideScope,
+      activeTab: activeTab ?? this.activeTab,
+      staffDateRange: staffDateRange ?? this.staffDateRange,
+      selectedStaffEmployeeId: clearSelectedStaffEmployeeId
+          ? null
+          : (selectedStaffEmployeeId ?? this.selectedStaffEmployeeId),
+      staffSummary: staffSummary ?? this.staffSummary,
+      staffCalls: staffCalls ?? this.staffCalls,
+      staffCallTypeFilter: staffCallTypeFilter ?? this.staffCallTypeFilter,
+      staffSearchQuery: staffSearchQuery ?? this.staffSearchQuery,
+      isStaffLoading: isStaffLoading ?? this.isStaffLoading,
     );
   }
 }
@@ -151,7 +194,10 @@ final callTrackingControllerProvider =
 
 class CallTrackingController extends Notifier<CallTrackingState> {
   static const String currentConsentVersion = '1.0';
-  static const String currentAppVersion = '1.2.46+61';
+  static const String currentAppVersion = '1.2.46+62';
+
+  static bool isStaffOversightUser(AppUser user) =>
+      user.isCeo || user.isHr || user.isManager;
 
   @override
   CallTrackingState build() {
@@ -169,19 +215,18 @@ class CallTrackingController extends Notifier<CallTrackingState> {
 
   Future<void> initialize() async {
     final isAndroid = ref.read(callTrackingIsAndroidProvider);
-    if (!isAndroid) {
-      state = state.copyWith(
-        step: CallTrackingViewStep.iosUnsupported,
-        isBusy: false,
-        clearError: true,
-      );
-      return;
-    }
-
     final user =
         ref.read(authControllerProvider).value ??
         await ref.read(authControllerProvider.future);
     if (user == null || !user.hasModule('call_tracking')) {
+      if (!isAndroid) {
+        state = state.copyWith(
+          step: CallTrackingViewStep.iosUnsupported,
+          isBusy: false,
+          clearError: true,
+        );
+        return;
+      }
       await stopForModuleDisabled();
       state = state.copyWith(
         step: CallTrackingViewStep.consent,
@@ -193,12 +238,42 @@ class CallTrackingController extends Notifier<CallTrackingState> {
       return;
     }
 
+    final oversight = isStaffOversightUser(user);
+    final companyWide = user.isCeo || user.isHr;
+
+    if (!isAndroid && !oversight) {
+      state = state.copyWith(
+        step: CallTrackingViewStep.iosUnsupported,
+        isBusy: false,
+        clearError: true,
+      );
+      return;
+    }
+
     state = state.copyWith(
-      step: CallTrackingViewStep.loading,
+      step: isAndroid
+          ? CallTrackingViewStep.loading
+          : CallTrackingViewStep.iosUnsupported,
       isBusy: true,
+      canViewStaffCalls: oversight,
+      isCompanyWideScope: companyWide,
+      activeTab: oversight ? 'staff' : 'my_phone',
       clearError: true,
       clearNotice: true,
     );
+
+    if (oversight) {
+      // CEO / HR / Manager can immediately inspect and play allowed staff calls
+      // without being forced to enroll their own phone first.
+      await refreshStaffView();
+      if (!isAndroid) {
+        state = state.copyWith(
+          step: CallTrackingViewStep.iosUnsupported,
+          isBusy: false,
+        );
+        return;
+      }
+    }
 
     try {
       final local = await _bridge.getLocalStatus();
@@ -251,7 +326,7 @@ class CallTrackingController extends Notifier<CallTrackingState> {
           consentStatus: consent,
           localStatus: await _bridge.getLocalStatus(),
           deviceInfo: devInfo,
-          clearError: true,
+          clearError: !oversight,
         );
         return;
       }
@@ -636,12 +711,19 @@ class CallTrackingController extends Notifier<CallTrackingState> {
   /// Called when the app returns to foreground so any automatic background
   /// post-call sync immediately reflects its updated "Last synced" time & calls.
   Future<void> refreshOnAppResume() async {
-    if (state.step != CallTrackingViewStep.active || state.isBusy || state.isStopping) {
+    if (state.isBusy || state.isStopping) {
       return;
     }
     final user = ref.read(authControllerProvider).value;
     if (user == null || !user.hasModule('call_tracking')) {
       await stopForModuleDisabled();
+      return;
+    }
+    if (state.canViewStaffCalls && state.activeTab == 'staff') {
+      await refreshStaffView();
+      return;
+    }
+    if (state.step != CallTrackingViewStep.active) {
       return;
     }
     try {
@@ -658,6 +740,103 @@ class CallTrackingController extends Notifier<CallTrackingState> {
       await refreshDashboardData();
     } catch (_) {
       // Non-blocking refresh on resume
+    }
+  }
+
+  // ===========================================================================
+  // CEO / HR / MANAGER STAFF CALLS VIEW (SAME SERVER ROLE RULES)
+  // ===========================================================================
+
+  ({String dateFrom, String dateTo}) _resolveStaffDateBounds(String range) {
+    final nowUtc = DateTime.now().toUtc();
+    final todayIst = todayIstYyyyMmDd(nowUtc);
+    final daysBack = switch (range) {
+      'today' => 0,
+      '30d' => 29,
+      _ => 6,
+    };
+    final fromIst = todayIstYyyyMmDd(
+      nowUtc.subtract(Duration(days: daysBack)),
+    );
+    return (dateFrom: fromIst, dateTo: todayIst);
+  }
+
+  void setActiveTab(String tab) {
+    if (tab != 'staff' && tab != 'my_phone') return;
+    state = state.copyWith(activeTab: tab, clearError: true);
+    if (tab == 'staff' && state.canViewStaffCalls) {
+      refreshStaffView();
+    }
+  }
+
+  Future<void> setStaffDateRange(String range) async {
+    state = state.copyWith(staffDateRange: range);
+    await refreshStaffView();
+  }
+
+  Future<void> setSelectedStaffEmployee(String? employeeId) async {
+    state = state.copyWith(
+      selectedStaffEmployeeId: employeeId,
+      clearSelectedStaffEmployeeId: employeeId == null || employeeId.isEmpty,
+    );
+    await refreshStaffView();
+  }
+
+  Future<void> setStaffCallTypeFilter(String callType) async {
+    state = state.copyWith(staffCallTypeFilter: callType);
+    await refreshStaffView();
+  }
+
+  Future<void> setStaffSearchQuery(String query) async {
+    state = state.copyWith(staffSearchQuery: query);
+    await refreshStaffView();
+  }
+
+  Future<void> refreshStaffView() async {
+    final user = ref.read(authControllerProvider).value;
+    if (user == null || !isStaffOversightUser(user)) return;
+
+    final bounds = _resolveStaffDateBounds(state.staffDateRange);
+    state = state.copyWith(isStaffLoading: true, clearError: true);
+    try {
+      // NOTE: Do NOT force employeeId = user.id here!
+      // When selectedStaffEmployeeId is null, the backend strictly enforces:
+      //   CEO / HR -> all employees in their own company
+      //   Manager  -> only their own reporting team + own calls
+      final results = await Future.wait<dynamic>([
+        _repo.getSummaryRange(
+          dateFrom: bounds.dateFrom,
+          dateTo: bounds.dateTo,
+          employeeId: state.selectedStaffEmployeeId,
+        ),
+        _repo.listMyCalls(
+          dateFrom: bounds.dateFrom,
+          dateTo: bounds.dateTo,
+          employeeId: state.selectedStaffEmployeeId,
+          callType: state.staffCallTypeFilter,
+          search: state.staffSearchQuery,
+          page: 1,
+          pageSize: 60,
+        ),
+        _repo
+            .getExcludedNumbers()
+            .catchError((_) => const CallExcludedNumbersData()),
+      ]);
+
+      final exclData = results[2] as CallExcludedNumbersData;
+      if (ref.read(callTrackingIsAndroidProvider)) {
+        await _bridge.setExcludedNumbers(exclData.effectiveLast10List);
+      }
+
+      state = state.copyWith(
+        isStaffLoading: false,
+        staffSummary: results[0] as CallTodaySummaryModel,
+        staffCalls: results[1] as List<CallLogEntryModel>,
+        excludedNumbers: exclData,
+        clearError: true,
+      );
+    } catch (e) {
+      state = state.copyWith(isStaffLoading: false, error: e.toString());
     }
   }
 
@@ -683,7 +862,15 @@ class CallTrackingController extends Notifier<CallTrackingState> {
       callResult: callResult,
       followUpDate: followUpDate,
     );
-    final updated = state.myCalls.map((c) {
+    final updatedMine = state.myCalls.map((c) {
+      if (c.id != callId) return c;
+      return c.copyWith(
+        latestNote: note.trim().isNotEmpty ? note.trim() : c.latestNote,
+        latestResult: callResult ?? c.latestResult,
+        latestFollowUpDate: followUpDate ?? c.latestFollowUpDate,
+      );
+    }).toList(growable: false);
+    final updatedStaff = state.staffCalls.map((c) {
       if (c.id != callId) return c;
       return c.copyWith(
         latestNote: note.trim().isNotEmpty ? note.trim() : c.latestNote,
@@ -692,7 +879,8 @@ class CallTrackingController extends Notifier<CallTrackingState> {
       );
     }).toList(growable: false);
     state = state.copyWith(
-      myCalls: updated,
+      myCalls: updatedMine,
+      staffCalls: updatedStaff,
       notice: followUpDate != null && followUpDate.isNotEmpty
           ? 'Call note saved and follow-up reminder created.'
           : 'Call note saved.',

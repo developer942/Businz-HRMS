@@ -2041,4 +2041,322 @@ void main() {
       },
     );
   });
+
+  group('Job 4: CEO & Manager Mobile Staff Calls & Recording Playback View', () {
+    testWidgets(
+      'CEO opens Call Tracking without enrolling own phone, sees Company Calls, filters by employee, views OFF periods, and plays staff recording',
+      (tester) async {
+        final bridge = _FakeCallTrackingBridge(); // NOT enrolled on CEO phone!
+        final store = _InMemorySessionStore();
+        final ceoUser = _makeUser(
+          enabledModules: const ['dashboard', 'call_tracking'],
+          role: 'CEO',
+        );
+        await store.save(accessToken: 'tok-ceo', refreshToken: 'ref-ceo', user: ceoUser.toJson());
+
+        final requestedCallsQueries = <Map<String, String>>[];
+
+        final api = ApiClient(
+          sessionStore: store,
+          httpClient: MockClient((req) async {
+            final p = req.url.path;
+            if (p.endsWith('/call-tracking/consent')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {'hasActiveConsent': false, 'activeConsent': null, 'devices': []},
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/summary')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'kpis': {
+                      'totalCalls': 8,
+                      'incomingCalls': 3,
+                      'outgoingCalls': 4,
+                      'missedCalls': 1,
+                      'connectedCalls': 7,
+                      'totalTalkTimeSeconds': 920,
+                      'avgDurationSeconds': 131,
+                      'uniqueNumbersCalled': 6,
+                    },
+                    'employeeComparison': [
+                      {
+                        'employeeId': 'staff-emp-1',
+                        'employeeCode': 'VRM-011',
+                        'employeeName': 'Arun Sales',
+                        'department': 'Sales',
+                        'totalCalls': 5,
+                        'connectedCalls': 5,
+                        'missedCalls': 0,
+                        'talkTimeSeconds': 600,
+                      },
+                      {
+                        'employeeId': 'staff-emp-2',
+                        'employeeCode': 'VRM-012',
+                        'employeeName': 'Priya Sales',
+                        'department': 'Sales',
+                        'totalCalls': 3,
+                        'connectedCalls': 2,
+                        'missedCalls': 1,
+                        'talkTimeSeconds': 320,
+                      },
+                    ],
+                    'trackingOffPeriods': [
+                      {
+                        'id': 'off-1',
+                        'employeeId': 'staff-emp-2',
+                        'employeeCode': 'VRM-012',
+                        'employeeName': 'Priya Sales',
+                        'department': 'Sales',
+                        'stoppedAtIst': '26-12-2026 01:05 PM IST',
+                        'restartedAtIst': null,
+                        'durationFormatted': '25m',
+                        'isCurrentlyOff': true,
+                      },
+                    ],
+                  },
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/calls')) {
+              requestedCallsQueries.add(Map<String, String>.from(req.url.queryParameters));
+              final empFilter = req.url.queryParameters['employeeId'];
+              final allCalls = [
+                {
+                  'id': 'staff-call-1',
+                  'employeeId': 'staff-emp-1',
+                  'employeeCode': 'VRM-011',
+                  'employeeName': 'Arun Sales',
+                  'phoneNumber': '+91 98400 77889',
+                  'contactName': 'Bilali Client',
+                  'callType': 'outgoing',
+                  'startedAt': '2026-12-26T06:40:54.000Z',
+                  'startedAtIst': '26-12-2026 12:10 PM IST',
+                  'durationSeconds': 124,
+                  'simSlot': 'SIM 1',
+                  'hasRecording': true,
+                },
+                {
+                  'id': 'staff-call-2',
+                  'employeeId': 'staff-emp-2',
+                  'employeeCode': 'VRM-012',
+                  'employeeName': 'Priya Sales',
+                  'phoneNumber': '+91 98400 33344',
+                  'contactName': 'Ramesh Prospect',
+                  'callType': 'incoming',
+                  'startedAt': '2026-12-26T06:55:00.000Z',
+                  'startedAtIst': '26-12-2026 12:25 PM IST',
+                  'durationSeconds': 65,
+                  'simSlot': 'SIM 2',
+                  'hasRecording': false,
+                },
+              ];
+              final filtered = empFilter == null || empFilter.isEmpty
+                  ? allCalls
+                  : allCalls.where((c) => c['employeeId'] == empFilter).toList();
+              return http.Response(jsonEncode({'success': true, 'data': filtered}), 200);
+            }
+            if (p.endsWith('/recordings/staff-call-1/play-link')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'playUrl': '/api/v1/call-tracking/recordings/stream/ceo-play-token-99',
+                  },
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/excluded-numbers')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'canManageCompanyNumbers': true,
+                    'companyNumbers': [],
+                    'myPersonalNumbers': [],
+                    'teamPersonalCounts': [],
+                  },
+                }),
+                200,
+              );
+            }
+            return http.Response(jsonEncode({'success': true, 'data': {}}), 200);
+          }),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              secureStoreProvider.overrideWithValue(store),
+              apiClientProvider.overrideWithValue(api),
+              callTrackingIsAndroidProvider.overrideWithValue(true),
+              callTrackingNativeBridgeProvider.overrideWithValue(bridge),
+              authControllerProvider.overrideWith(() => _FakeAuthController(ceoUser)),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const Scaffold(body: CallTrackingScreen()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Lands directly on Company Calls tab — NOT blocked by phone enrollment!
+        expect(find.byKey(const ValueKey('call_tracking_tab_staff')), findsOneWidget);
+        expect(find.text('Company Calls'), findsOneWidget);
+        expect(find.text('All Company Staff'), findsOneWidget);
+        // First API query MUST NOT restrict employeeId to CEO's own id
+        expect(requestedCallsQueries.first.containsKey('employeeId'), isFalse);
+
+        // 2. Tracking OFF periods card visible
+        expect(find.byKey(const ValueKey('staff_tracking_off_periods_card')), findsOneWidget);
+        expect(find.textContaining('Priya Sales'), findsWidgets);
+
+        // 3. Scroll to staff calls -> both employees' calls shown with employee badges & playback
+        final scroll = find.byType(Scrollable).first;
+        final playBtn = find.byKey(const ValueKey('call_row_play_btn_staff-call-1'));
+        await tester.scrollUntilVisible(playBtn, 250, scrollable: scroll);
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('call_row_employee_badge_staff-call-1')), findsOneWidget);
+        await tester.tap(playBtn);
+        await tester.pumpAndSettle();
+        expect(
+          bridge.events.any((e) => e.contains('/recordings/stream/ceo-play-token-99')),
+          isTrue,
+        );
+
+        // 4. Filter by employee Arun Sales -> queries server with employeeId=staff-emp-1
+        final empChip = find.byKey(const ValueKey('staff_filter_staff-emp-1'));
+        await tester.scrollUntilVisible(empChip, -300, scrollable: scroll);
+        await tester.pumpAndSettle();
+        await tester.tap(empChip);
+        await tester.pumpAndSettle();
+        expect(requestedCallsQueries.last['employeeId'], 'staff-emp-1');
+
+        // 5. Switching to My Phone Sync tab shows personal phone consent flow
+        await tester.tap(find.byKey(const ValueKey('call_tracking_tab_my_phone')));
+        await tester.pumpAndSettle();
+        expect(find.text('Call Tracking Consent'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Manager sees Team Calls tab with My Reporting Team scope and plays team member recording',
+      (tester) async {
+        final bridge = _FakeCallTrackingBridge();
+        final store = _InMemorySessionStore();
+        final mgrUser = _makeUser(
+          enabledModules: const ['dashboard', 'call_tracking'],
+          role: 'Department Manager',
+        );
+        await store.save(accessToken: 'tok-mgr', refreshToken: 'ref-mgr', user: mgrUser.toJson());
+
+        final api = ApiClient(
+          sessionStore: store,
+          httpClient: MockClient((req) async {
+            final p = req.url.path;
+            if (p.endsWith('/call-tracking/consent')) {
+              return http.Response(
+                jsonEncode({'success': true, 'data': {'hasActiveConsent': false, 'devices': []}}),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/summary')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {
+                    'kpis': {'totalCalls': 2, 'connectedCalls': 2},
+                    'employeeComparison': [
+                      {
+                        'employeeId': 'team-emp-1',
+                        'employeeCode': 'VRM-020',
+                        'employeeName': 'Karthik Team',
+                        'department': 'Sales',
+                        'totalCalls': 2,
+                      },
+                    ],
+                  },
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/call-tracking/calls')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': [
+                    {
+                      'id': 'team-call-1',
+                      'employeeId': 'team-emp-1',
+                      'employeeCode': 'VRM-020',
+                      'employeeName': 'Karthik Team',
+                      'phoneNumber': '+91 98400 55544',
+                      'contactName': 'Team Prospect',
+                      'callType': 'outgoing',
+                      'startedAt': '2026-12-26T07:00:00.000Z',
+                      'startedAtIst': '26-12-2026 12:30 PM IST',
+                      'durationSeconds': 80,
+                      'simSlot': 'SIM 1',
+                      'hasRecording': true,
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            if (p.endsWith('/recordings/team-call-1/play-link')) {
+              return http.Response(
+                jsonEncode({
+                  'success': true,
+                  'data': {'playUrl': '/api/v1/call-tracking/recordings/stream/mgr-team-token'},
+                }),
+                200,
+              );
+            }
+            return http.Response(jsonEncode({'success': true, 'data': {}}), 200);
+          }),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              secureStoreProvider.overrideWithValue(store),
+              apiClientProvider.overrideWithValue(api),
+              callTrackingIsAndroidProvider.overrideWithValue(true),
+              callTrackingNativeBridgeProvider.overrideWithValue(bridge),
+              authControllerProvider.overrideWith(() => _FakeAuthController(mgrUser)),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: const Scaffold(body: CallTrackingScreen()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Team Calls'), findsOneWidget);
+        expect(find.text('My Reporting Team'), findsOneWidget);
+
+        final playBtn = find.byKey(const ValueKey('call_row_play_btn_team-call-1'));
+        await tester.scrollUntilVisible(playBtn, 250, scrollable: find.byType(Scrollable).first);
+        await tester.pumpAndSettle();
+        await tester.tap(playBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          bridge.events.any((e) => e.contains('/recordings/stream/mgr-team-token')),
+          isTrue,
+        );
+      },
+    );
+  });
 }
