@@ -79,6 +79,9 @@ services:
       OCR_RATE_LIMIT_WINDOW_MS: ${OCR_RATE_LIMIT_WINDOW_MS:-60000}
       OCR_RATE_LIMIT_MAX: ${OCR_RATE_LIMIT_MAX:-120}
       OCR_MAX_CONCURRENT_REQUESTS: ${OCR_MAX_CONCURRENT_REQUESTS:-16}
+      CALL_RECORDING_STORAGE_DIR: ${CALL_RECORDING_STORAGE_DIR:-/var/lib/businz-hrms/call-recordings}
+    volumes:
+      - /var/lib/businz-hrms/call-recordings:/var/lib/businz-hrms/call-recordings
 
   frontend:
     build:
