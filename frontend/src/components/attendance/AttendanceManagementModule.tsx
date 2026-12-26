@@ -56,7 +56,15 @@ import { ExportDropdown } from '../common/ExportDropdown';
 import { downloadCSV, downloadExcel, downloadPDF } from '../../utils/exportUtils';
 import { formatCurrency } from '../../utils/numbers';
 import { buildAttendanceReport } from '../../services/attendanceReportService';
-import { calculateEnterpriseOvertimeRateAndAmount, isEffectiveLateAttendanceRecord, isNonLateAttendanceStatus } from '../../services/attendanceCalculationEngine';
+import {
+  calculateEnterpriseOvertimeRateAndAmount,
+  calculateDailyOvertimeFromWorkedMinutes,
+  resolveEmployeeOtEligibility,
+  resolveCanonicalWorkedMinutes,
+  isNonWorkingOtStatus,
+  isEffectiveLateAttendanceRecord,
+  isNonLateAttendanceStatus
+} from '../../services/attendanceCalculationEngine';
 import { getLocalDateStr } from '../../utils/monthUtils';
 
 export const AttendanceManagementModule: React.FC = () => {
@@ -166,6 +174,50 @@ export const AttendanceManagementModule: React.FC = () => {
     return exemptEmpKeySet.has(empId);
   }, [exemptEmpKeySet]);
 
+  const getCanonicalRecordOt = useCallback((r: AttendanceRecord): { otMinutes: number; otHours: number; otAmount: number } => {
+    if (!r || isCeoOrExemptEmp(r.employeeId)) return { otMinutes: 0, otHours: 0, otAmount: 0 };
+    if (isNonWorkingOtStatus((r as any).effectiveStatus || r.status)) return { otMinutes: 0, otHours: 0, otAmount: 0 };
+    if (r.otApprovalStatus === 'Rejected' || r.otStatus === 'Rejected') return { otMinutes: 0, otHours: 0, otAmount: 0 };
+
+    const recDate = String(r.date || r.shiftDate || '').slice(0, 10);
+    const empObj = employeeByKeyMap.get(String(r.employeeId || '').toLowerCase());
+    if (empObj && isOwnerOrCEO(empObj)) return { otMinutes: 0, otHours: 0, otAmount: 0 };
+
+    const elig = resolveEmployeeOtEligibility(
+      empObj || { employeeId: r.employeeId, department: r.department },
+      departmentOtPolicies,
+      employeeOtPolicies,
+      overtimePolicy,
+      recDate
+    );
+    if (!elig.isEligible) return { otMinutes: 0, otHours: 0, otAmount: 0 };
+
+    const canonicalWork = resolveCanonicalWorkedMinutes(r, { attendanceDate: recDate, overtimePolicy });
+    const explicitApprovedHrs = r.approvedOtHours !== undefined && Number(r.approvedOtHours) > 0 ? Number(r.approvedOtHours) : 0;
+    const dailyOt = calculateDailyOvertimeFromWorkedMinutes({
+      workedMinutes: canonicalWork.workedMinutes,
+      paidWorkingMinutes: elig.paidWorkingMinutes,
+      eligibilityMinutes: elig.otEligibleAfterMinutes,
+      roundToNearest30Minutes: elig.roundOtToNearest30Mins,
+      enforceDailyOtCap: Boolean((overtimePolicy as any)?.enforceDailyOtCap),
+      maxDailyOtHours: elig.maxDailyOt || overtimePolicy?.maximumDailyOtHours,
+    });
+    const otMinutes = explicitApprovedHrs > 0 ? Math.round(explicitApprovedHrs * 60) : dailyOt.otMinutes;
+    if (otMinutes <= 0) return { otMinutes: 0, otHours: 0, otAmount: 0 };
+    const otHours = Math.round(((otMinutes / 60) + Number.EPSILON) * 100) / 100;
+    const otCalc = calculateEnterpriseOvertimeRateAndAmount({
+      employee: empObj || { employeeId: r.employeeId, department: r.department },
+      approvedOtHours: otHours,
+      approvedOtMinutes: otMinutes,
+      dateStr: recDate,
+      payrollConfig: payrollSettingsConfig,
+      overtimePolicy,
+      departmentOtPolicies,
+      employeeOtPolicies,
+    });
+    return { otMinutes, otHours, otAmount: otCalc.overtimeAmount };
+  }, [isCeoOrExemptEmp, employeeByKeyMap, departmentOtPolicies, employeeOtPolicies, overtimePolicy, payrollSettingsConfig]);
+
   // KPI Calculations (single-pass O(A))
   const stats = useMemo(() => {
     const total = attendanceRecords.length || 1;
@@ -176,7 +228,7 @@ export const AttendanceManagementModule: React.FC = () => {
     let leaveCount = 0;
     let wfhCount = 0;
     let missingCheckOutCount = 0;
-    let totalOtHours = 0;
+    let totalOtMinutes = 0;
 
     for (const r of attendanceRecords) {
       if (r.status === 'Present') {
@@ -191,7 +243,7 @@ export const AttendanceManagementModule: React.FC = () => {
         wfhCount++;
       }
       if (isEffectiveLateAttendanceRecord(r)) lateCount++;
-      totalOtHours += r.approvedOtHours || r.otHours || 0;
+      totalOtMinutes += getCanonicalRecordOt(r).otMinutes;
     }
 
     const todayReport = buildAttendanceReport({
@@ -224,12 +276,12 @@ export const AttendanceManagementModule: React.FC = () => {
       leaveCount,
       wfhCount,
       missingCheckOutCount,
-      totalOtHours: Math.round(totalOtHours * 10) / 10,
+      totalOtHours: Math.round(((totalOtMinutes / 60) + Number.EPSILON) * 100) / 100,
       pendingRequestsCount,
       pendingOtClaimsCount,
       approvedOtPayout: Math.round(approvedOtPayout)
     };
-  }, [attendanceRecords, employees, exemptEmpKeySet, currentUser, leaveRequests, shifts, weeklySchedules, holidayPolicies, fieldAssignments, missedPunchRequests, overtimeRequests]);
+  }, [attendanceRecords, employees, exemptEmpKeySet, currentUser, leaveRequests, shifts, weeklySchedules, holidayPolicies, fieldAssignments, missedPunchRequests, overtimeRequests, getCanonicalRecordOt]);
 
   // Filtered attendance records for Register (uses deferredSearchQuery for lag-free typing)
   const filteredRecords = useMemo(() => {
@@ -239,7 +291,7 @@ export const AttendanceManagementModule: React.FC = () => {
       if (selectedStatus !== 'All' && rec.status !== selectedStatus) return false;
       if (selectedDept !== 'All' && rec.department !== selectedDept) return false;
       if (selectedDate && rec.date !== selectedDate) return false;
-      if (filterOtOnly && !(rec.otHours && rec.otHours > 0)) return false;
+      if (filterOtOnly && getCanonicalRecordOt(rec).otMinutes <= 0) return false;
 
       if (query) {
         const matchName = rec.employeeName.toLowerCase().includes(query);
@@ -323,19 +375,7 @@ export const AttendanceManagementModule: React.FC = () => {
       { key: 'fineAmount', label: 'Fine Amount' }
     ];
     const data = filteredRecords.map(r => {
-      const otHrs = Number(r.approvedOtHours ?? r.overtimeHours ?? r.otHours ?? 0);
-      const empObj = employeeByKeyMap.get(String(r.employeeId || '').toLowerCase());
-      const otCalc = otHrs > 0
-        ? calculateEnterpriseOvertimeRateAndAmount({
-            employee: empObj || { employeeId: r.employeeId, department: r.department },
-            approvedOtHours: otHrs,
-            dateStr: r.date,
-            payrollConfig: payrollSettingsConfig,
-            overtimePolicy,
-            departmentOtPolicies,
-            employeeOtPolicies
-          })
-        : { overtimeAmount: 0 };
+      const canonicalOt = getCanonicalRecordOt(r);
       const fineAmt = Number((r as any).fineAmount ?? (r as any).penaltyAmount ?? (r as any).lateFine ?? 0);
 
       return {
@@ -346,9 +386,9 @@ export const AttendanceManagementModule: React.FC = () => {
         status: r.status,
         checkIn: formatTimeDisplay(r.checkIn, '-'),
         checkOut: formatTimeDisplay(r.checkOut, '-'),
-        workingHours: formatRecordWorkingAndOtDurations(r).workingDuration,
-        otHours: otHrs > 0 ? formatHoursAndMinutes(otHrs) : '0h 00m',
-        otAmount: formatCurrency(Math.round(otCalc.overtimeAmount || 0)),
+        workingHours: formatRecordWorkingAndOtDurations(r, { overtimePolicy }).workingDuration,
+        otHours: canonicalOt.otHours > 0 ? formatHoursAndMinutes(canonicalOt.otHours) : '0h 00m',
+        otAmount: formatCurrency(canonicalOt.otAmount),
         fineAmount: formatCurrency(Math.round(fineAmt))
       };
     });
@@ -914,30 +954,33 @@ export const AttendanceManagementModule: React.FC = () => {
 
                             {/* Net Hours */}
                             <td style={{ fontWeight: 750, color: '#0F172A' }}>
-                              {formatRecordWorkingAndOtDurations(rec).workingDuration}
+                              {formatRecordWorkingAndOtDurations(rec, { overtimePolicy }).workingDuration}
                             </td>
 
                             {/* Overtime */}
                             <td>
-                              {(rec.approvedOtHours || rec.otHours) ? (
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                  <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#0E7490' }}>
-                                    {formatHoursAndMinutes(rec.approvedOtHours || rec.otHours)}
-                                  </span>
-                                  <span style={{ 
-                                    fontSize: '10.5px', 
-                                    padding: '2px 6px', 
-                                    borderRadius: '99px', 
-                                    fontWeight: 700,
-                                    background: rec.otStatus === 'Approved' ? '#DCFCE7' : '#FEF3C7',
-                                    color: rec.otStatus === 'Approved' ? '#15803D' : '#B45309'
-                                  }}>
-                                    {rec.otStatus || 'Pending'}
-                                  </span>
-                                </div>
-                              ) : (
-                                <span style={{ color: '#CBD5E1' }}>-</span>
-                              )}
+                              {(() => {
+                                const canonicalOt = getCanonicalRecordOt(rec);
+                                return canonicalOt.otMinutes > 0 ? (
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                    <span style={{ fontFamily: 'monospace', fontWeight: 800, color: '#0E7490' }}>
+                                      {formatHoursAndMinutes(canonicalOt.otHours)}
+                                    </span>
+                                    <span style={{ 
+                                      fontSize: '10.5px', 
+                                      padding: '2px 6px', 
+                                      borderRadius: '99px', 
+                                      fontWeight: 700,
+                                      background: rec.otStatus === 'Approved' ? '#DCFCE7' : '#FEF3C7',
+                                      color: rec.otStatus === 'Approved' ? '#15803D' : '#B45309'
+                                    }}>
+                                      {rec.otStatus || 'Logged'}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <span style={{ color: '#CBD5E1' }}>-</span>
+                                );
+                              })()}
                             </td>
 
                             {/* Status */}

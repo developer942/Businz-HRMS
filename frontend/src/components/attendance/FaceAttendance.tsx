@@ -59,6 +59,8 @@ import {
   resolveEmployeeOtEligibility,
   calculateDailyOvertimeFromWorkedMinutes,
   isEffectiveLateAttendanceRecord,
+  isNonWorkingOtStatus,
+  resolveCanonicalWorkedMinutes,
   formatDurationHoursAndMinutes,
   formatHoursAndMinutes,
   formatRecordWorkingAndOtDurations
@@ -3245,24 +3247,14 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     return map;
   }, [overtimeRequests]);
 
-  const getRecordDailyOt = (rec: any): { otHrs: number; otAmount: number } => {
+  const getRecordDailyOt = (rec: any): { otHrs: number; otMinutes: number; otAmount: number } => {
     const recEmpKey = String(rec?.employeeId || '').trim().toLowerCase();
     const empMatch = (recEmpKey ? employeeByKeyMap.get(recEmpKey) : undefined) || currentUserEmp || currentUser;
-    if (!empMatch || isOwnerOrCEO(empMatch)) return { otHrs: 0, otAmount: 0 };
-    if (rec?.otApprovalStatus === 'Rejected' || rec?.otStatus === 'Rejected') return { otHrs: 0, otAmount: 0 };
+    if (!empMatch || isOwnerOrCEO(empMatch)) return { otHrs: 0, otMinutes: 0, otAmount: 0 };
+    if (rec?.otApprovalStatus === 'Rejected' || rec?.otStatus === 'Rejected') return { otHrs: 0, otMinutes: 0, otAmount: 0 };
 
-    const recStatusNorm = String(rec?.effectiveStatus || rec?.status || '').toLowerCase().trim();
-    if (
-      recStatusNorm === 'absent' ||
-      recStatusNorm === 'on leave' ||
-      recStatusNorm === 'paid leave' ||
-      recStatusNorm === 'unpaid leave' ||
-      recStatusNorm === 'pending leave' ||
-      recStatusNorm === 'mu' ||
-      recStatusNorm === 'missed punch-out' ||
-      recStatusNorm === 'missing punch'
-    ) {
-      return { otHrs: 0, otAmount: 0 };
+    if (isNonWorkingOtStatus(rec?.effectiveStatus || rec?.status)) {
+      return { otHrs: 0, otMinutes: 0, otAmount: 0 };
     }
 
     const recDate = normalizeToYYYYMMDD(rec?.date || rec?.shiftDate);
@@ -3278,9 +3270,12 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       overtimePolicy,
       recDate
     );
-    const recDurations = formatRecordWorkingAndOtDurations(rec, { overtimePolicy });
-    const workedMins = recDurations.workingMinutes > 0
-      ? recDurations.workingMinutes
+    const canonicalWork = resolveCanonicalWorkedMinutes(rec, {
+      attendanceDate: recDate,
+      overtimePolicy,
+    });
+    const workedMins = canonicalWork.workedMinutes > 0
+      ? canonicalWork.workedMinutes
       : Math.round(getRecordResolvedWorkingHours(rec) * 60);
 
     const explicitOtMins =
@@ -3305,7 +3300,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
 
     const otMinutes = explicitOtMins > 0 ? explicitOtMins : autoDailyOt.otMinutes;
     const otHrs = Math.round(((otMinutes / 60) + Number.EPSILON) * 100) / 100;
-    if (otMinutes <= 0) return { otHrs: 0, otAmount: 0 };
+    if (otMinutes <= 0) return { otHrs: 0, otMinutes: 0, otAmount: 0 };
 
     const [yStr, mStr] = (recDate || selectedMonth || '').split('-');
     const calc = calculateEnterpriseOvertimeRateAndAmount({
@@ -3322,18 +3317,19 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     });
     return {
       otHrs,
+      otMinutes,
       otAmount: calc.overtimeAmount
     };
   };
 
   // Per-record WeakMap cache invalidated strictly when policy/OT/month inputs change — eliminates repeated OT math on every keystroke/clear
   const dailyOtMemoCache = useMemo(
-    () => new WeakMap<object, { otHrs: number; otAmount: number }>(),
+    () => new WeakMap<object, { otHrs: number; otMinutes: number; otAmount: number }>(),
     [employeeByKeyMap, approvedOtByEmpDateMap, overtimePolicy, departmentOtPolicies, employeeOtPolicies, payrollSettingsConfig, selectedMonth, currentUserEmp, currentUser]
   );
 
-  const getCachedRecordDailyOt = (rec: any): { otHrs: number; otAmount: number } => {
-    if (!rec || typeof rec !== 'object') return { otHrs: 0, otAmount: 0 };
+  const getCachedRecordDailyOt = (rec: any): { otHrs: number; otMinutes: number; otAmount: number } => {
+    if (!rec || typeof rec !== 'object') return { otHrs: 0, otMinutes: 0, otAmount: 0 };
     const cached = dailyOtMemoCache.get(rec);
     if (cached) return cached;
     const computed = getRecordDailyOt(rec);
@@ -3347,7 +3343,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
     let halfDays = 0;
     let lateDays = 0;
     let totalWorkedHours = 0;
-    let totalOtHours = 0;
+    let totalOtMinutes = 0;
     let totalOtAmount = 0;
 
     myMonthlyRecords.forEach(r => {
@@ -3363,7 +3359,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       }
       totalWorkedHours += getRecordResolvedWorkingHours(r);
       const dailyOt = getRecordDailyOt(r);
-      totalOtHours += dailyOt.otHrs;
+      totalOtMinutes += dailyOt.otMinutes;
       totalOtAmount += dailyOt.otAmount;
     });
 
@@ -3372,7 +3368,7 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
       halfDays,
       lateDays,
       totalHours: Math.round(totalWorkedHours * 10) / 10,
-      totalOtHours: Math.round((totalOtHours + Number.EPSILON) * 100) / 100,
+      totalOtHours: Math.round(((totalOtMinutes / 60) + Number.EPSILON) * 100) / 100,
       totalOtAmount: Math.round((totalOtAmount + Number.EPSILON) * 100) / 100,
       totalPunches: myMonthlyRecords.length
     };
@@ -3889,20 +3885,20 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
         ? records.slice(pageStart, pageStart + effectivePageSize)
         : records;
 
-    // Single-pass daily OT calculation (reused for both totals and visible rows — eliminates 3× redundant calls)
-    const dailyOtByVisibleIdx: { otHrs: number; otAmount: number }[] = new Array(visibleRecords.length);
-    let totalViewOtHoursRaw = 0;
+    // Single-pass daily OT calculation (reused for both totals and visible rows — sums exact integer minutes)
+    const dailyOtByVisibleIdx: { otHrs: number; otMinutes: number; otAmount: number }[] = new Array(visibleRecords.length);
+    let totalViewOtMinutesRaw = 0;
     let totalViewOtAmountRaw = 0;
     for (let i = 0; i < records.length; i++) {
       const ot = getCachedRecordDailyOt(records[i]);
-      totalViewOtHoursRaw += ot.otHrs;
+      totalViewOtMinutesRaw += ot.otMinutes;
       totalViewOtAmountRaw += ot.otAmount;
       if (i >= pageStart && i < pageStart + visibleRecords.length) {
         dailyOtByVisibleIdx[i - pageStart] = ot;
       }
     }
-    const totalViewOtHours = Math.round(totalViewOtHoursRaw * 100) / 100;
-    const totalViewOtAmount = Math.round(totalViewOtAmountRaw * 100) / 100;
+    const totalViewOtHours = Math.round(((totalViewOtMinutesRaw / 60) + Number.EPSILON) * 100) / 100;
+    const totalViewOtAmount = Math.round((totalViewOtAmountRaw + Number.EPSILON) * 100) / 100;
 
     if (isMobileViewport) {
       return (
@@ -4398,10 +4394,10 @@ export const FaceAttendance: React.FC<FaceAttendanceProps> = ({ mode = 'daily' }
                     {/* Working Hours */}
                     <td
                       data-testid="record-working-hours"
-                      title={formatRecordWorkingAndOtDurations(rec).workingDuration}
+                      title={formatRecordWorkingAndOtDurations(rec, { overtimePolicy }).workingDuration}
                       style={{ padding: '11px 14px', whiteSpace: 'nowrap', color: '#334155', fontWeight: 600, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}
                     >
-                      {formatRecordWorkingAndOtDurations(rec).workingDuration}
+                      {formatRecordWorkingAndOtDurations(rec, { overtimePolicy }).workingDuration}
                     </td>
 
                     {/* Daily OT Hours */}

@@ -15286,6 +15286,13 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           }
         }
 
+        if (hasSetting('overtime_records_data') && Array.isArray(settings.overtime_records_data)) {
+          const validOtReqs = settings.overtime_records_data.filter((r: any) => r && typeof r === 'object' && !isOwnerOrCEO(r));
+          if (hasSliceChanged('overtime_requests', validOtReqs)) {
+            setOvertimeRequests(validOtReqs);
+          }
+        }
+
         if (hasSetting('designations_data') && Array.isArray(settings.designations_data)) {
           const seenDesig = new Set<string>();
           const dedupedDesigs: any[] = [];
@@ -15701,11 +15708,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             }
 
             const settingsTrips = Array.isArray(mergedHeavy.trip_sessions_data) ? mergedHeavy.trip_sessions_data : [];
+            // Use authoritative SQL tracking trips when available (matching Mobile);
+            // fall back to legacy trip_sessions_data only when SQL returned empty.
             const combinedTrips: FieldTripSession[] = dbTrips && dbTrips.length > 0
-              ? [
-                ...dbTrips,
-                ...settingsTrips.filter((st: FieldTripSession) => !dbTrips.some(d => d.id === st.id || d.assignmentId === st.assignmentId))
-              ]
+              ? dbTrips
               : settingsTrips;
             if (combinedTrips.length > 0 && hasSliceChanged('tripSessions', combinedTrips)) {
               setTripSessions(prev => {

@@ -97,12 +97,13 @@ export const AttendanceDetailsDrawer: React.FC<AttendanceDetailsDrawerProps> = (
     maximumDailyOtHours: 4.0
   };
 
-  // Resolve OT eligibility
+  // Resolve OT eligibility (canonical policy + effective date)
   const otEligibility = resolveEmployeeOtEligibility(
-    record.employeeId,
-    record.department,
+    employee || { id: record.employeeId, employeeId: record.employeeId, department: record.department },
     departmentOtPolicies,
-    employeeOtPolicies
+    employeeOtPolicies,
+    overtimePolicy,
+    String(record.date || record.shiftDate || '').slice(0, 10)
   );
 
   // Salary Impact Summary (Section 22)

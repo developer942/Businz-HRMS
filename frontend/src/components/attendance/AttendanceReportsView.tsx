@@ -49,6 +49,8 @@ import {
   calculateDailyOvertimeFromWorkedMinutes,
   resolveOvernightAttendanceSession,
   isEffectiveLateAttendanceRecord,
+  isNonWorkingOtStatus,
+  resolveCanonicalWorkedMinutes,
   deduplicateAttendanceRecordsByEmpDate,
   aggregateEmployeeOvertimeSummary
 } from '../../services/attendanceCalculationEngine';
@@ -544,36 +546,28 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
     return hours * 60 + mins;
   };
 
-  // Helper to calculate exact working hours and format nicely
+  // Helper to calculate exact canonical working hours (respecting break-adjusted Manual Punch workingHours)
   const getRecordWorkingDuration = (r: AttendanceRecord): { minutes: number; text: string; decimalHours: number; isPending: boolean } => {
-    const hasOut = Boolean(r.checkOut && r.checkOut !== '--:--' && r.checkOut.trim() !== '' && !r.checkOut.toLowerCase().includes('progress'));
-    if (!hasOut) {
-      const hasIn = Boolean(r.checkIn && r.checkIn !== '--:--' && r.checkIn.trim() !== '');
-      return { minutes: 0, text: hasIn ? 'In Progress' : '0h 00m', decimalHours: 0, isPending: hasIn };
+    const canonical = resolveCanonicalWorkedMinutes(r, { overtimePolicy });
+    if (canonical.isPending) {
+      return { minutes: 0, text: 'In Progress', decimalHours: 0, isPending: true };
     }
-    if (r.checkIn && r.checkOut) {
-      const inM = parseTimeToMinutes(r.checkIn);
-      const outM = parseTimeToMinutes(r.checkOut);
-      let diff = outM - inM;
-      if (diff < 0) diff += 24 * 60; // overnight shift
-      const dec = Math.round((diff / 60) * 100) / 100;
-      const h = Math.floor(diff / 60);
-      const m = diff % 60;
-      return { minutes: diff, text: `${h}h ${String(m).padStart(2, '0')}m`, decimalHours: dec, isPending: false };
-    }
-    const wh = toNum(r.workingHours);
-    if (wh > 0) {
-      const totalMinutes = Math.round(wh * 60);
-      const h = Math.floor(totalMinutes / 60);
-      const m = totalMinutes % 60;
-      return { minutes: totalMinutes, text: `${h}h ${String(m).padStart(2, '0')}m`, decimalHours: wh, isPending: false };
+    if (canonical.workedMinutes > 0) {
+      const h = Math.floor(canonical.workedMinutes / 60);
+      const m = canonical.workedMinutes % 60;
+      return {
+        minutes: canonical.workedMinutes,
+        text: `${h}h ${String(m).padStart(2, '0')}m`,
+        decimalHours: canonical.workingHours,
+        isPending: false,
+      };
     }
     return { minutes: 0, text: '0h 00m', decimalHours: 0, isPending: false };
   };
 
-  // Canonical daily OT evaluator shared by Overtime Hours table and CSV/Excel/PDF exports
+  // Canonical daily OT evaluator shared by Overtime Hours table, Present Report, and CSV/Excel/PDF exports
   const evaluateOvertimeReportRow = (r: AttendanceRecord) => {
-    if (r.status === 'Absent' || r.status === 'Holiday' || r.status === 'Week Off') return null;
+    if (isNonWorkingOtStatus((r as any).effectiveStatus || r.status)) return null;
     const recDate = normalizeToYYYYMMDD(r.date || r.shiftDate);
     const empObj = employeeLookup.byKey.get(String(r.employeeId || '').trim().toLowerCase());
     if (empObj && isOwnerOrCEO(empObj)) return null;
@@ -587,37 +581,11 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
     );
     if (!elig.isEligible) return null;
 
-    const dur = getRecordWorkingDuration(r);
-    const explicitBreakMins = Number((r as any).breakDurationMinutes ?? (r as any).breakMinutes ?? 0);
-    const storedWhMins = toNum(r.workingHours) > 0 ? Math.round(toNum(r.workingHours) * 60) : 0;
-
-    let workedMinutes = 0;
-    if (r.checkIn && r.checkOut && !dur.isPending) {
-      const session = resolveOvernightAttendanceSession({
-        attendanceDate: recDate,
-        checkIn: r.checkIn,
-        checkOut: r.checkOut,
-        unpaidBreakMinutes: explicitBreakMins,
-        deductBreakAlways: explicitBreakMins > 0,
-        otThresholdHours: elig.paidWorkingMinutes / 60,
-        otEligibleAfterMinutes: elig.otEligibleAfterMinutes,
-        roundToNearest30Minutes: elig.roundOtToNearest30Mins,
-        otEligible: elig.isEligible,
-        allowAutoRollSameDateIsoCheckOut: true,
-      });
-      const sessionWorkedMins = session.isValid ? session.netWorkedMinutes : dur.minutes;
-      // If stored workingHours already reflects a break deduction (strictly less than sessionWorkedMins by > 1 min),
-      // respect the break-adjusted stored worked minutes without double-deducting.
-      if (storedWhMins > 0 && explicitBreakMins <= 0 && storedWhMins < sessionWorkedMins - 1) {
-        workedMinutes = storedWhMins;
-      } else {
-        workedMinutes = sessionWorkedMins;
-      }
-    } else if (storedWhMins > 0) {
-      workedMinutes = storedWhMins;
-    } else {
-      workedMinutes = dur.minutes;
-    }
+    const canonicalWork = resolveCanonicalWorkedMinutes(r, {
+      attendanceDate: recDate,
+      overtimePolicy,
+    });
+    const workedMinutes = canonicalWork.workedMinutes;
 
     const dailyOt = calculateDailyOvertimeFromWorkedMinutes({
       workedMinutes,
@@ -1170,26 +1138,8 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
         const isWfo = st.includes('wfo') || st.includes('office') || st.includes('wfh') || st.includes('home') || hasApprovedWfh;
         const isLate = isLateArrivalRecord(r);
         const dur = getRecordWorkingDuration(r);
-        const shift = getEmployeeShift(r.employeeId);
-        const stdHours = shift.totalHours || 9;
-        const rawHours = toNum(r.workingHours) > 0 ? toNum(r.workingHours) : dur.decimalHours;
-        const otHrs = Math.max(0, Math.round((rawHours - stdHours) * 100) / 100, toNum(r.approvedOtHours || r.overtimeHours || r.otHours));
-        const empObj = employees.find(
-          e =>
-            String(e.employeeId || '').toLowerCase() === String(r.employeeId || '').toLowerCase() ||
-            String(e.id || '').toLowerCase() === String(r.employeeId || '').toLowerCase()
-        );
-        const otCalc = otHrs > 0
-          ? calculateEnterpriseOvertimeRateAndAmount({
-            employee: empObj || { employeeId: r.employeeId, department: r.department },
-            approvedOtHours: otHrs,
-            dateStr: rDate,
-            payrollConfig: payrollSettingsConfig,
-            overtimePolicy,
-            departmentOtPolicies,
-            employeeOtPolicies
-          })
-          : { overtimeAmount: 0 };
+        const evaluatedOt = evaluateOvertimeReportRow(r);
+        const otAmountVal = evaluatedOt ? evaluatedOt.otAmount : 0;
         const fineAmt = toNum((r as any).fineAmount ?? (r as any).penaltyAmount ?? (r as any).lateFine ?? 0);
 
         data.push({
@@ -1200,7 +1150,7 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
           checkIn: formatTimeDisplay(r.checkIn, '--:--'),
           checkOut: r.checkOut && r.checkOut !== '--:--' && !r.checkOut.toLowerCase().includes('progress') ? formatTimeDisplay(r.checkOut, '--:--') : 'In Progress',
           workingHours: dur.isPending ? 'In Progress' : dur.text,
-          otAmount: formatCurrency(Math.round(otCalc.overtimeAmount || 0)),
+          otAmount: formatCurrency(otAmountVal),
           fineAmount: formatCurrency(Math.round(fineAmt)),
           verification: isField ? 'Field Visit' : isWfo ? 'Work From Home (WFH)' : isLate ? 'Late Punch' : (r.method || 'Face Recognition')
         });

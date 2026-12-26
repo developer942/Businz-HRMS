@@ -137,7 +137,7 @@ export class WorkspaceController {
   async getCoreSettings(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const caller = getCaller(req);
-      const settings = await workspaceRepository.getCoreCompanySettings(caller.companyId, caller.isPrivileged);
+      const settings = await workspaceRepository.getCoreCompanySettings(caller.companyId, caller);
       res.json({ success: true, data: settings });
     } catch (err) {
       next(err);
@@ -147,7 +147,7 @@ export class WorkspaceController {
   async getAllSettings(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const caller = getCaller(req);
-      const settings = await workspaceRepository.getAllCompanySettings(caller.companyId, caller.isPrivileged);
+      const settings = await workspaceRepository.getAllCompanySettings(caller.companyId, caller);
       const decision = await evaluateModuleEntitlementForRequest(req, []);
       if (!decision.isGrandfathered && settings && typeof settings === 'object') {
         const enabledSet = new Set(decision.enabledModules);
@@ -180,7 +180,7 @@ export class WorkspaceController {
           return reqMods.length === 0 || reqMods.some((m) => enabledSet.has(m));
         });
       }
-      const data = await workspaceRepository.getCompanySettingsByKeys(caller.companyId, allowedKeys, caller.isPrivileged);
+      const data = await workspaceRepository.getCompanySettingsByKeys(caller.companyId, allowedKeys, caller);
       res.json({ success: true, data });
     } catch (err) {
       next(err);
@@ -206,7 +206,7 @@ export class WorkspaceController {
           return;
         }
       }
-      const val = await workspaceRepository.getCompanySetting(caller.companyId, key);
+      const val = await workspaceRepository.getCompanySetting(caller.companyId, key, caller);
       res.json({ success: true, data: val });
     } catch (err) {
       next(err);
@@ -319,7 +319,7 @@ export class WorkspaceController {
   async getTasks(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const caller = getCaller(req);
-      res.json({ success: true, data: await workspaceRepository.getTasks(caller.companyId) });
+      res.json({ success: true, data: await workspaceRepository.getTasks(caller.companyId, caller) });
     } catch (err) {
       next(err);
     }
@@ -574,7 +574,7 @@ export class WorkspaceController {
   async getAssets(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const caller = getCaller(req);
-      res.json({ success: true, data: await workspaceRepository.getAssets(caller.companyId) });
+      res.json({ success: true, data: await workspaceRepository.getAssets(caller.companyId, caller) });
     } catch (err) {
       next(err);
     }

@@ -85,6 +85,122 @@ export function isSecretSettingKey(key: string): boolean {
   return SECRET_SETTING_PREFIXES.some(p => clean.startsWith(p));
 }
 
+function matchesCallerName(raw: unknown, callerName?: string): boolean {
+  const cleanCaller = String(callerName || '').trim().toLowerCase();
+  if (!cleanCaller) return false;
+  const normalized = String(raw || '').trim().toLowerCase();
+  if (!normalized) return false;
+  if (normalized === cleanCaller) return true;
+  if (normalized.startsWith(`${cleanCaller} (`)) return true;
+  const stripped = normalized.replace(/\s*\([^)]*\)\s*$/, '').trim();
+  return stripped === cleanCaller;
+}
+
+const EMPLOYEE_SCOPED_ARRAY_SETTINGS = new Set([
+  'payroll_records_data',
+  'leave_requests_data',
+  'loan_records_data',
+  'overtime_records_data',
+  'employee_rewards_data',
+  'field_assignments_data',
+  'trip_sessions_data',
+  'tracking_alerts_data',
+  'attendance_records_data',
+  'face_logs_data',
+]);
+
+function filterSettingValueForCaller(key: string, val: any, caller?: WorkspaceCaller | boolean): any {
+  if (typeof caller === 'boolean' || !caller || caller.isPrivileged) {
+    return val;
+  }
+  if (!EMPLOYEE_SCOPED_ARRAY_SETTINGS.has(key) || !Array.isArray(val)) {
+    return val;
+  }
+  const callerIds = new Set(
+    [caller.employeeId, caller.id]
+      .filter(Boolean)
+      .map(v => String(v).trim().toLowerCase())
+  );
+  const callerName = String(caller.name || '').trim().toLowerCase();
+  return val.filter((entry: any) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const empId = String(entry.employeeId || entry.employee_id || '').trim().toLowerCase();
+    if (empId && callerIds.has(empId)) return true;
+    const empName = String(entry.employeeName || entry.employee_name || '').trim().toLowerCase();
+    if (!empId && callerName && empName && empName === callerName) return true;
+    return false;
+  });
+}
+
+function isWorkspaceTaskVisibleToCaller(task: Record<string, any>, caller: WorkspaceCaller): boolean {
+  const identifiers = new Set(
+    [caller.employeeId, caller.id]
+      .filter(Boolean)
+      .map(v => String(v).trim().toLowerCase())
+  );
+  const cleanName = String(caller.name || '').trim().toLowerCase();
+  if (identifiers.size === 0 && !cleanName) return false;
+
+  const directValues = [
+    task.responsiblePersonId,
+    task.responsiblePersonName,
+    task.employeeId,
+    task.assignedTo,
+    task.assigneeId,
+    task.assignedBy,
+    task.assignedById,
+    task.assignedByName,
+    task.createdBy,
+    task.createdById,
+  ];
+  if (
+    directValues.some((v) => {
+      const norm = String(v || '').trim().toLowerCase();
+      return (norm && identifiers.has(norm)) || matchesCallerName(v, cleanName);
+    })
+  ) {
+    return true;
+  }
+
+  const assignees = [
+    ...(Array.isArray(task.assignees) ? task.assignees : []),
+    ...(Array.isArray(task.assignedEmployees) ? task.assignedEmployees : []),
+  ];
+  return assignees.some((assignee: any) => {
+    if (typeof assignee === 'string') {
+      const norm = assignee.trim().toLowerCase();
+      return identifiers.has(norm) || matchesCallerName(assignee, cleanName);
+    }
+    if (!assignee || typeof assignee !== 'object') return false;
+    const idVals = [assignee.id, assignee.employeeId, assignee.employee_id]
+      .map(v => String(v || '').trim().toLowerCase());
+    if (idVals.some(v => v && identifiers.has(v))) return true;
+    return matchesCallerName(assignee.employeeName || assignee.name, cleanName);
+  });
+}
+
+function isWorkspaceAssetVisibleToCaller(
+  asset: Record<string, any>,
+  caller: WorkspaceCaller,
+  resolvedEmpUuid?: string
+): boolean {
+  const identifiers = new Set(
+    [caller.employeeId, caller.id, resolvedEmpUuid]
+      .filter(Boolean)
+      .map(v => String(v).trim().toLowerCase())
+  );
+  const cleanName = String(caller.name || '').trim().toLowerCase();
+  const idVals = [
+    asset.assigned_employee_id,
+    asset.assignedEmployeeId,
+    asset.employee_id,
+    asset.employeeId,
+  ]
+    .map(v => String(v || '').trim().toLowerCase());
+  if (idVals.some(v => v && identifiers.has(v))) return true;
+  return matchesCallerName(asset.assigned_employee_name || asset.assignedEmployeeName, cleanName);
+}
+
 function stripPasswordColumn<T extends Record<string, any>>(row: T): T {
   if (!row || typeof row !== 'object') return row;
   const copy: Record<string, any> = { ...row };
@@ -427,15 +543,19 @@ export class WorkspaceRepository {
   // --------------------------------------------------------------------------
   // COMPANY SETTINGS
   // --------------------------------------------------------------------------
-  async getCompanySetting(companyId: string, key: string): Promise<any | null> {
+  async getCompanySetting(companyId: string, key: string, caller?: WorkspaceCaller): Promise<any | null> {
     if (isSecretSettingKey(key)) return null;
+    if (caller && !caller.isPrivileged && (key === 'employee_profiles_data' || key === 'rbac_roles_data')) {
+      return null;
+    }
     const res = await query<{ setting_val: any }>(
       `SELECT setting_val FROM public.company_settings
         WHERE company_id = $1 AND setting_key = $2
         LIMIT 1`,
       [companyId, key]
     );
-    return res.rows[0]?.setting_val ?? null;
+    const val = res.rows[0]?.setting_val ?? null;
+    return filterSettingValueForCaller(key, val, caller);
   }
 
   async saveCompanySetting(companyId: string, key: string, val: any): Promise<boolean> {
@@ -467,8 +587,12 @@ export class WorkspaceRepository {
     return out;
   }
 
-  async getCoreCompanySettings(companyId: string, includeSensitiveForPrivileged: boolean): Promise<Record<string, any>> {
-    const excluded = includeSensitiveForPrivileged
+  async getCoreCompanySettings(
+    companyId: string,
+    callerOrPrivileged: WorkspaceCaller | boolean
+  ): Promise<Record<string, any>> {
+    const isPrivileged = typeof callerOrPrivileged === 'boolean' ? callerOrPrivileged : callerOrPrivileged.isPrivileged;
+    const excluded = isPrivileged
       ? CORE_EXCLUDED_SETTINGS
       : [...CORE_EXCLUDED_SETTINGS, 'rbac_roles_data', 'payroll_settings_data', 'smtp_config'];
     const res = await query<{ setting_key: string; setting_val: any }>(
@@ -480,16 +604,29 @@ export class WorkspaceRepository {
     const out: Record<string, any> = {};
     for (const row of res.rows) {
       if (row.setting_key && !isSecretSettingKey(row.setting_key)) {
-        out[row.setting_key] = row.setting_val;
+        out[row.setting_key] = filterSettingValueForCaller(row.setting_key, row.setting_val, callerOrPrivileged);
       }
     }
     return out;
   }
 
-  async getCompanySettingsByKeys(companyId: string, keys: string[], includeSensitiveForPrivileged: boolean): Promise<Record<string, any>> {
+  async getCompanySettingsByKeys(
+    companyId: string,
+    keys: string[],
+    callerOrPrivileged: WorkspaceCaller | boolean
+  ): Promise<Record<string, any>> {
+    const isPrivileged = typeof callerOrPrivileged === 'boolean' ? callerOrPrivileged : callerOrPrivileged.isPrivileged;
+    const hasCallerIdentity = typeof callerOrPrivileged === 'object' && callerOrPrivileged !== null;
     const allowedKeys = Array.from(new Set(keys.map(k => String(k || '').trim()).filter(Boolean)))
       .filter(k => !isSecretSettingKey(k))
-      .filter(k => includeSensitiveForPrivileged || (k !== 'employee_profiles_data' && k !== 'payroll_records_data'));
+      .filter(k => {
+        if (isPrivileged) return true;
+        if (k === 'employee_profiles_data' || k === 'rbac_roles_data') return false;
+        // Allow non-privileged callers to fetch their own filtered rows from payroll_records_data
+        // (mirrors Mobile dataGatewayController.ts so Employee Web Payslip retains full breakdown)
+        if (k === 'payroll_records_data') return hasCallerIdentity;
+        return true;
+      });
     if (allowedKeys.length === 0) return {};
 
     const res = await query<{ setting_key: string; setting_val: any }>(
@@ -499,15 +636,24 @@ export class WorkspaceRepository {
     );
     const out: Record<string, any> = {};
     for (const row of res.rows) {
-      if (row.setting_key) out[row.setting_key] = row.setting_val;
+      if (row.setting_key) {
+        out[row.setting_key] = filterSettingValueForCaller(row.setting_key, row.setting_val, callerOrPrivileged);
+      }
     }
     return out;
   }
 
-  async getAllCompanySettings(companyId: string, includeSensitiveForPrivileged: boolean): Promise<Record<string, any>> {
-    const excluded = includeSensitiveForPrivileged
+  async getAllCompanySettings(
+    companyId: string,
+    callerOrPrivileged: WorkspaceCaller | boolean
+  ): Promise<Record<string, any>> {
+    const isPrivileged = typeof callerOrPrivileged === 'boolean' ? callerOrPrivileged : callerOrPrivileged.isPrivileged;
+    const hasCallerIdentity = typeof callerOrPrivileged === 'object' && callerOrPrivileged !== null;
+    const excluded = isPrivileged
       ? ['face_logs_data', 'expenses_data']
-      : ['face_logs_data', 'expenses_data', 'employee_profiles_data', 'payroll_records_data'];
+      : hasCallerIdentity
+        ? ['face_logs_data', 'expenses_data', 'employee_profiles_data', 'rbac_roles_data']
+        : ['face_logs_data', 'expenses_data', 'employee_profiles_data', 'payroll_records_data', 'rbac_roles_data'];
     const res = await query<{ setting_key: string; setting_val: any }>(
       `SELECT setting_key, setting_val FROM public.company_settings
         WHERE company_id = $1 AND NOT (setting_key = ANY($2::text[]))`,
@@ -516,7 +662,7 @@ export class WorkspaceRepository {
     const out: Record<string, any> = {};
     for (const row of res.rows) {
       if (row.setting_key && !isSecretSettingKey(row.setting_key)) {
-        out[row.setting_key] = row.setting_val;
+        out[row.setting_key] = filterSettingValueForCaller(row.setting_key, row.setting_val, callerOrPrivileged);
       }
     }
     return out;
@@ -614,12 +760,12 @@ export class WorkspaceRepository {
   // --------------------------------------------------------------------------
   // ENTERPRISE TASKS
   // --------------------------------------------------------------------------
-  async getTasks(companyId: string): Promise<any[]> {
+  async getTasks(companyId: string, caller?: WorkspaceCaller): Promise<any[]> {
     const res = await query<any>(
       `SELECT * FROM public.enterprise_tasks WHERE company_id = $1 ORDER BY created_at DESC`,
       [companyId]
     );
-    return res.rows.map((r) => {
+    const mapped = res.rows.map((r) => {
       const td = r.task_data && typeof r.task_data === 'object' ? r.task_data : {};
       const rawAssignedBy = td.assignedBy || r.assigned_by || td.createdBy || '';
       const cleanAssignedByName = td.assignedByName || String(rawAssignedBy).replace(/\s*\([^)]*\)/g, '').trim();
@@ -648,6 +794,10 @@ export class WorkspaceRepository {
         auditLogs: Array.isArray(td.auditLogs) ? td.auditLogs : [],
       };
     });
+    if (caller && !caller.isPrivileged) {
+      return mapped.filter((t) => isWorkspaceTaskVisibleToCaller(t, caller));
+    }
+    return mapped;
   }
 
   async saveTask(companyId: string, task: Record<string, any>): Promise<boolean> {
@@ -1019,7 +1169,7 @@ export class WorkspaceRepository {
     }
     if (ownEmployeeCode) {
       params.push(ownEmployeeCode.toLowerCase());
-      clauses.push(`LOWER(e.employee_id) = $${params.length}`);
+      clauses.push(`(LOWER(e.employee_id) = $${params.length} OR LOWER(e.id::text) = $${params.length})`);
     }
     const [hasLateMinsCol, hasCalcOtCol, hasIsCorrectedCol] = await Promise.all([
       hasDatabaseColumn('attendance_records', 'late_duration_minutes').catch(() => false),
@@ -1056,7 +1206,7 @@ export class WorkspaceRepository {
     let ownFilter = '';
     if (ownEmployeeCode) {
       params.push(ownEmployeeCode.toLowerCase());
-      ownFilter = `AND LOWER(e.employee_id) = $3`;
+      ownFilter = `AND (LOWER(e.employee_id) = $3 OR LOWER(e.id::text) = $3)`;
     }
     const res = await query<any>(
       `SELECT ar.id, ar.check_in_photo, ar.check_out_photo
@@ -1073,7 +1223,7 @@ export class WorkspaceRepository {
     let ownFilter = '';
     if (ownEmployeeCode) {
       params.push(ownEmployeeCode.toLowerCase());
-      ownFilter = `AND LOWER(e.employee_id) = $4`;
+      ownFilter = `AND (LOWER(e.employee_id) = $4 OR LOWER(e.id::text) = $4)`;
     }
     const res = await query<any>(
       `SELECT ar.id, ar.check_in_photo, ar.check_out_photo
@@ -1222,11 +1372,15 @@ export class WorkspaceRepository {
   // --------------------------------------------------------------------------
   // ASSETS
   // --------------------------------------------------------------------------
-  async getAssets(companyId: string): Promise<any[]> {
+  async getAssets(companyId: string, caller?: WorkspaceCaller): Promise<any[]> {
     const res = await query<any>(
       `SELECT * FROM public.assets WHERE company_id = $1 ORDER BY created_at DESC`,
       [companyId]
     );
+    if (caller && !caller.isPrivileged) {
+      const resolvedEmp = await this.resolveEmployeeUuid(companyId, caller.employeeId || caller.id);
+      return res.rows.filter((row) => isWorkspaceAssetVisibleToCaller(row, caller, resolvedEmp?.id));
+    }
     return res.rows;
   }
 
@@ -1328,7 +1482,7 @@ export class WorkspaceRepository {
     let ownFilter = '';
     if (ownEmployeeCode) {
       params.push(ownEmployeeCode.toLowerCase());
-      ownFilter = `AND LOWER(e.employee_id) = $2`;
+      ownFilter = `AND (LOWER(e.employee_id) = $2 OR LOWER(e.id::text) = $2)`;
     }
     const selectExpr = includeReceipts
       ? `to_jsonb(exp) AS exp_json`
@@ -1609,7 +1763,7 @@ export class WorkspaceRepository {
     let ownFilter = '';
     if (ownEmployeeCode) {
       params.push(ownEmployeeCode.toLowerCase());
-      ownFilter = `AND LOWER(e.employee_id) = $2`;
+      ownFilter = `AND (LOWER(e.employee_id) = $2 OR LOWER(e.id::text) = $2)`;
     }
     const res = await query<any>(
       `SELECT pr.*, e.employee_id AS emp_code, e.first_name, e.last_name, e.department_id, e.designation

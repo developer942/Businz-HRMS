@@ -4055,6 +4055,7 @@ export interface MonthlyAttendanceOtReportRow {
   punchTimeDisplay: string;
   shiftWorkHrs: number;
   status: string;
+  otMinutes?: number;
   otHrs: number;
   otAmount: number;
   otStatus?: string;
@@ -4066,7 +4067,9 @@ export interface MonthlyAttendanceOtReportResult {
   eligibilityReason: string;
   eligibilitySource: string;
   rows: MonthlyAttendanceOtReportRow[];
+  totalShiftWorkedMinutes?: number;
   totalShiftWorkHours: number;
+  totalApprovedOtMinutes?: number;
   totalApprovedOtHours: number;
   totalApprovedOtAmount: number;
 }
@@ -4143,27 +4146,23 @@ export function buildEmployeeMonthlyAttendanceOtReport(params: {
     ? `${assignedShift.startTime || '09:00 AM'} - ${assignedShift.endTime || '06:00 PM'}`
     : '09:00 AM - 06:00 PM';
 
-  // Deduplicate attendance records for this employee in the selected month
-  const byDate = new Map<string, AttendanceRecord>();
-  for (const rec of attendanceRecords) {
-    if (!rec) continue;
+  // Deduplicate attendance records for this employee in the selected month using the canonical
+  // priority shared with CEO Overtime Report & Mobile (isCorrected > Manual > checkOut > updatedAt)
+  const monthEmpRecords = attendanceRecords.filter((rec) => {
+    if (!rec) return false;
     const recEmpId = String(rec.employeeId || '').trim().toLowerCase();
-    if (!recEmpId || !empIds.has(recEmpId)) continue;
+    if (!recEmpId || !empIds.has(recEmpId)) return false;
     const dateKey = String(rec.shiftDate || rec.date || '').slice(0, 10);
-    if (!dateKey || !dateKey.startsWith(monthPrefix)) continue;
-
-    const existing = byDate.get(dateKey);
-    if (!existing) {
-      byDate.set(dateKey, rec);
-    } else {
-      const isManual = (rec.method as string) === 'Manual Override' || rec.method === 'Manual Punch';
-      const existingManual = (existing.method as string) === 'Manual Override' || existing.method === 'Manual Punch';
-      if (isManual && !existingManual) {
-        byDate.set(dateKey, rec);
-      } else if (Boolean(rec.checkOut) && !existing.checkOut) {
-        byDate.set(dateKey, rec);
-      }
-    }
+    return Boolean(dateKey && dateKey.startsWith(monthPrefix));
+  });
+  const dedupedEmpRecords = deduplicateAttendanceRecordsByEmpDate(
+    monthEmpRecords,
+    () => String(employee.employeeId || employee.id || '').trim().toLowerCase()
+  );
+  const byDate = new Map<string, AttendanceRecord>();
+  for (const rec of dedupedEmpRecords) {
+    const dateKey = String(rec.shiftDate || rec.date || '').slice(0, 10);
+    if (dateKey) byDate.set(dateKey, rec);
   }
 
   // Index approved overtime requests by date for this employee & month
@@ -4203,10 +4202,21 @@ export function buildEmployeeMonthlyAttendanceOtReport(params: {
 
   const sortedDates = Array.from(allDates).sort((a, b) => a.localeCompare(b));
 
-  let totalShiftWorkHours = 0;
-  let totalApprovedOtHours = 0;
+  let totalShiftWorkedMinutes = 0;
+  let totalApprovedOtMinutes = 0;
   let totalApprovedOtAmount = 0;
   let anyDayOtEligible = baseEligibility.isEligible && overtimePolicy?.enabled !== false;
+
+  const policyMultiplierFallback: OvertimeMultiplierType | undefined =
+    overtimePolicy?.defaultMultiplier === '2x Salary' ||
+    overtimePolicy?.defaultMultiplier === '1.5x Salary' ||
+    overtimePolicy?.defaultMultiplier === '1x Salary'
+      ? overtimePolicy.defaultMultiplier
+      : overtimePolicy?.regularMultiplier === 2
+        ? '2x Salary'
+        : overtimePolicy?.regularMultiplier === 1.5
+          ? '1.5x Salary'
+          : undefined;
 
   const rows: MonthlyAttendanceOtReportRow[] = sortedDates.map(dateKey => {
     const rec = byDate.get(dateKey);
@@ -4230,36 +4240,19 @@ export function buildEmployeeMonthlyAttendanceOtReport(params: {
       Math.round((Number((assignedShift as any)?.workingHours) || 9) * 60);
     const eligibilityMinutes = dateEligibility.otEligibleAfterMinutes || paidWorkingMinutes;
     const roundToNearest30Minutes = Boolean(dateEligibility.roundOtToNearest30Mins);
-    const stdShiftHours = paidWorkingMinutes / 60;
 
-    let workedMinutes = 0;
-    let rawWorkHrs = Number(rec?.workingHours ?? (rec as any)?.workHours ?? 0);
-    if (rec?.checkIn && rec?.checkOut) {
-      const breakMins = Number((rec as any)?.breakDurationMinutes ?? (rec as any)?.breakMinutes ?? 0);
-      const session = resolveOvernightAttendanceSession({
-        attendanceDate: dateKey,
-        checkIn: rec.checkIn,
-        checkOut: rec.checkOut,
-        unpaidBreakMinutes: breakMins,
-        deductBreakAlways: breakMins > 0,
-        otThresholdHours: stdShiftHours,
-        otEligibleAfterMinutes: eligibilityMinutes,
-        roundToNearest30Minutes,
-        allowAutoRollSameDateIsoCheckOut: true,
-      });
-      if (session.isValid) {
-        workedMinutes = session.netWorkedMinutes;
-        rawWorkHrs = session.workingHours;
-      }
-    }
-    if (workedMinutes <= 0 && rawWorkHrs > 0) {
-      workedMinutes = Math.round((rawWorkHrs + Number.EPSILON) * 60);
-    } else if (rawWorkHrs < 0) {
-      rawWorkHrs = 0;
-    }
-    const workHrs = Math.round((rawWorkHrs + Number.EPSILON) * 100) / 100;
-    totalShiftWorkHours += workHrs;
+    const canonicalWork = rec
+      ? resolveCanonicalWorkedMinutes(rec, {
+          attendanceDate: dateKey,
+          assignedShift,
+          overtimePolicy,
+        })
+      : { workedMinutes: 0, workingHours: 0, isPending: false };
+    const workedMinutes = canonicalWork.workedMinutes;
+    const workHrs = canonicalWork.workingHours;
+    totalShiftWorkedMinutes += workedMinutes;
 
+    let otMinutes = 0;
     let otHrs = 0;
     let otAmount = 0;
     let otStatus = rec?.otStatus || rec?.otApprovalStatus || otReq?.status;
@@ -4272,19 +4265,21 @@ export function buildEmployeeMonthlyAttendanceOtReport(params: {
             ? otReq.approvedOtHours
             : (reqMins > 0 ? Math.round((reqMins / 60 + Number.EPSILON) * 100) / 100 : ((otReq as any).otHours ?? otReq.requestedOtHours ?? 0))
         ) || 0;
-        const effectiveOtMins = reqMins > 0 ? reqMins : Math.round(otHrs * 60);
-        if (effectiveOtMins > 0) {
+        const effectiveOtMins = reqMins > 0 ? Math.round(reqMins) : Math.round(otHrs * 60);
+        otMinutes = Math.max(0, effectiveOtMins);
+        if (otMinutes > 0) {
+          otHrs = Math.round(((otMinutes / 60) + Number.EPSILON) * 100) / 100;
           const itemCalc = calculateEnterpriseOvertimeRateAndAmount({
             employee,
             approvedOtHours: otHrs,
-            approvedOtMinutes: effectiveOtMins,
+            approvedOtMinutes: otMinutes,
             month,
             year,
             payrollConfig,
             overtimePolicy,
             departmentOtPolicies,
             employeeOtPolicies,
-            rateType: (otReq as any).rateType || otReq.multiplier,
+            rateType: (otReq as any).rateType || otReq.multiplier || policyMultiplierFallback,
             fixedHourlyRate: otReq.hourlyRate && otReq.hourlyRate > 0 ? otReq.hourlyRate : undefined,
             dateStr: dateKey,
           });
@@ -4294,7 +4289,12 @@ export function buildEmployeeMonthlyAttendanceOtReport(params: {
               ? itemCalc.overtimeAmount
               : (rawReqAmt > 0 ? Math.round((rawReqAmt + Number.EPSILON) * 100) / 100 : itemCalc.overtimeAmount);
         }
-      } else if (rec && rec.otApprovalStatus !== 'Rejected' && rec.otStatus !== 'Rejected') {
+      } else if (
+        rec &&
+        !isNonWorkingOtStatus((rec as any).effectiveStatus || rec.status) &&
+        rec.otApprovalStatus !== 'Rejected' &&
+        rec.otStatus !== 'Rejected'
+      ) {
         const explicitApprovedHrs =
           rec.approvedOtHours !== undefined && Number(rec.approvedOtHours) > 0
             ? Number(rec.approvedOtHours)
@@ -4317,6 +4317,7 @@ export function buildEmployeeMonthlyAttendanceOtReport(params: {
             ? explicitApprovedHrs
             : dailyOt.otHours;
         if (recApprovedMins > 0) {
+          otMinutes = recApprovedMins;
           otHrs = recApprovedHrs;
           const attCalc = calculateEnterpriseOvertimeRateAndAmount({
             employee,
@@ -4328,6 +4329,7 @@ export function buildEmployeeMonthlyAttendanceOtReport(params: {
             overtimePolicy,
             departmentOtPolicies,
             employeeOtPolicies,
+            rateType: dateEligibility.defaultMultiplier || policyMultiplierFallback,
             dateStr: dateKey,
           });
           otAmount = attCalc.overtimeAmount;
@@ -4337,7 +4339,7 @@ export function buildEmployeeMonthlyAttendanceOtReport(params: {
 
     otHrs = Math.round((otHrs + Number.EPSILON) * 100) / 100;
     otAmount = Math.round((otAmount + Number.EPSILON) * 100) / 100;
-    totalApprovedOtHours += otHrs;
+    totalApprovedOtMinutes += otMinutes;
     totalApprovedOtAmount += otAmount;
 
     const checkInStr = rec?.checkIn && rec.checkIn !== '--:--' ? rec.checkIn : '--:--';
@@ -4350,11 +4352,16 @@ export function buildEmployeeMonthlyAttendanceOtReport(params: {
       punchTimeDisplay: `${checkInStr} - ${checkOutStr}`,
       shiftWorkHrs: workHrs,
       status: rec?.status || 'Present',
+      otMinutes: anyDayOtEligible ? otMinutes : 0,
       otHrs: anyDayOtEligible ? otHrs : 0,
       otAmount: anyDayOtEligible ? otAmount : 0,
       otStatus,
     };
   });
+
+  const finalShiftWorkHours = Math.round(((totalShiftWorkedMinutes / 60) + Number.EPSILON) * 100) / 100;
+  const finalApprovedOtMinutes = anyDayOtEligible ? totalApprovedOtMinutes : 0;
+  const finalApprovedOtHours = Math.round(((finalApprovedOtMinutes / 60) + Number.EPSILON) * 100) / 100;
 
   return {
     excluded: false,
@@ -4362,8 +4369,10 @@ export function buildEmployeeMonthlyAttendanceOtReport(params: {
     eligibilityReason: baseEligibility.reason,
     eligibilitySource: baseEligibility.source,
     rows,
-    totalShiftWorkHours: Math.round((totalShiftWorkHours + Number.EPSILON) * 100) / 100,
-    totalApprovedOtHours: anyDayOtEligible ? Math.round((totalApprovedOtHours + Number.EPSILON) * 100) / 100 : 0,
+    totalShiftWorkedMinutes,
+    totalShiftWorkHours: finalShiftWorkHours,
+    totalApprovedOtMinutes: finalApprovedOtMinutes,
+    totalApprovedOtHours: finalApprovedOtHours,
     totalApprovedOtAmount: anyDayOtEligible ? Math.round((totalApprovedOtAmount + Number.EPSILON) * 100) / 100 : 0,
   };
 }
@@ -4815,9 +4824,139 @@ export function resolveOvernightAttendanceSession(params: {
 }
 
 /**
+ * Returns true when an attendance record status represents a non-working or incomplete day
+ * that must never earn automatic attendance-derived overtime.
+ */
+export function isNonWorkingOtStatus(status?: string | null): boolean {
+  const norm = String(status || '').toLowerCase().trim();
+  if (!norm) return false;
+  return (
+    norm === 'absent' ||
+    norm === 'holiday' ||
+    norm === 'week off' ||
+    norm === 'weekoff' ||
+    norm === 'wo' ||
+    norm === 'on leave' ||
+    norm === 'paid leave' ||
+    norm === 'unpaid leave' ||
+    norm === 'pending leave' ||
+    norm === 'mu' ||
+    norm === 'missed punch-out' ||
+    norm === 'missing punch'
+  );
+}
+
+/**
+ * Single source of truth for resolving an attendance record's exact worked integer minutes
+ * across CEO Overtime Report, Employee Dashboard, Employee Attendance Log, and Mobile:
+ * 1. Computes IST session minutes from checkIn -> checkOut (handling overnight shifts and explicit breaks).
+ * 2. When stored `workingHours` already reflects a shift break deduction
+ *    (`storedWhMins > 0 && explicitBreakMins <= 0 && storedWhMins < sessionWorkedMins - 1`),
+ *    respects the break-adjusted stored minutes without double-deducting (e.g. Manual Punch 45m break).
+ * 3. Falls back to stored `workingHours` when checkIn/checkOut timestamps are absent or invalid.
+ */
+export function resolveCanonicalWorkedMinutes(
+  rec: any,
+  options?: {
+    attendanceDate?: string;
+    assignedShift?: any;
+    overtimePolicy?: any;
+    timeZone?: string;
+  }
+): {
+  workedMinutes: number;
+  workingHours: number;
+  isPending: boolean;
+  session: OvernightSessionResolution | null;
+} {
+  if (!rec) {
+    return { workedMinutes: 0, workingHours: 0, isPending: false, session: null };
+  }
+
+  const rawCheckIn = rec.checkIn ?? rec.check_in;
+  const rawCheckOut = rec.checkOut ?? rec.check_out;
+  const hasIn = Boolean(
+    rawCheckIn &&
+    rawCheckIn !== '--:--' &&
+    rawCheckIn !== '—' &&
+    rawCheckIn !== '-' &&
+    String(rawCheckIn).trim() !== ''
+  );
+  const hasOut = Boolean(
+    rawCheckOut &&
+    rawCheckOut !== '--:--' &&
+    rawCheckOut !== '—' &&
+    rawCheckOut !== '-' &&
+    String(rawCheckOut).trim() !== '' &&
+    !String(rawCheckOut).toLowerCase().includes('progress')
+  );
+
+  if (hasIn && !hasOut) {
+    return { workedMinutes: 0, workingHours: 0, isPending: true, session: null };
+  }
+
+  const rawStoredWh = Number(rec.workingHours ?? rec.working_hours ?? rec.workHours ?? 0);
+  const storedWhMins = Number.isFinite(rawStoredWh) && rawStoredWh > 0
+    ? Math.round((rawStoredWh + Number.EPSILON) * 60)
+    : 0;
+  const explicitBreakMins = Math.max(
+    0,
+    Math.round(Number(rec.breakDurationMinutes ?? rec.break_duration_minutes ?? rec.breakMinutes ?? rec.break_minutes ?? 0) || 0)
+  );
+
+  if (hasIn && hasOut) {
+    const attendanceDate = normalizeCalendarDateStr(
+      options?.attendanceDate || rec.shiftDate || rec.shift_date || rec.date || new Date()
+    );
+    const dailyConfig = resolvePolicyDailyOtConfig({
+      overtimePolicy: options?.overtimePolicy,
+      fallbackPaidHours: Number(options?.assignedShift?.workingHours ?? options?.assignedShift?.requiredWorkingHours) || 9,
+    });
+    const session = resolveOvernightAttendanceSession({
+      attendanceDate,
+      checkIn: rawCheckIn,
+      checkOut: rawCheckOut,
+      checkOutDate: rec.checkOutDate || rec.check_out_date || null,
+      unpaidBreakMinutes: explicitBreakMins,
+      deductBreakAlways: explicitBreakMins > 0,
+      otThresholdHours: dailyConfig.paidWorkingMinutes / 60,
+      otEligibleAfterMinutes: dailyConfig.eligibilityMinutes,
+      roundToNearest30Minutes: dailyConfig.roundToNearest30Minutes,
+      allowAutoRollSameDateIsoCheckOut: true,
+      timeZone: options?.timeZone || DEFAULT_COMPANY_TIMEZONE,
+    });
+
+    if (session.isValid) {
+      const sessionWorkedMins = session.netWorkedMinutes;
+      const workedMinutes =
+        storedWhMins > 0 && explicitBreakMins <= 0 && storedWhMins < sessionWorkedMins - 1
+          ? storedWhMins
+          : sessionWorkedMins;
+      return {
+        workedMinutes,
+        workingHours: Math.round(((workedMinutes / 60) + Number.EPSILON) * 100) / 100,
+        isPending: false,
+        session,
+      };
+    }
+  }
+
+  if (storedWhMins > 0) {
+    return {
+      workedMinutes: storedWhMins,
+      workingHours: Math.round(((storedWhMins / 60) + Number.EPSILON) * 100) / 100,
+      isPending: false,
+      session: null,
+    };
+  }
+
+  return { workedMinutes: 0, workingHours: 0, isPending: false, session: null };
+}
+
+/**
  * Resolves accurate formatted working and OT durations for an attendance record.
  * Calculates from original punch-in and punch-out timestamps (including seconds, overnight shifts,
- * and existing break rules) when available. Falls back to stored decimal hours if timestamps
+ * and break-adjusted stored working_hours) when available. Falls back to stored decimal hours if timestamps
  * are not available.
  * 
  * Example: 09:51 AM to 06:40 PM -> 529 minutes -> "8h 49m" (stored as 8.82 decimal hours).
@@ -4844,24 +4983,10 @@ export function formatRecordWorkingAndOtDurations(
     };
   }
 
-  const hasIn = Boolean(
-    rec.checkIn &&
-    rec.checkIn !== '--:--' &&
-    rec.checkIn !== '—' &&
-    rec.checkIn !== '-' &&
-    String(rec.checkIn).trim() !== ''
-  );
-  const hasOut = Boolean(
-    rec.checkOut &&
-    rec.checkOut !== '--:--' &&
-    rec.checkOut !== '—' &&
-    rec.checkOut !== '-' &&
-    String(rec.checkOut).trim() !== '' &&
-    !String(rec.checkOut).toLowerCase().includes('progress')
-  );
+  const canonical = resolveCanonicalWorkedMinutes(rec, options);
 
   // If check-in exists but check-out is missing or in progress
-  if (hasIn && !hasOut) {
+  if (canonical.isPending) {
     const isExplicitProgress = String(rec.checkOut || '').toLowerCase().includes('progress') || rec.status === 'Present';
     return {
       workingDuration: isExplicitProgress ? 'In Progress' : '0h 00m',
@@ -4871,52 +4996,10 @@ export function formatRecordWorkingAndOtDurations(
     };
   }
 
-  // If both punch-in and punch-out are recorded, calculate directly from timestamps
-  if (hasIn && hasOut) {
-    const attendanceDate = normalizeCalendarDateStr(rec.shiftDate || rec.date || new Date());
-    const breakMins = Number(rec.breakDurationMinutes ?? rec.breakMinutes ?? 0);
-    const dailyConfig = resolvePolicyDailyOtConfig({
-      overtimePolicy: options?.overtimePolicy,
-      fallbackPaidHours: Number(options?.assignedShift?.workingHours ?? options?.assignedShift?.requiredWorkingHours) || 9,
-    });
-    const session = resolveOvernightAttendanceSession({
-      attendanceDate,
-      checkIn: rec.checkIn,
-      checkOut: rec.checkOut,
-      checkOutDate: rec.checkOutDate || null,
-      unpaidBreakMinutes: breakMins,
-      deductBreakAlways: breakMins > 0,
-      otThresholdHours: dailyConfig.paidWorkingMinutes / 60,
-      otEligibleAfterMinutes: dailyConfig.eligibilityMinutes,
-      roundToNearest30Minutes: dailyConfig.roundToNearest30Minutes,
-      allowAutoRollSameDateIsoCheckOut: true,
-      timeZone: options?.timeZone || DEFAULT_COMPANY_TIMEZONE,
-    });
-
-    if (session.isValid) {
-      const explicitOt = Number(
-        rec.approvedOtHours ??
-        rec.overtimeHours ??
-        rec.otHours ??
-        (rec.dailyOt ? rec.dailyOt.otHrs : 0) ??
-        0
-      );
-      const otDuration =
-        explicitOt > 0
-          ? formatHoursAndMinutes(explicitOt)
-          : session.formattedOtDuration || '0h 00m';
-
-      return {
-        workingDuration: session.formattedWorkingDuration,
-        otDuration,
-        workingMinutes: session.netWorkedMinutes,
-        otMinutes: explicitOt > 0 ? Math.round(explicitOt * 60) : session.otMinutes,
-      };
-    }
-  }
-
-  // Fallback to stored decimal hours if timestamps cannot be resolved
-  const rawWorkingHours = Number(rec.workingHours ?? rec.working_hours ?? 0);
+  const dailyConfig = resolvePolicyDailyOtConfig({
+    overtimePolicy: options?.overtimePolicy,
+    fallbackPaidHours: Number(options?.assignedShift?.workingHours ?? options?.assignedShift?.requiredWorkingHours) || 9,
+  });
   const explicitOt = Number(
     rec.approvedOtHours ??
     rec.overtimeHours ??
@@ -4924,12 +5007,20 @@ export function formatRecordWorkingAndOtDurations(
     (rec.dailyOt ? rec.dailyOt.otHrs : 0) ??
     0
   );
+  const policyDailyOt = calculateDailyOvertimeFromWorkedMinutes({
+    workedMinutes: canonical.workedMinutes,
+    paidWorkingMinutes: dailyConfig.paidWorkingMinutes,
+    eligibilityMinutes: dailyConfig.eligibilityMinutes,
+    roundToNearest30Minutes: dailyConfig.roundToNearest30Minutes,
+    otEligible: !isNonWorkingOtStatus(rec.effectiveStatus || rec.status),
+  });
+  const otMinutes = explicitOt > 0 ? Math.round(explicitOt * 60) : policyDailyOt.otMinutes;
 
   return {
-    workingDuration: formatHoursAndMinutes(rawWorkingHours),
-    otDuration: formatHoursAndMinutes(explicitOt),
-    workingMinutes: Math.round(Math.max(0, rawWorkingHours) * 60),
-    otMinutes: Math.round(Math.max(0, explicitOt) * 60),
+    workingDuration: formatDurationHoursAndMinutes(canonical.workedMinutes),
+    otDuration: formatDurationHoursAndMinutes(otMinutes),
+    workingMinutes: canonical.workedMinutes,
+    otMinutes,
   };
 }
 
