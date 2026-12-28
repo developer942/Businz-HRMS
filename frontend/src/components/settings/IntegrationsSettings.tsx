@@ -43,6 +43,7 @@ import {
 } from '../../services/geminiApiService';
 import { getStoredGoogleMapsApiKey, setStoredGoogleMapsApiKey } from '../../services/googleMapsLoader';
 import { BiometricSyncPanel } from './BiometricSyncPanel';
+import { isModuleEntitledForUser } from '../../utils/roleAccess';
 
 // Types for the 8 Enterprise Integrations
 export type IntegrationCategory = 'all' | 'communication' | 'recruitment' | 'ai_productivity' | 'finance_erp' | 'hardware';
@@ -83,8 +84,17 @@ export const IntegrationsSettings: React.FC = () => {
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'info' | 'error' } | null>(null);
 
   // Modal Configuration State
+  const isBiometricAdmsEnabled = isModuleEntitledForUser('biometric_adms', currentUser);
   const [activeModalIntegration, setActiveModalIntegration] = useState<IntegrationDefinition | null>(null);
-  const [biometricModalTab, setBiometricModalTab] = useState<'adms' | 'device_ip'>('adms');
+  const [biometricModalTab, setBiometricModalTab] = useState<'adms' | 'device_ip'>(
+    isBiometricAdmsEnabled ? 'adms' : 'device_ip'
+  );
+
+  useEffect(() => {
+    if (!isBiometricAdmsEnabled && biometricModalTab === 'adms') {
+      setBiometricModalTab('device_ip');
+    }
+  }, [isBiometricAdmsEnabled, biometricModalTab]);
   const [showPasswordFields, setShowPasswordFields] = useState<Record<string, boolean>>({});
   const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
   const [isTestingConnection, setIsTestingConnection] = useState<boolean>(false);
@@ -1230,6 +1240,7 @@ export const IntegrationsSettings: React.FC = () => {
     }
 
     if (item.id === 'biometrics') {
+      setBiometricModalTab(isBiometricAdmsEnabled ? 'adms' : 'device_ip');
       const token = sessionStorage.getItem('vrm_auth_token') || localStorage.getItem('vrm_auth_token') || localStorage.getItem('token');
       const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
       fetch(`${API_BASE_URL}/settings/biometrics/config`, { headers: authHeaders })
@@ -2456,7 +2467,7 @@ export const IntegrationsSettings: React.FC = () => {
             backgroundColor: '#FFFFFF',
             borderRadius: '20px',
             width: '100%',
-            maxWidth: activeModalIntegration.id === 'biometrics' ? '920px' : '680px',
+            maxWidth: activeModalIntegration.id === 'biometrics' && isBiometricAdmsEnabled ? '920px' : '680px',
             maxHeight: '90vh',
             overflowY: 'auto',
             boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.25)',
@@ -2508,7 +2519,7 @@ export const IntegrationsSettings: React.FC = () => {
               </button>
             </div>
 
-            {activeModalIntegration.id === 'biometrics' && (
+            {activeModalIntegration.id === 'biometrics' && isBiometricAdmsEnabled && (
               <div style={{ display: 'flex', gap: '8px', padding: '12px 24px 0', borderBottom: '1px solid #E7ECF3', backgroundColor: '#F8FAFC' }}>
                 <button
                   type="button"
@@ -2545,7 +2556,7 @@ export const IntegrationsSettings: React.FC = () => {
               </div>
             )}
 
-            {activeModalIntegration.id === 'biometrics' && biometricModalTab === 'adms' ? (
+            {activeModalIntegration.id === 'biometrics' && isBiometricAdmsEnabled && biometricModalTab === 'adms' ? (
               <div style={{ padding: '20px 24px 24px' }}>
                 <BiometricSyncPanel mode="adms" />
               </div>

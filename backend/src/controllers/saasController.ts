@@ -15,6 +15,11 @@ import { statutorySettingsRepository } from '../repositories/statutorySettingsRe
 import { getPayrollMonthEndDateIso, resolveStatutorySettingsAsOf } from '../services/statutoryFormulaEngine.js';
 import { callTrackingRepository } from '../repositories/callTrackingRepository.js';
 import { previewCallTrackingRetention } from '../services/callTrackingRetentionService.js';
+import {
+  BiometricAdmsError,
+  biometricAdmsRepository,
+} from '../repositories/biometricAdmsRepository.js';
+import { releaseAdmsSerialSchema } from '../validators/biometricAdmsValidators.js';
 
 function actorFromReq(req: Request) {
   const ipAddress = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim() || null;
@@ -836,6 +841,53 @@ export class SaasController {
       const preview = await previewCallTrackingRetention();
       res.json({ success: true, data: preview });
     } catch (err) {
+      next(err);
+    }
+  }
+
+  // ---- Platform Super Admin: Biometric ADMS Machine Inventory (Status & Last Contact Only; NO Employee Punches) ----
+  async listBiometricDevices(_req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const data = await biometricAdmsRepository.listAllDevicesForSuperAdmin();
+      res.json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async releaseBiometricDeviceSerial(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const deviceId = String(req.params.deviceId || '').trim();
+      const parsed = releaseAdmsSerialSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: parsed.error.errors[0]?.message || 'A release reason is required.',
+            details: [],
+          },
+        });
+        return;
+      }
+
+      const actor = actorFromReq(req);
+      const data = await biometricAdmsRepository.releaseDeviceSerialAsSuperAdmin({
+        deviceId,
+        reason: parsed.data.reason,
+        actorEmail: actor.email,
+        actorUserId: actor.userId,
+        ipAddress: actor.ipAddress,
+      });
+      res.status(200).json({ success: true, data });
+    } catch (err) {
+      if (err instanceof BiometricAdmsError) {
+        res.status(err.statusCode).json({
+          success: false,
+          error: { code: err.code, message: err.message, details: [] },
+        });
+        return;
+      }
       next(err);
     }
   }

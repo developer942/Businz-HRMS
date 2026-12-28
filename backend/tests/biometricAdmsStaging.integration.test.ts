@@ -5,6 +5,8 @@ import { databasePool, withTenantTransaction, runWithTenantContext } from '../sr
 import { biometricSyncRepository } from '../src/repositories/biometricSyncRepository.js';
 import { biometricAdmsRepository } from '../src/repositories/biometricAdmsRepository.js';
 import { attendanceRepository } from '../src/repositories/attendanceRepository.js';
+import { moduleEntitlementService } from '../src/services/moduleEntitlementService.js';
+import { tenantRepository } from '../src/repositories/tenantRepository.js';
 import { AdmsDeviceSimulator } from '../scripts/adms-simulator.js';
 
 /**
@@ -41,6 +43,7 @@ describeStaging('eSSL ADMS Receiver — Real Staging PostgreSQL Integration', ()
   const runId = `adms${Date.now().toString(36)}`.toUpperCase();
   const companyA = 'company-a';
   let companyB = '';
+  let createdTempCompanyB = false;
   const serialA = `URANUS-${runId}-A`;
   const serialB = `URANUS-${runId}-B`;
   const serialUnknown = `UNKNOWN-${runId}`;
@@ -68,6 +71,8 @@ describeStaging('eSSL ADMS Receiver — Real Staging PostgreSQL Integration', ()
   const autoExistingEmpCode = `TE${runId.slice(-2)}-0${autoExistingNum}`;
   let nightShiftId = '';
   let prevSettingsA: { syncStartDate: string; doubleTapGapMinutes: number; isEnabled: boolean } | null = null;
+  let prevModA: boolean | null = null;
+  let prevModB: boolean | null = null;
 
   beforeAll(async () => {
     server = http.createServer(app);
@@ -83,14 +88,26 @@ describeStaging('eSSL ADMS Receiver — Real Staging PostgreSQL Integration', ()
     expect(idRes.rows[0].db).toContain('staging');
     expect(idRes.rows[0].bypass).toBe(false);
 
-    // Find second company in staging
+    // Find second company in staging or create temporary test company B
     const compRes = await withTenantTransaction(null, true, async (client) =>
       client.query<{ id: string }>(
-        `SELECT id FROM public.companies WHERE id <> $1 ORDER BY created_at ASC LIMIT 1`,
+        `SELECT id FROM public.companies WHERE id <> $1 AND status <> 'ARCHIVED' ORDER BY created_at ASC LIMIT 1`,
         [companyA]
       )
     );
-    companyB = compRes.rows[0]?.id || `company-b-${runId.toLowerCase()}`;
+    if (compRes.rows[0]?.id) {
+      companyB = compRes.rows[0].id;
+    } else {
+      companyB = `company-b-${runId.toLowerCase()}`;
+      createdTempCompanyB = true;
+      await withTenantTransaction(null, true, async (client) => {
+        await client.query(
+          `INSERT INTO public.companies (id, company_code, name, legal_name, display_name, status, is_grandfathered)
+           VALUES ($1, $2, $3, $3, $3, 'ACTIVE', FALSE)`,
+          [companyB, `CB${runId.slice(-4)}`, `Staging ADMS B ${runId}`]
+        );
+      });
+    }
 
     const ovA = await biometricSyncRepository.getOverview(companyA);
     prevSettingsA = {
@@ -98,6 +115,25 @@ describeStaging('eSSL ADMS Receiver — Real Staging PostgreSQL Integration', ()
       doubleTapGapMinutes: ovA.settings.doubleTapGapMinutes,
       isEnabled: ovA.settings.isEnabled,
     };
+
+    const snapA = await tenantRepository.getCompanyEntitlementSnapshot(companyA);
+    const snapB = await tenantRepository.getCompanyEntitlementSnapshot(companyB);
+    prevModA = Boolean(snapA?.enabledModules?.includes('biometric_adms'));
+    prevModB = Boolean(snapB?.enabledModules?.includes('biometric_adms'));
+    await runWithTenantContext(null, true, () =>
+      moduleEntitlementService.setCompanyModule(companyA, 'biometric_adms', true, {
+        email: 'adms-staging-test@businz.local',
+        reason: 'Enable biometric_adms for ADMS staging test',
+        autoEnableDependencies: true,
+      })
+    );
+    await runWithTenantContext(null, true, () =>
+      moduleEntitlementService.setCompanyModule(companyB, 'biometric_adms', true, {
+        email: 'adms-staging-test@businz.local',
+        reason: 'Enable biometric_adms for ADMS staging test',
+        autoEnableDependencies: true,
+      })
+    );
 
     // Set sync start date 25 days ago so recent punches process cleanly
     const startDt = new Date(Date.now() - 25 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -230,6 +266,33 @@ describeStaging('eSSL ADMS Receiver — Real Staging PostgreSQL Integration', ()
     if (prevSettingsA) {
       await biometricSyncRepository.updateSettings(companyA, prevSettingsA, 'adms-staging-restore').catch(() => {});
     }
+    if (prevModA !== null) {
+      await runWithTenantContext(null, true, () =>
+        moduleEntitlementService.setCompanyModule(companyA, 'biometric_adms', prevModA!, {
+          email: 'adms-staging-test@businz.local',
+          reason: 'Restore biometric_adms state after ADMS staging test',
+          autoEnableDependencies: true,
+        })
+      ).catch(() => {});
+    }
+    if (createdTempCompanyB && companyB) {
+      await withTenantTransaction(null, true, async (client) => {
+        await client.query(`DELETE FROM public.biometric_sync_settings WHERE company_id = $1`, [companyB]).catch(() => {});
+        await client.query(`DELETE FROM public.company_module_entitlements WHERE company_id = $1`, [companyB]).catch(() => {});
+        await client.query(`DELETE FROM public.companies WHERE id = $1`, [companyB]).catch(() => {});
+      }).catch(() => {});
+    } else if (prevModB !== null && companyB) {
+      await runWithTenantContext(null, true, () =>
+        moduleEntitlementService.setCompanyModule(companyB, 'biometric_adms', prevModB!, {
+          email: 'adms-staging-test@businz.local',
+          reason: 'Restore biometric_adms state after ADMS staging test',
+          autoEnableDependencies: true,
+        })
+      ).catch(() => {});
+    }
+    await withTenantTransaction(null, true, async (client) => {
+      await client.query(`DELETE FROM public.super_admin_audit_logs WHERE actor_email = 'adms-staging-test@businz.local'`).catch(() => {});
+    }).catch(() => {});
   }, 45_000);
 
   it('handles handshake, command-free heartbeat, devicecmd, and hides other company on duplicate serial', async () => {

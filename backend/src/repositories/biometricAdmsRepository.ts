@@ -88,7 +88,7 @@ export class BiometricAdmsRepository {
     deviceId?: string | null;
     deviceName?: string | null;
     serialNumber: string;
-    alertType: 'UNKNOWN_SERIAL' | 'DISABLED_DEVICE' | 'IP_NOT_ALLOWED';
+    alertType: 'UNKNOWN_SERIAL' | 'DISABLED_DEVICE' | 'IP_NOT_ALLOWED' | 'MODULE_DISABLED';
     sourceIp: string;
     endpoint: string;
   }): Promise<void> {
@@ -105,7 +105,7 @@ export class BiometricAdmsRepository {
       console.error('[biometricAdmsRepository] Failed to log security alert:', (err as any)?.message || err);
     }
 
-    if (params.companyId && params.deviceId) {
+    if (params.companyId && params.deviceId && params.alertType !== 'MODULE_DISABLED') {
       const msg =
         params.alertType === 'IP_NOT_ALLOWED'
           ? `Blocked connection from unauthorized IP (${safeIp}) for ADMS device ${params.deviceName || cleanSerial}.`
@@ -367,7 +367,7 @@ export class BiometricAdmsRepository {
         const devRes = await client.query<any>(
           `SELECT *
            FROM public.biometric_adms_devices
-           WHERE company_id = $1
+           WHERE company_id = $1 AND released_at IS NULL
            ORDER BY created_at DESC`,
           [companyId]
         );
@@ -518,7 +518,7 @@ export class BiometricAdmsRepository {
     return runWithTenantContext(companyId, false, () =>
       withTenantTransaction(companyId, false, async (client) => {
         const curRes = await client.query<any>(
-          `SELECT * FROM public.biometric_adms_devices WHERE company_id = $1 AND id = $2 LIMIT 1`,
+          `SELECT * FROM public.biometric_adms_devices WHERE company_id = $1 AND id = $2 AND released_at IS NULL LIMIT 1`,
           [companyId, deviceId]
         );
         const cur = curRes.rows[0];
@@ -583,9 +583,299 @@ export class BiometricAdmsRepository {
                clock_warning_message = NULL,
                clock_warning_at = NULL,
                updated_at = NOW()
-           WHERE company_id = $1 AND id = $2`,
+           WHERE company_id = $1 AND id = $2 AND released_at IS NULL`,
           [companyId, deviceId]
         );
+      })
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // PLATFORM SUPER ADMIN ONLY — Machine Inventory (Status & Last Contact Only)
+  // & Audited Serial Number Release
+  // STRICT PRIVACY: NEVER queries or returns employee punches, names, or codes!
+  // --------------------------------------------------------------------------
+
+  async listAllDevicesForSuperAdmin(): Promise<{
+    summary: {
+      totalActiveDevices: number;
+      enabledDevices: number;
+      disabledDevices: number;
+      releasedDevices: number;
+      companiesWithDevices: number;
+    };
+    devices: Array<{
+      id: string;
+      companyId: string;
+      companyName: string;
+      companyCode: string;
+      moduleEnabled: boolean;
+      serialNumber: string;
+      deviceName: string;
+      deviceModel: string;
+      status: 'ENABLED' | 'DISABLED' | 'RELEASED';
+      isEnabled: boolean;
+      lastContactAt: string | null;
+      releasedAt: string | null;
+      releasedBy: string | null;
+      releaseReason: string | null;
+      createdAt: string;
+    }>;
+    releaseHistory: Array<{
+      id: string;
+      deviceId: string | null;
+      serialNumber: string;
+      deviceName: string;
+      previousCompanyId: string;
+      previousCompanyName: string;
+      releasedBy: string;
+      releaseReason: string;
+      releasedAt: string;
+    }>;
+  }> {
+    return runWithTenantContext(null, true, () =>
+      withTenantTransaction(null, true, async (client) => {
+        // Strictly metadata columns only: NO punches, NO employees, NO last_punch_at!
+        const devRes = await client.query<any>(
+          `SELECT
+             d.id,
+             d.company_id,
+             COALESCE(c.display_name, c.name, d.company_id) AS company_name,
+             COALESCE(c.company_code, d.company_id) AS company_code,
+             COALESCE(cme.is_enabled, FALSE) AS module_enabled,
+             d.serial_number,
+             d.device_name,
+             d.device_model,
+             d.is_enabled,
+             d.last_contact_at,
+             d.released_at,
+             d.released_by,
+             d.release_reason,
+             d.created_at
+           FROM public.biometric_adms_devices d
+           LEFT JOIN public.companies c ON c.id = d.company_id
+           LEFT JOIN public.company_module_entitlements cme
+             ON cme.company_id = d.company_id AND cme.module_key = 'biometric_adms'
+           ORDER BY
+             CASE WHEN d.released_at IS NULL THEN 0 ELSE 1 END ASC,
+             COALESCE(c.display_name, c.name, d.company_id) ASC,
+             d.created_at DESC`
+        );
+
+        const relRes = await client.query<any>(
+          `SELECT
+             r.id,
+             r.device_id,
+             r.serial_number,
+             r.device_name,
+             r.previous_company_id,
+             COALESCE(c.display_name, c.name, r.previous_company_id) AS previous_company_name,
+             r.released_by,
+             r.release_reason,
+             r.released_at
+           FROM public.biometric_adms_serial_releases r
+           LEFT JOIN public.companies c ON c.id = r.previous_company_id
+           ORDER BY r.released_at DESC
+           LIMIT 100`
+        );
+
+        type SuperAdminDeviceRow = {
+          id: string;
+          companyId: string;
+          companyName: string;
+          companyCode: string;
+          moduleEnabled: boolean;
+          serialNumber: string;
+          deviceName: string;
+          deviceModel: string;
+          status: 'ENABLED' | 'DISABLED' | 'RELEASED';
+          isEnabled: boolean;
+          lastContactAt: string | null;
+          releasedAt: string | null;
+          releasedBy: string | null;
+          releaseReason: string | null;
+          createdAt: string;
+        };
+
+        const devices: SuperAdminDeviceRow[] = devRes.rows.map((r: any) => {
+          const isReleased = Boolean(r.released_at);
+          const status: 'ENABLED' | 'DISABLED' | 'RELEASED' = isReleased
+            ? 'RELEASED'
+            : r.is_enabled
+              ? 'ENABLED'
+              : 'DISABLED';
+          return {
+            id: String(r.id),
+            companyId: String(r.company_id),
+            companyName: String(r.company_name || r.company_id),
+            companyCode: String(r.company_code || r.company_id),
+            moduleEnabled: Boolean(r.module_enabled),
+            serialNumber: String(r.serial_number),
+            deviceName: String(r.device_name),
+            deviceModel: String(r.device_model || 'eSSL AiFace Uranus'),
+            status,
+            isEnabled: !isReleased && Boolean(r.is_enabled),
+            lastContactAt: toIsoOrNull(r.last_contact_at),
+            releasedAt: toIsoOrNull(r.released_at),
+            releasedBy: r.released_by ? String(r.released_by) : null,
+            releaseReason: r.release_reason ? String(r.release_reason) : null,
+            createdAt: toIsoOrNull(r.created_at) || '',
+          };
+        });
+
+        const activeDevices = devices.filter((d) => d.status !== 'RELEASED');
+        const companySet = new Set<string>(activeDevices.map((d) => d.companyId));
+
+        return {
+          summary: {
+            totalActiveDevices: activeDevices.length,
+            enabledDevices: activeDevices.filter((d) => d.status === 'ENABLED').length,
+            disabledDevices: activeDevices.filter((d) => d.status === 'DISABLED').length,
+            releasedDevices: devices.filter((d) => d.status === 'RELEASED').length,
+            companiesWithDevices: companySet.size,
+          },
+          devices,
+          releaseHistory: relRes.rows.map((r: any) => ({
+            id: String(r.id),
+            deviceId: r.device_id ? String(r.device_id) : null,
+            serialNumber: String(r.serial_number),
+            deviceName: String(r.device_name),
+            previousCompanyId: String(r.previous_company_id),
+            previousCompanyName: String(r.previous_company_name || r.previous_company_id),
+            releasedBy: String(r.released_by),
+            releaseReason: String(r.release_reason),
+            releasedAt: toIsoOrNull(r.released_at) || '',
+          })),
+        };
+      })
+    );
+  }
+
+  /**
+   * Super Admin-only audited release of an ADMS serial number from its current
+   * company (e.g., registered by the wrong company, or machine sold/moved).
+   * - Preserves ALL historical punches and attendance strictly under the old company.
+   * - Logs who released it, when, and why in both `biometric_adms_serial_releases`
+   *   and `super_admin_audit_logs`.
+   * - Frees the serial number so the rightful company can register it cleanly.
+   */
+  async releaseDeviceSerialAsSuperAdmin(params: {
+    deviceId: string;
+    reason: string;
+    actorEmail: string;
+    actorUserId?: string | null;
+    ipAddress?: string | null;
+  }): Promise<{
+    releaseId: string;
+    deviceId: string;
+    serialNumber: string;
+    deviceName: string;
+    previousCompanyId: string;
+    releasedBy: string;
+    releaseReason: string;
+    releasedAt: string;
+  }> {
+    const cleanDeviceId = String(params.deviceId || '').trim();
+    const cleanReason = String(params.reason || '').trim();
+    if (!cleanDeviceId) {
+      throw new BiometricAdmsError('Device ID is required.', 400, 'INVALID_DEVICE_ID');
+    }
+    if (cleanReason.length < 3) {
+      throw new BiometricAdmsError('A reason (at least 3 characters) is required to release a serial number.', 400, 'REASON_REQUIRED');
+    }
+
+    return runWithTenantContext(null, true, () =>
+      withTenantTransaction(null, true, async (client) => {
+        const devRes = await client.query<any>(
+          `SELECT id, company_id, serial_number, device_name, is_enabled, released_at
+           FROM public.biometric_adms_devices
+           WHERE id = $1::uuid
+           FOR UPDATE`,
+          [cleanDeviceId]
+        );
+        const dev = devRes.rows[0];
+        if (!dev) {
+          throw new BiometricAdmsError('Biometric machine not found.', 404, 'DEVICE_NOT_FOUND');
+        }
+        if (dev.released_at) {
+          throw new BiometricAdmsError(
+            `Serial number ${dev.serial_number} has already been released.`,
+            409,
+            'SERIAL_ALREADY_RELEASED'
+          );
+        }
+
+        const updRes = await client.query<{ released_at: Date }>(
+          `UPDATE public.biometric_adms_devices
+           SET is_enabled = FALSE,
+               released_at = NOW(),
+               released_by = $2,
+               release_reason = $3,
+               updated_by = $2,
+               updated_at = NOW()
+           WHERE id = $1::uuid
+           RETURNING released_at`,
+          [cleanDeviceId, params.actorEmail, cleanReason]
+        );
+        const releasedAtIso = toIsoOrNull(updRes.rows[0]?.released_at) || new Date().toISOString();
+
+        const relIns = await client.query<{ id: string }>(
+          `INSERT INTO public.biometric_adms_serial_releases (
+             device_id, serial_number, device_name, previous_company_id,
+             released_by, released_by_user_id, release_reason, released_at
+           ) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8::timestamptz)
+           RETURNING id`,
+          [
+            dev.id,
+            dev.serial_number,
+            dev.device_name,
+            dev.company_id,
+            params.actorEmail,
+            params.actorUserId || null,
+            cleanReason,
+            releasedAtIso,
+          ]
+        );
+
+        await client
+          .query(
+            `INSERT INTO public.super_admin_audit_logs (
+               actor_user_id, actor_email, action, target_company_id, target_entity_type,
+               target_entity_id, old_values, new_values, reason, ip_address
+             ) VALUES ($1::uuid, $2, 'RELEASE_BIOMETRIC_ADMS_SERIAL', $3, 'biometric_adms_devices', $4, $5::jsonb, $6::jsonb, $7, $8)`,
+            [
+              params.actorUserId || null,
+              params.actorEmail,
+              dev.company_id,
+              String(dev.id),
+              JSON.stringify({
+                serialNumber: dev.serial_number,
+                deviceName: dev.device_name,
+                companyId: dev.company_id,
+                isEnabled: Boolean(dev.is_enabled),
+              }),
+              JSON.stringify({
+                serialNumber: dev.serial_number,
+                releasedAt: releasedAtIso,
+                releasedBy: params.actorEmail,
+                oldPunchesPreservedWithCompany: dev.company_id,
+              }),
+              cleanReason,
+              params.ipAddress || null,
+            ]
+          )
+          .catch(() => {});
+
+        return {
+          releaseId: String(relIns.rows[0].id),
+          deviceId: String(dev.id),
+          serialNumber: String(dev.serial_number),
+          deviceName: String(dev.device_name),
+          previousCompanyId: String(dev.company_id),
+          releasedBy: params.actorEmail,
+          releaseReason: cleanReason,
+          releasedAt: releasedAtIso,
+        };
       })
     );
   }

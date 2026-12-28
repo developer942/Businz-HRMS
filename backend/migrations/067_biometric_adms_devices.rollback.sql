@@ -5,6 +5,7 @@
 -- ============================================================================
 
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 DROP FUNCTION IF EXISTS public.record_biometric_adms_security_alert(TEXT, TEXT, TEXT, TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.lookup_biometric_adms_device(TEXT);

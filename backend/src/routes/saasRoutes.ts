@@ -93,3 +93,12 @@ saasRouter.get('/companies/:companyId/call-tracking-usage', requirePlatformSuper
 saasRouter.get('/call-tracking/retention-preview', requirePlatformSuperAdmin, (req, res, next) =>
   saasController.getCallTrackingRetentionPreview(req, res, next)
 );
+
+// Super Admin Biometric (ADMS) Machine Inventory (status & last contact only; NO employee punches)
+// and audited Super Admin-only Serial Number Release
+saasRouter.get('/biometric-devices', requirePlatformSuperAdmin, (req, res, next) =>
+  saasController.listBiometricDevices(req, res, next)
+);
+saasRouter.post('/biometric-devices/:deviceId/release', requirePlatformSuperAdmin, (req, res, next) =>
+  saasController.releaseBiometricDeviceSerial(req, res, next)
+);

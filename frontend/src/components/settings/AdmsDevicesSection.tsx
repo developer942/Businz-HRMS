@@ -6,7 +6,6 @@ import {
   AlertTriangle,
   Clock,
   ShieldAlert,
-  Trash2,
   RefreshCw,
   Edit3,
   Save,
@@ -240,31 +239,6 @@ export const AdmsDevicesSection: React.FC<{ onDevicesChanged?: () => void }> = (
     }
   };
 
-  const handleDelete = async (dev: AdmsDevice) => {
-    if (!window.confirm(`Remove ADMS device "${dev.deviceName}" (${dev.serialNumber})? Past synced punches will not be deleted.`)) {
-      return;
-    }
-    setBusyDeviceId(dev.id);
-    setNotice(null);
-    try {
-      const res = await fetch(
-        `${API_BASE_URL}/biometric-sync/adms/devices/${encodeURIComponent(dev.id)}`,
-        { method: 'DELETE', headers: authHeaders() }
-      );
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json.success) {
-        throw new Error(json?.error?.message || 'Could not remove device.');
-      }
-      setNotice({ type: 'success', text: `Removed ADMS device ${dev.serialNumber}.` });
-      await loadDevices();
-      onDevicesChanged?.();
-    } catch (err: any) {
-      setNotice({ type: 'error', text: err?.message || 'Delete failed.' });
-    } finally {
-      setBusyDeviceId(null);
-    }
-  };
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
       {/* Header + Add Device CTA */}
@@ -350,6 +324,9 @@ export const AdmsDevicesSection: React.FC<{ onDevicesChanged?: () => void }> = (
           </span>
           <span>
             <strong>Mode:</strong> Attendance punches only (never sends machine commands)
+          </span>
+          <span>
+            <strong>Serial Transfer:</strong> Only Platform Super Admin can release a serial number if a machine is moved or registered under the wrong company.
           </span>
         </div>
 
@@ -559,23 +536,6 @@ export const AdmsDevicesSection: React.FC<{ onDevicesChanged?: () => void }> = (
                         }}
                       >
                         {isEditing ? <X size={12} /> : <Edit3 size={12} />} {isEditing ? 'Cancel' : 'Edit'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyDeviceId === dev.id}
-                        onClick={() => handleDelete(dev)}
-                        style={{
-                          padding: '5px 8px',
-                          borderRadius: '8px',
-                          border: '1px solid #FECACA',
-                          backgroundColor: '#FEF2F2',
-                          color: '#DC2626',
-                          fontSize: '0.74rem',
-                          cursor: 'pointer',
-                        }}
-                        title="Remove device"
-                      >
-                        <Trash2 size={13} />
                       </button>
                     </div>
                   </div>

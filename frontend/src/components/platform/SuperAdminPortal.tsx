@@ -3,6 +3,7 @@ import {
   Activity,
   Building2,
   ChevronDown,
+  Cpu,
   CreditCard,
   Layers,
   LayoutDashboard,
@@ -29,13 +30,14 @@ import { PaymentsView, type PaymentTabKey } from './PaymentsView';
 import { ActivityLogView } from './ActivityLogView';
 import { SettingsView, type SettingsTab } from './SettingsView';
 import { StatutorySettingsView } from './StatutorySettingsView';
+import { BiometricMachinesView } from './BiometricMachinesView';
 import { PORTAL_UI } from './portalHelpers';
 
 interface SuperAdminPortalProps {
   onLogout: () => void;
 }
 
-type NavKey = 'overview' | 'companies' | 'plans' | 'payments' | 'statutory' | 'activity' | 'settings';
+type NavKey = 'overview' | 'companies' | 'plans' | 'payments' | 'biometric_machines' | 'statutory' | 'activity' | 'settings';
 
 export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) => {
   const cachedUser = authService.getCachedSessionUser(true);
@@ -338,6 +340,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
       icon: <CreditCard size={18} />,
       badge: overview?.kpis?.paymentsToVerify || undefined,
     },
+    { key: 'biometric_machines', label: 'Biometric Machines', icon: <Cpu size={18} /> },
     { key: 'statutory', label: 'Statutory Settings', icon: <Scale size={18} /> },
     { key: 'activity', label: 'Activity Log', icon: <Activity size={18} /> },
     { key: 'settings', label: 'Settings', icon: <Settings size={18} /> },
@@ -1018,6 +1021,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({ onLogout }) 
               onOpenRecordPayment={(cid) => openRecordPaymentModal(cid)}
               onChanged={() => void loadCoreData()}
               onNotify={notify}
+            />
+          ) : nav === 'biometric_machines' ? (
+            <BiometricMachinesView
+              onNotify={notify}
+              onOpenCompany={openCompanyPage}
             />
           ) : nav === 'statutory' ? (
             <StatutorySettingsView onNotify={notify} />

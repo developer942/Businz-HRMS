@@ -182,6 +182,7 @@ const FRONTEND_TO_SAAS_MODULE_KEY: Record<string, string> = {
   customer_data: 'customer_data',
   whatsapp_crm: 'whatsapp_crm',
   call_tracking: 'call_tracking',
+  biometric_adms: 'biometric_adms',
   performance: 'performance',
   recruitment: 'recruitment',
   accounts_payment: 'accounts_payment',
@@ -197,7 +198,7 @@ const FRONTEND_TO_SAAS_MODULE_KEY: Record<string, string> = {
   organization: 'settings',
 };
 
-const OPT_IN_MODULES = new Set<string>(['call_tracking']);
+const OPT_IN_MODULES = new Set<string>(['call_tracking', 'biometric_adms']);
 
 /**
  * Checks whether a frontend HRMS module is enabled for the user's active company subscription.

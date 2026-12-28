@@ -12,6 +12,7 @@ import {
   biometricAdmsRepository,
   type AdmsDeviceLookupResult,
 } from '../repositories/biometricAdmsRepository.js';
+import { isCompanyModuleEnabled } from '../middleware/tenantContext.js';
 import {
   createAdmsDeviceSchema,
   updateAdmsDeviceSchema,
@@ -218,6 +219,31 @@ async function authenticateAdmsDeviceRequest(
       endpoint,
     });
     sendPlain(res, 403, 'ERROR: UNREGISTERED_DEVICE');
+    return null;
+  }
+
+  // Multi-company SaaS gate: block machine punches & handshakes whenever the
+  // Biometric (ADMS) module is OFF for this device's company (data preserved).
+  const moduleEnabled = await isCompanyModuleEnabled(device.companyId, 'biometric_adms');
+  if (!moduleEnabled) {
+    await drainAndDiscardStream(req);
+    if (
+      shouldEnforceAdmsRateLimit(req) &&
+      !consumeRateBucket(unknownIpBuckets, `mod:${clientIp}:${device.deviceId}`, UNKNOWN_MAX_HITS, UNKNOWN_WINDOW_MS)
+    ) {
+      sendPlain(res, 429, 'ERROR: RATE_LIMITED');
+      return null;
+    }
+    await biometricAdmsRepository.recordSecurityAlert({
+      companyId: device.companyId,
+      deviceId: device.deviceId,
+      deviceName: device.deviceName,
+      serialNumber: device.serialNumber,
+      alertType: 'MODULE_DISABLED',
+      sourceIp: clientIp,
+      endpoint,
+    });
+    sendPlain(res, 403, 'ERROR: MODULE_DISABLED');
     return null;
   }
 
@@ -513,16 +539,18 @@ export const updateAdmsDevice = async (
 export const deleteAdmsDevice = async (
   req: Request,
   res: Response,
-  next: NextFunction
+  _next: NextFunction
 ): Promise<void> => {
-  try {
-    if (!assertHrOrCeo(req, res)) return;
-    const deviceId = String(req.params.deviceId || '').trim();
-    const data = await biometricAdmsRepository.deleteDevice(resolveCompanyId(req), deviceId);
-    res.status(200).json({ success: true, data });
-  } catch (err) {
-    next(err);
-  }
+  if (!assertHrOrCeo(req, res)) return;
+  res.status(403).json({
+    success: false,
+    error: {
+      code: 'SERIAL_RELEASE_SUPER_ADMIN_ONLY',
+      message:
+        'Only Platform Super Admin can release a biometric device serial number. You can disable the machine here, or contact Super Admin to release or move it.',
+      details: [],
+    },
+  });
 };
 
 export const clearAdmsDeviceWarnings = async (

@@ -237,11 +237,43 @@ export const MODULE_NOT_ENABLED_MESSAGE = 'This module is not in your plan';
  * including existing and legacy/grandfathered companies — until Super Admin
  * explicitly enables them. Never affects existing legacy modules.
  */
-export const OPT_IN_MODULES = new Set<string>(['call_tracking']);
+export const OPT_IN_MODULES = new Set<string>(['call_tracking', 'biometric_adms']);
 
 export function isOptInModule(moduleKey?: string | null): boolean {
   const clean = String(moduleKey || '').trim().toLowerCase();
   return clean.length > 0 && OPT_IN_MODULES.has(clean);
+}
+
+/**
+ * Authoritative server-side check for whether a specific company currently has
+ * a canonical SaaS module enabled (used by non-JWT machine/device endpoints
+ * such as ADMS /iclock/* and mobile punch coexistence checks).
+ * Opt-in modules (e.g. `call_tracking`, `biometric_adms`) stay strictly OFF
+ * for ALL companies (including legacy/grandfathered VRM) unless explicitly
+ * enabled in `company_module_entitlements`.
+ */
+export async function isCompanyModuleEnabled(
+  companyId: string,
+  moduleKey: string
+): Promise<boolean> {
+  const cleanCompany = String(companyId || '').trim();
+  const cleanKey = String(moduleKey || '').trim();
+  if (!cleanCompany || !cleanKey) return false;
+  const optIn = isOptInModule(cleanKey);
+
+  try {
+    const snapshot = await tenantRepository.getCompanyEntitlementSnapshot(cleanCompany);
+    if (!snapshot) {
+      if (optIn) return false;
+      return cleanCompany === 'company-a';
+    }
+    if (!optIn && (snapshot.isGrandfathered || cleanCompany === 'company-a')) {
+      return true;
+    }
+    return Array.isArray(snapshot.enabledModules) && snapshot.enabledModules.includes(cleanKey);
+  } catch {
+    return false;
+  }
 }
 
 export interface ModuleEntitlementDecision {

@@ -11,6 +11,10 @@ import {
   BiometricSyncError,
   biometricSyncRepository,
 } from '../repositories/biometricSyncRepository.js';
+import {
+  isCompanyModuleEnabled,
+  MODULE_NOT_ENABLED_MESSAGE,
+} from '../middleware/tenantContext.js';
 
 const HR_ADMIN_ROLES = new Set([
   'ceo',
@@ -103,6 +107,18 @@ export const pingBiometricSync = async (
       return;
     }
 
+    if (!(await isCompanyModuleEnabled(auth.companyId, 'biometric_adms'))) {
+      res.status(403).json({
+        success: false,
+        error: {
+          code: 'MODULE_NOT_ENABLED',
+          message: MODULE_NOT_ENABLED_MESSAGE,
+          details: ['biometric_adms'],
+        },
+      });
+      return;
+    }
+
     const data = await biometricSyncRepository.pingWithSyncKey(auth.companyId, auth.keyId);
     res.status(200).json({
       success: true,
@@ -147,6 +163,18 @@ export const ingestBiometricPunchesBatch = async (
     }
 
     authenticatedCompanyId = auth.companyId;
+
+    if (!(await isCompanyModuleEnabled(auth.companyId, 'biometric_adms'))) {
+      res.status(403).json({
+        success: false,
+        error: {
+          code: 'MODULE_NOT_ENABLED',
+          message: MODULE_NOT_ENABLED_MESSAGE,
+          details: ['biometric_adms'],
+        },
+      });
+      return;
+    }
 
     // Never trust any company_id / companyId supplied in request body (strict schema rejects extra keys)
     const parsed = biometricBatchIngestSchema.safeParse(req.body);

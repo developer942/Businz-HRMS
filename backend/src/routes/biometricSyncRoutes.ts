@@ -1,6 +1,9 @@
 import { Router } from 'express';
 import { authenticateToken } from '../middleware/authMiddleware.js';
-import { requireActiveSubscription } from '../middleware/tenantContext.js';
+import {
+  requireActiveSubscription,
+  requireModuleEntitlement,
+} from '../middleware/tenantContext.js';
 import { biometricSyncBatchRateLimiter } from '../middleware/rateLimiter.js';
 import {
   applyAutoMatchBiometricMappings,
@@ -41,6 +44,7 @@ biometricSyncRouter.post('/punches', biometricSyncBatchRateLimiter, ingestBiomet
 // ----------------------------------------------------------------------------
 biometricSyncRouter.use(authenticateToken);
 biometricSyncRouter.use(requireActiveSubscription());
+biometricSyncRouter.use(requireModuleEntitlement('biometric_adms'));
 
 biometricSyncRouter.get('/overview', getBiometricSyncOverview);
 biometricSyncRouter.patch('/settings', updateBiometricSyncSettings);

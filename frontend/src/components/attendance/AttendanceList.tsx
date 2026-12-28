@@ -37,6 +37,7 @@ import { ReviewOvertimeView } from './ReviewOvertimeView';
 import { BiometricSyncPanel } from '../settings/BiometricSyncPanel';
 import { StandardFloatingActionBar } from '../common/StandardFloatingActionBar';
 import { StandardTablePagination } from '../common/StandardTablePagination';
+import { isModuleEntitledForUser } from '../../utils/roleAccess';
 
 interface AttendanceListProps {
   onBackToInsights?: () => void;
@@ -60,6 +61,7 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(10);
   const [showBiometricSyncModal, setShowBiometricSyncModal] = useState<boolean>(false);
+  const isBiometricAdmsEnabled = isModuleEntitledForUser('biometric_adms', currentUser);
   const submittingCorrectionRef = useRef<boolean>(false);
   const quickPunchLockRef = useRef<boolean>(false);
   const pillLockRef = useRef<boolean>(false);
@@ -338,7 +340,7 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
             </button>
           )}
 
-          {isHRorCEO && (
+          {isHRorCEO && isBiometricAdmsEnabled && (
             <button
               className="btn btn-secondary btn-sm"
               onClick={() => setShowBiometricSyncModal(true)}
@@ -1039,7 +1041,7 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
       )}
 
       {/* BIOMETRIC SYNC & MAPPING MODAL */}
-      {showBiometricSyncModal && (
+      {showBiometricSyncModal && isBiometricAdmsEnabled && (
         <div
           style={{
             position: 'fixed',

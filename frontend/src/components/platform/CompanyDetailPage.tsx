@@ -322,7 +322,9 @@ export const CompanyDetailPage: React.FC<CompanyDetailPageProps> = ({
   };
 
   const getModuleLockReason = (m: CompanyModuleState): string | null => {
-    if (isLegacy && m.moduleKey !== 'call_tracking') return 'Legacy plan keeps all modules enabled.';
+    if (isLegacy && m.moduleKey !== 'call_tracking' && m.moduleKey !== 'biometric_adms') {
+      return 'Legacy plan keeps all modules enabled.';
+    }
     if (m.isCore) return 'Core module required for login and employee access.';
     if (m.isEnabled) {
       const enabledDependents = modules.filter(

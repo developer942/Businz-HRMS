@@ -1265,11 +1265,25 @@ export class AttendanceRepository {
             ? 'Biometric'
             : 'Mobile';
       if (punchSourceLabel === 'Mobile') {
-        const allowedPunchSource = await biometricSyncRepository.getEmployeeAllowedPunchSourceInTx(
-          client,
-          punchCompanyId,
-          employee.id
-        );
+        // Mobile attendance MUST work identically when the Biometric (ADMS) module is OFF.
+        // Only enforce per-employee BIOMETRIC_ONLY restriction when biometric_adms is enabled.
+        const bioModuleRes = await client
+          .query<{ is_enabled: boolean }>(
+            `SELECT is_enabled
+             FROM public.company_module_entitlements
+             WHERE company_id = $1 AND module_key = 'biometric_adms'
+             LIMIT 1`,
+            [punchCompanyId]
+          )
+          .catch(() => ({ rows: [] as Array<{ is_enabled: boolean }> }));
+        const isBiometricAdmsEnabled = Boolean(bioModuleRes.rows[0]?.is_enabled);
+        const allowedPunchSource = isBiometricAdmsEnabled
+          ? await biometricSyncRepository.getEmployeeAllowedPunchSourceInTx(
+              client,
+              punchCompanyId,
+              employee.id
+            )
+          : 'BOTH';
         if (allowedPunchSource === 'BIOMETRIC_ONLY') {
           await client.query(
             `INSERT INTO public.attendance_source_reviews (

@@ -56,5 +56,16 @@ export const updateAdmsDeviceSchema = z
     { message: 'Provide at least one field to update' }
   );
 
+export const releaseAdmsSerialSchema = z
+  .object({
+    reason: z
+      .string()
+      .trim()
+      .min(3, 'Please provide a brief reason for releasing this serial number (at least 3 characters)')
+      .max(500, 'Release reason is too long'),
+  })
+  .strict();
+
 export type CreateAdmsDeviceInput = z.infer<typeof createAdmsDeviceSchema>;
 export type UpdateAdmsDeviceInput = z.infer<typeof updateAdmsDeviceSchema>;
+export type ReleaseAdmsSerialInput = z.infer<typeof releaseAdmsSerialSchema>;

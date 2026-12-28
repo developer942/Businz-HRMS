@@ -5,6 +5,7 @@
 -- ============================================================================
 
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 DROP FUNCTION IF EXISTS public.lookup_biometric_sync_key_company(TEXT);
 

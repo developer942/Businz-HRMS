@@ -4,6 +4,8 @@ import { createApp } from '../src/app.js';
 import { databasePool, withTenantTransaction, runWithTenantContext } from '../src/config/database.js';
 import { biometricSyncRepository } from '../src/repositories/biometricSyncRepository.js';
 import { attendanceRepository } from '../src/repositories/attendanceRepository.js';
+import { moduleEntitlementService } from '../src/services/moduleEntitlementService.js';
+import { tenantRepository } from '../src/repositories/tenantRepository.js';
 
 /**
  * Real Staging PostgreSQL Integration Test Suite for Part A + Part C.
@@ -42,6 +44,7 @@ describeStaging('Biometric eTimeTrackLite Sync — Real Staging PostgreSQL Integ
   const runSuffix = `bio${Date.now().toString(36)}`;
   const companyA = 'company-a';
   let companyB = '';
+  let createdTempCompanyB = false;
   let empAUuid = '';
   const empACode = `TEST-${runSuffix.toUpperCase()}-A`;
   let empNightUuid = '';
@@ -53,6 +56,8 @@ describeStaging('Biometric eTimeTrackLite Sync — Real Staging PostgreSQL Integ
   let keyARotated = '';
   let keyB = '';
   let prevSettingsA: { syncStartDate: string; doubleTapGapMinutes: number; isEnabled: boolean } | null = null;
+  let prevModA: boolean | null = null;
+  let prevModB: boolean | null = null;
 
   beforeAll(async () => {
     // 0. Start ephemeral local HTTP server on 127.0.0.1:0
@@ -72,14 +77,26 @@ describeStaging('Biometric eTimeTrackLite Sync — Real Staging PostgreSQL Integ
     expect(idRes.rows[0].db).toContain('staging');
     expect(idRes.rows[0].bypass).toBe(false);
 
-    // 2. Find a second real company in staging for cross-tenant isolation test
+    // 2. Find a second real company in staging or create a temporary test company B
     const compRes = await withTenantTransaction(null, true, async (client) => {
       return client.query<{ id: string }>(
-        `SELECT id FROM public.companies WHERE id <> $1 ORDER BY created_at ASC LIMIT 1`,
+        `SELECT id FROM public.companies WHERE id <> $1 AND status <> 'ARCHIVED' ORDER BY created_at ASC LIMIT 1`,
         [companyA]
       );
     });
-    companyB = compRes.rows[0]?.id || `test-company-b-${runSuffix}`;
+    if (compRes.rows[0]?.id) {
+      companyB = compRes.rows[0].id;
+    } else {
+      companyB = `test-company-b-${runSuffix}`;
+      createdTempCompanyB = true;
+      await withTenantTransaction(null, true, async (client) => {
+        await client.query(
+          `INSERT INTO public.companies (id, company_code, name, legal_name, display_name, status, is_grandfathered)
+           VALUES ($1, $2, $3, $3, $3, 'ACTIVE', FALSE)`,
+          [companyB, `CB${runSuffix.slice(-4).toUpperCase()}`, `Staging Sync B ${runSuffix}`]
+        );
+      });
+    }
 
     const existingOverviewA = await biometricSyncRepository.getOverview(companyA);
     prevSettingsA = {
@@ -87,6 +104,25 @@ describeStaging('Biometric eTimeTrackLite Sync — Real Staging PostgreSQL Integ
       doubleTapGapMinutes: existingOverviewA.settings.doubleTapGapMinutes,
       isEnabled: existingOverviewA.settings.isEnabled,
     };
+
+    const snapA = await tenantRepository.getCompanyEntitlementSnapshot(companyA);
+    const snapB = await tenantRepository.getCompanyEntitlementSnapshot(companyB);
+    prevModA = Boolean(snapA?.enabledModules?.includes('biometric_adms'));
+    prevModB = Boolean(snapB?.enabledModules?.includes('biometric_adms'));
+    await runWithTenantContext(null, true, () =>
+      moduleEntitlementService.setCompanyModule(companyA, 'biometric_adms', true, {
+        email: 'bio-sync-staging-test@businz.local',
+        reason: 'Enable biometric_adms for biometric sync staging test',
+        autoEnableDependencies: true,
+      })
+    );
+    await runWithTenantContext(null, true, () =>
+      moduleEntitlementService.setCompanyModule(companyB, 'biometric_adms', true, {
+        email: 'bio-sync-staging-test@businz.local',
+        reason: 'Enable biometric_adms for biometric sync staging test',
+        autoEnableDependencies: true,
+      })
+    );
 
     await biometricSyncRepository.updateSettings(
       companyA,
@@ -186,6 +222,34 @@ describeStaging('Biometric eTimeTrackLite Sync — Real Staging PostgreSQL Integ
         await client.query(`DELETE FROM public.biometric_sync_keys WHERE company_id = $1 AND created_by = 'staging-test'`, [companyB]).catch(() => {});
       }).catch(() => {});
     }
+
+    if (prevModA !== null) {
+      await runWithTenantContext(null, true, () =>
+        moduleEntitlementService.setCompanyModule(companyA, 'biometric_adms', prevModA!, {
+          email: 'bio-sync-staging-test@businz.local',
+          reason: 'Restore biometric_adms after staging test',
+          autoEnableDependencies: true,
+        })
+      ).catch(() => {});
+    }
+    if (createdTempCompanyB && companyB) {
+      await withTenantTransaction(null, true, async (client) => {
+        await client.query(`DELETE FROM public.biometric_sync_settings WHERE company_id = $1`, [companyB]).catch(() => {});
+        await client.query(`DELETE FROM public.company_module_entitlements WHERE company_id = $1`, [companyB]).catch(() => {});
+        await client.query(`DELETE FROM public.companies WHERE id = $1`, [companyB]).catch(() => {});
+      }).catch(() => {});
+    } else if (prevModB !== null && companyB) {
+      await runWithTenantContext(null, true, () =>
+        moduleEntitlementService.setCompanyModule(companyB, 'biometric_adms', prevModB!, {
+          email: 'bio-sync-staging-test@businz.local',
+          reason: 'Restore biometric_adms after staging test',
+          autoEnableDependencies: true,
+        })
+      ).catch(() => {});
+    }
+    await withTenantTransaction(null, true, async (client) => {
+      await client.query(`DELETE FROM public.super_admin_audit_logs WHERE actor_email = 'bio-sync-staging-test@businz.local'`).catch(() => {});
+    }).catch(() => {});
   }, 45_000);
 
   it('rejects missing, wrong, and revoked sync keys with 401 and accepts valid key on ping', async () => {

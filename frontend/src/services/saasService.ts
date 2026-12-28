@@ -574,4 +574,59 @@ export const saasService = {
         cutoffUtc: string;
       };
     }>(`/companies/${encodeURIComponent(companyId)}/call-tracking-usage`),
+
+  // Biometric (ADMS) Machine Inventory (Status & Last Contact Only; NO employee punches)
+  listBiometricDevices: () =>
+    saasRequest<{
+      summary: {
+        totalActiveDevices: number;
+        enabledDevices: number;
+        disabledDevices: number;
+        releasedDevices: number;
+        companiesWithDevices: number;
+      };
+      devices: Array<{
+        id: string;
+        companyId: string;
+        companyName: string;
+        companyCode: string;
+        moduleEnabled: boolean;
+        serialNumber: string;
+        deviceName: string;
+        deviceModel: string;
+        status: 'ENABLED' | 'DISABLED' | 'RELEASED';
+        isEnabled: boolean;
+        lastContactAt: string | null;
+        releasedAt: string | null;
+        releasedBy: string | null;
+        releaseReason: string | null;
+        createdAt: string;
+      }>;
+      releaseHistory: Array<{
+        id: string;
+        deviceId: string | null;
+        serialNumber: string;
+        deviceName: string;
+        previousCompanyId: string;
+        previousCompanyName: string;
+        releasedBy: string;
+        releaseReason: string;
+        releasedAt: string;
+      }>;
+    }>('/biometric-devices'),
+
+  releaseBiometricDeviceSerial: (deviceId: string, reason: string) =>
+    saasRequest<{
+      releaseId: string;
+      deviceId: string;
+      serialNumber: string;
+      deviceName: string;
+      previousCompanyId: string;
+      releasedBy: string;
+      releaseReason: string;
+      releasedAt: string;
+    }>(`/biometric-devices/${encodeURIComponent(deviceId)}/release`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
 };
