@@ -30,12 +30,14 @@ import { resolveAuthoritativeEmployeeAttendanceMethod } from '../services/attend
 import { isCeoOrOwnerEmployee } from '../services/calculationEngine.js';
 import {
   CandidateDayPunch,
+  buildBiometricAutoMatchPreview,
   computeMergedDayPunches,
   generateBiometricSyncSecretKey,
   hashBiometricSyncSecretKey,
   isBeforeSyncStartDate,
   parsePunchTimeAsiaKolkata,
   resolveBiometricShiftDate,
+  type AutoMatchPreviewResult,
 } from '../services/biometricSyncEngine.js';
 import {
   evaluateAdmsPunchClock,
@@ -2004,6 +2006,241 @@ export class BiometricSyncRepository {
           else if (outcome === 'SKIPPED_BEFORE_START_DATE') summary.skippedBeforeStartDate += 1;
         }
         return summary;
+      })
+    );
+  }
+
+  /**
+   * Read-only Auto-Match preview for all active employees in `companyId`.
+   * Suggests trailing numeric code without leading zeros (e.g., 12 = VRM-012).
+   * Never overwrites existing mappings, never guesses on conflicts, never changes employee codes.
+   */
+  async previewAutoMatchMappings(companyId: string): Promise<AutoMatchPreviewResult> {
+    return runWithTenantContext(companyId, false, () =>
+      withTenantTransaction(companyId, false, async (client) => {
+        const empRes = await client.query<any>(
+          `SELECT e.id, e.employee_id, e.first_name, e.last_name, e.designation,
+                  COALESCE(d.name, '') AS department_name,
+                  COALESCE(e.attendance_method, 'Face Attendance') AS attendance_method,
+                  m.biometric_code
+           FROM public.employees e
+           LEFT JOIN public.departments d ON d.id = e.department_id
+           LEFT JOIN public.biometric_employee_mappings m
+             ON m.employee_id = e.id AND m.company_id = e.company_id AND m.is_active = TRUE
+           WHERE e.company_id = $1
+             AND LOWER(COALESCE(e.status::text, 'active')) = 'active'
+           ORDER BY e.employee_id ASC, e.first_name ASC`,
+          [companyId]
+        );
+
+        const unmatchedRes = await client.query<{ code_lower: string; cnt: string }>(
+          `SELECT LOWER(TRIM(biometric_code)) AS code_lower, COUNT(*)::text AS cnt
+           FROM public.biometric_raw_punches
+           WHERE company_id = $1 AND processing_status = 'UNMATCHED'
+           GROUP BY LOWER(TRIM(biometric_code))`,
+          [companyId]
+        );
+        const unmatchedCounts = new Map<string, number>();
+        for (const r of unmatchedRes.rows) {
+          unmatchedCounts.set(r.code_lower, Number(r.cnt || 0));
+        }
+
+        const candidates = empRes.rows.map((r: any) => {
+          const methodPolicy = resolveAuthoritativeEmployeeAttendanceMethod(r);
+          const isExempt =
+            methodPolicy.canonical === 'EXEMPT' ||
+            isCeoOrOwnerEmployee({
+              employeeId: r.employee_id,
+              designation: r.designation,
+              department_name: r.department_name,
+            });
+          return {
+            employeeId: r.id,
+            employeeCode: r.employee_id,
+            fullName: `${r.first_name || ''} ${r.last_name || ''}`.trim() || r.employee_id,
+            department: r.department_name || '',
+            isExempt,
+            existingBiometricCode: r.biometric_code || null,
+          };
+        });
+
+        return buildBiometricAutoMatchPreview(candidates, unmatchedCounts);
+      })
+    );
+  }
+
+  /**
+   * Saves HR-confirmed Auto-Match mappings strictly into `biometric_employee_mappings`.
+   * - NEVER overwrites an employee's existing non-empty biometric_code.
+   * - NEVER assigns a biometric_code already owned by another employee.
+   * - NEVER modifies `public.employees`.
+   * - Auto-reprocesses pending UNMATCHED punches for all newly mapped codes.
+   */
+  async applyAutoMatchMappings(params: {
+    companyId: string;
+    mappings: Array<{ employeeId: string; biometricCode: string }>;
+    actor: string;
+  }): Promise<{
+    applied: number;
+    skippedAlreadyMapped: number;
+    skippedCodeInUse: number;
+    skippedNotFound: number;
+    reprocessed: {
+      total: number;
+      processed: number;
+      reviewRequired: number;
+      skippedProtected: number;
+      skippedBeforeStartDate: number;
+      skippedDoubleTap: number;
+    };
+  }> {
+    const { companyId, mappings, actor } = params;
+
+    return runWithTenantContext(companyId, false, () =>
+      withTenantTransaction(companyId, false, async (client) => {
+        // Load all currently assigned active biometric codes & employee mappings in this company
+        const existingMapsRes = await client.query<{
+          employee_id: string;
+          biometric_code: string | null;
+          allowed_punch_source: AllowedPunchSource;
+        }>(
+          `SELECT employee_id, biometric_code, allowed_punch_source
+           FROM public.biometric_employee_mappings
+           WHERE company_id = $1 AND is_active = TRUE`,
+          [companyId]
+        );
+
+        const existingEmpHasCode = new Set<string>();
+        const existingSourceByEmp = new Map<string, AllowedPunchSource>();
+        const takenCodesLower = new Set<string>();
+        for (const r of existingMapsRes.rows) {
+          existingSourceByEmp.set(r.employee_id, r.allowed_punch_source || 'BOTH');
+          const c = String(r.biometric_code || '').trim();
+          if (c) {
+            existingEmpHasCode.add(r.employee_id);
+            takenCodesLower.add(c.toLowerCase());
+          }
+        }
+
+        const activeEmpsRes = await client.query<{ id: string; employee_id: string }>(
+          `SELECT id, employee_id
+           FROM public.employees
+           WHERE company_id = $1
+             AND LOWER(COALESCE(status::text, 'active')) = 'active'`,
+          [companyId]
+        );
+        const activeEmpUuidByKey = new Map<string, string>();
+        for (const e of activeEmpsRes.rows) {
+          activeEmpUuidByKey.set(e.id, e.id);
+          activeEmpUuidByKey.set(String(e.employee_id || '').trim().toLowerCase(), e.id);
+        }
+
+        let applied = 0;
+        let skippedAlreadyMapped = 0;
+        let skippedCodeInUse = 0;
+        let skippedNotFound = 0;
+        const newlyMappedCodesLower: string[] = [];
+
+        for (const item of mappings) {
+          const empKey = String(item.employeeId || '').trim();
+          const empUuid = activeEmpUuidByKey.get(empKey) || activeEmpUuidByKey.get(empKey.toLowerCase());
+          if (!empUuid) {
+            skippedNotFound += 1;
+            continue;
+          }
+
+          // Strict protection: NEVER overwrite an existing mapping!
+          if (existingEmpHasCode.has(empUuid)) {
+            skippedAlreadyMapped += 1;
+            continue;
+          }
+
+          const cleanCode = String(item.biometricCode || '').trim().slice(0, 64);
+          if (!cleanCode) continue;
+          const codeLow = cleanCode.toLowerCase();
+
+          // Strict uniqueness: NEVER assign a code already taken by another employee or earlier row in this batch!
+          if (takenCodesLower.has(codeLow)) {
+            skippedCodeInUse += 1;
+            continue;
+          }
+
+          const preservedSource = existingSourceByEmp.get(empUuid) || 'BOTH';
+          await client.query(
+            `INSERT INTO public.biometric_employee_mappings (
+               company_id, employee_id, biometric_code, allowed_punch_source, is_active, updated_by
+             ) VALUES ($1, $2, $3, $4, TRUE, $5)
+             ON CONFLICT (company_id, employee_id)
+             DO UPDATE SET
+               biometric_code = CASE
+                 WHEN public.biometric_employee_mappings.biometric_code IS NULL
+                   OR TRIM(public.biometric_employee_mappings.biometric_code) = ''
+                 THEN EXCLUDED.biometric_code
+                 ELSE public.biometric_employee_mappings.biometric_code
+               END,
+               is_active = TRUE,
+               updated_by = EXCLUDED.updated_by,
+               updated_at = NOW()`,
+            [companyId, empUuid, cleanCode, preservedSource, actor]
+          );
+
+          existingEmpHasCode.add(empUuid);
+          takenCodesLower.add(codeLow);
+          newlyMappedCodesLower.push(codeLow);
+          applied += 1;
+        }
+
+        const reprocessed = {
+          total: 0,
+          processed: 0,
+          reviewRequired: 0,
+          skippedProtected: 0,
+          skippedBeforeStartDate: 0,
+          skippedDoubleTap: 0,
+        };
+
+        if (newlyMappedCodesLower.length > 0) {
+          const pendingRes = await client.query<any>(
+            `SELECT *
+             FROM public.biometric_raw_punches
+             WHERE company_id = $1
+               AND processing_status = 'UNMATCHED'
+               AND LOWER(TRIM(biometric_code)) = ANY($2::text[])
+             ORDER BY punch_time ASC`,
+            [companyId, newlyMappedCodesLower]
+          );
+
+          if (pendingRes.rows.length > 0) {
+            const settings = await this.ensureCompanySyncSettingsInTx(client, companyId);
+            const runtimeConfig = await this.loadCompanyRuntimeConfigInTx(client, companyId);
+            const activePolicies = await loadActiveLatePoliciesFromDb(client, companyId);
+
+            reprocessed.total = pendingRes.rows.length;
+            for (const rawRow of pendingRes.rows) {
+              const outcome = await this.processRawPunchInTx({
+                client,
+                companyId,
+                rawPunch: rawRow,
+                settings,
+                runtimeConfig,
+                activePolicies,
+              });
+              if (outcome === 'PROCESSED') reprocessed.processed += 1;
+              else if (outcome === 'REVIEW_REQUIRED') reprocessed.reviewRequired += 1;
+              else if (outcome === 'SKIPPED_PROTECTED') reprocessed.skippedProtected += 1;
+              else if (outcome === 'SKIPPED_BEFORE_START_DATE') reprocessed.skippedBeforeStartDate += 1;
+              else if (outcome === 'SKIPPED_DOUBLE_TAP') reprocessed.skippedDoubleTap += 1;
+            }
+          }
+        }
+
+        return {
+          applied,
+          skippedAlreadyMapped,
+          skippedCodeInUse,
+          skippedNotFound,
+          reprocessed,
+        };
       })
     );
   }

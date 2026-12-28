@@ -3,6 +3,7 @@ import { authenticateToken } from '../middleware/authMiddleware.js';
 import { requireActiveSubscription } from '../middleware/tenantContext.js';
 import { biometricSyncBatchRateLimiter } from '../middleware/rateLimiter.js';
 import {
+  applyAutoMatchBiometricMappings,
   generateBiometricSyncKey,
   getBiometricSyncOverview,
   ingestBiometricPunchesBatch,
@@ -10,6 +11,7 @@ import {
   listBiometricRawPunches,
   listBiometricSourceReviews,
   pingBiometricSync,
+  previewAutoMatchBiometricMappings,
   reprocessUnmatchedBiometricPunches,
   resolveBiometricSourceReview,
   revokeBiometricSyncKey,
@@ -45,6 +47,8 @@ biometricSyncRouter.patch('/settings', updateBiometricSyncSettings);
 biometricSyncRouter.post('/keys/generate', generateBiometricSyncKey);
 biometricSyncRouter.post('/keys/revoke', revokeBiometricSyncKey);
 biometricSyncRouter.get('/mappings', listBiometricMappings);
+biometricSyncRouter.get('/mappings/auto-match-preview', previewAutoMatchBiometricMappings);
+biometricSyncRouter.post('/mappings/auto-match-apply', applyAutoMatchBiometricMappings);
 biometricSyncRouter.put('/mappings/:employeeId', upsertBiometricMapping);
 biometricSyncRouter.post('/reprocess-unmatched', reprocessUnmatchedBiometricPunches);
 biometricSyncRouter.get('/punches', listBiometricRawPunches);

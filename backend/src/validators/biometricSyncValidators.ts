@@ -111,8 +111,25 @@ export const resolveAttendanceSourceReviewSchema = z.object({
     .optional(),
 });
 
+export const biometricAutoMatchApplySchema = z
+  .object({
+    mappings: z
+      .array(
+        z
+          .object({
+            employeeId: z.string().trim().min(1, 'employeeId is required').max(128),
+            biometricCode: z.string().trim().min(1, 'biometricCode is required').max(64),
+          })
+          .strict()
+      )
+      .min(1, 'Select at least one employee mapping to save')
+      .max(1000, 'Maximum 1,000 mappings per confirmation'),
+  })
+  .strict();
+
 export type BiometricPunchItemInput = z.infer<typeof biometricPunchItemSchema>;
 export type BiometricBatchIngestInput = z.infer<typeof biometricBatchIngestSchema>;
 export type BiometricSyncSettingsUpdateInput = z.infer<typeof biometricSyncSettingsUpdateSchema>;
 export type BiometricEmployeeMappingInput = z.infer<typeof biometricEmployeeMappingSchema>;
 export type ResolveAttendanceSourceReviewInput = z.infer<typeof resolveAttendanceSourceReviewSchema>;
+export type BiometricAutoMatchApplyInput = z.infer<typeof biometricAutoMatchApplySchema>;

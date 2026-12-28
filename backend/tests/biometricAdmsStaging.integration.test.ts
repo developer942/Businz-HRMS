@@ -53,6 +53,19 @@ describeStaging('eSSL ADMS Receiver — Real Staging PostgreSQL Integration', ()
   const empNightCode = `TEST-${runId}-N`;
   let empComboUuid = '';
   const empComboCode = `TEST-${runId}-C`;
+  let autoCleanUuid = '';
+  let autoConflictAUuid = '';
+  let autoConflictBUuid = '';
+  let autoExistingUuid = '';
+  const autoBaseNum = 70000 + (Date.now() % 19000);
+  const autoCleanNum = String(autoBaseNum);
+  const autoConflictNum = String(autoBaseNum + 1);
+  const autoExistingNum = String(autoBaseNum + 2);
+  const autoExistingFixedCode = `KEEP${autoBaseNum}`;
+  const autoCleanEmpCode = `T${runId.slice(-3)}-0${autoCleanNum}`;
+  const autoConflictAEmpCode = `TA${runId.slice(-2)}-00${autoConflictNum}`;
+  const autoConflictBEmpCode = `TB${runId.slice(-2)}-0${autoConflictNum}`;
+  const autoExistingEmpCode = `TE${runId.slice(-2)}-0${autoExistingNum}`;
   let nightShiftId = '';
   let prevSettingsA: { syncStartDate: string; doubleTapGapMinutes: number; isEnabled: boolean } | null = null;
 
@@ -179,7 +192,15 @@ describeStaging('eSSL ADMS Receiver — Real Staging PostgreSQL Integration', ()
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));
     }
-    const empIds = [empDayUuid, empNightUuid, empComboUuid].filter(Boolean);
+    const empIds = [
+      empDayUuid,
+      empNightUuid,
+      empComboUuid,
+      autoCleanUuid,
+      autoConflictAUuid,
+      autoConflictBUuid,
+      autoExistingUuid,
+    ].filter(Boolean);
 
     await withTenantTransaction(companyA, false, async (client) => {
       if (empIds.length > 0) {
@@ -517,5 +538,130 @@ describeStaging('eSSL ADMS Receiver — Real Staging PostgreSQL Integration', ()
     expect(mobOut.checkOutProvisional).toBe(false);
     expect(mobOut.punchSource).toBe('Mobile + Biometric');
     expect(mobOut.method).toBe('Biometric + Mobile');
+  }, 45_000);
+
+  it('auto-match preview & HR-confirmed apply suggests 12 = VRM-012, flags conflicts, protects existing mappings, never changes employee codes, and reprocesses unmatched punches', async () => {
+    // 1. Insert 4 active staging test employees in company-a
+    await withTenantTransaction(companyA, false, async (client) => {
+      const roleRes = await client.query<{ role_id: string }>(
+        `SELECT role_id FROM public.employees WHERE company_id = $1 AND role_id IS NOT NULL LIMIT 1`,
+        [companyA]
+      );
+      const roleId = roleRes.rows[0]?.role_id;
+      if (!roleId) throw new Error('No role_id found in company-a');
+
+      const ins = async (code: string, suffix: string, phoneLast: string) => {
+        const r = await client.query<{ id: string }>(
+          `INSERT INTO public.employees (
+             company_id, role_id, employee_id, first_name, last_name, email, phone,
+             designation, status, attendance_method, basic_salary
+           ) VALUES ($1, $2, $3, 'AutoMatch', $4, $5, $6, 'Executive', 'Active', 'Face Attendance', 18000) RETURNING id`,
+          [companyA, roleId, code, suffix, `${runId.toLowerCase()}.${suffix.toLowerCase()}@staging.local`, `9100000${phoneLast}`]
+        );
+        return r.rows[0].id;
+      };
+
+      autoCleanUuid = await ins(autoCleanEmpCode, 'Clean', '101');
+      autoConflictAUuid = await ins(autoConflictAEmpCode, 'ConfA', '102');
+      autoConflictBUuid = await ins(autoConflictBEmpCode, 'ConfB', '103');
+      autoExistingUuid = await ins(autoExistingEmpCode, 'Existing', '104');
+    });
+
+    // Give autoExistingUuid a pre-existing mapping that must NEVER be overwritten
+    await biometricSyncRepository.upsertEmployeeMapping({
+      companyId: companyA,
+      employeeIdOrCode: autoExistingUuid,
+      input: { biometricCode: autoExistingFixedCode, allowedPunchSource: 'BOTH' },
+      actor: 'adms-staging-test',
+    });
+
+    // Push an unmatched ADMS punch for autoCleanNum BEFORE confirming Auto-match
+    const simA = new AdmsDeviceSimulator({ baseUrl, serialNumber: serialA });
+    const prePush = await simA.pushAttlogLines([
+      AdmsDeviceSimulator.formatAttlogLine({
+        biometricCode: autoCleanNum,
+        punchTime: '2026-12-23 09:08:00',
+        status: '0',
+      }),
+    ]);
+    expect(prePush.status).toBe(200);
+
+    // 2. Preview Auto-match (read-only — must not save anything yet!)
+    const preview = await biometricSyncRepository.previewAutoMatchMappings(companyA);
+
+    const cleanSuggestion = preview.readyToMap.find((r) => r.employeeId === autoCleanUuid);
+    expect(cleanSuggestion).toBeTruthy();
+    expect(cleanSuggestion?.employeeCode).toBe(autoCleanEmpCode);
+    expect(cleanSuggestion?.suggestedBiometricCode).toBe(autoCleanNum);
+    expect(cleanSuggestion?.unmatchedPunchCount).toBeGreaterThanOrEqual(1);
+
+    // Conflict group must contain BOTH conflicting employees and NEITHER may be in readyToMap
+    const conflictGroup = preview.conflicts.find((c) => c.suggestedBiometricCode === autoConflictNum);
+    expect(conflictGroup).toBeTruthy();
+    expect(conflictGroup?.employees.map((e) => e.employeeId).sort()).toEqual(
+      [autoConflictAUuid, autoConflictBUuid].sort()
+    );
+    expect(preview.readyToMap.some((r) => r.employeeId === autoConflictAUuid || r.employeeId === autoConflictBUuid)).toBe(false);
+
+    // Pre-existing mapping must be in alreadyMapped and NOT in readyToMap
+    const already = preview.alreadyMapped.find((a) => a.employeeId === autoExistingUuid);
+    expect(already?.biometricCode).toBe(autoExistingFixedCode);
+    expect(preview.readyToMap.some((r) => r.employeeId === autoExistingUuid)).toBe(false);
+
+    // 3. Apply HR-confirmed mappings (including an explicit overwrite attempt on autoExistingUuid!)
+    const applyRes = await biometricSyncRepository.applyAutoMatchMappings({
+      companyId: companyA,
+      actor: 'hr-staging-test',
+      mappings: [
+        { employeeId: autoCleanUuid, biometricCode: autoCleanNum },
+        { employeeId: autoConflictAUuid, biometricCode: autoConflictNum },
+        // Attempt to overwrite existing mapping -> MUST be skipped!
+        { employeeId: autoExistingUuid, biometricCode: autoExistingNum },
+      ],
+    });
+
+    expect(applyRes.applied).toBe(2);
+    expect(applyRes.skippedAlreadyMapped).toBe(1);
+    expect(applyRes.skippedCodeInUse).toBe(0);
+    expect(applyRes.reprocessed.total).toBeGreaterThanOrEqual(1);
+    expect(applyRes.reprocessed.processed).toBeGreaterThanOrEqual(1);
+
+    // 4. Verify DB state:
+    //    - Existing mapping kept untouched
+    //    - Employee codes in public.employees completely unchanged
+    //    - Pending unmatched punch for autoCleanNum is now PROCESSED
+    const verifyRes = await withTenantTransaction(companyA, false, async (client) => {
+      const emps = await client.query<{ id: string; employee_id: string }>(
+        `SELECT id, employee_id FROM public.employees
+         WHERE company_id = $1 AND id = ANY($2::uuid[])`,
+        [companyA, [autoCleanUuid, autoConflictAUuid, autoConflictBUuid, autoExistingUuid]]
+      );
+      const maps = await client.query<{ employee_id: string; biometric_code: string }>(
+        `SELECT employee_id, biometric_code FROM public.biometric_employee_mappings
+         WHERE company_id = $1 AND employee_id = ANY($2::uuid[]) AND is_active = TRUE`,
+        [companyA, [autoCleanUuid, autoConflictAUuid, autoConflictBUuid, autoExistingUuid]]
+      );
+      const punches = await client.query<{ processing_status: string }>(
+        `SELECT processing_status FROM public.biometric_raw_punches
+         WHERE company_id = $1 AND device_id = $2 AND biometric_code = $3`,
+        [companyA, serialA, autoCleanNum]
+      );
+      return { emps: emps.rows, maps: maps.rows, punches: punches.rows };
+    });
+
+    const empCodeById = new Map(verifyRes.emps.map((e) => [e.id, e.employee_id]));
+    expect(empCodeById.get(autoCleanUuid)).toBe(autoCleanEmpCode);
+    expect(empCodeById.get(autoConflictAUuid)).toBe(autoConflictAEmpCode);
+    expect(empCodeById.get(autoConflictBUuid)).toBe(autoConflictBEmpCode);
+    expect(empCodeById.get(autoExistingUuid)).toBe(autoExistingEmpCode);
+
+    const bioById = new Map(verifyRes.maps.map((m) => [m.employee_id, m.biometric_code]));
+    expect(bioById.get(autoCleanUuid)).toBe(autoCleanNum);
+    expect(bioById.get(autoConflictAUuid)).toBe(autoConflictNum);
+    expect(bioById.get(autoConflictBUuid)).toBeUndefined(); // HR did not assign ConfB
+    expect(bioById.get(autoExistingUuid)).toBe(autoExistingFixedCode); // NEVER overwritten!
+
+    expect(verifyRes.punches.length).toBeGreaterThanOrEqual(1);
+    expect(verifyRes.punches[0].processing_status).toBe('PROCESSED');
   }, 45_000);
 });

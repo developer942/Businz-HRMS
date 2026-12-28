@@ -324,4 +324,179 @@ export function isBeforeSyncStartDate(shiftDate: string, syncStartDate?: string 
   return shiftDate < syncStartDate;
 }
 
+/**
+ * Extracts the machine-side biometric number from an HRMS employee code by taking
+ * the trailing digits and stripping leading zeros (e.g. "VRM-012" -> "12",
+ * "VRM-001" -> "1"). Returns null when no positive number exists (e.g. "EMP-000").
+ * Never modifies the HRMS employee code.
+ */
+export function extractSuggestedBiometricCode(employeeCode?: string | null): string | null {
+  const cleaned = String(employeeCode || '').trim();
+  if (!cleaned) return null;
+  const match = /(\d+)$/.exec(cleaned);
+  if (!match) return null;
+  const stripped = match[1].replace(/^0+/, '');
+  if (!stripped) return null; // All zeros (e.g., EMP-000) -> skip
+  return stripped;
+}
+
+export interface AutoMatchCandidateEmployee {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  department: string;
+  isExempt?: boolean;
+  existingBiometricCode: string | null;
+}
+
+export interface AutoMatchReadyItem {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  department: string;
+  suggestedBiometricCode: string;
+  unmatchedPunchCount: number;
+}
+
+export interface AutoMatchConflictGroup {
+  suggestedBiometricCode: string;
+  unmatchedPunchCount: number;
+  employees: Array<{
+    employeeId: string;
+    employeeCode: string;
+    fullName: string;
+    department: string;
+  }>;
+}
+
+export interface AutoMatchPreviewResult {
+  readyToMap: AutoMatchReadyItem[];
+  conflicts: AutoMatchConflictGroup[];
+  alreadyMapped: Array<{
+    employeeId: string;
+    employeeCode: string;
+    fullName: string;
+    department: string;
+    biometricCode: string;
+  }>;
+  skipped: Array<{
+    employeeId: string;
+    employeeCode: string;
+    fullName: string;
+    department: string;
+    reason: string;
+  }>;
+}
+
+/**
+ * Pure Auto-Match preview builder for HR confirmation:
+ * - Suggests numeric biometric codes without leading zeros (e.g., 12 = VRM-012).
+ * - Never overwrites existing mappings.
+ * - Never guesses when 2+ employees share the same number (places them in `conflicts`).
+ * - Never alters employee codes.
+ */
+export function buildBiometricAutoMatchPreview(
+  employees: AutoMatchCandidateEmployee[],
+  unmatchedPunchCountsByCode: Map<string, number> = new Map()
+): AutoMatchPreviewResult {
+  const alreadyMapped: AutoMatchPreviewResult['alreadyMapped'] = [];
+  const skipped: AutoMatchPreviewResult['skipped'] = [];
+  const existingCodeOwner = new Map<string, { employeeCode: string; fullName: string }>();
+
+  for (const emp of employees) {
+    const existing = String(emp.existingBiometricCode || '').trim();
+    if (existing) {
+      alreadyMapped.push({
+        employeeId: emp.employeeId,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        department: emp.department,
+        biometricCode: existing,
+      });
+      existingCodeOwner.set(existing.toLowerCase(), {
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+      });
+    }
+  }
+
+  const groupedBySuggested = new Map<string, AutoMatchCandidateEmployee[]>();
+
+  for (const emp of employees) {
+    if (String(emp.existingBiometricCode || '').trim()) continue;
+    if (emp.isExempt) {
+      skipped.push({
+        employeeId: emp.employeeId,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        department: emp.department,
+        reason: 'Exempt from attendance tracking',
+      });
+      continue;
+    }
+
+    const suggested = extractSuggestedBiometricCode(emp.employeeCode);
+    if (!suggested) {
+      skipped.push({
+        employeeId: emp.employeeId,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        department: emp.department,
+        reason: 'Employee code has no positive numeric suffix',
+      });
+      continue;
+    }
+
+    const existingOwner = existingCodeOwner.get(suggested.toLowerCase());
+    if (existingOwner) {
+      skipped.push({
+        employeeId: emp.employeeId,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        department: emp.department,
+        reason: `Biometric code ${suggested} is already mapped to ${existingOwner.employeeCode} (${existingOwner.fullName})`,
+      });
+      continue;
+    }
+
+    const list = groupedBySuggested.get(suggested) || [];
+    list.push(emp);
+    groupedBySuggested.set(suggested, list);
+  }
+
+  const readyToMap: AutoMatchReadyItem[] = [];
+  const conflicts: AutoMatchConflictGroup[] = [];
+
+  for (const [suggestedCode, group] of groupedBySuggested.entries()) {
+    const unmatchedPunchCount = unmatchedPunchCountsByCode.get(suggestedCode.toLowerCase()) || 0;
+    if (group.length === 1) {
+      const emp = group[0];
+      readyToMap.push({
+        employeeId: emp.employeeId,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        department: emp.department,
+        suggestedBiometricCode: suggestedCode,
+        unmatchedPunchCount,
+      });
+    } else {
+      conflicts.push({
+        suggestedBiometricCode: suggestedCode,
+        unmatchedPunchCount,
+        employees: group.map((e) => ({
+          employeeId: e.employeeId,
+          employeeCode: e.employeeCode,
+          fullName: e.fullName,
+          department: e.department,
+        })),
+      });
+    }
+  }
+
+  readyToMap.sort((a, b) => Number(a.suggestedBiometricCode) - Number(b.suggestedBiometricCode) || a.employeeCode.localeCompare(b.employeeCode));
+  conflicts.sort((a, b) => Number(a.suggestedBiometricCode) - Number(b.suggestedBiometricCode));
+
+  return { readyToMap, conflicts, alreadyMapped, skipped };
+}
+
 export { addDaysToYmd };

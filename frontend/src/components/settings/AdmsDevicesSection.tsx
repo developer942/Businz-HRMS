@@ -429,7 +429,7 @@ export const AdmsDevicesSection: React.FC<{ onDevicesChanged?: () => void }> = (
               />
             </div>
 
-            <div>
+            <div style={{ gridColumn: '1 / -1' }}>
               <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: '#0F172A', marginBottom: '4px' }}>
                 Allowed Office IPs (Optional)
               </label>
@@ -437,9 +437,12 @@ export const AdmsDevicesSection: React.FC<{ onDevicesChanged?: () => void }> = (
                 type="text"
                 value={allowedIpsInput}
                 onChange={(e) => setAllowedIpsInput(e.target.value)}
-                placeholder="e.g. 49.205.10.20, 49.205.10.0/24"
+                placeholder="Leave empty for dynamic ISP IP, or enter static IP e.g. 49.205.10.20, 49.205.10.0/24"
                 style={{ width: '100%', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', backgroundColor: '#FFFFFF' }}
               />
+              <div style={{ fontSize: '0.71rem', color: '#475569', marginTop: '4px' }}>
+                <strong>Note:</strong> Leave this empty if your office internet does not have a static IP, or the machine will be blocked when the IP changes.
+              </div>
             </div>
 
             <div>
@@ -608,15 +611,18 @@ export const AdmsDevicesSection: React.FC<{ onDevicesChanged?: () => void }> = (
                           style={{ width: '100%', padding: '6px 8px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.78rem' }}
                         />
                       </div>
-                      <div>
-                        <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, marginBottom: '3px' }}>Allowed Office IPs (comma-separated)</label>
+                      <div style={{ gridColumn: '1 / -1' }}>
+                        <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, marginBottom: '3px' }}>Allowed Office IPs (Optional, comma-separated)</label>
                         <input
                           type="text"
                           value={editIps}
                           onChange={(e) => setEditIps(e.target.value)}
-                          placeholder="Leave blank for any IP"
+                          placeholder="Leave empty for dynamic ISP IP"
                           style={{ width: '100%', padding: '6px 8px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.78rem' }}
                         />
+                        <div style={{ fontSize: '0.7rem', color: '#475569', marginTop: '3px' }}>
+                          <strong>Note:</strong> Leave this empty if your office internet does not have a static IP, or the machine will be blocked when the IP changes.
+                        </div>
                       </div>
                       <button
                         type="button"

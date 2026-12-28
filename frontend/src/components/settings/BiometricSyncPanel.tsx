@@ -16,6 +16,8 @@ import {
   Trash2,
   ClipboardList,
   Cpu,
+  Wand2,
+  X,
 } from 'lucide-react';
 import { API_BASE_URL } from '../../config/api';
 import { authService } from '../../services/authService';
@@ -78,6 +80,45 @@ interface UnmatchedCodeItem {
   firstPunchAt: string;
   lastPunchAt: string;
   deviceId: string | null;
+}
+
+interface AutoMatchReadyItem {
+  employeeId: string;
+  employeeCode: string;
+  fullName: string;
+  department: string;
+  suggestedBiometricCode: string;
+  unmatchedPunchCount: number;
+}
+
+interface AutoMatchConflictGroup {
+  suggestedBiometricCode: string;
+  unmatchedPunchCount: number;
+  employees: Array<{
+    employeeId: string;
+    employeeCode: string;
+    fullName: string;
+    department: string;
+  }>;
+}
+
+interface AutoMatchPreviewResult {
+  readyToMap: AutoMatchReadyItem[];
+  conflicts: AutoMatchConflictGroup[];
+  alreadyMapped: Array<{
+    employeeId: string;
+    employeeCode: string;
+    fullName: string;
+    department: string;
+    biometricCode: string;
+  }>;
+  skipped: Array<{
+    employeeId: string;
+    employeeCode: string;
+    fullName: string;
+    department: string;
+    reason: string;
+  }>;
 }
 
 interface SourceReviewItem {
@@ -185,6 +226,14 @@ export const BiometricSyncPanel: React.FC<{
   >({});
   const [savingEmpId, setSavingEmpId] = useState<string | null>(null);
   const [reprocessing, setReprocessing] = useState(false);
+
+  // Auto-match preview & HR confirmation state
+  const [autoMatchLoading, setAutoMatchLoading] = useState(false);
+  const [autoMatchPreview, setAutoMatchPreview] = useState<AutoMatchPreviewResult | null>(null);
+  const [autoMatchSelectedReady, setAutoMatchSelectedReady] = useState<Record<string, boolean>>({});
+  const [autoMatchConflictChoice, setAutoMatchConflictChoice] = useState<Record<string, string>>({});
+  const [autoMatchApplying, setAutoMatchApplying] = useState(false);
+  const [showAutoMatchDetails, setShowAutoMatchDetails] = useState(false);
 
   // Reviews state
   const [reviews, setReviews] = useState<SourceReviewItem[]>([]);
@@ -437,6 +486,99 @@ export const BiometricSyncPanel: React.FC<{
       setNotice({ type: 'error', text: e?.message || 'Failed to reprocess unmatched punches.' });
     } finally {
       setReprocessing(false);
+    }
+  };
+
+  const handleLoadAutoMatchPreview = async () => {
+    setAutoMatchLoading(true);
+    setNotice(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/biometric-sync/mappings/auto-match-preview`, {
+        headers: authHeaders(),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error?.message || 'Failed to generate auto-match preview.');
+      }
+      const data: AutoMatchPreviewResult = json.data;
+      setAutoMatchPreview(data);
+      const readyMap: Record<string, boolean> = {};
+      for (const item of data.readyToMap) {
+        readyMap[item.employeeId] = true;
+      }
+      setAutoMatchSelectedReady(readyMap);
+      // Conflicts NEVER auto-guess — default every conflict to empty ("Do not assign")
+      const conflictMap: Record<string, string> = {};
+      for (const c of data.conflicts) {
+        conflictMap[c.suggestedBiometricCode] = '';
+      }
+      setAutoMatchConflictChoice(conflictMap);
+      setShowAutoMatchDetails(false);
+    } catch (e: any) {
+      setNotice({ type: 'error', text: e?.message || 'Failed to load auto-match suggestions.' });
+    } finally {
+      setAutoMatchLoading(false);
+    }
+  };
+
+  const selectedAutoMatchPayload = useMemo(() => {
+    if (!autoMatchPreview) return [] as Array<{ employeeId: string; biometricCode: string }>;
+    const list: Array<{ employeeId: string; biometricCode: string }> = [];
+    for (const item of autoMatchPreview.readyToMap) {
+      if (autoMatchSelectedReady[item.employeeId]) {
+        list.push({
+          employeeId: item.employeeId,
+          biometricCode: item.suggestedBiometricCode,
+        });
+      }
+    }
+    for (const group of autoMatchPreview.conflicts) {
+      const chosenEmpId = autoMatchConflictChoice[group.suggestedBiometricCode];
+      if (chosenEmpId) {
+        list.push({
+          employeeId: chosenEmpId,
+          biometricCode: group.suggestedBiometricCode,
+        });
+      }
+    }
+    return list;
+  }, [autoMatchPreview, autoMatchSelectedReady, autoMatchConflictChoice]);
+
+  const handleConfirmAutoMatch = async () => {
+    if (selectedAutoMatchPayload.length === 0) return;
+    setAutoMatchApplying(true);
+    setNotice(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/biometric-sync/mappings/auto-match-apply`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ mappings: selectedAutoMatchPayload }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json?.error?.message || 'Failed to save auto-matched mappings.');
+      }
+      const d = json.data;
+      const parts: string[] = [`Saved ${d.applied} biometric mapping(s).`];
+      if (d.skippedAlreadyMapped > 0) {
+        parts.push(`${d.skippedAlreadyMapped} already-mapped employee(s) kept untouched.`);
+      }
+      if (d.skippedCodeInUse > 0) {
+        parts.push(`${d.skippedCodeInUse} skipped because the code is already in use.`);
+      }
+      if (d.reprocessed?.total > 0) {
+        parts.push(
+          `Reprocessed ${d.reprocessed.total} pending punch(es): ${d.reprocessed.processed} applied, ${d.reprocessed.reviewRequired} HR Review.`
+        );
+      }
+      setNotice({ type: 'success', text: parts.join(' ') });
+      setAutoMatchPreview(null);
+      await Promise.all([loadMappings(), loadOverview()]);
+      onDataChanged?.();
+    } catch (e: any) {
+      setNotice({ type: 'error', text: e?.message || 'Could not apply auto-matched mappings.' });
+    } finally {
+      setAutoMatchApplying(false);
     }
   };
 
@@ -975,22 +1117,371 @@ export const BiometricSyncPanel: React.FC<{
             </div>
           )}
 
-          <div style={{ position: 'relative' }}>
-            <input
-              type="text"
-              value={mappingSearch}
-              onChange={(e) => setMappingSearch(e.target.value)}
-              placeholder="Search employee name, ID, department, or biometric code…"
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <div style={{ position: 'relative', flex: '1 1 240px' }}>
+              <input
+                type="text"
+                value={mappingSearch}
+                onChange={(e) => setMappingSearch(e.target.value)}
+                placeholder="Search employee name, ID, department, or biometric code…"
+                style={{
+                  width: '100%',
+                  padding: '8px 12px 8px 34px',
+                  borderRadius: '10px',
+                  border: '1px solid #CBD5E1',
+                  fontSize: '0.82rem',
+                }}
+              />
+              <Search size={14} style={{ position: 'absolute', left: '11px', top: '50%', transform: 'translateY(-50%)', color: '#94A3B8' }} />
+            </div>
+
+            <button
+              type="button"
+              disabled={autoMatchLoading}
+              onClick={handleLoadAutoMatchPreview}
               style={{
-                width: '100%',
-                padding: '8px 12px 8px 34px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '8px 14px',
                 borderRadius: '10px',
-                border: '1px solid #CBD5E1',
-                fontSize: '0.82rem',
+                border: '1px solid #0E7490',
+                backgroundColor: '#ECFEFF',
+                color: '#0E7490',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
               }}
-            />
-            <Search size={14} style={{ position: 'absolute', left: '11px', top: '50%', transform: 'translateY(-50%)', color: '#94A3B8' }} />
+            >
+              <Wand2 size={14} />
+              {autoMatchLoading ? 'Scanning active employees…' : 'Auto-match'}
+            </button>
           </div>
+
+          {/* HR Confirmation Preview for Auto-match */}
+          {autoMatchPreview && (
+            <div
+              style={{
+                backgroundColor: '#FFFFFF',
+                border: '2px solid #0E7490',
+                borderRadius: '14px',
+                padding: '14px 16px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+                boxShadow: '0 4px 12px rgba(14, 116, 144, 0.08)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px', flexWrap: 'wrap' }}>
+                <div>
+                  <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Wand2 size={16} style={{ color: '#0E7490' }} /> Auto-match Preview — Review &amp; Confirm
+                  </div>
+                  <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '3px' }}>
+                    Suggests machine numbers without leading zeros (e.g., <strong>12 = VRM-012</strong>) for active employees.
+                    Nothing is saved until you click <strong>Confirm &amp; Save</strong>. Existing mappings are never overwritten and HRMS employee codes are never changed.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAutoMatchPreview(null)}
+                  style={{
+                    padding: '5px 8px',
+                    borderRadius: '8px',
+                    border: '1px solid #CBD5E1',
+                    backgroundColor: '#F8FAFC',
+                    color: '#475569',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    fontSize: '0.74rem',
+                    fontWeight: 600,
+                  }}
+                >
+                  <X size={13} /> Close
+                </button>
+              </div>
+
+              {/* Preview summary pills */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', fontSize: '0.74rem', fontWeight: 700 }}>
+                <span style={{ padding: '4px 10px', borderRadius: '9999px', backgroundColor: '#DCFCE7', color: '#15803D' }}>
+                  Ready to Map: {autoMatchPreview.readyToMap.length}
+                </span>
+                <span style={{ padding: '4px 10px', borderRadius: '9999px', backgroundColor: autoMatchPreview.conflicts.length > 0 ? '#FEF3C7' : '#F1F5F9', color: autoMatchPreview.conflicts.length > 0 ? '#B45309' : '#64748B' }}>
+                  Conflicts (Choose Manually): {autoMatchPreview.conflicts.length}
+                </span>
+                <span style={{ padding: '4px 10px', borderRadius: '9999px', backgroundColor: '#ECFEFF', color: '#0E7490' }}>
+                  Already Mapped (Protected): {autoMatchPreview.alreadyMapped.length}
+                </span>
+                <span style={{ padding: '4px 10px', borderRadius: '9999px', backgroundColor: '#F1F5F9', color: '#475569' }}>
+                  Skipped: {autoMatchPreview.skipped.length}
+                </span>
+              </div>
+
+              {/* Section A: Ready to Map */}
+              {autoMatchPreview.readyToMap.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#0F172A' }}>
+                      Suggested Matches ({Object.values(autoMatchSelectedReady).filter(Boolean).length} of {autoMatchPreview.readyToMap.length} selected)
+                    </span>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const all: Record<string, boolean> = {};
+                          for (const r of autoMatchPreview.readyToMap) all[r.employeeId] = true;
+                          setAutoMatchSelectedReady(all);
+                        }}
+                        style={{ fontSize: '0.72rem', fontWeight: 700, color: '#0E7490', background: 'none', border: 'none', cursor: 'pointer' }}
+                      >
+                        Select all
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAutoMatchSelectedReady({})}
+                        style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748B', background: 'none', border: 'none', cursor: 'pointer' }}
+                      >
+                        Unselect all
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ maxHeight: '240px', overflowY: 'auto', border: '1px solid #E2E8F0', borderRadius: '10px' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
+                      <thead>
+                        <tr style={{ backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', textAlign: 'left', color: '#475569' }}>
+                          <th style={{ padding: '7px 10px', width: '36px' }}>Use</th>
+                          <th style={{ padding: '7px 10px' }}>Machine Code</th>
+                          <th style={{ padding: '7px 10px' }}>HRMS Employee</th>
+                          <th style={{ padding: '7px 10px' }}>Department</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {autoMatchPreview.readyToMap.map((item) => {
+                          const checked = Boolean(autoMatchSelectedReady[item.employeeId]);
+                          return (
+                            <tr
+                              key={item.employeeId}
+                              style={{
+                                borderBottom: '1px solid #F1F5F9',
+                                backgroundColor: checked ? '#ECFEFF' : '#FFFFFF',
+                              }}
+                            >
+                              <td style={{ padding: '7px 10px' }}>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) =>
+                                    setAutoMatchSelectedReady((prev) => ({
+                                      ...prev,
+                                      [item.employeeId]: e.target.checked,
+                                    }))
+                                  }
+                                  style={{ accentColor: '#0E7490', width: '15px', height: '15px' }}
+                                />
+                              </td>
+                              <td style={{ padding: '7px 10px', whiteSpace: 'nowrap' }}>
+                                <code style={{ padding: '2px 7px', borderRadius: '6px', backgroundColor: '#FFFFFF', border: '1px solid #A5F3FC', color: '#0E7490', fontWeight: 800 }}>
+                                  {item.suggestedBiometricCode}
+                                </code>
+                                {item.unmatchedPunchCount > 0 && (
+                                  <span style={{ marginLeft: '6px', padding: '1px 6px', borderRadius: '9999px', backgroundColor: '#FEF3C7', color: '#92400E', fontSize: '0.68rem', fontWeight: 700 }}>
+                                    {item.unmatchedPunchCount} pending punch{item.unmatchedPunchCount === 1 ? '' : 'es'}
+                                  </span>
+                                )}
+                              </td>
+                              <td style={{ padding: '7px 10px' }}>
+                                <strong>{item.employeeCode}</strong> · {item.fullName}
+                              </td>
+                              <td style={{ padding: '7px 10px', color: '#64748B' }}>{item.department || 'General'}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Section B: Conflicts — HR MUST CHOOSE (never guesses) */}
+              {autoMatchPreview.conflicts.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#92400E', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <AlertTriangle size={14} /> Multiple Employees Match the Same Number — Choose Manually (Not Auto-selected)
+                  </div>
+                  {autoMatchPreview.conflicts.map((group) => {
+                    const chosen = autoMatchConflictChoice[group.suggestedBiometricCode] || '';
+                    return (
+                      <div
+                        key={group.suggestedBiometricCode}
+                        style={{
+                          backgroundColor: '#FFFBEB',
+                          border: '1px solid #FDE68A',
+                          borderRadius: '10px',
+                          padding: '10px 12px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '6px',
+                        }}
+                      >
+                        <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#78350F', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span>
+                            Machine Code <code style={{ padding: '2px 7px', borderRadius: '6px', backgroundColor: '#FFFFFF', border: '1px solid #F59E0B', color: '#B45309' }}>{group.suggestedBiometricCode}</code> matches {group.employees.length} active employees:
+                          </span>
+                          {group.unmatchedPunchCount > 0 && (
+                            <span style={{ padding: '1px 7px', borderRadius: '9999px', backgroundColor: '#FEF3C7', color: '#92400E', fontSize: '0.68rem' }}>
+                              {group.unmatchedPunchCount} pending punch{group.unmatchedPunchCount === 1 ? '' : 'es'}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', paddingLeft: '4px' }}>
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', fontSize: '0.76rem', color: '#64748B', cursor: 'pointer' }}>
+                            <input
+                              type="radio"
+                              name={`conflict-${group.suggestedBiometricCode}`}
+                              checked={chosen === ''}
+                              onChange={() =>
+                                setAutoMatchConflictChoice((prev) => ({
+                                  ...prev,
+                                  [group.suggestedBiometricCode]: '',
+                                }))
+                              }
+                              style={{ accentColor: '#0E7490' }}
+                            />
+                            <em>Do not assign (Skip for now)</em>
+                          </label>
+                          {group.employees.map((emp) => (
+                            <label
+                              key={emp.employeeId}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', fontSize: '0.78rem', color: '#0F172A', cursor: 'pointer' }}
+                            >
+                              <input
+                                type="radio"
+                                name={`conflict-${group.suggestedBiometricCode}`}
+                                checked={chosen === emp.employeeId}
+                                onChange={() =>
+                                  setAutoMatchConflictChoice((prev) => ({
+                                    ...prev,
+                                    [group.suggestedBiometricCode]: emp.employeeId,
+                                  }))
+                                }
+                                style={{ accentColor: '#0E7490' }}
+                              />
+                              <span>
+                                <strong>{emp.employeeCode}</strong> · {emp.fullName}{' '}
+                                <span style={{ color: '#64748B' }}>({emp.department || 'General'})</span>
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Empty state if nothing to map or resolve */}
+              {autoMatchPreview.readyToMap.length === 0 && autoMatchPreview.conflicts.length === 0 && (
+                <div style={{ padding: '12px', borderRadius: '10px', backgroundColor: '#F8FAFC', color: '#475569', fontSize: '0.78rem', textAlign: 'center' }}>
+                  No new unmapped employees to suggest. All eligible active employees are either already mapped or skipped below.
+                </div>
+              )}
+
+              {/* Optional expandable details for Already Mapped & Skipped */}
+              {(autoMatchPreview.alreadyMapped.length > 0 || autoMatchPreview.skipped.length > 0) && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowAutoMatchDetails((prev) => !prev)}
+                    style={{
+                      fontSize: '0.74rem',
+                      fontWeight: 700,
+                      color: '#0E7490',
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {showAutoMatchDetails ? 'Hide' : 'Show'} Already Mapped ({autoMatchPreview.alreadyMapped.length}) &amp; Skipped ({autoMatchPreview.skipped.length}) Details
+                  </button>
+                  {showAutoMatchDetails && (
+                    <div style={{ marginTop: '8px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '10px' }}>
+                      {autoMatchPreview.alreadyMapped.length > 0 && (
+                        <div style={{ border: '1px solid #E2E8F0', borderRadius: '10px', padding: '8px 10px', maxHeight: '160px', overflowY: 'auto' }}>
+                          <div style={{ fontSize: '0.73rem', fontWeight: 700, color: '#0E7490', marginBottom: '4px' }}>
+                            Already Mapped (Protected — Will Not Change)
+                          </div>
+                          {autoMatchPreview.alreadyMapped.map((m) => (
+                            <div key={m.employeeId} style={{ fontSize: '0.73rem', color: '#334155', padding: '2px 0' }}>
+                              <code>{m.biometricCode}</code> = <strong>{m.employeeCode}</strong> ({m.fullName})
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {autoMatchPreview.skipped.length > 0 && (
+                        <div style={{ border: '1px solid #E2E8F0', borderRadius: '10px', padding: '8px 10px', maxHeight: '160px', overflowY: 'auto' }}>
+                          <div style={{ fontSize: '0.73rem', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                            Skipped Employees
+                          </div>
+                          {autoMatchPreview.skipped.map((s) => (
+                            <div key={s.employeeId} style={{ fontSize: '0.73rem', color: '#475569', padding: '2px 0' }}>
+                              <strong>{s.employeeCode}</strong> ({s.fullName}) — {s.reason}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Footer confirmation actions */}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', borderTop: '1px solid #E2E8F0', paddingTop: '10px' }}>
+                <button
+                  type="button"
+                  onClick={() => setAutoMatchPreview(null)}
+                  style={{
+                    padding: '7px 14px',
+                    borderRadius: '10px',
+                    border: '1px solid #CBD5E1',
+                    backgroundColor: '#FFFFFF',
+                    color: '#475569',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={autoMatchApplying || selectedAutoMatchPayload.length === 0}
+                  onClick={handleConfirmAutoMatch}
+                  style={{
+                    padding: '7px 16px',
+                    borderRadius: '10px',
+                    border: 'none',
+                    backgroundColor: selectedAutoMatchPayload.length > 0 ? '#0E7490' : '#CBD5E1',
+                    color: '#FFFFFF',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    cursor: selectedAutoMatchPayload.length > 0 ? 'pointer' : 'not-allowed',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  <CheckCircle2 size={14} />
+                  {autoMatchApplying
+                    ? 'Saving mappings…'
+                    : `Confirm & Save ${selectedAutoMatchPayload.length} Mapping${selectedAutoMatchPayload.length === 1 ? '' : 's'}`}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div style={{ overflowX: 'auto', border: '1px solid #E2E8F0', borderRadius: '12px' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>

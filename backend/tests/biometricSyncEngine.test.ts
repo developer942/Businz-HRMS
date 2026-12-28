@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   BIOMETRIC_SYNC_KEY_PREFIX,
+  buildBiometricAutoMatchPreview,
   computeMergedDayPunches,
+  extractSuggestedBiometricCode,
   formatPunchSourceDisplay,
   generateBiometricSyncSecretKey,
   hashBiometricSyncSecretKey,
@@ -16,6 +18,7 @@ import {
 import { evaluateBackendShiftAttendance } from '../src/services/shiftAttendanceEngine.js';
 import {
   MAX_BIOMETRIC_BATCH_SIZE,
+  biometricAutoMatchApplySchema,
   biometricBatchIngestSchema,
   biometricSyncSettingsUpdateSchema,
 } from '../src/validators/biometricSyncValidators.js';
@@ -324,5 +327,114 @@ describe('Biometric Sync Engine (Part A + Part C)', () => {
     // Rejects invalid double-tap gap
     expect(biometricSyncSettingsUpdateSchema.safeParse({ doubleTapGapMinutes: -1 }).success).toBe(false);
     expect(biometricSyncSettingsUpdateSchema.safeParse({ doubleTapGapMinutes: 2 }).success).toBe(true);
+  });
+
+  it('extracts numeric biometric codes without leading zeros and builds conflict-safe Auto-match previews', () => {
+    expect(extractSuggestedBiometricCode('VRM-012')).toBe('12');
+    expect(extractSuggestedBiometricCode('VRM-001')).toBe('1');
+    expect(extractSuggestedBiometricCode('EMP00045')).toBe('45');
+    expect(extractSuggestedBiometricCode('108')).toBe('108');
+    expect(extractSuggestedBiometricCode('VRM-000')).toBeNull();
+    expect(extractSuggestedBiometricCode('CEO')).toBeNull();
+    expect(extractSuggestedBiometricCode('')).toBeNull();
+
+    const preview = buildBiometricAutoMatchPreview(
+      [
+        {
+          employeeId: 'u-12',
+          employeeCode: 'VRM-012',
+          fullName: 'Arun Kumar',
+          department: 'Production',
+          existingBiometricCode: null,
+        },
+        {
+          employeeId: 'u-19a',
+          employeeCode: 'VRM-019',
+          fullName: 'Priya S',
+          department: 'Sales',
+          existingBiometricCode: null,
+        },
+        {
+          employeeId: 'u-19b',
+          employeeCode: 'OPS-019',
+          fullName: 'Karthik R',
+          department: 'Operations',
+          existingBiometricCode: null,
+        },
+        {
+          employeeId: 'u-5',
+          employeeCode: 'VRM-005',
+          fullName: 'Already Mapped',
+          department: 'HR',
+          existingBiometricCode: '500',
+        },
+        {
+          employeeId: 'u-500',
+          employeeCode: 'VRM-500',
+          fullName: 'Collides With Existing',
+          department: 'Dispatch',
+          existingBiometricCode: null,
+        },
+        {
+          employeeId: 'u-ceo',
+          employeeCode: 'VRM-001',
+          fullName: 'Company Owner',
+          department: 'Management',
+          isExempt: true,
+          existingBiometricCode: null,
+        },
+        {
+          employeeId: 'u-zero',
+          employeeCode: 'VRM-000',
+          fullName: 'Zero Suffix',
+          department: 'Admin',
+          existingBiometricCode: null,
+        },
+      ],
+      new Map([
+        ['12', 4],
+        ['19', 2],
+      ])
+    );
+
+    // 1. Clean unique suggestion (12 = VRM-012)
+    expect(preview.readyToMap).toHaveLength(1);
+    expect(preview.readyToMap[0]).toMatchObject({
+      employeeId: 'u-12',
+      employeeCode: 'VRM-012',
+      suggestedBiometricCode: '12',
+      unmatchedPunchCount: 4,
+    });
+
+    // 2. Ambiguous number 19 -> placed in conflicts (NEVER guessed into readyToMap!)
+    expect(preview.conflicts).toHaveLength(1);
+    expect(preview.conflicts[0].suggestedBiometricCode).toBe('19');
+    expect(preview.conflicts[0].unmatchedPunchCount).toBe(2);
+    expect(preview.conflicts[0].employees.map((e) => e.employeeCode)).toEqual(['VRM-019', 'OPS-019']);
+
+    // 3. Existing mapping protected
+    expect(preview.alreadyMapped).toHaveLength(1);
+    expect(preview.alreadyMapped[0]).toMatchObject({
+      employeeCode: 'VRM-005',
+      biometricCode: '500',
+    });
+
+    // 4. Skipped items (code already in use, exempt, zero suffix)
+    expect(preview.skipped.map((s) => s.employeeCode)).toEqual(['VRM-500', 'VRM-001', 'VRM-000']);
+    expect(preview.skipped[0].reason).toMatch(/already mapped to VRM-005/i);
+
+    // 5. Validator checks for apply payload
+    expect(biometricAutoMatchApplySchema.safeParse({ mappings: [] }).success).toBe(false);
+    expect(
+      biometricAutoMatchApplySchema.safeParse({
+        companyId: 'spoof',
+        mappings: [{ employeeId: 'u-12', biometricCode: '12' }],
+      }).success
+    ).toBe(false);
+    expect(
+      biometricAutoMatchApplySchema.safeParse({
+        mappings: [{ employeeId: 'u-12', biometricCode: '12' }],
+      }).success
+    ).toBe(true);
   });
 });

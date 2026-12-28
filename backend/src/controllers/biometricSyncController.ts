@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import {
+  biometricAutoMatchApplySchema,
   biometricBatchIngestSchema,
   biometricEmployeeMappingSchema,
   biometricKeyGenerateSchema,
@@ -363,6 +364,52 @@ export const reprocessUnmatchedBiometricPunches = async (
     if (!assertHrOrCeoRole(req, res)) return;
     const companyId = resolveCompanyId(req);
     const data = await biometricSyncRepository.reprocessAllUnmatched(companyId);
+    res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const previewAutoMatchBiometricMappings = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    if (!assertHrOrCeoRole(req, res)) return;
+    const companyId = resolveCompanyId(req);
+    const data = await biometricSyncRepository.previewAutoMatchMappings(companyId);
+    res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const applyAutoMatchBiometricMappings = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    if (!assertHrOrCeoRole(req, res)) return;
+    const parsed = biometricAutoMatchApplySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: parsed.error.errors[0]?.message || 'Invalid auto-match confirmation payload.',
+          details: [],
+        },
+      });
+      return;
+    }
+    const companyId = resolveCompanyId(req);
+    const data = await biometricSyncRepository.applyAutoMatchMappings({
+      companyId,
+      mappings: parsed.data.mappings,
+      actor: resolveActor(req),
+    });
     res.status(200).json({ success: true, data });
   } catch (err) {
     next(err);
