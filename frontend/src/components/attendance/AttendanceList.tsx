@@ -26,13 +26,15 @@ import {
   UserX,
   Building2,
   ChevronRight,
-  Plus
+  Plus,
+  Fingerprint
 } from 'lucide-react';
 import { AttendanceCorrectionModal } from './AttendanceCorrectionModal';
 import { AttendanceCalendarView } from './AttendanceCalendarView';
 import { AttendanceAuditLogModal } from './AttendanceAuditLogModal';
 import { AttendanceTimePickerModal } from './AttendanceTimePickerModal';
 import { ReviewOvertimeView } from './ReviewOvertimeView';
+import { BiometricSyncPanel } from '../settings/BiometricSyncPanel';
 import { StandardFloatingActionBar } from '../common/StandardFloatingActionBar';
 import { StandardTablePagination } from '../common/StandardTablePagination';
 
@@ -57,6 +59,7 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
   const selectedAttendanceIdSet = useMemo(() => new Set(selectedAttendanceIds), [selectedAttendanceIds]);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(10);
+  const [showBiometricSyncModal, setShowBiometricSyncModal] = useState<boolean>(false);
   const submittingCorrectionRef = useRef<boolean>(false);
   const quickPunchLockRef = useRef<boolean>(false);
   const pillLockRef = useRef<boolean>(false);
@@ -332,6 +335,16 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
               style={{ fontWeight: 600 }}
             >
               ← Back to Insights
+            </button>
+          )}
+
+          {isHRorCEO && (
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowBiometricSyncModal(true)}
+              style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: '#ECFEFF', color: '#0E7490', border: '1px solid #A5F3FC' }}
+            >
+              <Fingerprint size={15} style={{ color: '#0E7490' }} /> Biometric Sync
             </button>
           )}
 
@@ -622,8 +635,39 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
                       <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0F172A' }}>
                         {formatDateDDMMYYYY(record.date)} <span style={{ color: '#64748B', fontWeight: 500 }}>I {record.employeeName}</span>
                       </div>
-                      <div style={{ fontSize: '0.85rem', color: '#64748B', marginTop: '2px' }}>
-                        {formatRecordWorkingAndOtDurations(record).workingDuration} | {record.department} ({record.employeeId})
+                      <div style={{ fontSize: '0.85rem', color: '#64748B', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span>{formatRecordWorkingAndOtDurations(record).workingDuration} | {record.department} ({record.employeeId})</span>
+                        <span
+                          title={
+                            record.checkInSource || record.checkOutSource
+                              ? `In: ${record.checkInSource || 'Mobile'}${record.checkOutSource ? ` · Out: ${record.checkOutSource}${record.checkOutProvisional ? ' (Provisional)' : ''}` : ''}`
+                              : undefined
+                          }
+                          style={{
+                            padding: '2px 8px',
+                            borderRadius: '9999px',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            backgroundColor:
+                              record.punchSource === 'Biometric'
+                                ? '#ECFEFF'
+                                : record.punchSource === 'Mobile + Biometric'
+                                  ? '#EFF6FF'
+                                  : record.punchSource === 'Manual'
+                                    ? '#FEF3C7'
+                                    : '#F1F5F9',
+                            color:
+                              record.punchSource === 'Biometric'
+                                ? '#0E7490'
+                                : record.punchSource === 'Mobile + Biometric'
+                                  ? '#1D4ED8'
+                                  : record.punchSource === 'Manual'
+                                    ? '#B45309'
+                                    : '#475569',
+                          }}
+                        >
+                          {record.punchSource || 'Mobile'}
+                        </span>
                       </div>
                     </div>
 
@@ -848,6 +892,7 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
                     <th style={{ padding: '14px 16px' }}>Check-Out</th>
                     <th style={{ padding: '14px 16px' }}>Hours</th>
                     <th style={{ padding: '14px 16px' }}>OT</th>
+                    <th style={{ padding: '14px 16px' }}>Source</th>
                     <th style={{ padding: '14px 16px' }}>Status</th>
                     <th style={{ padding: '14px 16px', textAlign: 'right' }}>Actions</th>
                   </tr>
@@ -882,6 +927,40 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
                         <td style={{ padding: '12px 16px', fontWeight: 700, color: rec.checkOut ? '#16A34A' : '#DC2626' }}>{formatTimeDisplay(rec.checkOut, 'Missing')}</td>
                         <td style={{ padding: '12px 16px', fontWeight: 700 }}>{formatRecordWorkingAndOtDurations(rec).workingDuration}</td>
                         <td style={{ padding: '12px 16px' }}>{rec.otHours ? `+${rec.otHours}h` : '-'}</td>
+                        <td style={{ padding: '12px 16px' }}>
+                          <span
+                            title={
+                              rec.checkInSource || rec.checkOutSource
+                                ? `In: ${rec.checkInSource || 'Mobile'}${rec.checkOutSource ? ` · Out: ${rec.checkOutSource}${rec.checkOutProvisional ? ' (Provisional)' : ''}` : ''}`
+                                : undefined
+                            }
+                            style={{
+                              fontSize: '0.73rem',
+                              fontWeight: 700,
+                              padding: '3px 9px',
+                              borderRadius: '9999px',
+                              whiteSpace: 'nowrap',
+                              backgroundColor:
+                                rec.punchSource === 'Biometric'
+                                  ? '#ECFEFF'
+                                  : rec.punchSource === 'Mobile + Biometric'
+                                    ? '#EFF6FF'
+                                    : rec.punchSource === 'Manual'
+                                      ? '#FEF3C7'
+                                      : '#F1F5F9',
+                              color:
+                                rec.punchSource === 'Biometric'
+                                  ? '#0E7490'
+                                  : rec.punchSource === 'Mobile + Biometric'
+                                    ? '#1D4ED8'
+                                    : rec.punchSource === 'Manual'
+                                      ? '#B45309'
+                                      : '#475569',
+                            }}
+                          >
+                            {rec.punchSource || 'Mobile'}
+                          </span>
+                        </td>
                         <td style={{ padding: '12px 16px' }}>
                           <span style={{ fontSize: '0.75rem', fontWeight: 800, padding: '4px 10px', borderRadius: '9999px', backgroundColor: '#DCFCE7', color: '#15803D' }}>
                             {rec.status}
@@ -957,6 +1036,80 @@ export const AttendanceList: React.FC<AttendanceListProps> = ({ onBackToInsights
           isOpen={showAuditModal}
           onClose={() => setShowAuditModal(false)}
         />
+      )}
+
+      {/* BIOMETRIC SYNC & MAPPING MODAL */}
+      {showBiometricSyncModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            backdropFilter: 'blur(3px)',
+            zIndex: 1000,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: '20px',
+              width: '100%',
+              maxWidth: '940px',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.25)',
+              border: '1px solid #E2E8F0',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                padding: '18px 24px',
+                borderBottom: '1px solid #E7ECF3',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <Fingerprint size={20} style={{ color: '#0E7490' }} />
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#0F172A' }}>
+                    ADMS Biometric Devices &amp; HR Review
+                  </h3>
+                  <div style={{ fontSize: '0.76rem', color: '#64748B' }}>
+                    Manage registered ADMS machines, employee biometric codes, allowed punch sources, HR reviews, and protected punches
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBiometricSyncModal(false)}
+                aria-label="Close"
+                style={{
+                  background: '#FFFFFF',
+                  border: '1px solid #E2E8F0',
+                  color: '#64748B',
+                  cursor: 'pointer',
+                  width: '32px',
+                  height: '32px',
+                  borderRadius: '8px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div style={{ padding: '20px 24px 24px' }}>
+              <BiometricSyncPanel />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

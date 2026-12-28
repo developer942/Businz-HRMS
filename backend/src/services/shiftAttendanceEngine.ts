@@ -220,6 +220,8 @@ export function evaluateBackendShiftAttendance(params: {
     Boolean(r?.checkIn && r.checkIn !== '--:--' && r.checkIn.trim() !== '');
   const hasValidOut = (r?: AttendanceLogRecord) =>
     Boolean(r?.checkOut && r.checkOut !== '--:--' && r.checkOut.trim() !== '');
+  const hasFinalOut = (r?: AttendanceLogRecord) =>
+    hasValidOut(r) && !Boolean(r?.checkOutProvisional);
   const isMissingPunchOutRecord = (r?: AttendanceLogRecord) => {
     const st = String(r?.status || '').trim().toLowerCase();
     return st === 'missing punch' || st === 'missed punch-out' || st === 'missed punch out' || st === 'mu';
@@ -229,8 +231,8 @@ export function evaluateBackendShiftAttendance(params: {
     const matches = empLogs.filter((r) => (r.shiftDate || r.date) === targetDate || r.date === targetDate);
     if (matches.length <= 1) return matches[0];
     return (
-      matches.find((r) => hasValidIn(r) && !hasValidOut(r) && !isMissingPunchOutRecord(r)) ||
-      matches.find((r) => hasValidIn(r) && hasValidOut(r)) ||
+      matches.find((r) => hasValidIn(r) && !hasFinalOut(r) && !isMissingPunchOutRecord(r)) ||
+      matches.find((r) => hasValidIn(r) && hasFinalOut(r)) ||
       matches.find((r) => hasValidIn(r)) ||
       matches[0]
     );
@@ -247,7 +249,7 @@ export function evaluateBackendShiftAttendance(params: {
   if (
     yesterdayRecord &&
     hasValidIn(yesterdayRecord) &&
-    !hasValidOut(yesterdayRecord) &&
+    !hasFinalOut(yesterdayRecord) &&
     !isMissingPunchOutRecord(yesterdayRecord) &&
     (!todayRecord || !hasValidIn(todayRecord))
   ) {
@@ -266,7 +268,7 @@ export function evaluateBackendShiftAttendance(params: {
       // Valid overnight shift still within its authorized shift boundary (even past 05:00 AM!) -> keep active for Punch Out
       targetShiftDateStr = yesterdayStr;
       activeRecord = yesterdayRecord;
-    } else {
+    } else if (!hasValidOut(yesterdayRecord)) {
       // Session expired at 05:00 AM (or overnight boundary) -> Miss Punch Out! Do NOT show yesterday's Punch Out.
       expiredPreviousSession = yesterdayRecord;
     }
@@ -282,7 +284,7 @@ export function evaluateBackendShiftAttendance(params: {
     }
   } else if (!todayRecord) {
     const yTimes = calculateShiftDateTimes(yesterdayStr, assignedShift, earlyWindowMinutes, policyGraceMinutes);
-    const yesterdayCompleted = Boolean(yesterdayRecord && hasValidIn(yesterdayRecord) && hasValidOut(yesterdayRecord));
+    const yesterdayCompleted = Boolean(yesterdayRecord && hasValidIn(yesterdayRecord) && hasFinalOut(yesterdayRecord));
     if (
       yTimes.isNightShift &&
       !yesterdayCompleted &&
@@ -297,8 +299,8 @@ export function evaluateBackendShiftAttendance(params: {
 
   const isActiveRecordExpiredMissPunch = Boolean(activeRecord && isMissingPunchOutRecord(activeRecord));
 
-  // 2. If active attendance day shift is already completed (checked in AND checked out), advance to next attendance day
-  if (activeRecord && hasValidIn(activeRecord) && hasValidOut(activeRecord)) {
+  // 2. If active attendance day shift is already completed (checked in AND final check-out), advance to next attendance day
+  if (activeRecord && hasValidIn(activeRecord) && hasFinalOut(activeRecord)) {
     const nextShiftDate = targetShiftDateStr === yesterdayStr ? todayStr : tomorrowStr;
     const nextTimes = calculateShiftDateTimes(nextShiftDate, assignedShift, earlyWindowMinutes, policyGraceMinutes);
     const diffMs = Math.max(0, nextTimes.earlyCheckInDateTime.getTime() - now.getTime());
@@ -337,8 +339,8 @@ export function evaluateBackendShiftAttendance(params: {
 
   const times = calculateShiftDateTimes(targetShiftDateStr, assignedShift, earlyWindowMinutes, policyGraceMinutes);
 
-  // 3. If employee is currently Checked In (and not Checked Out, and not expired Missing Punch)
-  if (activeRecord && hasValidIn(activeRecord) && !hasValidOut(activeRecord) && !isActiveRecordExpiredMissPunch) {
+  // 3. If employee is currently Checked In (and not finally Checked Out, and not expired Missing Punch)
+  if (activeRecord && hasValidIn(activeRecord) && !hasFinalOut(activeRecord) && !isActiveRecordExpiredMissPunch) {
     const [aYear, aMonth, aDay] = targetShiftDateStr.split('-').map(Number);
     const aInParsed = parseShiftTime(activeRecord.checkIn || assignedShift.startTime);
     const aCheckInWall = new Date(aYear, (aMonth || 1) - 1, aDay || 1, aInParsed.hours, aInParsed.minutes, 0, 0);
@@ -351,6 +353,13 @@ export function evaluateBackendShiftAttendance(params: {
     });
 
     if (now.getTime() < activeCutoff.cutoffWallClock.getTime()) {
+      // When check-out is a provisional Biometric scan, hide `checkOut` on activeAttendance
+      // in shift-status so existing mobile APK screens stay open for Punch Out (instead of
+      // prematurely displaying "Shift Completed"), while exposing provisionalCheckOut separately.
+      const isProvisionalOut = Boolean(activeRecord.checkOutProvisional && hasValidOut(activeRecord));
+      const exposedActiveRecord: AttendanceLogRecord = isProvisionalOut
+        ? { ...activeRecord, checkOut: undefined }
+        : activeRecord;
       return {
         state: 'CHECKED_IN',
         canCheckIn: false,
@@ -364,7 +373,11 @@ export function evaluateBackendShiftAttendance(params: {
         countdownSeconds: 0,
         isWithinGrace: false,
         isLateCheckIn: false,
-        activeAttendance: activeRecord,
+        activeAttendance: exposedActiveRecord,
+        provisionalCheckOut: isProvisionalOut ? activeRecord.checkOut : undefined,
+        provisionalCheckOutSource: isProvisionalOut
+          ? activeRecord.checkOutSource || 'Biometric'
+          : undefined,
         message: `Checked in at ${activeRecord.checkIn}. Shift ends at ${formatMinutesOrDateToAmPm(times.shiftEndDateTime)}.`,
         shiftStartDisplay: formatMinutesOrDateToAmPm(times.shiftStartDateTime),
         shiftEndDisplay: formatMinutesOrDateToAmPm(times.shiftEndDateTime),
@@ -382,7 +395,9 @@ export function evaluateBackendShiftAttendance(params: {
         leaveType: leaveInfo?.leaveType,
       };
     }
-    expiredPreviousSession = activeRecord;
+    if (!hasValidOut(activeRecord)) {
+      expiredPreviousSession = activeRecord;
+    }
   }
 
   // 4. Employee has NOT checked in yet for targetShiftDateStr:

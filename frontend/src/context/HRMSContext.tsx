@@ -15874,6 +15874,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             : (parsedNotes?.lateDurationMinutes !== undefined ? Number(parsedNotes.lateDurationMinutes) : undefined),
         isCorrected: Boolean(a.is_corrected ?? parsedNotes?.isCorrected),
         method: a.method || 'Face Scan',
+        punchSource: a.punchSource || parsedNotes?.punchSource || (String(a.method || '').toLowerCase().includes('biometric') && String(a.method || '').toLowerCase().includes('mobile') ? 'Mobile + Biometric' : String(a.method || '').toLowerCase().includes('biometric') ? 'Biometric' : String(a.method || '').toLowerCase().includes('manual') ? 'Manual' : 'Mobile'),
+        checkInSource: a.check_in_source || a.checkInSource || parsedNotes?.checkInSource || undefined,
+        checkOutSource: a.check_out_source || a.checkOutSource || parsedNotes?.checkOutSource || undefined,
+        checkOutProvisional: Boolean(a.check_out_provisional ?? a.checkOutProvisional ?? parsedNotes?.checkOutProvisional ?? false),
         attendanceMethod: a.attendance_method_used || a.attendanceMethod || parsedNotes?.attendanceMethod || emp?.attendanceMethod || 'Face Attendance',
         canonicalAttendanceMethod: a.canonicalAttendanceMethod || parsedNotes?.canonicalAttendanceMethod,
         location: {

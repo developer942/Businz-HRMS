@@ -1,0 +1,594 @@
+import {
+  databasePool,
+  runWithTenantContext,
+  withTenantTransaction,
+} from '../config/database.js';
+import {
+  ADMS_CHUNK_SIZE,
+  normalizeAdmsSerial,
+  parseAdmsAttlogBody,
+  type ParsedAdmsLineError,
+} from '../services/admsProtocolService.js';
+import { biometricSyncRepository } from './biometricSyncRepository.js';
+import { notificationRepository } from './notificationRepository.js';
+import type {
+  CreateAdmsDeviceInput,
+  UpdateAdmsDeviceInput,
+} from '../validators/biometricAdmsValidators.js';
+
+export class BiometricAdmsError extends Error {
+  statusCode: number;
+  code: string;
+
+  constructor(message: string, statusCode = 400, code = 'BIOMETRIC_ADMS_ERROR') {
+    super(message);
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+export interface AdmsDeviceLookupResult {
+  deviceId: string;
+  companyId: string;
+  serialNumber: string;
+  deviceName: string;
+  isEnabled: boolean;
+  allowedIps: string[];
+}
+
+const GENERIC_DUPLICATE_SERIAL_MESSAGE =
+  'This device serial number cannot be registered because it is already in use. Please verify the serial number or contact support.';
+
+function toIsoOrNull(val: unknown): string | null {
+  if (!val) return null;
+  if (val instanceof Date) return val.toISOString();
+  const s = String(val).trim();
+  return s || null;
+}
+
+export class BiometricAdmsRepository {
+  /**
+   * Resolves a registered ADMS device strictly through the narrow SECURITY DEFINER
+   * function (`public.lookup_biometric_adms_device`). Never reads any other table
+   * outside RLS and never derives company_id from request parameters.
+   */
+  async lookupDeviceBySerial(serial: string): Promise<AdmsDeviceLookupResult | null> {
+    const cleanSerial = normalizeAdmsSerial(serial);
+    if (!cleanSerial || cleanSerial.length < 3) return null;
+
+    const res = await databasePool.query<{
+      device_id: string;
+      company_id: string;
+      serial_number: string;
+      device_name: string;
+      is_enabled: boolean;
+      allowed_ips: string[] | null;
+    }>(`SELECT * FROM public.lookup_biometric_adms_device($1)`, [cleanSerial]);
+
+    const row = res.rows[0];
+    if (!row?.device_id || !row?.company_id) return null;
+    return {
+      deviceId: row.device_id,
+      companyId: row.company_id,
+      serialNumber: row.serial_number,
+      deviceName: row.device_name,
+      isEnabled: Boolean(row.is_enabled),
+      allowedIps: Array.isArray(row.allowed_ips) ? row.allowed_ips : [],
+    };
+  }
+
+  /**
+   * Records an unknown-serial, disabled-device, or disallowed-IP ADMS hit via
+   * narrow SECURITY DEFINER function (never stores payload bodies/templates).
+   * For a registered company's disabled/IP-blocked device, also records `last_error`
+   * and dispatches a throttled (hourly deduped) alert to CEO & HR.
+   */
+  async recordSecurityAlert(params: {
+    companyId: string | null;
+    deviceId?: string | null;
+    deviceName?: string | null;
+    serialNumber: string;
+    alertType: 'UNKNOWN_SERIAL' | 'DISABLED_DEVICE' | 'IP_NOT_ALLOWED';
+    sourceIp: string;
+    endpoint: string;
+  }): Promise<void> {
+    const cleanSerial = normalizeAdmsSerial(params.serialNumber) || 'UNKNOWN';
+    const safeIp = String(params.sourceIp || 'unknown').slice(0, 64);
+    const safeEndpoint = String(params.endpoint || '/iclock').slice(0, 64);
+
+    try {
+      await databasePool.query(
+        `SELECT public.record_biometric_adms_security_alert($1, $2, $3, $4, $5)`,
+        [params.companyId, cleanSerial, params.alertType, safeIp, safeEndpoint]
+      );
+    } catch (err) {
+      console.error('[biometricAdmsRepository] Failed to log security alert:', (err as any)?.message || err);
+    }
+
+    if (params.companyId && params.deviceId) {
+      const msg =
+        params.alertType === 'IP_NOT_ALLOWED'
+          ? `Blocked connection from unauthorized IP (${safeIp}) for ADMS device ${params.deviceName || cleanSerial}.`
+          : `Blocked connection from disabled ADMS device ${params.deviceName || cleanSerial} (${safeIp}).`;
+
+      await runWithTenantContext(params.companyId, false, () =>
+        withTenantTransaction(params.companyId!, false, async (client) => {
+          await client.query(
+            `UPDATE public.biometric_adms_devices
+             SET last_error = $3, last_error_at = NOW(), last_ip = $4, updated_at = NOW()
+             WHERE company_id = $1 AND id = $2`,
+            [params.companyId, params.deviceId, msg, safeIp]
+          );
+        })
+      ).catch(() => {});
+
+      const hourBucket = new Date().toISOString().slice(0, 13);
+      await runWithTenantContext(params.companyId, false, () =>
+        notificationRepository.createNotification({
+          companyId: params.companyId!,
+          title:
+            params.alertType === 'IP_NOT_ALLOWED'
+              ? 'Biometric ADMS: Blocked Unauthorized IP'
+              : 'Biometric ADMS: Disabled Device Attempt',
+          message: msg,
+          priority: 'Urgent',
+          category: 'Security',
+          module: 'settings',
+          eventType: `adms_${params.alertType.toLowerCase()}`,
+          dedupKey: `adms:${params.alertType}:${cleanSerial}:${safeIp}:${hourBucket}`,
+          targetRoles: ['CEO', 'HR'],
+          senderName: 'Biometric ADMS Guard',
+        })
+      ).catch(() => {});
+    }
+  }
+
+  /**
+   * Updates last_contact_at & last_ip for handshake / heartbeat / discarded non-ATTLOG uploads.
+   */
+  async recordDeviceContact(params: {
+    companyId: string;
+    deviceId: string;
+    clientIp: string;
+    stamp?: string | null;
+  }): Promise<{ lastStamp: string | null }> {
+    const safeIp = String(params.clientIp || 'unknown').slice(0, 64);
+    const safeStamp = params.stamp ? String(params.stamp).trim().slice(0, 64) : null;
+
+    return runWithTenantContext(params.companyId, false, () =>
+      withTenantTransaction(params.companyId, false, async (client) => {
+        const res = await client.query<{ last_stamp: string | null }>(
+          `UPDATE public.biometric_adms_devices
+           SET last_contact_at = NOW(),
+               last_ip = $3,
+               last_stamp = COALESCE($4, last_stamp),
+               updated_at = NOW()
+           WHERE company_id = $1 AND id = $2
+           RETURNING last_stamp`,
+          [params.companyId, params.deviceId, safeIp, safeStamp]
+        );
+        return { lastStamp: res.rows[0]?.last_stamp || null };
+      })
+    );
+  }
+
+  /**
+   * Processes an ADMS ATTLOG plain-text payload:
+   * 1. Parses line-by-line (never fails batch for one damaged line; records bad lines for HR).
+   * 2. Chunks > 500 punches into 500-row transactions so long offline backlogs never stall.
+   * 3. Updates device telemetry (last_contact_at, last_punch_at, clock warning, parse errors).
+   * 4. Throws ONLY on genuine database/server failures so caller returns 500 and device retries.
+   */
+  async ingestAdmsAttlog(params: {
+    companyId: string;
+    deviceId: string;
+    serialNumber: string;
+    deviceName: string;
+    clientIp: string;
+    stamp?: string | null;
+    rawBody: string;
+    nowInstant?: Date;
+  }): Promise<{
+    totalLines: number;
+    goodLines: number;
+    parseErrors: number;
+    inserted: number;
+    duplicates: number;
+    processed: number;
+    unmatched: number;
+    reviewRequired: number;
+    clockWarnings: number;
+    skippedProtected: number;
+    skippedBeforeStartDate: number;
+    skippedDoubleTap: number;
+    chunksProcessed: number;
+  }> {
+    const parsed = parseAdmsAttlogBody(params.rawBody, params.serialNumber);
+
+    const totals = {
+      totalLines: parsed.totalLines,
+      goodLines: parsed.punches.length,
+      parseErrors: parsed.errors.length,
+      inserted: 0,
+      duplicates: 0,
+      processed: 0,
+      unmatched: 0,
+      reviewRequired: 0,
+      clockWarnings: 0,
+      skippedProtected: 0,
+      skippedBeforeStartDate: 0,
+      skippedDoubleTap: 0,
+      chunksProcessed: 0,
+    };
+
+    let firstClockWarning: string | null = null;
+
+    // Process all valid punch lines in chunks of ADMS_CHUNK_SIZE (500) — never reject large backlogs!
+    for (let offset = 0; offset < parsed.punches.length; offset += ADMS_CHUNK_SIZE) {
+      const chunk = parsed.punches.slice(offset, offset + ADMS_CHUNK_SIZE);
+      const chunkRes = await biometricSyncRepository.ingestAdmsPunchChunk({
+        companyId: params.companyId,
+        serialNumber: params.serialNumber,
+        punches: chunk,
+        nowInstant: params.nowInstant,
+      });
+
+      totals.chunksProcessed += 1;
+      totals.inserted += chunkRes.inserted;
+      totals.duplicates += chunkRes.duplicates;
+      totals.processed += chunkRes.processed;
+      totals.unmatched += chunkRes.unmatched;
+      totals.reviewRequired += chunkRes.reviewRequired;
+      totals.clockWarnings += chunkRes.clockWarnings;
+      totals.skippedProtected += chunkRes.skippedProtected;
+      totals.skippedBeforeStartDate += chunkRes.skippedBeforeStartDate;
+      totals.skippedDoubleTap += chunkRes.skippedDoubleTap;
+      if (!firstClockWarning && chunkRes.firstClockWarning) {
+        firstClockWarning = chunkRes.firstClockWarning;
+      }
+    }
+
+    // Persist sanitized damaged-line errors & update device contact / clock warning status
+    const safeIp = String(params.clientIp || 'unknown').slice(0, 64);
+    const safeStamp = params.stamp ? String(params.stamp).trim().slice(0, 64) : null;
+    const cappedErrors: ParsedAdmsLineError[] = parsed.errors.slice(0, 200);
+    const parseErrorSummary =
+      parsed.errors.length > 0
+        ? `${parsed.errors.length} damaged punch line(s) skipped while ${parsed.punches.length} valid punch(es) were saved. First error (line ${parsed.errors[0].lineNumber}): ${parsed.errors[0].errorReason}`
+        : null;
+
+    await runWithTenantContext(params.companyId, false, () =>
+      withTenantTransaction(params.companyId, false, async (client) => {
+        if (cappedErrors.length > 0) {
+          const lineNums = cappedErrors.map((e) => e.lineNumber);
+          const reasons = cappedErrors.map((e) => e.errorReason.slice(0, 300));
+          const snippets = cappedErrors.map((e) => e.lineSnippet.slice(0, 200));
+
+          await client.query(
+            `INSERT INTO public.biometric_adms_parse_errors (
+               company_id, device_id, serial_number, line_number, error_reason, line_snippet
+             )
+             SELECT $1, $2, $3, u.line_number, u.error_reason, u.line_snippet
+             FROM UNNEST($4::int[], $5::text[], $6::text[]) AS u(line_number, error_reason, line_snippet)`,
+            [params.companyId, params.deviceId, params.serialNumber, lineNums, reasons, snippets]
+          );
+        }
+
+        await client.query(
+          `UPDATE public.biometric_adms_devices
+           SET last_contact_at = NOW(),
+               last_punch_at = CASE WHEN $3::int > 0 THEN NOW() ELSE last_punch_at END,
+               last_ip = $4,
+               last_stamp = COALESCE($5, last_stamp),
+               last_error = CASE WHEN $6::text IS NOT NULL THEN $6::text ELSE last_error END,
+               last_error_at = CASE WHEN $6::text IS NOT NULL THEN NOW() ELSE last_error_at END,
+               clock_warning_message = CASE WHEN $7::text IS NOT NULL THEN $7::text ELSE clock_warning_message END,
+               clock_warning_at = CASE WHEN $7::text IS NOT NULL THEN NOW() ELSE clock_warning_at END,
+               updated_at = NOW()
+           WHERE company_id = $1 AND id = $2`,
+          [
+            params.companyId,
+            params.deviceId,
+            parsed.punches.length,
+            safeIp,
+            safeStamp,
+            parseErrorSummary,
+            firstClockWarning,
+          ]
+        );
+      })
+    );
+
+    if (firstClockWarning) {
+      const dayBucket = new Date().toISOString().slice(0, 10);
+      await runWithTenantContext(params.companyId, false, () =>
+        notificationRepository.createNotification({
+          companyId: params.companyId,
+          title: 'Biometric Machine Clock Warning',
+          message: `${params.deviceName} (${params.serialNumber}): ${firstClockWarning}`,
+          priority: 'Important',
+          category: 'Attendance',
+          module: 'settings',
+          eventType: 'adms_clock_warning',
+          dedupKey: `adms:clock:${params.serialNumber}:${dayBucket}`,
+          targetRoles: ['CEO', 'HR'],
+          senderName: 'Biometric ADMS Monitor',
+        })
+      ).catch(() => {});
+    }
+
+    return totals;
+  }
+
+  // --------------------------------------------------------------------------
+  // HR / CEO ADMS DEVICE MANAGEMENT (Strict Tenant RLS)
+  // --------------------------------------------------------------------------
+
+  async listDevices(companyId: string): Promise<{
+    devices: Array<{
+      id: string;
+      serialNumber: string;
+      deviceName: string;
+      deviceModel: string;
+      isEnabled: boolean;
+      allowedIps: string[];
+      lastContactAt: string | null;
+      lastPunchAt: string | null;
+      lastIp: string | null;
+      lastStamp: string | null;
+      lastError: string | null;
+      lastErrorAt: string | null;
+      clockWarningMessage: string | null;
+      clockWarningAt: string | null;
+      createdAt: string;
+    }>;
+    parseErrors: Array<{
+      id: string;
+      deviceId: string | null;
+      serialNumber: string;
+      lineNumber: number;
+      errorReason: string;
+      lineSnippet: string;
+      receivedAt: string;
+    }>;
+    securityAlerts: Array<{
+      id: string;
+      serialNumber: string;
+      alertType: string;
+      sourceIp: string;
+      endpoint: string;
+      hitCount: number;
+      firstSeenAt: string;
+      lastSeenAt: string;
+    }>;
+  }> {
+    return runWithTenantContext(companyId, false, () =>
+      withTenantTransaction(companyId, false, async (client) => {
+        const devRes = await client.query<any>(
+          `SELECT *
+           FROM public.biometric_adms_devices
+           WHERE company_id = $1
+           ORDER BY created_at DESC`,
+          [companyId]
+        );
+
+        const errRes = await client.query<any>(
+          `SELECT *
+           FROM public.biometric_adms_parse_errors
+           WHERE company_id = $1
+           ORDER BY received_at DESC
+           LIMIT 50`,
+          [companyId]
+        );
+
+        const alertRes = await client.query<any>(
+          `SELECT *
+           FROM public.biometric_adms_security_alerts
+           WHERE company_id = $1
+           ORDER BY last_seen_at DESC
+           LIMIT 30`,
+          [companyId]
+        );
+
+        return {
+          devices: devRes.rows.map((r: any) => ({
+            id: r.id,
+            serialNumber: r.serial_number,
+            deviceName: r.device_name,
+            deviceModel: r.device_model || 'eSSL AiFace Uranus',
+            isEnabled: Boolean(r.is_enabled),
+            allowedIps: Array.isArray(r.allowed_ips) ? r.allowed_ips : [],
+            lastContactAt: toIsoOrNull(r.last_contact_at),
+            lastPunchAt: toIsoOrNull(r.last_punch_at),
+            lastIp: r.last_ip || null,
+            lastStamp: r.last_stamp || null,
+            lastError: r.last_error || null,
+            lastErrorAt: toIsoOrNull(r.last_error_at),
+            clockWarningMessage: r.clock_warning_message || null,
+            clockWarningAt: toIsoOrNull(r.clock_warning_at),
+            createdAt: toIsoOrNull(r.created_at) || '',
+          })),
+          parseErrors: errRes.rows.map((r: any) => ({
+            id: r.id,
+            deviceId: r.device_id || null,
+            serialNumber: r.serial_number,
+            lineNumber: Number(r.line_number || 1),
+            errorReason: r.error_reason,
+            lineSnippet: r.line_snippet,
+            receivedAt: toIsoOrNull(r.received_at) || '',
+          })),
+          securityAlerts: alertRes.rows.map((r: any) => ({
+            id: r.id,
+            serialNumber: r.serial_number,
+            alertType: r.alert_type,
+            sourceIp: r.source_ip,
+            endpoint: r.endpoint,
+            hitCount: Number(r.hit_count || 1),
+            firstSeenAt: toIsoOrNull(r.first_seen_at) || '',
+            lastSeenAt: toIsoOrNull(r.last_seen_at) || '',
+          })),
+        };
+      })
+    );
+  }
+
+  /**
+   * Registers a new ADMS device by serial number for `companyId`.
+   * If the serial is already registered anywhere (same OR different company),
+   * returns a strictly generic 409 message without revealing the other company (Req #7).
+   */
+  async registerDevice(
+    companyId: string,
+    input: CreateAdmsDeviceInput,
+    actor: string
+  ): Promise<{
+    id: string;
+    serialNumber: string;
+    deviceName: string;
+    deviceModel: string;
+    isEnabled: boolean;
+    allowedIps: string[];
+  }> {
+    const cleanSerial = normalizeAdmsSerial(input.serialNumber);
+    if (!cleanSerial || cleanSerial.length < 3) {
+      throw new BiometricAdmsError('Invalid device serial number.', 400, 'INVALID_SERIAL');
+    }
+
+    // Narrow check: never leak whether another company owns this serial!
+    const existing = await this.lookupDeviceBySerial(cleanSerial);
+    if (existing) {
+      throw new BiometricAdmsError(GENERIC_DUPLICATE_SERIAL_MESSAGE, 409, 'SERIAL_ALREADY_IN_USE');
+    }
+
+    const cleanIps = Array.from(
+      new Set((input.allowedIps || []).map((ip) => ip.trim()).filter(Boolean))
+    );
+
+    try {
+      return await runWithTenantContext(companyId, false, () =>
+        withTenantTransaction(companyId, false, async (client) => {
+          const ins = await client.query<any>(
+            `INSERT INTO public.biometric_adms_devices (
+               company_id, serial_number, device_name, device_model, is_enabled, allowed_ips, created_by, updated_by
+             ) VALUES ($1, $2, $3, $4, $5, $6::text[], $7, $7)
+             RETURNING id, serial_number, device_name, device_model, is_enabled, allowed_ips`,
+            [
+              companyId,
+              cleanSerial,
+              input.deviceName.trim(),
+              (input.deviceModel || 'eSSL AiFace Uranus').trim(),
+              input.isEnabled ?? true,
+              cleanIps,
+              actor,
+            ]
+          );
+          const row = ins.rows[0];
+          return {
+            id: row.id,
+            serialNumber: row.serial_number,
+            deviceName: row.device_name,
+            deviceModel: row.device_model,
+            isEnabled: Boolean(row.is_enabled),
+            allowedIps: Array.isArray(row.allowed_ips) ? row.allowed_ips : [],
+          };
+        })
+      );
+    } catch (err: any) {
+      // Unique constraint race condition -> still return strictly generic message!
+      if (err?.code === '23505') {
+        throw new BiometricAdmsError(GENERIC_DUPLICATE_SERIAL_MESSAGE, 409, 'SERIAL_ALREADY_IN_USE');
+      }
+      throw err;
+    }
+  }
+
+  async updateDevice(
+    companyId: string,
+    deviceId: string,
+    input: UpdateAdmsDeviceInput,
+    actor: string
+  ): Promise<{
+    id: string;
+    serialNumber: string;
+    deviceName: string;
+    deviceModel: string;
+    isEnabled: boolean;
+    allowedIps: string[];
+  }> {
+    return runWithTenantContext(companyId, false, () =>
+      withTenantTransaction(companyId, false, async (client) => {
+        const curRes = await client.query<any>(
+          `SELECT * FROM public.biometric_adms_devices WHERE company_id = $1 AND id = $2 LIMIT 1`,
+          [companyId, deviceId]
+        );
+        const cur = curRes.rows[0];
+        if (!cur) {
+          throw new BiometricAdmsError('ADMS device not found.', 404, 'DEVICE_NOT_FOUND');
+        }
+
+        const nextName = input.deviceName !== undefined ? input.deviceName.trim() : cur.device_name;
+        const nextModel = input.deviceModel !== undefined ? input.deviceModel.trim() : cur.device_model;
+        const nextEnabled = input.isEnabled !== undefined ? Boolean(input.isEnabled) : Boolean(cur.is_enabled);
+        const nextIps =
+          input.allowedIps !== undefined
+            ? Array.from(new Set(input.allowedIps.map((x) => x.trim()).filter(Boolean)))
+            : Array.isArray(cur.allowed_ips)
+              ? cur.allowed_ips
+              : [];
+
+        const upd = await client.query<any>(
+          `UPDATE public.biometric_adms_devices
+           SET device_name = $3,
+               device_model = $4,
+               is_enabled = $5,
+               allowed_ips = $6::text[],
+               updated_by = $7,
+               updated_at = NOW()
+           WHERE company_id = $1 AND id = $2
+           RETURNING id, serial_number, device_name, device_model, is_enabled, allowed_ips`,
+          [companyId, deviceId, nextName, nextModel, nextEnabled, nextIps, actor]
+        );
+        const row = upd.rows[0];
+        return {
+          id: row.id,
+          serialNumber: row.serial_number,
+          deviceName: row.device_name,
+          deviceModel: row.device_model,
+          isEnabled: Boolean(row.is_enabled),
+          allowedIps: Array.isArray(row.allowed_ips) ? row.allowed_ips : [],
+        };
+      })
+    );
+  }
+
+  async deleteDevice(companyId: string, deviceId: string): Promise<{ deleted: boolean }> {
+    return runWithTenantContext(companyId, false, () =>
+      withTenantTransaction(companyId, false, async (client) => {
+        const res = await client.query(
+          `DELETE FROM public.biometric_adms_devices WHERE company_id = $1 AND id = $2 RETURNING id`,
+          [companyId, deviceId]
+        );
+        return { deleted: (res.rowCount || 0) > 0 };
+      })
+    );
+  }
+
+  async clearDeviceWarnings(companyId: string, deviceId: string): Promise<void> {
+    await runWithTenantContext(companyId, false, () =>
+      withTenantTransaction(companyId, false, async (client) => {
+        await client.query(
+          `UPDATE public.biometric_adms_devices
+           SET last_error = NULL,
+               last_error_at = NULL,
+               clock_warning_message = NULL,
+               clock_warning_at = NULL,
+               updated_at = NOW()
+           WHERE company_id = $1 AND id = $2`,
+          [companyId, deviceId]
+        );
+      })
+    );
+  }
+}
+
+export const biometricAdmsRepository = new BiometricAdmsRepository();

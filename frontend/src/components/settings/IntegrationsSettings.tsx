@@ -42,6 +42,7 @@ import {
   DEFAULT_GEMINI_OCR_MODEL
 } from '../../services/geminiApiService';
 import { getStoredGoogleMapsApiKey, setStoredGoogleMapsApiKey } from '../../services/googleMapsLoader';
+import { BiometricSyncPanel } from './BiometricSyncPanel';
 
 // Types for the 8 Enterprise Integrations
 export type IntegrationCategory = 'all' | 'communication' | 'recruitment' | 'ai_productivity' | 'finance_erp' | 'hardware';
@@ -83,6 +84,7 @@ export const IntegrationsSettings: React.FC = () => {
 
   // Modal Configuration State
   const [activeModalIntegration, setActiveModalIntegration] = useState<IntegrationDefinition | null>(null);
+  const [biometricModalTab, setBiometricModalTab] = useState<'adms' | 'device_ip'>('adms');
   const [showPasswordFields, setShowPasswordFields] = useState<Record<string, boolean>>({});
   const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
   const [isTestingConnection, setIsTestingConnection] = useState<boolean>(false);
@@ -2454,7 +2456,7 @@ export const IntegrationsSettings: React.FC = () => {
             backgroundColor: '#FFFFFF',
             borderRadius: '20px',
             width: '100%',
-            maxWidth: '680px',
+            maxWidth: activeModalIntegration.id === 'biometrics' ? '920px' : '680px',
             maxHeight: '90vh',
             overflowY: 'auto',
             boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.25)',
@@ -2506,7 +2508,49 @@ export const IntegrationsSettings: React.FC = () => {
               </button>
             </div>
 
-            {/* Modal Form Content */}
+            {activeModalIntegration.id === 'biometrics' && (
+              <div style={{ display: 'flex', gap: '8px', padding: '12px 24px 0', borderBottom: '1px solid #E7ECF3', backgroundColor: '#F8FAFC' }}>
+                <button
+                  type="button"
+                  onClick={() => setBiometricModalTab('adms')}
+                  style={{
+                    padding: '9px 14px',
+                    border: 'none',
+                    borderBottom: biometricModalTab === 'adms' ? '2.5px solid #0E7490' : '2.5px solid transparent',
+                    background: 'transparent',
+                    color: biometricModalTab === 'adms' ? '#0E7490' : '#64748B',
+                    fontSize: '0.84rem',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  ADMS Device
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBiometricModalTab('device_ip')}
+                  style={{
+                    padding: '9px 14px',
+                    border: 'none',
+                    borderBottom: biometricModalTab === 'device_ip' ? '2.5px solid #0E7490' : '2.5px solid transparent',
+                    background: 'transparent',
+                    color: biometricModalTab === 'device_ip' ? '#0E7490' : '#64748B',
+                    fontSize: '0.84rem',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Device IP (Direct LAN / Port)
+                </button>
+              </div>
+            )}
+
+            {activeModalIntegration.id === 'biometrics' && biometricModalTab === 'adms' ? (
+              <div style={{ padding: '20px 24px 24px' }}>
+                <BiometricSyncPanel mode="adms" />
+              </div>
+            ) : (
+            /* Modal Form Content */
             <form 
               onSubmit={handleSaveModalConfig} 
               autoComplete="off"
@@ -3004,6 +3048,7 @@ export const IntegrationsSettings: React.FC = () => {
                 </div>
               </div>
             </form>
+            )}
           </div>
         </div>
       )}

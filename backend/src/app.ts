@@ -5,6 +5,7 @@ import compression from 'compression';
 import { env } from './config/env.js';
 import { apiRouter } from './routes/index.js';
 import { healthRouter } from './routes/healthRoutes.js';
+import { biometricAdmsPushRouter } from './routes/biometricAdmsRoutes.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { apiRateLimiter } from './middleware/rateLimiter.js';
 
@@ -57,9 +58,16 @@ export const createApp = () => {
         'x-employee-id',
         'x-company-id',
         'x-internal-benchmark',
+        'x-biometric-sync-key',
       ],
     })
   );
+
+  // 3b. eSSL / ZKTeco ADMS Direct Push Receiver (/iclock/*)
+  // Mounted BEFORE express.json() and apiRateLimiter so it streams ATTLOG
+  // text directly, discards huge photo/template payloads cleanly without 413,
+  // and applies split unknown-IP vs registered-device rate limits.
+  app.use('/iclock', biometricAdmsPushRouter);
 
   // 4. Request Body Parsing with size limits (supports document & PDF attachments)
   app.use(express.json({ limit: '50mb' }));

@@ -25,6 +25,7 @@ import { advanceSalaryRouter } from './advanceSalaryRoutes.js';
 import { workspaceRouter } from './workspaceRoutes.js';
 import { saasRouter } from './saasRoutes.js';
 import { callTrackingRouter } from './callTrackingRoutes.js';
+import { biometricSyncRouter } from './biometricSyncRoutes.js';
 
 export const apiRouter = Router();
 
@@ -59,3 +60,4 @@ apiRouter.use('/advance-salary', advanceSalaryRouter);
 apiRouter.use('/workspace', workspaceRouter);
 apiRouter.use('/saas', saasRouter);
 apiRouter.use('/call-tracking', callTrackingRouter);
+apiRouter.use('/biometric-sync', biometricSyncRouter);

@@ -322,7 +322,11 @@ export interface AttendanceRecord {
   checkOutLat?: number;
   checkOutLng?: number;
   faceVerified?: boolean;
-  method?: 'Face Recognition' | 'GPS Check-In' | 'Manual Punch' | 'System Auto';
+  method?: 'Face Recognition' | 'Face Scan' | 'GPS Check-In' | 'Manual Punch' | 'Biometric' | 'Biometric + Mobile' | 'System Auto';
+  punchSource?: 'Mobile' | 'Biometric' | 'Mobile + Biometric' | 'Manual';
+  checkInSource?: 'Mobile' | 'Biometric' | 'Manual';
+  checkOutSource?: 'Mobile' | 'Biometric' | 'Manual';
+  checkOutProvisional?: boolean;
   attendanceMethod?: Employee['attendanceMethod'];
   canonicalAttendanceMethod?: string;
   trackingSessionId?: string;

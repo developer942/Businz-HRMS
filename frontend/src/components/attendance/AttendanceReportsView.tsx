@@ -1142,6 +1142,15 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
         const otAmountVal = evaluatedOt ? evaluatedOt.otAmount : 0;
         const fineAmt = toNum((r as any).fineAmount ?? (r as any).penaltyAmount ?? (r as any).lateFine ?? 0);
 
+        const sourceTag =
+          r.punchSource ||
+          ((r.method || '').toLowerCase().includes('biometric') && (r.method || '').toLowerCase().includes('mobile')
+            ? 'Mobile + Biometric'
+            : (r.method || '').toLowerCase().includes('biometric')
+              ? 'Biometric'
+              : (r.method || '').toLowerCase().includes('manual')
+                ? 'Manual'
+                : 'Mobile');
         data.push({
           empId: r.employeeId,
           name: r.employeeName,
@@ -1152,7 +1161,13 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
           workingHours: dur.isPending ? 'In Progress' : dur.text,
           otAmount: formatCurrency(otAmountVal),
           fineAmount: formatCurrency(Math.round(fineAmt)),
-          verification: isField ? 'Field Visit' : isWfo ? 'Work From Home (WFH)' : isLate ? 'Late Punch' : (r.method || 'Face Recognition')
+          verification: isField
+            ? `Field Visit (${sourceTag})`
+            : isWfo
+              ? `Work From Home (${sourceTag})`
+              : isLate
+                ? `Late Punch (${sourceTag})`
+                : `${sourceTag}${r.method && r.method !== sourceTag ? ` · ${r.method}` : ''}`
         });
       });
     } else if (selectedReportType === 'late') {
@@ -2110,8 +2125,16 @@ export const AttendanceReportsView: React.FC<AttendanceReportsViewProps> = ({
                                 ⏱️ Late Punch
                               </span>
                             ) : (
-                              <span style={{ backgroundColor: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0', padding: '3px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 600 }}>
-                                {r.method || 'Face Recognition'}
+                              <span style={{
+                                backgroundColor: r.punchSource === 'Biometric' ? '#ECFEFF' : r.punchSource === 'Mobile + Biometric' ? '#EFF6FF' : '#f0fdf4',
+                                color: r.punchSource === 'Biometric' ? '#0E7490' : r.punchSource === 'Mobile + Biometric' ? '#1D4ED8' : '#15803d',
+                                border: `1px solid ${r.punchSource === 'Biometric' ? '#A5F3FC' : r.punchSource === 'Mobile + Biometric' ? '#BFDBFE' : '#bbf7d0'}`,
+                                padding: '3px 8px',
+                                borderRadius: '6px',
+                                fontSize: '0.75rem',
+                                fontWeight: 600
+                              }}>
+                                {r.punchSource || r.method || 'Mobile'}
                               </span>
                             )}
                           </td>

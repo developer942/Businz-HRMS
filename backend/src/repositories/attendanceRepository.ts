@@ -41,6 +41,8 @@ import {
   resolveAttendanceDayWindow,
 } from '../services/attendanceDayEngine.js';
 import { expireOverdueAttendanceSessions } from '../services/attendanceSessionExpiryService.js';
+import { formatPunchSourceDisplay } from '../services/biometricSyncEngine.js';
+import { biometricSyncRepository } from './biometricSyncRepository.js';
 
 export function normalizeAttendancePhotoDataUri(raw?: string | null): string | undefined {
   if (!raw || typeof raw !== 'string') return undefined;
@@ -320,6 +322,14 @@ export class AttendanceRepository {
       lateStatus: rawLateStatus,
       lateDurationMinutes: lateDuration,
       method: row.method || 'Face Scan',
+      punchSource: formatPunchSourceDisplay({
+        checkInSource: row.check_in_source ?? parsedNotes?.checkInSource,
+        checkOutSource: row.check_out_source ?? parsedNotes?.checkOutSource,
+        method: row.method,
+      }),
+      checkInSource: row.check_in_source ?? parsedNotes?.checkInSource ?? undefined,
+      checkOutSource: row.check_out_source ?? parsedNotes?.checkOutSource ?? undefined,
+      checkOutProvisional: Boolean(row.check_out_provisional ?? parsedNotes?.checkOutProvisional ?? false),
       attendanceMethod: methodPolicy.label,
       canonicalAttendanceMethod: methodPolicy.canonical,
       inGeofence: row.in_geofence !== false,
@@ -593,11 +603,12 @@ export class AttendanceRepository {
       conditions.push(`ar.company_id = $${params.length}`);
 
       const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-      const [hasLocCols, hasGapCols, hasCorrCols, hasOtCols] = await Promise.all([
+      const [hasLocCols, hasGapCols, hasCorrCols, hasOtCols, hasSourceCols] = await Promise.all([
         hasDatabaseColumn('attendance_records', 'check_in_address').catch(() => false),
         hasDatabaseColumn('field_trip_sessions', 'tracking_gaps_count').catch(() => false),
         hasDatabaseColumn('attendance_records', 'is_corrected').catch(() => false),
         hasDatabaseColumn('attendance_records', 'calculated_ot_hours').catch(() => false),
+        hasDatabaseColumn('attendance_records', 'check_in_source').catch(() => false),
       ]);
 
       const extraAttendanceCols = [
@@ -611,6 +622,9 @@ export class AttendanceRepository {
         hasCorrCols
           ? `, ar.original_check_in, ar.original_check_out, ar.original_status, ar.is_corrected,
                ar.correction_version, ar.corrected_by, ar.corrected_at, ar.correction_reason`
+          : '',
+        hasSourceCols
+          ? `, ar.check_in_source, ar.check_out_source, ar.check_out_provisional`
           : '',
       ].join('');
       const tripMatchClause = hasLocCols
@@ -1090,7 +1104,8 @@ export class AttendanceRepository {
       ? await reverseGeocodeOnServer(params.locationLat, params.locationLng)
       : null;
 
-    return withTransaction(async (client) => {
+    let disallowedMobileReviewThrown = false;
+    const txResult = await withTransaction(async (client) => {
       // 1. Lock employee row and load profile + department metadata
       const empResult = await client.query<{
         id: string;
@@ -1239,6 +1254,52 @@ export class AttendanceRepository {
         shiftEvaluation.state === 'WAITING_FOR_NEXT_SHIFT'
           ? attendanceDayStr
           : shiftEvaluation.shiftDate || attendanceDayStr;
+
+      // Enforce per-employee Allowed Punch Source (Part C #4 & #5 + Answer #2):
+      // If set to BIOMETRIC_ONLY, save this mobile punch for HR review and return a clear
+      // 403 message without marking the employee checked in.
+      const punchSourceLabel: 'Mobile' | 'Biometric' | 'Manual' =
+        params.method === 'Manual'
+          ? 'Manual'
+          : params.method === 'Biometric'
+            ? 'Biometric'
+            : 'Mobile';
+      if (punchSourceLabel === 'Mobile') {
+        const allowedPunchSource = await biometricSyncRepository.getEmployeeAllowedPunchSourceInTx(
+          client,
+          punchCompanyId,
+          employee.id
+        );
+        if (allowedPunchSource === 'BIOMETRIC_ONLY') {
+          await client.query(
+            `INSERT INTO public.attendance_source_reviews (
+               company_id, employee_id, punch_source, punch_type, punch_time,
+               shift_date, review_reason_code, review_reason, metadata
+             ) VALUES (
+               $1, $2, 'Mobile', $3, $4,
+               $5::date, 'SOURCE_NOT_ALLOWED',
+               'Employee punch source is set to Biometric only. Mobile punch saved for HR review.',
+               $6::jsonb
+             )`,
+            [
+              punchCompanyId,
+              employee.id,
+              params.type,
+              serverInstant.toISOString(),
+              targetShiftDate,
+              JSON.stringify({
+                locationLat: params.locationLat ?? null,
+                locationLng: params.locationLng ?? null,
+                accuracyMeters: params.accuracyMeters ?? null,
+                locationAddress: params.locationAddress || serverGeocodedAddress || null,
+                inGeofence: params.inGeofence ?? null,
+              }),
+            ]
+          );
+          disallowedMobileReviewThrown = true;
+          return null as any;
+        }
+      }
 
       // Acquire transaction-scoped advisory lock for (employee.id, targetShiftDate)
       await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
@@ -1485,6 +1546,26 @@ export class AttendanceRepository {
             await client.query('RELEASE SAVEPOINT sp_in_loc_cols');
           } catch {
             await client.query('ROLLBACK TO SAVEPOINT sp_in_loc_cols');
+          }
+        }
+
+        if (savedRow?.id) {
+          const hasSourceCols = await hasDatabaseColumn('attendance_records', 'check_in_source').catch(() => false);
+          if (hasSourceCols) {
+            await client.query('SAVEPOINT sp_in_source_cols');
+            try {
+              const srcUpd = await client.query(
+                `UPDATE public.attendance_records
+                 SET check_in_source = COALESCE(check_in_source, $2)
+                 WHERE id = $1
+                 RETURNING *`,
+                [savedRow.id, punchSourceLabel]
+              );
+              if (srcUpd.rows[0]) savedRow = srcUpd.rows[0];
+              await client.query('RELEASE SAVEPOINT sp_in_source_cols');
+            } catch {
+              await client.query('ROLLBACK TO SAVEPOINT sp_in_source_cols');
+            }
           }
         }
 
@@ -1805,6 +1886,32 @@ export class AttendanceRepository {
           }
         }
 
+        if (savedRow?.id) {
+          const hasSourceCols = await hasDatabaseColumn('attendance_records', 'check_out_source').catch(() => false);
+          if (hasSourceCols) {
+            await client.query('SAVEPOINT sp_out_source_cols');
+            try {
+              const inSrc = String(savedRow.check_in_source || currentRow?.check_in_source || '').trim();
+              const isCombinedMethod =
+                (inSrc === 'Biometric' && punchSourceLabel === 'Mobile') ||
+                (String(savedRow.method || '').toLowerCase() === 'biometric' && punchSourceLabel === 'Mobile');
+              const srcUpd = await client.query(
+                `UPDATE public.attendance_records
+                 SET check_out_source = $2,
+                     check_out_provisional = FALSE,
+                     method = CASE WHEN $3::boolean THEN 'Biometric + Mobile' ELSE method END
+                 WHERE id = $1
+                 RETURNING *`,
+                [savedRow.id, punchSourceLabel, isCombinedMethod]
+              );
+              if (srcUpd.rows[0]) savedRow = srcUpd.rows[0];
+              await client.query('RELEASE SAVEPOINT sp_out_source_cols');
+            } catch {
+              await client.query('ROLLBACK TO SAVEPOINT sp_out_source_cols');
+            }
+          }
+        }
+
         // Automatic GPS Tracking Session Stop STRICTLY for Tracking Field Employees
         if (isTrackingFieldWorker && currentRow?.id) {
           await client.query('SAVEPOINT sp_stop_tracking_session');
@@ -2090,34 +2197,68 @@ export class AttendanceRepository {
         }
       }
 
-      if (idempotencyKey && savedRow?.id) {
+      const effectiveEventKey =
+        idempotencyKey ||
+        (savedRow?.id
+          ? `mobile:${savedRow.id}:${params.type}:${serverInstant.getTime()}`
+          : undefined);
+      if (effectiveEventKey && savedRow?.id) {
+        const hasPunchSourceCol = await hasDatabaseColumn('attendance_punch_events', 'punch_source').catch(() => false);
         await client.query('SAVEPOINT sp_idempotency_insert');
         try {
           await client.query(
-            `INSERT INTO public.attendance_punch_events
-              (idempotency_key, employee_id, attendance_record_id, punch_type, photo_fingerprint, location_lat, location_lng, location_accuracy, location_timestamp, company_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-             ON CONFLICT (idempotency_key) DO UPDATE SET
-               attendance_record_id = EXCLUDED.attendance_record_id,
-               punch_type = EXCLUDED.punch_type,
-               photo_fingerprint = EXCLUDED.photo_fingerprint,
-               location_lat = EXCLUDED.location_lat,
-               location_lng = EXCLUDED.location_lng,
-               location_accuracy = EXCLUDED.location_accuracy,
-               location_timestamp = EXCLUDED.location_timestamp,
-               punched_at = NOW()`,
-            [
-              idempotencyKey,
-              employee.id,
-              savedRow.id,
-              params.type,
-              newPhotoFingerprint || '',
-              params.locationLat ?? null,
-              params.locationLng ?? null,
-              params.accuracyMeters ?? null,
-              serverInstant.toISOString(),
-              punchCompanyId,
-            ]
+            hasPunchSourceCol
+              ? `INSERT INTO public.attendance_punch_events
+                  (idempotency_key, employee_id, attendance_record_id, punch_type, photo_fingerprint, location_lat, location_lng, location_accuracy, location_timestamp, company_id, punch_source)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                 ON CONFLICT (idempotency_key) DO UPDATE SET
+                   attendance_record_id = EXCLUDED.attendance_record_id,
+                   punch_type = EXCLUDED.punch_type,
+                   photo_fingerprint = EXCLUDED.photo_fingerprint,
+                   location_lat = EXCLUDED.location_lat,
+                   location_lng = EXCLUDED.location_lng,
+                   location_accuracy = EXCLUDED.location_accuracy,
+                   location_timestamp = EXCLUDED.location_timestamp,
+                   punch_source = EXCLUDED.punch_source,
+                   punched_at = NOW()`
+              : `INSERT INTO public.attendance_punch_events
+                  (idempotency_key, employee_id, attendance_record_id, punch_type, photo_fingerprint, location_lat, location_lng, location_accuracy, location_timestamp, company_id)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                 ON CONFLICT (idempotency_key) DO UPDATE SET
+                   attendance_record_id = EXCLUDED.attendance_record_id,
+                   punch_type = EXCLUDED.punch_type,
+                   photo_fingerprint = EXCLUDED.photo_fingerprint,
+                   location_lat = EXCLUDED.location_lat,
+                   location_lng = EXCLUDED.location_lng,
+                   location_accuracy = EXCLUDED.location_accuracy,
+                   location_timestamp = EXCLUDED.location_timestamp,
+                   punched_at = NOW()`,
+            hasPunchSourceCol
+              ? [
+                  effectiveEventKey,
+                  employee.id,
+                  savedRow.id,
+                  params.type,
+                  newPhotoFingerprint || '',
+                  params.locationLat ?? null,
+                  params.locationLng ?? null,
+                  params.accuracyMeters ?? null,
+                  serverInstant.toISOString(),
+                  punchCompanyId,
+                  punchSourceLabel,
+                ]
+              : [
+                  effectiveEventKey,
+                  employee.id,
+                  savedRow.id,
+                  params.type,
+                  newPhotoFingerprint || '',
+                  params.locationLat ?? null,
+                  params.locationLng ?? null,
+                  params.accuracyMeters ?? null,
+                  serverInstant.toISOString(),
+                  punchCompanyId,
+                ]
           );
           await client.query('RELEASE SAVEPOINT sp_idempotency_insert');
         } catch {
@@ -2144,6 +2285,16 @@ export class AttendanceRepository {
       }
       return mapped;
     });
+
+    if (disallowedMobileReviewThrown || !txResult) {
+      throw new AttendancePunchError(
+        'Your attendance is set to Biometric only. This punch has been saved for HR review.',
+        403,
+        'PUNCH_SOURCE_NOT_ALLOWED'
+      );
+    }
+
+    return txResult;
   }
 
   /**

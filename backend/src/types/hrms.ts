@@ -67,7 +67,11 @@ export interface AttendanceLogRecord {
   status: 'Present' | 'Absent' | 'Late' | 'Half Day' | 'On Duty' | 'On Leave' | 'Work From Home';
   lateStatus?: string;
   lateDurationMinutes?: number;
-  method: 'Face Scan' | 'Face Recognition' | 'GPS Location' | 'Manual' | 'Biometric' | 'Field Duty';
+  method: 'Face Scan' | 'Face Recognition' | 'GPS Location' | 'Manual' | 'Biometric' | 'Biometric + Mobile' | 'Field Duty';
+  punchSource?: 'Mobile' | 'Biometric' | 'Mobile + Biometric' | 'Manual';
+  checkInSource?: 'Mobile' | 'Biometric' | 'Manual';
+  checkOutSource?: 'Mobile' | 'Biometric' | 'Manual';
+  checkOutProvisional?: boolean;
   inGeofence: boolean;
   shiftId?: string;
   shiftDate?: string;
@@ -143,6 +147,8 @@ export interface ShiftWindowEvaluation {
   countdownSeconds: number;
   activeAttendance?: AttendanceLogRecord;
   todayRecord?: AttendanceLogRecord;
+  provisionalCheckOut?: string;
+  provisionalCheckOutSource?: string;
   shiftStartDisplay?: string;
   shiftEndDisplay?: string;
   checkInOpenDisplay?: string;

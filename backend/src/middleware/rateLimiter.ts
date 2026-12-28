@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import rateLimit from 'express-rate-limit';
 import { env } from '../config/env.js';
 
@@ -182,6 +183,47 @@ export const callTrackingRecordingUploadRateLimiter = rateLimit({
     error: {
       code: 'TOO_MANY_REQUESTS',
       message: 'Too many recording upload requests. Please wait a few minutes before retrying.',
+      details: [],
+    },
+  },
+  skip: (req) =>
+    req.headers['x-enforce-rate-limit-test'] !== 'true' &&
+    (env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test' || process.env.VITEST === 'true'),
+});
+
+/**
+ * Dedicated rate limiter for Office PC eTimeTrackLite biometric batch sync & ping.
+ * Keyed strictly by SHA-256 hash of the sync key (never stores raw secret keys).
+ * Allows up to 120 requests per 15-minute window per company sync key.
+ */
+export const biometricSyncBatchRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const headerKey =
+      typeof req.headers['x-biometric-sync-key'] === 'string'
+        ? req.headers['x-biometric-sync-key'].trim()
+        : '';
+    const authHeader =
+      typeof req.headers.authorization === 'string' &&
+      req.headers.authorization.toLowerCase().startsWith('bearer ')
+        ? req.headers.authorization.slice(7).trim()
+        : '';
+    const raw = headerKey || authHeader;
+    if (raw) {
+      const digest = createHash('sha256').update(raw).digest('hex').slice(0, 24);
+      return `bio-sync-key:${digest}`;
+    }
+    return `bio-sync-ip:${req.ip || 'unknown'}`;
+  },
+  validate: false,
+  message: {
+    success: false,
+    error: {
+      code: 'TOO_MANY_REQUESTS',
+      message: 'Too many biometric sync requests. Please wait a few minutes before retrying.',
       details: [],
     },
   },
