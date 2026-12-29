@@ -1318,72 +1318,19 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
     }
   }
 
-  Future<void> _quickReview(
-    String newStatus,
-    num newProgress, {
-    bool isReopen = false,
-  }) async {
-    if (_saving) return;
-    final taskId = _first(task, ['id'], '');
-    if (taskId.isEmpty) return;
-    final user = ref.read(authControllerProvider).value;
-    final nowIso = DateTime.now().toUtc().toIso8601String();
-    final nested = task['task_data'] is Map
-        ? Map<String, dynamic>.from(task['task_data'] as Map)
-        : <String, dynamic>{...task};
-    nested['overallStatus'] = newStatus;
-    nested['overallProgress'] = newProgress;
-    nested['updatedAt'] = nowIso;
-    if (isReopen) {
-      nested['reopenedAt'] = nowIso;
-      if (user != null) {
-        nested['reopenedBy'] = user.name;
-        nested['reopenedById'] = user.employeeId;
-      }
-      final assignees = _maps(nested['assignees']);
-      if (assignees.isNotEmpty) {
-        nested['assignees'] = assignees.map((a) {
-          final copy = Map<String, dynamic>.from(a);
-          copy['individualStatus'] = newStatus;
-          copy['progressPercentage'] = newProgress;
-          copy['lastUpdatedAt'] = nowIso;
-          return copy;
-        }).toList(growable: false);
-      }
-    }
-
-    setState(() => _saving = true);
-    try {
-      await ref.read(hrmsRepositoryProvider).updateTask(
-            taskId,
-            status: newStatus,
-            progress: newProgress,
-            taskData: nested,
-          );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            isReopen
-                ? 'Task reopened and returned to In Progress.'
-                : 'Task marked as $newStatus.',
-          ),
-        ),
-      );
-      Navigator.pop(context, true);
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(error.toString())));
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
-  }
-
   Future<void> _update({required bool dailyReport}) async {
     final currentUser = ref.read(authControllerProvider).value;
-    if (currentUser != null && _isTaskCompletedForUser(task, currentUser)) {
+    if (currentUser == null || !_isTaskAssignedToUser(task, currentUser)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Only the person assigned to this task can change its status or progress.'),
+          ),
+        );
+      }
+      return;
+    }
+    if (_isTaskCompletedForUser(task, currentUser)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -1510,12 +1457,6 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
     final isAssigner = _isTaskAssignedByUser(task, user);
     final isAssignee = _isTaskAssignedToUser(task, user);
     final isCompletedLocked = _isTaskCompletedForUser(task, user);
-    final canReopenOrReview = user.isManagement || isAssigner;
-    final statusUpper = status.toUpperCase();
-    final isReopenable = statusUpper == 'COMPLETED' ||
-        statusUpper == 'CLOSED' ||
-        statusUpper == 'CANCELLED' ||
-        statusUpper == 'UNDER REVIEW';
 
     return FractionallySizedBox(
       heightFactor: .94,
@@ -1537,33 +1478,18 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
               StatusPill(status),
             ],
           ),
-          if (isAssigner || (canReopenOrReview && isReopenable)) ...[
+          if (isAssigner) ...[
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 6,
               children: [
-                if (isAssigner)
-                  TextButton.icon(
-                    onPressed:
-                        _saving ? null : () => widget.onEditRequested(task),
-                    icon: const Icon(Icons.edit_outlined, size: 17),
-                    label: const Text('Edit Task'),
-                  ),
-                if (canReopenOrReview &&
-                    isReopenable &&
-                    statusUpper != 'UNDER REVIEW')
-                  TextButton.icon(
-                    onPressed: _saving
-                        ? null
-                        : () => _quickReview(
-                              'IN PROGRESS',
-                              50,
-                              isReopen: true,
-                            ),
-                    icon: const Icon(Icons.replay_rounded, size: 17),
-                    label: const Text('Reopen Task'),
-                  ),
+                TextButton.icon(
+                  onPressed:
+                      _saving ? null : () => widget.onEditRequested(task),
+                  icon: const Icon(Icons.edit_outlined, size: 17),
+                  label: const Text('Edit Task'),
+                ),
               ],
             ),
           ],
@@ -1591,35 +1517,6 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
               ]),
             ),
           ),
-          if (canReopenOrReview && statusUpper == 'UNDER REVIEW') ...[
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _saving
-                        ? null
-                        : () => _quickReview(
-                              'IN PROGRESS',
-                              75,
-                              isReopen: true,
-                            ),
-                    icon: const Icon(Icons.replay_rounded, size: 18),
-                    label: const Text('Reopen'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed:
-                        _saving ? null : () => _quickReview('COMPLETED', 100),
-                    icon: const Icon(Icons.verified_outlined, size: 18),
-                    label: const Text('Approve & Close'),
-                  ),
-                ),
-              ],
-            ),
-          ],
           if (assignees.isNotEmpty) ...[
             const SizedBox(height: 18),
             _heading(context, 'Assignees (${assignees.length})'),
@@ -1661,10 +1558,7 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
                 formatDisplayDateTime(_first(
                     report, ['submittedAt', 'reportDate', 'createdAt'], '')),
               ),
-          if (attachments.isNotEmpty ||
-              isAssignee ||
-              isAssigner ||
-              user.isManagement) ...[
+          if (attachments.isNotEmpty || isAssignee) ...[
             const SizedBox(height: 16),
             Row(
               children: [
@@ -1672,7 +1566,7 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
                   child:
                       _heading(context, 'Attachments (${attachments.length})'),
                 ),
-                if (isAssignee || isAssigner || user.isManagement)
+                if (isAssignee)
                   TextButton.icon(
                     onPressed: _saving ? null : _uploadAttachment,
                     style: TextButton.styleFrom(
@@ -1712,25 +1606,27 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
               formatDisplayDateTime(
                   _first(comment, ['createdAt', 'updatedAt'], '')),
             ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _commentCtrl,
-                  enabled: !_saving,
-                  decoration: const InputDecoration(
-                    hintText: 'Add a quick comment…',
+          if (isAssignee || isAssigner) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _commentCtrl,
+                    enabled: !_saving,
+                    decoration: const InputDecoration(
+                      hintText: 'Add a quick comment…',
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              IconButton.filled(
-                onPressed: _saving ? null : _postComment,
-                icon: const Icon(Icons.send_rounded, size: 19),
-              ),
-            ],
-          ),
+                const SizedBox(width: 8),
+                IconButton.filled(
+                  onPressed: _saving ? null : _postComment,
+                  icon: const Icon(Icons.send_rounded, size: 19),
+                ),
+              ],
+            ),
+          ],
           if (isAssignee && !isCompletedLocked) ...[
             const SizedBox(height: 20),
             Row(
@@ -2742,11 +2638,18 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
 
       if (_isEdit) {
         final existing = widget.existingTask!;
+        if (!_isTaskAssignedByUser(existing, user)) {
+          setState(() {
+            _error = 'Only the person who assigned this task can edit its details.';
+            _saving = false;
+          });
+          return;
+        }
         final taskId = _first(existing, ['id'], '');
         final nested = existing['task_data'] is Map
             ? Map<String, dynamic>.from(existing['task_data'] as Map)
             : <String, dynamic>{...existing};
-        final nextStatus = draft ? 'DRAFT' : _taskStatus(existing);
+        final nextStatus = _taskStatus(existing);
         final nextProgress = num.tryParse(
                 '${existing['overallProgress'] ?? existing['overall_progress'] ?? 0}') ??
             0;

@@ -7,8 +7,7 @@ import {
   Trash2,
   X,
   Search,
-  SlidersHorizontal,
-  RotateCcw
+  SlidersHorizontal
 } from 'lucide-react';
 import { computeDueStatus, EnhancedTask, TaskPriority } from '../../types/tasks';
 import { formatShortDateDayMonth, formatDateDayMonthYear } from '../../utils/dateUtils';
@@ -20,15 +19,7 @@ interface Props {
 }
 
 export const AssignedTasks: React.FC<Props> = ({ onViewTask }) => {
-  const { enhancedTasks, currentUser, employees, departments, deleteEnhancedTask, reopenTask } = useHRMS();
-
-  const handleQuickReopen = (task: EnhancedTask, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const reason = window.prompt(`Reopen task "${task.title}"? Enter reason:`, 'Reopened for further work');
-    if (reason && reason.trim()) {
-      reopenTask(task.id, currentUser.name, reason.trim());
-    }
-  };
+  const { enhancedTasks, currentUser, employees, departments, deleteEnhancedTask } = useHRMS();
 
   const [filterStatus, setFilterStatus] = useState<'ALL' | 'OPEN' | 'IN_PROGRESS' | 'UNDER_REVIEW' | 'COMPLETED'>('ALL');
   const [filterPriority, setFilterPriority] = useState<string>('ALL');
@@ -793,30 +784,6 @@ export const AssignedTasks: React.FC<Props> = ({ onViewTask }) => {
                       </td>
                       <td style={{ padding: '12px 16px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', flexWrap: 'nowrap' }}>
-                          {task.overallStatus !== 'OPEN' && (
-                            <button
-                              type="button"
-                              onClick={e => handleQuickReopen(task, e)}
-                              style={{
-                                padding: '5px 8px',
-                                borderRadius: '8px',
-                                border: '1px solid #FCD34D',
-                                background: '#FFFBEB',
-                                color: '#B45309',
-                                fontSize: '0.72rem',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px',
-                                whiteSpace: 'nowrap',
-                                flexShrink: 0
-                              }}
-                              title="Reopen Task"
-                            >
-                              <RotateCcw size={12} /> Reopen
-                            </button>
-                          )}
                           <button
                             type="button"
                             onClick={e => {
@@ -1069,27 +1036,6 @@ export const AssignedTasks: React.FC<Props> = ({ onViewTask }) => {
                   </span>
 
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                    {task.overallStatus !== 'OPEN' && (
-                      <button
-                        type="button"
-                        onClick={e => handleQuickReopen(task, e)}
-                        style={{
-                          padding: '3.5px 8px',
-                          borderRadius: '999px',
-                          border: '1px solid #FCD34D',
-                          background: '#FFFBEB',
-                          color: '#B45309',
-                          fontSize: '0.7rem',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '3px'
-                        }}
-                      >
-                        <RotateCcw size={11} /> Reopen
-                      </button>
-                    )}
                     <span
                       style={{
                         background: sStyle.bg,

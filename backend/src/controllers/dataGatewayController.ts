@@ -7,6 +7,7 @@ import { resolveOvernightAttendanceSession } from '../services/shiftAttendanceEn
 import { rbacRepository } from '../repositories/rbacRepository.js';
 import { memoryCache } from '../services/cacheService.js';
 import { advanceSalaryRepository } from '../repositories/advanceSalaryRepository.js';
+import { evaluateTaskUpdatePermission } from '../services/taskPermissionPolicy.js';
 import {
   evaluateModuleEntitlementForRequest,
   MODULE_NOT_ENABLED_MESSAGE,
@@ -1488,24 +1489,91 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
           });
           return;
         }
-      } else if (table === 'enterprise_tasks' && !isPrivileged) {
-        const rolePerms = rbacRepository.getRolePermissions(userRole, callerCompanyId);
-        const moduleActions = rolePerms?.modulePermissions.tasks || [];
-        const specialPermissions = rolePerms?.specialPermissions || [];
-        const canCreateTask = moduleActions.includes('create') ||
-          specialPermissions.includes('create_tasks') ||
-          specialPermissions.includes('assign_tasks');
-        if (method === 'POST' && canCreateTask) {
-          // Authorized task creators may insert through the compatibility gateway.
-        } else if (method !== 'PATCH') {
-          res.status(403).json({
-            success: false,
-            error: { code: 'FORBIDDEN', message: 'Your role cannot create or modify enterprise tasks.' },
-          });
-          return;
-        } else {
+      } else if (table === 'enterprise_tasks') {
+        const actor = {
+          id: callerUuid || req.user?.id,
+          employeeId: callerEmpCode || req.user?.employeeId,
+          email: req.user?.email,
+          name: callerName || req.user?.name,
+          role: userRole,
+        };
+
+        if (method === 'POST') {
+          if (!isPrivileged) {
+            const rolePerms = rbacRepository.getRolePermissions(userRole, callerCompanyId);
+            const moduleActions = rolePerms?.modulePermissions.tasks || [];
+            const specialPermissions = rolePerms?.specialPermissions || [];
+            const canCreateTask = moduleActions.includes('create') ||
+              specialPermissions.includes('create_tasks') ||
+              specialPermissions.includes('assign_tasks');
+            if (!canCreateTask) {
+              res.status(403).json({
+                success: false,
+                error: { code: 'FORBIDDEN', message: 'Your role cannot create enterprise tasks.' },
+              });
+              return;
+            }
+          }
+
+          if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+            const incomingId = String(payload.id || '').trim();
+            if (incomingId) {
+              const existingRes = await query(
+                `SELECT * FROM public.enterprise_tasks WHERE id::text = $1 AND company_id = $2 LIMIT 1`,
+                [incomingId, callerCompanyId]
+              );
+              const existingRow = existingRes.rows[0];
+              if (existingRow) {
+                const check = evaluateTaskUpdatePermission({
+                  existingRow,
+                  incomingPayload: payload,
+                  actor,
+                  companyId: callerCompanyId,
+                });
+                if (!check.allowed || !check.sanitizedColumns) {
+                  res.status(check.statusCode || 403).json({
+                    success: false,
+                    error: { code: check.code || 'FORBIDDEN', message: check.error || 'Task update denied.' },
+                  });
+                  return;
+                }
+                Object.assign(payload, {
+                  task_number: check.sanitizedColumns.task_number,
+                  title: check.sanitizedColumns.title,
+                  assigned_by: check.sanitizedColumns.assigned_by,
+                  responsible_person_id: check.sanitizedColumns.responsible_person_id,
+                  responsible_person_name: check.sanitizedColumns.responsible_person_name,
+                  department: check.sanitizedColumns.department,
+                  priority: check.sanitizedColumns.priority,
+                  due_date: check.sanitizedColumns.due_date,
+                  overall_status: check.sanitizedColumns.overall_status,
+                  overall_progress: check.sanitizedColumns.overall_progress,
+                  task_data: check.sanitizedColumns.task_data,
+                });
+              } else {
+                // Brand new task: strictly bind assigner identity to authenticated caller
+                const callerDisplay = actor.name && String(actor.name).trim()
+                  ? String(actor.name).trim()
+                  : String(actor.employeeId || actor.email || actor.id || '');
+                payload.assigned_by = payload.assigned_by || callerDisplay;
+                if (payload.task_data && typeof payload.task_data === 'object' && !Array.isArray(payload.task_data)) {
+                  payload.task_data = {
+                    ...payload.task_data,
+                    assignedBy: actor.employeeId || callerDisplay,
+                    assignedById: actor.employeeId || actor.id,
+                    assignedByName: callerDisplay,
+                    createdBy: callerDisplay,
+                    createdById: actor.employeeId || actor.id,
+                  };
+                }
+              }
+            }
+          }
+        } else if (method === 'PATCH' || method === 'PUT') {
           const taskIdFilter = new URLSearchParams(queryString).get('id') || '';
-          const taskId = taskIdFilter.startsWith('eq.') ? taskIdFilter.slice(3) : '';
+          const taskId = taskIdFilter.startsWith('eq.')
+            ? taskIdFilter.slice(3)
+            : (payload && typeof payload === 'object' && !Array.isArray(payload) ? String(payload.id || '').trim() : '');
           if (!taskId) {
             res.status(400).json({
               success: false,
@@ -1519,33 +1587,57 @@ export const proxyDataGatewayRequest = async (req: Request, res: Response, next:
             [taskId, callerCompanyId]
           );
           const currentTask = currentTaskResult.rows[0];
-          const isCreator = currentTask ? isTaskCreatorCaller(currentTask, callerEmpCode, callerUuid, callerName) : false;
-          if (!currentTask || (!isCreator && !isTaskVisibleToCaller(currentTask, callerEmpCode, callerUuid, callerName))) {
-            res.status(403).json({
+          if (!currentTask) {
+            res.status(404).json({
               success: false,
-              error: { code: 'FORBIDDEN', message: 'You can only update a task assigned or visible to you.' },
+              error: { code: 'NOT_FOUND', message: 'Task not found in your company workspace.' },
             });
             return;
           }
-          if (!isCreator && payload && typeof payload === 'object' && !Array.isArray(payload)) {
-            const allowed = new Set(['overall_status', 'overall_progress', 'task_data', 'updated_at']);
-            for (const key of Object.keys(payload)) {
-              if (!allowed.has(key)) delete payload[key];
-            }
 
-            // Standard users may append work evidence and update their process
-            // state, but cannot rewrite task ownership, title, due dates, or
-            // assignee identities through the compatibility gateway.
-            if (payload.task_data && typeof payload.task_data === 'object' && !Array.isArray(payload.task_data)) {
-              payload.task_data = mergeStandardTaskUpdate(
-                currentTask,
-                payload.task_data,
-                payload.overall_status,
-                payload.overall_progress,
-                payload.updated_at
-              );
-            }
+          const check = evaluateTaskUpdatePermission({
+            existingRow: currentTask,
+            incomingPayload: payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {},
+            actor,
+            companyId: callerCompanyId,
+          });
+          if (!check.allowed || !check.sanitizedColumns) {
+            res.status(check.statusCode || 403).json({
+              success: false,
+              error: { code: check.code || 'FORBIDDEN', message: check.error || 'Task update denied.' },
+            });
+            return;
           }
+
+          if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+            const cols = check.sanitizedColumns;
+            for (const key of Object.keys(payload)) {
+              if (!new Set([
+                'task_number', 'title', 'assigned_by', 'responsible_person_id',
+                'responsible_person_name', 'department', 'priority', 'due_date',
+                'overall_status', 'overall_progress', 'task_data', 'updated_at',
+              ]).has(key)) {
+                delete payload[key];
+              }
+            }
+            payload.task_number = cols.task_number;
+            payload.title = cols.title;
+            payload.assigned_by = cols.assigned_by;
+            payload.responsible_person_id = cols.responsible_person_id;
+            payload.responsible_person_name = cols.responsible_person_name;
+            payload.department = cols.department;
+            payload.priority = cols.priority;
+            payload.due_date = cols.due_date;
+            payload.overall_status = cols.overall_status;
+            payload.overall_progress = cols.overall_progress;
+            payload.task_data = cols.task_data;
+          }
+        } else {
+          res.status(403).json({
+            success: false,
+            error: { code: 'FORBIDDEN', message: 'Unsupported task operation.' },
+          });
+          return;
         }
       } else if (table === 'company_settings') {
         const decodedQuery = (() => { try { return decodeURIComponent(queryString); } catch { return queryString; } })();

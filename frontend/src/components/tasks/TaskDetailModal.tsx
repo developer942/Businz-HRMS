@@ -5,7 +5,6 @@ import {
   Calendar,
   FileText,
   Send,
-  RotateCcw,
   Upload,
   Check,
   Download,
@@ -184,14 +183,15 @@ export const TaskDetailModal: React.FC<Props> = ({ taskId, onClose }) => {
     }
   }, [myAssigneeObj?.individualStatus]);
 
-  // Strictly ONLY the assigned employee can change their own status.
-  // Once marked Completed (or task Completed/Closed), status is locked and cannot be changed.
+  // Strictly ONLY the person assigned to the task can change its status and progress.
+  // Strictly ONLY the person who assigned the task can edit its details (title, due date, etc.),
+  // and they cannot change status or progress. Role privileges (CEO, HR, Admin) do NOT bypass this.
   const isAssignedEmployee = task.assignees.length > 0 ? isAssigneeMember : isResponsiblePerson;
   const isMyWorkCompleted =
     String(myAssigneeObj?.individualStatus || '').trim().toLowerCase() === 'completed' ||
     String(task.overallStatus || '').trim().toUpperCase() === 'COMPLETED' ||
     isClosed;
-  const canEditTaskDetails = !isClosed && (isAssignedByCurrentUser || isAdminOrHrOrCeo);
+  const canEditTaskDetails = !isClosed && isAssignedByCurrentUser;
   const canEditProcess = !isClosed && !isMyWorkCompleted && isAssignedEmployee;
   const isTaskDoer = isAssignedEmployee;
   const canAddLink = !isClosed && isTaskDoer;
@@ -937,64 +937,73 @@ export const TaskDetailModal: React.FC<Props> = ({ taskId, onClose }) => {
           {/* ====================================================== */}
           {activeSubTab === 'updates' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              {/* Process Stage Buttons: Pending | In Process | Under Review | Completed */}
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '8px' }}>
-                  <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#475569' }}>
-                    Update Task Status
-                  </span>
-                  {isMyWorkCompleted && (
-                    <span
-                      style={{
-                        fontSize: '0.7rem',
-                        fontWeight: 700,
-                        color: '#15803D',
-                        background: '#DCFCE7',
-                        padding: '2px 8px',
-                        borderRadius: '999px'
-                      }}
-                    >
-                      Completed · Locked
+              {/* Process Stage Buttons: strictly visible & editable ONLY to the assigned employee */}
+              {canEditProcess ? (
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '8px' }}>
+                    <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#475569' }}>
+                      Update Task Status
                     </span>
-                  )}
+                  </div>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(2, 1fr)',
+                      gap: '8px'
+                    }}
+                  >
+                    {(['Pending', 'In Process', 'Under Review', 'Completed'] as const).map(stage => {
+                      const isSelected = processStage === stage;
+                      return (
+                        <button
+                          key={stage}
+                          type="button"
+                          onClick={() => handleProcessStageSelect(stage)}
+                          style={{
+                            padding: '9px 10px',
+                            borderRadius: '10px',
+                            border: isSelected ? '1.5px solid #0E7490' : '1px solid #E2E8F0',
+                            background: isSelected ? '#ECFEFF' : '#F8FAFC',
+                            color: isSelected ? '#0E7490' : '#475569',
+                            fontWeight: isSelected ? 800 : 600,
+                            fontSize: '0.78rem',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '6px'
+                          }}
+                        >
+                          {isSelected && <Check size={14} />}
+                          <span>{stage}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
+              ) : (
                 <div
                   style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(2, 1fr)',
-                    gap: '8px'
+                    padding: '10px 12px',
+                    borderRadius: '10px',
+                    border: '1px solid #E2E8F0',
+                    background: '#F8FAFC',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '8px',
+                    fontSize: '0.76rem',
+                    color: '#475569'
                   }}
                 >
-                  {(['Pending', 'In Process', 'Under Review', 'Completed'] as const).map(stage => {
-                    const isSelected = processStage === stage;
-                    return (
-                      <button
-                        key={stage}
-                        type="button"
-                        disabled={!canEditProcess}
-                        onClick={() => handleProcessStageSelect(stage)}
-                        style={{
-                          padding: '9px 10px',
-                          borderRadius: '10px',
-                          border: isSelected ? '1.5px solid #0E7490' : '1px solid #E2E8F0',
-                          background: isSelected ? '#ECFEFF' : '#F8FAFC',
-                          color: isSelected ? '#0E7490' : '#475569',
-                          fontWeight: isSelected ? 800 : 600,
-                          fontSize: '0.78rem',
-                          cursor: canEditProcess ? 'pointer' : 'not-allowed',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: '6px'
-                        }}
-                      >
-                        {isSelected && <Check size={14} />}
-                        <span>{stage}</span>
-                      </button>
-                    );
-                  })}
+                  <span>
+                    Current Status: <strong style={{ color: '#0F172A' }}>{sBadge.label}</strong> ({task.overallProgress}%)
+                  </span>
+                  <span style={{ fontSize: '0.7rem', color: '#64748B', fontWeight: 600 }}>
+                    {isMyWorkCompleted ? 'Completed · Locked' : 'Only the assigned person can update status & progress'}
+                  </span>
                 </div>
-              </div>
+              )}
 
               {/* Quick Task Daily Report Entry right inside Updates */}
               {canEditProcess && (
@@ -1903,29 +1912,6 @@ export const TaskDetailModal: React.FC<Props> = ({ taskId, onClose }) => {
             </div>
           ) : (
             <div style={{ display: 'flex', gap: '8px' }}>
-              {(isAssignedByCurrentUser || isAdminOrHrOrCeo) && task.overallStatus !== 'OPEN' && (
-                <button
-                  type="button"
-                  onClick={() => setShowReopenPrompt(true)}
-                  style={{
-                    flex: 1,
-                    height: '42px',
-                    borderRadius: '12px',
-                    border: '1px solid #FCD34D',
-                    background: '#FFFBEB',
-                    color: '#B45309',
-                    fontSize: '0.86rem',
-                    fontWeight: 700,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '6px',
-                    cursor: 'pointer'
-                  }}
-                >
-                  <RotateCcw size={15} /> Reopen Task
-                </button>
-              )}
               {isAssignedByCurrentUser && (
                 <button
                   type="button"

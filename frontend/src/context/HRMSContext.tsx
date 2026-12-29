@@ -16,7 +16,7 @@ import {
   submitAdvanceSalaryApi,
 } from '../services/advanceSalaryService';
 import { resolveApproversForRequest } from '../utils/approvalRoutingUtils';
-import { isTaskAssignedByUser } from '../utils/taskPermissions';
+import { isTaskAssignedByUser, isTaskAssignedToUser } from '../utils/taskPermissions';
 import { isAccountsRole, isCeoOrHrRole, isCeoRole, isHrRole } from '../utils/roleAccess';
 import React, { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback, ReactNode } from 'react';
 import {
@@ -10629,8 +10629,12 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   ) => {
     const today = new Date().toISOString().split('T')[0];
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    let didUpdate = false;
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
+      // Strictly ONLY the person who assigned the task can edit its details (all roles including CEO/HR)
+      if (!isTaskAssignedByUser(t, currentUser, employees)) return t;
+      didUpdate = true;
       const audit: TaskAuditLog = {
         id: `AUD-${Date.now()}`,
         taskId,
@@ -10655,13 +10659,15 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return updated;
     }));
 
-    addNotification({
-      title: 'Task Edited',
-      message: `Task details updated by ${currentUser.name}.`,
-      priority: 'Normal',
-      category: 'Task',
-      link: taskId
-    });
+    if (didUpdate) {
+      addNotification({
+        title: 'Task Edited',
+        message: `Task details updated by ${currentUser.name}.`,
+        priority: 'Normal',
+        category: 'Task',
+        link: taskId
+      });
+    }
   };
 
   const markTaskViewed = (taskId: string) => {
@@ -10674,7 +10680,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         viewedBy: [...(t.viewedBy || []), myKey],
         viewedAt: { ...(t.viewedAt || {}), [myKey]: new Date().toISOString() }
       };
-      supabaseDirect.saveTask(updated);
+      // Only persist back to server when caller is the assigner or assignee (others are read-only)
+      if (isTaskAssignedByUser(t, currentUser, employees) || isTaskAssignedToUser(t, currentUser, employees)) {
+        supabaseDirect.saveTask(updated);
+      }
       return updated;
     }));
   };
@@ -10692,7 +10701,10 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       });
       if (!changed) return t;
       const updated: TaskItemEnhanced = { ...t, dailyReports };
-      supabaseDirect.saveTask(updated);
+      // Only persist back to server when caller is the assigner or assignee (others are read-only)
+      if (isTaskAssignedByUser(t, currentUser, employees) || isTaskAssignedToUser(t, currentUser, employees)) {
+        supabaseDirect.saveTask(updated);
+      }
       return updated;
     }));
   };
@@ -10877,9 +10889,13 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const closeTask = (taskId: string, closedBy: string, closureRemarks?: string) => {
     const today = new Date().toISOString().split('T')[0];
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    let didClose = false;
 
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
+      // Only the person assigned to the task can change its status/progress
+      if (!isTaskAssignedToUser(t, currentUser, employees)) return t;
+      didClose = true;
 
       const newTimeline = {
         id: `TL-${Date.now()}`,
@@ -10918,13 +10934,15 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return updated;
     }));
 
-    addNotification({
-      title: 'Task Closed',
-      message: `Task has been reviewed and closed by ${closedBy}.`,
-      priority: 'Normal',
-      category: 'Task',
-      link: taskId
-    });
+    if (didClose) {
+      addNotification({
+        title: 'Task Closed',
+        message: `Task has been reviewed and closed by ${closedBy}.`,
+        priority: 'Normal',
+        category: 'Task',
+        link: taskId
+      });
+    }
   };
 
   const reopenTask = (taskId: string, reopenedBy: string, reopenReason: string) => {
@@ -10933,6 +10951,8 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
+      // Only the person assigned to the task can change its status/progress
+      if (!isTaskAssignedToUser(t, currentUser, employees)) return t;
 
       const reopenedAssignees = (Array.isArray(t.assignees) ? t.assignees : []).map(a => {
         if (a.individualStatus === 'Completed' || a.individualStatus === 'Under Review') {
@@ -11302,6 +11322,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
+      if (!isTaskAssignedByUser(t, currentUser, employees) && !isTaskAssignedToUser(t, currentUser, employees)) return t;
 
       const newAudit = {
         id: `AUD-${Date.now()}`,
@@ -11339,6 +11360,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
+      if (!isTaskAssignedToUser(t, currentUser, employees)) return t;
 
       const newAudit = {
         id: `AUD-${Date.now()}`,
@@ -11383,6 +11405,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
+      if (!isTaskAssignedToUser(t, currentUser, employees)) return t;
 
       const newAudit: TaskAuditLog = {
         id: `AUD-${Date.now()}`,
@@ -11413,6 +11436,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
+      if (!isTaskAssignedToUser(t, currentUser, employees)) return t;
 
       const targetLink = (t.links || []).find(l => l.id === linkId);
 

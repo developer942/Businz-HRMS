@@ -266,37 +266,53 @@ describe('QA Batch 1 Security & Integrity Hotfix Suite', () => {
       expect(queryMock).toHaveBeenCalledTimes(1); // SELECT only, no UPSERT
     });
 
-    it('allows assigned Employee to update task progress/comments while preserving authoritative title and assigner', async () => {
-      queryMock
-        .mockResolvedValueOnce({
-          rows: [
-            {
-              id: 'task-emp-1',
-              company_id: 'test-a',
-              task_number: 'TSK-002',
-              title: 'Original Task Title',
-              assigned_by: 'Alpha CEO (CEO)',
-              responsible_person_id: 'EMP-001',
-              responsible_person_name: 'Alpha Employee',
-              department: 'Sales',
-              priority: 'Medium',
-              due_date: '2026-12-30',
-              overall_status: 'OPEN',
-              overall_progress: 0,
-              task_data: {
-                assignees: [{ employeeId: 'EMP-001', employeeName: 'Alpha Employee', progressPercentage: 0 }],
-              },
-            },
-          ],
-        })
-        .mockResolvedValueOnce({ rowCount: 1, rows: [] });
+    it('allows assigned Employee to update task progress/comments and rejects title rename with 403', async () => {
+      const existingTaskRow = {
+        id: 'task-emp-1',
+        company_id: 'test-a',
+        task_number: 'TSK-002',
+        title: 'Original Task Title',
+        assigned_by: 'Alpha CEO (CEO)',
+        responsible_person_id: 'EMP-001',
+        responsible_person_name: 'Alpha Employee',
+        department: 'Sales',
+        priority: 'Medium',
+        due_date: '2026-12-30',
+        overall_status: 'OPEN',
+        overall_progress: 0,
+        task_data: {
+          title: 'Original Task Title',
+          assignedBy: 'Alpha CEO (CEO)',
+          dueDate: '2026-12-30',
+          assignees: [{ employeeId: 'EMP-001', employeeName: 'Alpha Employee', progressPercentage: 0 }],
+        },
+      };
 
-      const result = await workspaceRepository.saveTask(
+      // Attempting to rename title as assignee -> 403 Forbidden
+      queryMock.mockResolvedValueOnce({ rows: [existingTaskRow] });
+      const renameAttempt = await workspaceRepository.saveTask(
         'test-a',
         {
           id: 'task-emp-1',
           title: 'Tried To Rename',
-          assignedBy: 'Fake Boss',
+          overallStatus: 'IN_PROGRESS',
+          overallProgress: 60,
+        },
+        EMP_CALLER
+      );
+      expect(renameAttempt.ok).toBe(false);
+      expect(renameAttempt.statusCode).toBe(403);
+
+      // Updating own progress/status/comments without touching title/dueDate -> 200 OK
+      queryMock
+        .mockResolvedValueOnce({ rows: [existingTaskRow] })
+        .mockResolvedValueOnce({ rowCount: 1, rows: [] });
+      const result = await workspaceRepository.saveTask(
+        'test-a',
+        {
+          id: 'task-emp-1',
+          title: 'Original Task Title',
+          dueDate: '2026-12-30',
           overallStatus: 'IN_PROGRESS',
           overallProgress: 60,
           comments: [{ id: 'c1', text: 'Done 60%' }],
@@ -305,7 +321,7 @@ describe('QA Batch 1 Security & Integrity Hotfix Suite', () => {
       );
 
       expect(result.ok).toBe(true);
-      const upsertParams = queryMock.mock.calls[1][1];
+      const upsertParams = queryMock.mock.calls[2][1];
       expect(upsertParams[3]).toBe('Original Task Title');
       expect(upsertParams[4]).toBe('Alpha CEO (CEO)');
       expect(upsertParams[10]).toBe('IN_PROGRESS');

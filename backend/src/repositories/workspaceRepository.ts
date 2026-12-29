@@ -4,6 +4,7 @@ import { query, withTransaction, hasDatabaseColumn } from '../config/database.js
 import { employeeLimitService, isActiveEmployeeRecord } from '../services/employeeLimitService.js';
 import { compressFaceAttendancePhoto } from '../services/attendancePhotoService.js';
 import { reconcileAttendanceAfterShiftReassignment } from '../services/latePolicyService.js';
+import { evaluateTaskUpdatePermission } from '../services/taskPermissionPolicy.js';
 
 const IS_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -1045,119 +1046,44 @@ export class WorkspaceRepository {
       attachments: sanitizeAttachments(task.attachments),
     };
 
-    if (caller && !caller.isPrivileged) {
-      const callerIdentifiers = new Set(
-        [caller.id, caller.employeeId, caller.email]
-          .filter(Boolean)
-          .map((v) => String(v).trim().toLowerCase())
-      );
-      const callerNameLower = String(caller.name || '').trim().toLowerCase();
-
+    if (caller) {
       if (existingRow) {
-        const existingData =
-          existingRow.task_data && typeof existingRow.task_data === 'object'
-            ? existingRow.task_data
-            : {};
-        const existingTaskView: Record<string, any> = {
-          ...existingData,
-          id: existingRow.id,
-          taskNumber: existingRow.task_number || existingData.taskNumber,
-          title: existingRow.title || existingData.title,
-          assignedBy: existingRow.assigned_by || existingData.assignedBy,
-          responsiblePersonId: existingRow.responsible_person_id || existingData.responsiblePersonId,
-          responsiblePersonName: existingRow.responsible_person_name || existingData.responsiblePersonName,
-          department: existingRow.department || existingData.department,
-          priority: existingRow.priority || existingData.priority,
-          dueDate: existingRow.due_date || existingData.dueDate,
-          overallStatus: existingRow.overall_status || existingData.overallStatus,
-          overallProgress: existingRow.overall_progress ?? existingData.overallProgress,
-        };
-
-        const creatorCandidates = [
-          existingRow.assigned_by,
-          existingData.assignedBy,
-          existingData.createdBy,
-          existingData.assignedById,
-          existingData.createdById,
-        ];
-        const isCreator = creatorCandidates.some((val) => {
-          const norm = String(val || '').trim().toLowerCase();
-          return (norm && callerIdentifiers.has(norm)) || matchesCallerName(val, callerNameLower);
+        // Universal task permission rule for ALL roles (including CEO, HR, Manager, Super Admin, Employee):
+        // 1. Only the assignee can change status and progress.
+        // 2. Only the assigner can edit task details (title, due date, etc.), and cannot change status or progress.
+        // 3. Others cannot update the task at all.
+        const check = evaluateTaskUpdatePermission({
+          existingRow,
+          incomingPayload: task,
+          actor: {
+            id: caller.id,
+            employeeId: caller.employeeId,
+            email: caller.email,
+            name: caller.name,
+            role: caller.role,
+          },
+          companyId,
         });
-
-        if (!isCreator) {
-          if (!isWorkspaceTaskVisibleToCaller(existingTaskView, caller)) {
-            return { ok: false, statusCode: 403, error: 'You can only update tasks assigned to you.' };
-          }
-
-          // Assigned non-privileged user may update progress, status, comments, updates,
-          // daily reports, and attachments, but CANNOT rewrite task title, ownership,
-          // due date, priority, department, or assignee identities.
-          taskNumber = existingRow.task_number || existingData.taskNumber || taskNumber;
-          title = existingRow.title || existingData.title || title;
-          assignedBy = existingRow.assigned_by || existingData.assignedBy || assignedBy;
-          responsiblePersonId = existingRow.responsible_person_id ?? existingData.responsiblePersonId ?? null;
-          responsiblePersonName = existingRow.responsible_person_name ?? existingData.responsiblePersonName ?? null;
-          department = existingRow.department || existingData.department || department;
-          priority = existingRow.priority || existingData.priority || priority;
-          dueDate = existingRow.due_date ?? existingData.dueDate ?? null;
-          overallStatus = task.overallStatus || existingRow.overall_status || existingData.overallStatus || 'OPEN';
-          overallProgress =
-            task.overallProgress !== undefined
-              ? Number(task.overallProgress) || 0
-              : Number(existingRow.overall_progress ?? existingData.overallProgress ?? 0);
-
-          const existingAssignees: any[] = Array.isArray(existingData.assignees) ? existingData.assignees : [];
-          const incomingAssignees: any[] = Array.isArray(task.assignees) ? task.assignees : [];
-          const mergedAssignees = existingAssignees.map((existingItem: any) => {
-            if (!existingItem || typeof existingItem !== 'object') return existingItem;
-            const existingCode = String(existingItem.employeeId || existingItem.employee_id || existingItem.id || '')
-              .trim()
-              .toLowerCase();
-            if (!existingCode) return existingItem;
-            const incomingMatch = incomingAssignees.find((inc: any) => {
-              if (!inc || typeof inc !== 'object') return false;
-              const incCode = String(inc.employeeId || inc.employee_id || inc.id || '').trim().toLowerCase();
-              return incCode === existingCode;
-            });
-            if (!incomingMatch) return existingItem;
-            return {
-              ...existingItem,
-              ...(incomingMatch.individualStatus !== undefined ? { individualStatus: incomingMatch.individualStatus } : {}),
-              ...(incomingMatch.progressPercentage !== undefined ? { progressPercentage: incomingMatch.progressPercentage } : {}),
-              ...(incomingMatch.lastUpdatedAt !== undefined ? { lastUpdatedAt: incomingMatch.lastUpdatedAt } : {}),
-            };
-          });
-
-          cleanTask = {
-            ...existingData,
-            id: existingRow.id,
-            companyId,
-            taskNumber,
-            title,
-            assignedBy,
-            responsiblePersonId,
-            responsiblePersonName,
-            department,
-            priority,
-            dueDate,
-            overallStatus,
-            overallProgress,
-            ...(existingAssignees.length > 0 ? { assignees: mergedAssignees } : {}),
-            updates: Array.isArray(task.updates) ? task.updates : (existingData.updates || []),
-            dailyReports: Array.isArray(task.dailyReports) ? task.dailyReports : (existingData.dailyReports || []),
-            comments: Array.isArray(task.comments) ? task.comments : (existingData.comments || []),
-            attachments: Array.isArray(task.attachments)
-              ? sanitizeAttachments(task.attachments)
-              : (existingData.attachments || []),
-            links: Array.isArray(task.links) ? task.links : (existingData.links || []),
-            timeline: Array.isArray(task.timeline) ? task.timeline : (existingData.timeline || []),
-            auditLogs: Array.isArray(task.auditLogs) ? task.auditLogs : (existingData.auditLogs || []),
-            updatedAt: new Date().toISOString(),
+        if (!check.allowed || !check.sanitizedColumns) {
+          return {
+            ok: false,
+            statusCode: check.statusCode || 403,
+            error: check.error || 'You are not allowed to update this task.',
           };
         }
+        taskNumber = check.sanitizedColumns.task_number;
+        title = check.sanitizedColumns.title;
+        assignedBy = check.sanitizedColumns.assigned_by;
+        responsiblePersonId = check.sanitizedColumns.responsible_person_id;
+        responsiblePersonName = check.sanitizedColumns.responsible_person_name;
+        department = check.sanitizedColumns.department;
+        priority = check.sanitizedColumns.priority;
+        dueDate = check.sanitizedColumns.due_date;
+        overallStatus = check.sanitizedColumns.overall_status;
+        overallProgress = check.sanitizedColumns.overall_progress;
+        cleanTask = check.sanitizedColumns.task_data;
       } else {
-        // Creating a new task as non-privileged user: bind assigner identity strictly to the caller
+        // Creating a new task: bind assigner identity strictly to the authenticated caller for ALL roles
         const callerDisplay = caller.name && caller.name.trim()
           ? `${caller.name.trim()} (${caller.role || 'Employee'})`
           : caller.email || caller.employeeId || caller.id;
@@ -1166,7 +1092,8 @@ export class WorkspaceRepository {
           ...cleanTask,
           assignedBy: callerDisplay,
           assignedById: caller.employeeId || caller.id,
-          createdBy: caller.name || callerDisplay,
+          assignedByName: (caller.name || '').trim() || callerDisplay,
+          createdBy: (caller.name || '').trim() || callerDisplay,
           createdById: caller.employeeId || caller.id,
         };
       }
