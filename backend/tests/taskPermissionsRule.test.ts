@@ -377,4 +377,131 @@ describe('Universal Task Permission Rules (All Roles including CEO & HR)', () =>
       expect(res.sanitizedColumns?.overall_progress).toBe(100);
     });
   });
+
+  describe('Lossless Daily Report & Comment Merge (Mobile <-> Web Sync Safety)', () => {
+    const mobileReport = {
+      id: 'dlr-mobile-1',
+      taskId: 'task-ceo-to-emp',
+      reportDate: '2026-12-29',
+      employeeId: 'TA-005',
+      employeeName: 'Alpha Worker',
+      employeeDepartment: 'QA Engineering',
+      workDoneToday: 'Completed field audit from mobile app',
+      processStatus: 'In Progress',
+      progressPercentage: 40,
+      submittedAt: '2026-12-29T10:00:00.000Z',
+    };
+
+    function makeTaskWithMobileReport() {
+      const base = makeTaskAssignedByCeoToEmp();
+      return {
+        ...base,
+        task_data: {
+          ...base.task_data,
+          dailyReports: [mobileReport],
+          comments: [
+            { id: 'cmt-1', userId: 'TA-005', userName: 'Alpha Worker', content: 'Initial note', createdAt: '2026-12-29T10:00:00.000Z' },
+          ],
+        },
+      };
+    }
+
+    it('preserves existing mobile dailyReports and comments when Assigner sends stale empty arrays (e.g. Web markTaskViewed or metadata edit)', () => {
+      const existing = makeTaskWithMobileReport();
+      const res = evaluateTaskUpdatePermission({
+        existingRow: existing,
+        incomingPayload: {
+          ...existing.task_data,
+          title: 'Updated Quotation Title',
+          dailyReports: [],
+          comments: [],
+          viewedBy: ['ta-001'],
+        },
+        actor: CEO_ACTOR,
+        companyId: 'qa-test-a',
+      });
+      expect(res.allowed).toBe(true);
+      expect(res.sanitizedColumns?.title).toBe('Updated Quotation Title');
+      expect(res.sanitizedColumns?.task_data?.dailyReports).toHaveLength(1);
+      expect(res.sanitizedColumns?.task_data?.dailyReports[0].id).toBe('dlr-mobile-1');
+      expect(res.sanitizedColumns?.task_data?.comments).toHaveLength(1);
+      expect(res.sanitizedColumns?.task_data?.viewedBy).toContain('ta-001');
+    });
+
+    it('preserves existing mobile dailyReports and status when Assignee sends partial viewedBy update', () => {
+      const existing = makeTaskWithMobileReport();
+      const res = evaluateTaskUpdatePermission({
+        existingRow: existing,
+        incomingPayload: {
+          id: existing.id,
+          viewedBy: ['ta-005'],
+          viewedAt: { 'ta-005': '2026-12-29T10:15:00.000Z' },
+        },
+        actor: EMP_ACTOR,
+        companyId: 'qa-test-a',
+      });
+      expect(res.allowed).toBe(true);
+      expect(res.sanitizedColumns?.overall_status).toBe('IN_PROGRESS');
+      expect(res.sanitizedColumns?.overall_progress).toBe(40);
+      expect(res.sanitizedColumns?.task_data?.dailyReports).toHaveLength(1);
+      expect(res.sanitizedColumns?.task_data?.dailyReports[0].workDoneToday).toBe('Completed field audit from mobile app');
+      expect(res.sanitizedColumns?.task_data?.viewedBy).toContain('ta-005');
+    });
+
+    it('merges a second dailyReport from a co-assignee without erasing the first mobile dailyReport', () => {
+      const base = makeTaskWithMobileReport();
+      const teamTask = {
+        ...base,
+        task_data: {
+          ...base.task_data,
+          assignmentType: 'Team',
+          assignees: [
+            ...base.task_data.assignees,
+            {
+              id: 'asg-2',
+              employeeId: 'TA-006',
+              employeeName: 'Beta Worker',
+              individualStatus: 'In Process',
+              progressPercentage: 40,
+            },
+          ],
+        },
+      };
+      const secondReport = {
+        id: 'dlr-web-2',
+        taskId: 'task-ceo-to-emp',
+        reportDate: '2026-12-29',
+        employeeId: 'TA-006',
+        employeeName: 'Beta Worker',
+        employeeDepartment: 'QA Engineering',
+        workDoneToday: 'Reviewed quotation pricing on web',
+        processStatus: 'In Process',
+        progressPercentage: 60,
+        submittedAt: '2026-12-29T11:00:00.000Z',
+      };
+      const res = evaluateTaskUpdatePermission({
+        existingRow: teamTask,
+        incomingPayload: {
+          ...teamTask.task_data,
+          overallProgress: 50,
+          dailyReports: [secondReport], // stale snapshot missing mobileReport
+          assignees: [
+            teamTask.task_data.assignees[0],
+            {
+              ...teamTask.task_data.assignees[1],
+              progressPercentage: 60,
+            },
+          ],
+        },
+        actor: EMP2_ACTOR,
+        companyId: 'qa-test-a',
+      });
+      expect(res.allowed).toBe(true);
+      expect(res.sanitizedColumns?.task_data?.dailyReports).toHaveLength(2);
+      expect(res.sanitizedColumns?.task_data?.dailyReports.map((r: any) => r.id)).toEqual([
+        'dlr-mobile-1',
+        'dlr-web-2',
+      ]);
+    });
+  });
 });

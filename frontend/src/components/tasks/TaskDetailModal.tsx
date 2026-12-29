@@ -62,11 +62,13 @@ export const TaskDetailModal: React.FC<Props> = ({ taskId, onClose }) => {
     addNotification,
     markTaskViewed,
     markTaskDailyReportsSeen,
+    refreshTasksFromServer,
     markModuleNotificationsRead
   } = useHRMS();
 
   useEffect(() => {
     if (taskId) {
+      void refreshTasksFromServer?.();
       markTaskViewed?.(taskId);
       markTaskDailyReportsSeen?.(taskId);
       markModuleNotificationsRead?.('tasks');
@@ -249,15 +251,6 @@ export const TaskDetailModal: React.FC<Props> = ({ taskId, onClose }) => {
     e.preventDefault();
     if (!canEditProcess || !workDoneToday.trim()) return;
 
-    const computedProgress =
-      processStage === 'Completed'
-        ? 100
-        : processStage === 'Under Review'
-        ? 85
-        : processStage === 'In Process'
-        ? Math.max(task.overallProgress, 50)
-        : task.overallProgress;
-
     addTaskDailyReport(task.id, {
       reportDate,
       workDoneToday: workDoneToday.trim(),
@@ -374,7 +367,8 @@ export const TaskDetailModal: React.FC<Props> = ({ taskId, onClose }) => {
 
     setIsSubmitting(true);
 
-    if (workDoneToday.trim()) {
+    const submittedReport = Boolean(workDoneToday.trim());
+    if (submittedReport) {
       addTaskDailyReport(task.id, {
         reportDate,
         workDoneToday: workDoneToday.trim(),
@@ -382,13 +376,12 @@ export const TaskDetailModal: React.FC<Props> = ({ taskId, onClose }) => {
         hoursSpent: 8
       });
       setWorkDoneToday('');
-    }
-
-    const mappedIndividualStatus: IndividualTaskStatus = processStage;
-
-    const myAssignee = task.assignees.find(a => matchesCurrentUser(a.employeeId, a.employeeName));
-    if (myAssignee && myAssignee.individualStatus !== mappedIndividualStatus) {
-      updateAssigneeStatus(task.id, myAssignee.employeeId, mappedIndividualStatus);
+    } else {
+      const mappedIndividualStatus: IndividualTaskStatus = processStage;
+      const myAssignee = task.assignees.find(a => matchesCurrentUser(a.employeeId, a.employeeName));
+      if (myAssignee && myAssignee.individualStatus !== mappedIndividualStatus) {
+        updateAssigneeStatus(task.id, myAssignee.employeeId, mappedIndividualStatus);
+      }
     }
 
     addNotification({

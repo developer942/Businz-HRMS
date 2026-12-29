@@ -41,6 +41,7 @@ export const TaskManagement: React.FC = () => {
     employees,
     markTaskViewed,
     markTaskDailyReportsSeen,
+    refreshTasksFromServer,
     markModuleNotificationsRead
   } = useHRMS();
   const {
@@ -233,6 +234,11 @@ export const TaskManagement: React.FC = () => {
       dailyReportsCount
     };
   }, [monthScopedTasks, enhancedTasks, currentUser, currentEmpRecord, isManagerOrAdmin, myReadKey]);
+
+  // Pull latest tasks & mobile daily reports whenever Tasks module mounts or active tab changes
+  useEffect(() => {
+    void refreshTasksFromServer?.();
+  }, [activeTab]);
 
   // Clear unseen badges for the active tab whenever the user opens/views that tab
   useEffect(() => {

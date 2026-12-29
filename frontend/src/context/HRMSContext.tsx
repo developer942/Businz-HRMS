@@ -989,6 +989,7 @@ interface HRMSContextType {
   updateEnhancedTask: (taskId: string, updates: Partial<Pick<TaskItemEnhanced, 'title' | 'description' | 'expectedOutput' | 'priority' | 'dueDate' | 'taskCategory'>>) => void;
   markTaskViewed: (taskId: string) => void;
   markTaskDailyReportsSeen: (taskId: string) => void;
+  refreshTasksFromServer: () => Promise<void>;
   updateAssigneeProgress: (taskId: string, assigneeId: string, progressPercentage: number, individualStatus: TaskAssigneeStatus, latestRemark?: string, completionEvidence?: TaskCompletionEvidence) => void;
   closeTask: (taskId: string, closedBy: string, closureRemarks?: string) => void;
   reopenTask: (taskId: string, reopenedBy: string, reopenReason: string) => void;
@@ -10657,14 +10658,17 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (!myKey) return;
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId || (t.viewedBy || []).includes(myKey)) return t;
+      const nextViewedBy = [...(t.viewedBy || []), myKey];
+      const nextViewedAt = { ...(t.viewedAt || {}), [myKey]: new Date().toISOString() };
       const updated: TaskItemEnhanced = {
         ...t,
-        viewedBy: [...(t.viewedBy || []), myKey],
-        viewedAt: { ...(t.viewedAt || {}), [myKey]: new Date().toISOString() }
+        viewedBy: nextViewedBy,
+        viewedAt: nextViewedAt
       };
-      // Only persist back to server when caller is the assigner or assignee (others are read-only)
+      // Only persist back to server when caller is the assigner or assignee (others are read-only).
+      // Send only read-receipt fields so a stale Web snapshot never reverts status/progress/reports saved from Mobile.
       if (isTaskAssignedByUser(t, currentUser, employees) || isTaskAssignedToUser(t, currentUser, employees)) {
-        supabaseDirect.saveTask(updated);
+        supabaseDirect.saveTask({ id: t.id, viewedBy: nextViewedBy, viewedAt: nextViewedAt });
       }
       return updated;
     }));
@@ -10683,12 +10687,31 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       });
       if (!changed) return t;
       const updated: TaskItemEnhanced = { ...t, dailyReports };
-      // Only persist back to server when caller is the assigner or assignee (others are read-only)
+      // Only persist back to server when caller is the assigner or assignee (others are read-only).
+      // Send only dailyReports seen-state so a stale Web snapshot never reverts status/progress saved from Mobile.
       if (isTaskAssignedByUser(t, currentUser, employees) || isTaskAssignedToUser(t, currentUser, employees)) {
-        supabaseDirect.saveTask(updated);
+        supabaseDirect.saveTask({ id: t.id, dailyReports });
       }
       return updated;
     }));
+  };
+
+  const refreshTasksFromServer = async (): Promise<void> => {
+    if (!authService.getToken() && !authService.getRefreshToken()) return;
+    try {
+      const rawTasks = await supabaseDirect.getTasks();
+      if (!Array.isArray(rawTasks)) return;
+      const sanitized = rawTasks.map(sanitizeSelfAssignedTask);
+      const nextFp = computeLightweightFingerprint(sanitized);
+      if (lastSyncFingerprintRef.current['enhancedTasks'] !== nextFp) {
+        lastSyncFingerprintRef.current['enhancedTasks'] = nextFp;
+        setEnhancedTasks(sanitized);
+        try {
+          const cid = authService.getActiveCompanyId();
+          localStorage.setItem(`vrm_hrms_enhanced_tasks_${cid}`, JSON.stringify(sanitized));
+        } catch { }
+      }
+    } catch { }
   };
 
   const updateAssigneeProgress = (
@@ -11013,6 +11036,17 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const today = new Date().toISOString().split('T')[0];
     const nowTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
+    const progressMap: Record<TaskAssigneeStatus, number> = {
+      'Open': 0,
+      'Not Started': 0,
+      'Pending': 0,
+      'In Progress': 50,
+      'In Process': 50,
+      'Under Review': 90,
+      'Completed': 100,
+      'Blocked': 30
+    };
+
     const newDailyReport: TaskDailyReport = {
       id: `DLR-${Date.now()}`,
       taskId,
@@ -11025,6 +11059,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       planForTomorrow: report.planForTomorrow,
       blockersOrIssues: report.blockersOrIssues,
       hoursSpent: report.hoursSpent || 8,
+      progressPercentage: progressMap[report.processStatus] ?? 0,
       processStatus: report.processStatus,
       submittedAt: new Date().toISOString(),
       submittedTo: ['CEO', 'HR Manager', 'Assigner']
@@ -11032,17 +11067,6 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setEnhancedTasks(prev => prev.map(t => {
       if (t.id !== taskId) return t;
-
-      const progressMap: Record<TaskAssigneeStatus, number> = {
-        'Open': 0,
-        'Not Started': 0,
-        'Pending': 0,
-        'In Progress': 50,
-        'In Process': 50,
-        'Under Review': 90,
-        'Completed': 100,
-        'Blocked': 30
-      };
 
       const taskStatusUpper = String(t.overallStatus || '').trim().toUpperCase();
       if (taskStatusUpper === 'COMPLETED' || taskStatusUpper === 'CLOSED') {
@@ -14487,7 +14511,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             parts.push(String(item));
             continue;
           }
-          const sig = `${item.id ?? item.employeeId ?? i}|${item.status ?? ''}|${item.updated_at ?? item.updatedAt ?? item.rowVersion ?? ''}|${item.checkIn ?? item.check_in ?? ''}|${item.checkOut ?? item.check_out ?? ''}|${item.workingHours ?? item.working_hours ?? ''}|${item.netSalary ?? item.net_salary ?? ''}|${item.read ?? ''}`;
+          const sig = `${item.id ?? item.employeeId ?? i}|${item.status ?? item.overallStatus ?? ''}|${item.updated_at ?? item.updatedAt ?? item.rowVersion ?? ''}|${item.checkIn ?? item.check_in ?? ''}|${item.checkOut ?? item.check_out ?? ''}|${item.workingHours ?? item.working_hours ?? ''}|${item.netSalary ?? item.net_salary ?? ''}|${item.read ?? ''}|${Array.isArray(item.dailyReports) ? item.dailyReports.length : ''}|${Array.isArray(item.comments) ? item.comments.length : ''}`;
           for (let j = 0; j < sig.length; j++) {
             hash = ((hash << 5) - hash + sig.charCodeAt(j)) | 0;
           }
@@ -16488,6 +16512,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       updateEnhancedTask,
       markTaskViewed,
       markTaskDailyReportsSeen,
+      refreshTasksFromServer,
       updateAssigneeProgress,
       closeTask,
       reopenTask,

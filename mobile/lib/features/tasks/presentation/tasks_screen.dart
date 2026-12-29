@@ -38,8 +38,11 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
     _future = ref.read(hrmsRepositoryProvider).tasks();
   }
 
-  void _reload() =>
-      setState(() => _future = ref.read(hrmsRepositoryProvider).tasks());
+  void _reload() {
+    setState(() {
+      _future = ref.read(hrmsRepositoryProvider).tasks();
+    });
+  }
 
   Future<void> _createOrEdit({Map<String, dynamic>? existing}) async {
     final saved = await showModalBottomSheet<bool>(
@@ -140,7 +143,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                 return switch (activeSection) {
                   'My Tasks' => _isTaskAssignedToUser(task, user),
                   'Assigned' => _isTaskAssignedByUserToOthers(task, user),
-                  'Team' => true,
+                  'Team' => _isTeamTaskForUser(task, user),
                   _ => true,
                 };
               }).toList(growable: false);
@@ -156,7 +159,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                   .length;
 
               final dailyReports =
-                  _collectDailyReports(all, q, _reportStatusFilter);
+                  _collectDailyReports(all, q, _reportStatusFilter, user: user);
 
               final filteredTasks = sectionTasks.where((task) {
                 final status = _taskStatus(task).toLowerCase();
@@ -285,8 +288,13 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                                             _isTaskAssignedByUserToOthers(
                                                 t, user))
                                         .length,
+                                    'Team' => all
+                                        .where((t) =>
+                                            _isTeamTaskForUser(t, user))
+                                        .length,
                                     'Daily Reports' =>
-                                      _collectDailyReports(all, '', 'All')
+                                      _collectDailyReports(all, '', 'All',
+                                              user: user)
                                           .length,
                                     _ => all.length,
                                   };
@@ -429,7 +437,9 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                           title: 'No tasks matching filter',
                           message: activeSection == 'Assigned'
                               ? 'Tasks you assign to colleagues will appear here.'
-                              : 'Switch status filter to "All" or tap "+" above to assign a new task.',
+                              : activeSection == 'Team'
+                                  ? 'Team tasks with multiple assignees will appear here.'
+                                  : 'Switch status filter to "All" or tap "+" above to assign a new task.',
                         ),
                       )
                     else
@@ -475,14 +485,27 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
   static List<_DailyReportFeedItem> _collectDailyReports(
     List<Map<String, dynamic>> tasks,
     String query,
-    String statusFilter,
-  ) {
+    String statusFilter, {
+    AppUser? user,
+  }) {
     final entries = <_DailyReportFeedItem>[];
     for (final task in tasks) {
-      final rawReports = task['dailyReports'];
+      final nestedData = task['task_data'];
+      final rawReports = task['dailyReports'] ??
+          (nestedData is Map ? nestedData['dailyReports'] : null);
       if (rawReports is! List) continue;
+      final canSeeTaskReports = user == null ||
+          user.isManagement ||
+          _isTaskAssignedToUser(task, user) ||
+          _isTaskAssignedByUser(task, user);
       for (final raw in rawReports.whereType<Map>()) {
         final report = Map<String, dynamic>.from(raw);
+        if (!canSeeTaskReports) {
+          final isSender = _matchesUserIdentityOrName(user, report['employeeId']) ||
+              _matchesUserIdentityOrName(user, report['employee_id']) ||
+              _matchesUserIdentityOrName(user, report['employeeName']);
+          if (!isSender) continue;
+        }
         final status =
             _first(report, ['processStatus', 'status'], 'In Progress');
         if (statusFilter != 'All' &&
@@ -878,6 +901,10 @@ class _StandaloneDailyReportSheetState
         'reportDate': DateFormat('yyyy-MM-dd').format(_reportDate),
         'employeeId': user.employeeId,
         'employeeName': user.name,
+        'employeeDepartment':
+            (user.department ?? '').trim().isNotEmpty
+                ? user.department!.trim()
+                : _first(task, ['department'], 'General'),
         'workDoneToday': _summary.text.trim(),
         'planForTomorrow': _plan.text.trim(),
         'blockersOrIssues': _blockers.text.trim(),
@@ -1377,6 +1404,10 @@ class _TaskDetailState extends ConsumerState<_TaskDetail> {
         'reportDate': DateFormat('yyyy-MM-dd').format(now.toLocal()),
         'employeeId': user.employeeId,
         'employeeName': user.name,
+        'employeeDepartment':
+            (user.department ?? '').trim().isNotEmpty
+                ? user.department!.trim()
+                : _first(task, ['department'], 'General'),
         'workDoneToday': result['summary'],
         'planForTomorrow': result['plan'],
         'blockersOrIssues': result['blockers'],
@@ -3345,6 +3376,24 @@ bool _isTaskAssignedByUser(Map<String, dynamic> task, AppUser user) =>
     _matchesUserIdentityOrName(user, task['created_by_id']) ||
     _matchesUserIdentityOrName(user, task['createdBy']) ||
     _matchesUserIdentityOrName(user, task['created_by']);
+
+bool _isTeamTask(Map<String, dynamic> task) {
+  final assignmentType =
+      _first(task, ['assignmentType', 'assignment_type'], '').toLowerCase();
+  if (assignmentType == 'team') return true;
+  final assignees = task['assignees'];
+  if (assignees is List && assignees.length > 1) return true;
+  final assignedEmps = task['assignedEmployees'];
+  if (assignedEmps is List && assignedEmps.length > 1) return true;
+  return false;
+}
+
+bool _isTeamTaskForUser(Map<String, dynamic> task, AppUser user) {
+  if (!_isTeamTask(task)) return false;
+  if (user.isManagement) return true;
+  return _isTaskAssignedToUser(task, user) ||
+      _isTaskAssignedByUser(task, user);
+}
 
 bool _isTaskAssignedByUserToOthers(Map<String, dynamic> task, AppUser user) {
   if (!_isTaskAssignedByUser(task, user)) return false;

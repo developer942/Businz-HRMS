@@ -206,6 +206,7 @@ void main() {
         ApiClient(sessionStore: _MemSessionStore(), httpClient: mockClient),
       );
       return ProviderScope(
+        key: ValueKey('scope-${user.employeeId}-${tasks.hashCode}'),
         overrides: [
           authControllerProvider.overrideWith(() => _FixedAuth(user)),
           hrmsRepositoryProvider.overrideWithValue(repo),
@@ -384,6 +385,239 @@ void main() {
         // Colleague Alpha HR is visible; self (Alpha Worker) is excluded
         expect(find.text('Alpha HR'), findsOneWidget);
         expect(find.text('Alpha Worker'), findsNothing);
+      },
+    );
+  });
+
+  group('Team tab filtering & Mobile <-> Web Daily Reports parity', () {
+    Widget mountWithCapture({
+      required AppUser user,
+      required List<Map<String, dynamic>> tasks,
+      List<Map<String, dynamic>>? capturedPatches,
+    }) {
+      final mockClient = MockClient((req) async {
+        if (req.url.path.endsWith('/data-gateway/proxy')) {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          final method = '${body['method'] ?? 'GET'}'.toUpperCase();
+          if (method == 'PATCH') {
+            capturedPatches?.add(body);
+            return http.Response(jsonEncode({'data': [body['body']]}), 200);
+          }
+          return http.Response(jsonEncode({'data': tasks}), 200);
+        }
+        return http.Response(jsonEncode({'data': []}), 200);
+      });
+      final repo = HrmsRepository(
+        ApiClient(sessionStore: _MemSessionStore(), httpClient: mockClient),
+      );
+      return ProviderScope(
+        key: ValueKey('scope-${user.employeeId}-${tasks.hashCode}'),
+        overrides: [
+          authControllerProvider.overrideWith(() => _FixedAuth(user)),
+          hrmsRepositoryProvider.overrideWithValue(repo),
+        ],
+        child: const MaterialApp(home: Scaffold(body: TasksScreen())),
+      );
+    }
+
+    testWidgets(
+      'Bug 1: Team tab shows ONLY multi-person / Team tasks and excludes single-person tasks (summa, TSK-101)',
+      (tester) async {
+        final tasks = [
+          // Single-person task (like summa)
+          {
+            'id': 't-single-1',
+            'taskNumber': 'TSK-2026-001',
+            'title': 'summa',
+            'assignmentType': 'Single',
+            'priority': 'Medium',
+            'overallStatus': 'COMPLETED',
+            'overallProgress': 100,
+            'assignedBy': 'TA-001',
+            'assignedByName': 'Alpha CEO',
+            'responsiblePersonId': 'TA-005',
+            'responsiblePersonName': 'Alpha Worker',
+            'assignees': [
+              {'employeeId': 'TA-005', 'employeeName': 'Alpha Worker'},
+            ],
+          },
+          // Another single-person task (TSK-101)
+          {
+            'id': 't-single-2',
+            'taskNumber': 'TSK-101',
+            'title': 'Single Client Quote',
+            'priority': 'Medium',
+            'overallStatus': 'IN PROGRESS',
+            'overallProgress': 50,
+            'assignedBy': 'TA-001',
+            'assignedByName': 'Alpha CEO',
+            'responsiblePersonId': 'TA-005',
+            'responsiblePersonName': 'Alpha Worker',
+            'assignees': [
+              {'employeeId': 'TA-005', 'employeeName': 'Alpha Worker'},
+            ],
+          },
+          // True multi-person Team task involving Alpha Worker
+          {
+            'id': 't-team-1',
+            'taskNumber': 'TSK-2026-006',
+            'title': 'Team Audit Rollout',
+            'assignmentType': 'Team',
+            'priority': 'High',
+            'overallStatus': 'IN PROGRESS',
+            'overallProgress': 35,
+            'assignedBy': 'TA-001',
+            'assignedByName': 'Alpha CEO',
+            'responsiblePersonId': 'TA-005',
+            'responsiblePersonName': 'Alpha Worker',
+            'assignees': [
+              {'employeeId': 'TA-005', 'employeeName': 'Alpha Worker'},
+              {'employeeId': 'TA-002', 'employeeName': 'Alpha HR'},
+            ],
+          },
+          // Another Team task NOT involving Alpha Worker (should be hidden from Employee Team tab)
+          {
+            'id': 't-team-other',
+            'taskNumber': 'TSK-2026-007',
+            'title': 'Other Team Task',
+            'assignmentType': 'Team',
+            'priority': 'Low',
+            'overallStatus': 'OPEN',
+            'overallProgress': 0,
+            'assignedBy': 'TA-001',
+            'assignedByName': 'Alpha CEO',
+            'responsiblePersonId': 'TA-002',
+            'responsiblePersonName': 'Alpha HR',
+            'assignees': [
+              {'employeeId': 'TA-002', 'employeeName': 'Alpha HR'},
+              {'employeeId': 'TA-003', 'employeeName': 'Alpha Manager'},
+            ],
+          },
+        ];
+
+        await tester.pumpWidget(mountWithCapture(user: _worker, tasks: tasks));
+        await tester.pumpAndSettle();
+
+        // Team badge count MUST be 1 (only team tasks involving the user), never 3 or 4
+        expect(find.text('Team (1)'), findsOneWidget);
+        expect(find.text('Team (3)'), findsNothing);
+        expect(find.text('Team (4)'), findsNothing);
+
+        await tester.ensureVisible(find.text('Team (1)'));
+        await tester.tap(find.text('Team (1)'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Team Audit Rollout'), findsOneWidget);
+        expect(find.text('summa'), findsNothing);
+        expect(find.text('Single Client Quote'), findsNothing);
+        expect(find.text('Other Team Task'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Bug 2: Daily report submitted from Mobile saves dailyReports with employeeDepartment and Web reports show to both sender and assigner',
+      (tester) async {
+        final capturedPatches = <Map<String, dynamic>>[];
+        final taskWithWebReport = {
+          'id': 't-dr-1',
+          'taskNumber': 'TSK-301',
+          'title': 'Prepare Monthly MIS',
+          'department': 'QA Engineering',
+          'priority': 'High',
+          'overallStatus': 'IN PROGRESS',
+          'overallProgress': 50,
+          'assignedBy': 'ta-002', // lowercase to verify case-insensitive assigner visibility
+          'assignedById': 'ta-002',
+          'assignedByName': 'Alpha HR',
+          'responsiblePersonId': 'TA-005',
+          'responsiblePersonName': 'Alpha Worker',
+          'assignees': [
+            {
+              'employeeId': 'TA-005',
+              'employeeName': 'Alpha Worker',
+              'individualStatus': 'In Process',
+              'progressPercentage': 50,
+            },
+          ],
+          'dailyReports': [
+            {
+              'id': 'dlr-from-web-1',
+              'taskId': 't-dr-1',
+              'reportDate': '2026-12-29',
+              'employeeId': 'TA-005',
+              'employeeName': 'Alpha Worker',
+              'employeeDepartment': 'QA Engineering',
+              'workDoneToday': 'Uploaded MIS summary from Web',
+              'processStatus': 'In Process',
+              'progressPercentage': 50,
+              'submittedAt': '2026-12-29T09:00:00.000Z',
+            },
+          ],
+        };
+
+        // 1) Sender (Alpha Worker) sees the Web-submitted report in Daily Reports tab
+        await tester.pumpWidget(
+          mountWithCapture(
+            user: _worker,
+            tasks: [taskWithWebReport],
+            capturedPatches: capturedPatches,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Daily Reports (1)'), findsOneWidget);
+        await tester.ensureVisible(find.text('Daily Reports (1)'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Daily Reports (1)'));
+        await tester.pumpAndSettle();
+        expect(find.text('Uploaded MIS summary from Web'), findsOneWidget);
+
+        // 2) Submit a new Daily Report from Mobile inside Task Detail
+        await tester.ensureVisible(find.text('My Tasks (1)'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('My Tasks (1)'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Prepare Monthly MIS'));
+        await tester.pumpAndSettle();
+        await tester.drag(find.byType(ListView).last, const Offset(0, -500));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Daily Report'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Work done today'),
+          'Finished variance verification from mobile',
+        );
+        await tester.ensureVisible(find.text('Save update'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save update'));
+        await tester.pumpAndSettle();
+
+        expect(capturedPatches.length, 1);
+        final patchBody = capturedPatches.first['body'] as Map<String, dynamic>;
+        final taskData = patchBody['task_data'] as Map<String, dynamic>;
+        final savedReports = (taskData['dailyReports'] as List).cast<Map<String, dynamic>>();
+        expect(savedReports.length, 2);
+        expect(savedReports.last['workDoneToday'], 'Finished variance verification from mobile');
+        expect(savedReports.last['employeeDepartment'], 'QA Engineering');
+        expect(savedReports.last['employeeId'], 'TA-005');
+
+        // 3) Assigner (Alpha HR, matching lowercase ta-002) sees the report in Daily Reports tab
+        await tester.pumpWidget(
+          mountWithCapture(
+            user: _hr,
+            tasks: [
+              {...taskWithWebReport, 'dailyReports': savedReports},
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Daily Reports (2)'), findsOneWidget);
+        await tester.ensureVisible(find.text('Daily Reports (2)'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Daily Reports (2)'));
+        await tester.pumpAndSettle();
+        expect(find.text('Finished variance verification from mobile'), findsOneWidget);
       },
     );
   });
