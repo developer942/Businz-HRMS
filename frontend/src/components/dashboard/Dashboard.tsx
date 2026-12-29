@@ -15,6 +15,7 @@ import { CeoDashboardView } from './CeoDashboardView';
 import { Employee, AttendanceRecord, LeaveRequest, TaskItem, HolidayItem } from '../../types/hrms';
 import { formatDateDDMMYYYY, formatTimeDisplay } from '../../utils/dateUtils';
 import { isAccountsRole, isCeoRole, isHrRole } from '../../utils/roleAccess';
+import { isTaskAssignedToUser } from '../../utils/taskPermissions';
 import { getMonthInfo, getLocalDateStr, isDateInMonth, countLeaveDaysInMonth } from '../../utils/monthUtils';
 import { getUpcomingCelebrations, CelebrationItem } from '../../utils/celebrationsUtils';
 import { isAttendanceExemptEmployee } from '../../data/hrmsInitialData';
@@ -728,19 +729,23 @@ export const Dashboard: React.FC = React.memo(() => {
     const fromEnhanced: TaskItem[] = (enhancedTasks || [])
       .filter(et => {
         if (et.overallStatus === 'COMPLETED' || et.overallStatus === 'CLOSED') return false;
+        if (!isTaskAssignedToUser(et, currentUser, employees)) return false;
         const matchedAssignee = (et.assignees || []).find(a => {
           const aId = (a.employeeId || '').trim().toLowerCase();
-          const aName = (a.employeeName || '').trim().toLowerCase();
+          const aName = (a.employeeName || '').replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
+          const empFullName = currentEmpObj
+            ? `${currentEmpObj.firstName || ''} ${currentEmpObj.lastName || ''}`.trim().toLowerCase()
+            : '';
           return (
             (aId && validIds.has(aId)) ||
-            (userName && aName && (aName === userName || aName.includes(userName) || userName.includes(aName)))
+            (userName && aName && aName === userName) ||
+            (empFullName && aName && aName === empFullName)
           );
         });
         if (matchedAssignee) {
           return matchedAssignee.individualStatus !== 'Completed' && matchedAssignee.progressPercentage !== 100;
         }
-        const respId = (et.responsiblePersonId || '').trim().toLowerCase();
-        return Boolean(respId && validIds.has(respId));
+        return true;
       })
       .map(et => ({
         id: et.id,
@@ -756,14 +761,17 @@ export const Dashboard: React.FC = React.memo(() => {
         createdAt: et.createdAt || todayStr
       }));
 
-    const seenIds = new Set(fromEnhanced.map(t => t.id));
+    const seenIds = new Set((enhancedTasks || []).map(t => t.id));
+    const empFullName = currentEmpObj
+      ? `${currentEmpObj.firstName || ''} ${currentEmpObj.lastName || ''}`.trim().toLowerCase()
+      : '';
     const fromLegacy = (tasks || []).filter(task => {
       if (seenIds.has(task.id) || task.status === 'Completed') return false;
       const taskEmpId = (task.assignedEmployeeId || '').trim().toLowerCase();
-      const taskEmpName = (task.assignedEmployeeName || '').trim().toLowerCase();
+      const taskEmpName = (task.assignedEmployeeName || '').replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
       if (taskEmpId && validIds.has(taskEmpId)) return true;
-      if (userName && taskEmpName) {
-        if (taskEmpName === userName || taskEmpName.includes(userName) || userName.includes(taskEmpName)) return true;
+      if (taskEmpName && ((userName && taskEmpName === userName) || (empFullName && taskEmpName === empFullName))) {
+        return true;
       }
       return false;
     });

@@ -12,7 +12,7 @@ import {
 import { computeDueStatus, EnhancedTask, TaskPriority } from '../../types/tasks';
 import { formatShortDateDayMonth, formatDateDayMonthYear } from '../../utils/dateUtils';
 import { preventSpaceEnterPropagation } from '../../utils/keyboardUtils';
-import { isTaskAssignedByUser } from '../../utils/taskPermissions';
+import { isTaskAssignedByUser, isTaskAssignedByUserToOthers } from '../../utils/taskPermissions';
 
 interface Props {
   onViewTask: (taskId: string) => void;
@@ -46,53 +46,7 @@ export const AssignedTasks: React.FC<Props> = ({ onViewTask }) => {
 
   // Assigned Tasks strictly shows ONLY tasks that the logged-in user (currentUser) assigned to someone else
   const assignedTasks = useMemo(() => {
-    const myEmpRecord = employees.find(
-      e =>
-        e.employeeId === currentUser.employeeId ||
-        e.id === currentUser.id ||
-        (e.email && currentUser.email && e.email.toLowerCase() === currentUser.email.toLowerCase()) ||
-        `${e.firstName} ${e.lastName}`.trim().toLowerCase() === (currentUser.name || '').trim().toLowerCase()
-    );
-
-    const myNameClean = String(currentUser.name || '').replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
-    const myEmpFullName = myEmpRecord
-      ? `${myEmpRecord.firstName || ''} ${myEmpRecord.lastName || ''}`.trim().toLowerCase()
-      : '';
-    const isCeoUser =
-      currentUser.role === 'CEO' ||
-      currentUser.role === 'Super Admin' ||
-      (currentUser as any).designation?.toLowerCase().includes('ceo') ||
-      myNameClean.startsWith('velmurugan');
-
-    const matchesMeAsAssigner = (t: EnhancedTask) => {
-      const idCandidates = [t.assignedById, t.createdById].filter(Boolean).map(v => String(v).trim().toLowerCase());
-      const myIds = [
-        currentUser.employeeId,
-        currentUser.id,
-        myEmpRecord?.employeeId,
-        myEmpRecord?.id
-      ]
-        .filter(Boolean)
-        .map(v => String(v).trim().toLowerCase());
-
-      if (idCandidates.some(id => myIds.includes(id))) {
-        return true;
-      }
-
-      const rawNames = [t.assignedByName, t.assignedBy, t.createdBy].filter(Boolean).map(v => String(v));
-      for (const raw of rawNames) {
-        const clean = raw.replace(/\s*\([^)]*\)/g, '').trim().toLowerCase();
-        if (!clean) continue;
-        if (myNameClean && clean === myNameClean) return true;
-        if (myEmpFullName && clean === myEmpFullName) return true;
-        if (isCeoUser && (clean === 'velmurugan' || clean.startsWith('velmurugan ') || raw.toLowerCase().includes('(ceo)'))) {
-          return true;
-        }
-      }
-      return false;
-    };
-
-    return enhancedTasks.filter(t => matchesMeAsAssigner(t));
+    return enhancedTasks.filter(t => isTaskAssignedByUserToOthers(t, currentUser, employees));
   }, [enhancedTasks, currentUser, employees]);
 
   const departmentOptions = useMemo(() => {

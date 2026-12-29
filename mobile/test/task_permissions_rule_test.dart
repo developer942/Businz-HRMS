@@ -183,4 +183,208 @@ void main() {
       expect(find.text('Add a quick comment…'), findsNothing);
     });
   });
+
+  group('My Tasks vs Assigned Tasks separation (Web & Mobile parity)', () {
+    Widget mountMany({
+      required AppUser user,
+      required List<Map<String, dynamic>> tasks,
+      List<Map<String, dynamic>> assignableDirectory = const [],
+    }) {
+      final mockClient = MockClient((req) async {
+        if (req.url.path.endsWith('/data-gateway/proxy')) {
+          return http.Response(jsonEncode({'data': tasks}), 200);
+        }
+        if (req.url.path.endsWith('/employees/assignable-directory')) {
+          return http.Response(
+            jsonEncode({'success': true, 'data': assignableDirectory}),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({'data': []}), 200);
+      });
+      final repo = HrmsRepository(
+        ApiClient(sessionStore: _MemSessionStore(), httpClient: mockClient),
+      );
+      return ProviderScope(
+        overrides: [
+          authControllerProvider.overrideWith(() => _FixedAuth(user)),
+          hrmsRepositoryProvider.overrideWithValue(repo),
+        ],
+        child: const MaterialApp(home: Scaffold(body: TasksScreen())),
+      );
+    }
+
+    testWidgets(
+      'Employee My Tasks shows ONLY tasks assigned to me; tasks I assigned to others show ONLY under Assigned',
+      (tester) async {
+        final tasks = [
+          // Assigned TO Alpha Worker (TA-005) by CEO
+          {
+            'id': 't-for-me',
+            'taskNumber': 'TSK-201',
+            'title': 'Task For Me',
+            'priority': 'High',
+            'overallStatus': 'OPEN',
+            'overallProgress': 0,
+            'assignedBy': 'TA-001',
+            'assignedByName': 'Alpha CEO',
+            'responsiblePersonId': 'TA-005',
+            'responsiblePersonName': 'Alpha Worker',
+            'assignees': [
+              {'employeeId': 'TA-005', 'employeeName': 'Alpha Worker'},
+            ],
+          },
+          // Assigned BY Alpha Worker (TA-005) TO Alpha HR (TA-002)
+          {
+            'id': 't-assigned-to-other',
+            'taskNumber': 'TSK-202',
+            'title': 'Task I Assigned To HR',
+            'priority': 'Medium',
+            'overallStatus': 'OPEN',
+            'overallProgress': 0,
+            'assignedBy': 'TA-005',
+            'assignedById': 'TA-005',
+            'assignedByName': 'Alpha Worker',
+            'responsiblePersonId': 'TA-002',
+            'responsiblePersonName': 'Alpha HR',
+            'assignees': [
+              {'employeeId': 'TA-002', 'employeeName': 'Alpha HR'},
+            ],
+          },
+          // Stale responsiblePersonId = TA-005 but assignees = [TA-002] only
+          {
+            'id': 't-reassigned-stale-resp',
+            'taskNumber': 'TSK-203',
+            'title': 'Reassigned Away Task',
+            'priority': 'Low',
+            'overallStatus': 'OPEN',
+            'overallProgress': 0,
+            'assignedBy': 'TA-005',
+            'assignedByName': 'Alpha Worker',
+            'responsiblePersonId': 'TA-005',
+            'responsiblePersonName': 'Alpha Worker',
+            'assignees': [
+              {'employeeId': 'TA-002', 'employeeName': 'Alpha HR'},
+            ],
+          },
+        ];
+
+        await tester.pumpWidget(mountMany(user: _worker, tasks: tasks));
+        await tester.pumpAndSettle();
+
+        // Default tab for employee is My Tasks
+        expect(find.text('My Tasks (1)'), findsOneWidget);
+        expect(find.text('Assigned (2)'), findsOneWidget);
+        expect(find.text('Task For Me'), findsOneWidget);
+        expect(find.text('Task I Assigned To HR'), findsNothing);
+        expect(find.text('Reassigned Away Task'), findsNothing);
+
+        // Switch to Assigned tab
+        await tester.tap(find.text('Assigned (2)'));
+        await tester.pumpAndSettle();
+        expect(find.text('Task For Me'), findsNothing);
+        expect(find.text('Task I Assigned To HR'), findsOneWidget);
+        expect(find.text('Reassigned Away Task'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'CEO My Tasks excludes tasks CEO assigned to employees; legacy self-only task stays out of Assigned',
+      (tester) async {
+        final tasks = [
+          // CEO assigned to Alpha Worker
+          {
+            'id': 't-ceo-to-emp',
+            'taskNumber': 'TSK-101',
+            'title': 'CEO Task For Worker',
+            'priority': 'Medium',
+            'overallStatus': 'IN PROGRESS',
+            'overallProgress': 50,
+            'assignedBy': 'Alpha CEO (CEO)',
+            'assignedByName': 'Alpha CEO',
+            'responsiblePersonId': 'TA-005',
+            'responsiblePersonName': 'Alpha Worker',
+            'assignees': [
+              {'employeeId': 'TA-005', 'employeeName': 'Alpha Worker'},
+            ],
+          },
+          // Legacy self-assigned CEO task (assignedBy CEO, assignee ONLY CEO)
+          {
+            'id': 't-ceo-self',
+            'taskNumber': 'TSK-102',
+            'title': 'Board Review Self Task',
+            'priority': 'High',
+            'overallStatus': 'OPEN',
+            'overallProgress': 0,
+            'assignedBy': 'Alpha CEO (CEO)',
+            'assignedByName': 'Alpha CEO',
+            'responsiblePersonId': 'TA-001',
+            'responsiblePersonName': 'Alpha CEO',
+            'assignees': [
+              {'employeeId': 'TA-001', 'employeeName': 'Alpha CEO'},
+            ],
+          },
+        ];
+
+        await tester.pumpWidget(mountMany(user: _ceo, tasks: tasks));
+        await tester.pumpAndSettle();
+
+        expect(find.text('My Tasks (1)'), findsOneWidget);
+        expect(find.text('Assigned (1)'), findsOneWidget);
+
+        await tester.tap(find.text('My Tasks (1)'));
+        await tester.pumpAndSettle();
+        expect(find.text('Board Review Self Task'), findsOneWidget);
+        expect(find.text('CEO Task For Worker'), findsNothing);
+
+        await tester.tap(find.text('Assigned (1)'));
+        await tester.pumpAndSettle();
+        expect(find.text('CEO Task For Worker'), findsOneWidget);
+        expect(find.text('Board Review Self Task'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Mobile Assign Task picker loads colleagues from assignable-directory and hides self',
+      (tester) async {
+        final dir = [
+          {
+            'id': 'u-hr',
+            'employeeId': 'TA-002',
+            'firstName': 'Alpha',
+            'lastName': 'HR',
+            'department': 'QA Engineering',
+            'designation': 'HR Manager',
+            'status': 'Active',
+          },
+          {
+            'id': 'u-worker',
+            'employeeId': 'TA-005',
+            'firstName': 'Alpha',
+            'lastName': 'Worker',
+            'department': 'QA Engineering',
+            'designation': 'Software Engineer',
+            'status': 'Active',
+          },
+        ];
+
+        await tester.pumpWidget(
+          mountMany(user: _worker, tasks: const [], assignableDirectory: dir),
+        );
+        await tester.pumpAndSettle();
+
+        // Tap "+" (Assign Task) button
+        await tester.tap(find.byIcon(Icons.add_rounded));
+        await tester.pumpAndSettle();
+
+        // Open Responsible employee picker
+        await tester.tap(find.text('Search and select employee'));
+        await tester.pumpAndSettle();
+
+        // Colleague Alpha HR is visible; self (Alpha Worker) is excluded
+        expect(find.text('Alpha HR'), findsOneWidget);
+        expect(find.text('Alpha Worker'), findsNothing);
+      },
+    );
+  });
 }

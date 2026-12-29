@@ -139,7 +139,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
               final sectionTasks = all.where((task) {
                 return switch (activeSection) {
                   'My Tasks' => _isTaskAssignedToUser(task, user),
-                  'Assigned' => _isTaskAssignedByUser(task, user),
+                  'Assigned' => _isTaskAssignedByUserToOthers(task, user),
                   'Team' => true,
                   _ => true,
                 };
@@ -282,7 +282,8 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                                         .length,
                                     'Assigned' => all
                                         .where((t) =>
-                                            _isTaskAssignedByUser(t, user))
+                                            _isTaskAssignedByUserToOthers(
+                                                t, user))
                                         .length,
                                     'Daily Reports' =>
                                       _collectDailyReports(all, '', 'All')
@@ -2504,7 +2505,7 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
           DateTime.tryParse(_first(existing, ['dueDate', 'due_date'], ''));
       if (parsedDue != null) _due = parsedDue;
     }
-    _employees = ref.read(hrmsRepositoryProvider).employees(activeOnly: true);
+    _employees = ref.read(hrmsRepositoryProvider).assignableEmployees();
   }
 
   void _hydrateFromEmployees(List<Map<String, dynamic>> employees) {
@@ -2595,6 +2596,16 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
       final selected = _selectedEmployees.isEmpty
           ? <Map<String, dynamic>>[_assignee!]
           : _selectedEmployees;
+      if (!_isEdit &&
+          (_isEmployeeCurrentUser(_assignee!, user) ||
+              selected.any((e) => _isEmployeeCurrentUser(e, user)))) {
+        setState(() {
+          _error =
+              'You cannot assign a task to yourself. Please select another team member.';
+          _saving = false;
+        });
+        return;
+      }
       final existingAssigneesById = <String, Map<String, dynamic>>{};
       if (_isEdit) {
         final rawExisting = widget.existingTask?['task_data'] is Map
@@ -2700,7 +2711,10 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
           'title': _title.text.trim(),
           'description': _description.text.trim(),
           'assignedBy': user.employeeId,
+          'assignedById': user.employeeId,
           'assignedByName': user.name,
+          'createdBy': user.name,
+          'createdById': user.employeeId,
           'responsiblePersonId': employeeId,
           'responsiblePersonName': employeeName,
           'department': department,
@@ -2759,13 +2773,19 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
     );
     if (selected == null) return;
     setState(() {
+      final previousCode =
+          _assignee == null ? '' : _employeeCode(_assignee!).toLowerCase();
       _assignee = selected;
       final department = (selected['department'] ?? '').toString().trim();
       if (department.isNotEmpty) _department = department;
-      final code = _employeeCode(selected);
+      final code = _employeeCode(selected).toLowerCase();
       _selectedEmployees = [
         selected,
-        ..._selectedEmployees.where((item) => _employeeCode(item) != code),
+        ..._selectedEmployees.where((item) {
+          final itemCode = _employeeCode(item).toLowerCase();
+          return itemCode != code &&
+              (previousCode.isEmpty || itemCode != previousCode);
+        }),
       ];
       _error = null;
     });
@@ -2844,15 +2864,23 @@ class _TaskFormState extends ConsumerState<_TaskForm> {
                           error: snapshot.error!,
                           onRetry: () => setState(() => _employees = ref
                               .read(hrmsRepositoryProvider)
-                              .employees(activeOnly: true)),
+                              .assignableEmployees()),
                         );
                       }
-                      final employees = (snapshot.data ?? const [])
+                      final currentUser =
+                          ref.read(authControllerProvider).value;
+                      final allActiveEmployees = (snapshot.data ?? const [])
                           .where((employee) =>
                               _employeeCode(employee).isNotEmpty &&
                               _employeeDisplayName(employee).isNotEmpty)
                           .toList(growable: false);
-                      _hydrateFromEmployees(employees);
+                      _hydrateFromEmployees(allActiveEmployees);
+                      final employees = currentUser == null || _isEdit
+                          ? allActiveEmployees
+                          : allActiveEmployees
+                              .where((employee) => !_isEmployeeCurrentUser(
+                                  employee, currentUser))
+                              .toList(growable: false);
                       final departments = employees
                           .map((employee) =>
                               (employee['department'] ?? '').toString().trim())
@@ -3270,42 +3298,77 @@ bool _matchesUserIdentityOrName(AppUser user, dynamic raw) {
   return stripped == myName;
 }
 
-bool _isTaskAssignedToUser(Map<String, dynamic> task, AppUser user) {
-  if (_matchesUserIdentityOrName(user, task['responsiblePersonId']) ||
-      _matchesUserIdentityOrName(user, task['responsible_person_id']) ||
-      _matchesUserIdentityOrName(user, task['responsiblePersonName']) ||
-      _matchesUserIdentityOrName(user, task['responsible_person_name'])) {
-    return true;
-  }
-  final assignees = task['assignees'];
-  if (assignees is List) {
-    for (final a in assignees) {
-      if (a is String && _matchesUserIdentityOrName(user, a)) return true;
-      if (a is Map &&
-          (_matchesUserIdentityOrName(user, a['employeeId']) ||
-              _matchesUserIdentityOrName(user, a['employee_id']) ||
-              _matchesUserIdentityOrName(user, a['employeeName']) ||
-              _matchesUserIdentityOrName(user, a['name']))) {
-        return true;
-      }
-    }
-  }
-  final assignedEmps = task['assignedEmployees'];
-  if (assignedEmps is List) {
-    if (assignedEmps.any((e) => _matchesUserIdentityOrName(user, e))) {
-      return true;
-    }
+bool _isEmployeeCurrentUser(Map<String, dynamic> employee, AppUser user) {
+  return _matchesUserIdentityOrName(user, _employeeCode(employee)) ||
+      _matchesUserIdentityOrName(user, employee['id']) ||
+      _matchesUserIdentityOrName(user, employee['email']) ||
+      _matchesUserIdentityOrName(user, _employeeDisplayName(employee));
+}
+
+bool _matchesAssigneeEntry(dynamic entry, AppUser user) {
+  if (entry is String) return _matchesUserIdentityOrName(user, entry);
+  if (entry is Map) {
+    return _matchesUserIdentityOrName(user, entry['employeeId']) ||
+        _matchesUserIdentityOrName(user, entry['employee_id']) ||
+        _matchesUserIdentityOrName(user, entry['id']) ||
+        _matchesUserIdentityOrName(user, entry['employeeEmail']) ||
+        _matchesUserIdentityOrName(user, entry['email']) ||
+        _matchesUserIdentityOrName(user, entry['employeeName']) ||
+        _matchesUserIdentityOrName(user, entry['name']);
   }
   return false;
 }
 
+bool _isTaskAssignedToUser(Map<String, dynamic> task, AppUser user) {
+  final assignees = task['assignees'];
+  if (assignees is List && assignees.isNotEmpty) {
+    return assignees.any((a) => _matchesAssigneeEntry(a, user));
+  }
+  final assignedEmps = task['assignedEmployees'];
+  if (assignedEmps is List && assignedEmps.isNotEmpty) {
+    return assignedEmps.any((e) => _matchesAssigneeEntry(e, user));
+  }
+  return _matchesUserIdentityOrName(user, task['responsiblePersonId']) ||
+      _matchesUserIdentityOrName(user, task['responsible_person_id']) ||
+      _matchesUserIdentityOrName(user, task['responsiblePersonName']) ||
+      _matchesUserIdentityOrName(user, task['responsible_person_name']);
+}
+
 bool _isTaskAssignedByUser(Map<String, dynamic> task, AppUser user) =>
+    _matchesUserIdentityOrName(user, task['assignedById']) ||
+    _matchesUserIdentityOrName(user, task['assigned_by_id']) ||
     _matchesUserIdentityOrName(user, task['assignedBy']) ||
     _matchesUserIdentityOrName(user, task['assigned_by']) ||
     _matchesUserIdentityOrName(user, task['assignedByName']) ||
     _matchesUserIdentityOrName(user, task['assigned_by_name']) ||
     _matchesUserIdentityOrName(user, task['createdById']) ||
+    _matchesUserIdentityOrName(user, task['created_by_id']) ||
+    _matchesUserIdentityOrName(user, task['createdBy']) ||
     _matchesUserIdentityOrName(user, task['created_by']);
+
+bool _isTaskAssignedByUserToOthers(Map<String, dynamic> task, AppUser user) {
+  if (!_isTaskAssignedByUser(task, user)) return false;
+  final assignees = task['assignees'];
+  if (assignees is List && assignees.isNotEmpty) {
+    return assignees.any((a) => !_matchesAssigneeEntry(a, user));
+  }
+  final assignedEmps = task['assignedEmployees'];
+  if (assignedEmps is List && assignedEmps.isNotEmpty) {
+    return assignedEmps.any((e) => !_matchesAssigneeEntry(e, user));
+  }
+  final hasResp =
+      _first(task, [
+        'responsiblePersonId',
+        'responsible_person_id',
+        'responsiblePersonName',
+        'responsible_person_name',
+      ], '').isNotEmpty;
+  if (!hasResp) return false;
+  return !(_matchesUserIdentityOrName(user, task['responsiblePersonId']) ||
+      _matchesUserIdentityOrName(user, task['responsible_person_id']) ||
+      _matchesUserIdentityOrName(user, task['responsiblePersonName']) ||
+      _matchesUserIdentityOrName(user, task['responsible_person_name']));
+}
 
 String _taskStatus(Map<String, dynamic> task) =>
     _first(task, ['overallStatus', 'overall_status', 'status'], 'OPEN');

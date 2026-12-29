@@ -24,6 +24,7 @@ import { NewTaskForm } from './NewTaskForm';
 import { TaskDetailModal } from './TaskDetailModal';
 import { computeDueStatus } from '../../types/tasks';
 import { isCeoOrHrRole } from '../../utils/roleAccess';
+import { isTaskAssignedByUser, isTaskAssignedByUserToOthers, isTaskAssignedToUser } from '../../utils/taskPermissions';
 import { formatDateDDMMYYYY } from '../../utils/dateUtils';
 import { downloadCSV, downloadExcel, downloadPDF } from '../../utils/exportUtils';
 import { ExportDropdown } from '../common/ExportDropdown';
@@ -130,28 +131,16 @@ export const TaskManagement: React.FC = () => {
         const empFullName = `${currentEmpRecord.firstName || ''} ${currentEmpRecord.lastName || ''}`.trim().toLowerCase();
         if (target && empFullName && target === empFullName) return true;
       }
-      const isCeoUser =
-        currentUser.role === 'CEO' ||
-        currentUser.role === 'Super Admin' ||
-        myName.startsWith('velmurugan');
-      if (isCeoUser && (target === 'velmurugan' || target.startsWith('velmurugan ') || raw.toLowerCase().includes('(ceo)'))) {
-        return true;
-      }
     }
     return false;
   };
 
   const isTaskAssignedByCurrentUser = (t: (typeof enhancedTasks)[0]) => {
-    return (
-      matchesCurrentUser(t.assignedById || t.createdById, t.assignedByName || t.assignedBy || t.createdBy)
-    );
+    return isTaskAssignedByUser(t, currentUser, employees);
   };
 
   const isInvolvedInTask = (t: (typeof enhancedTasks)[0]) => {
-    const isAssignee = t.assignees.some(a => matchesCurrentUser(a.employeeId, a.employeeName));
-    const isResponsible = matchesCurrentUser(t.responsiblePersonId, t.responsiblePersonName);
-    const isAssigner = isTaskAssignedByCurrentUser(t);
-    return isAssignee || isResponsible || isAssigner;
+    return isTaskAssignedToUser(t, currentUser, employees) || isTaskAssignedByCurrentUser(t);
   };
 
   const monthScopedTasks = useMemo(() => {
@@ -201,14 +190,11 @@ export const TaskManagement: React.FC = () => {
     const unseenRegisterCount = relevantTasks.filter(isTaskUnseen).length;
 
     const myTasksCount = enhancedTasks.filter(
-      t =>
-        (t.assignees.some(a => matchesCurrentUser(a.employeeId, a.employeeName)) ||
-          matchesCurrentUser(t.responsiblePersonId, t.responsiblePersonName)) &&
-        isTaskUnseen(t)
+      t => isTaskAssignedToUser(t, currentUser, employees) && isTaskUnseen(t)
     ).length;
 
     const assignedByMeCount = enhancedTasks.filter(
-      t => isTaskAssignedByCurrentUser(t) && isTaskUnseen(t)
+      t => isTaskAssignedByUserToOthers(t, currentUser, employees) && isTaskUnseen(t)
     ).length;
 
     const teamTasksCount = enhancedTasks.filter(t => {
@@ -262,16 +248,11 @@ export const TaskManagement: React.FC = () => {
       enhancedTasks.filter(isTaskUnseen).forEach(t => markTaskViewed?.(t.id));
     } else if (activeTab === 'my_tasks') {
       enhancedTasks
-        .filter(
-          t =>
-            (t.assignees.some(a => matchesCurrentUser(a.employeeId, a.employeeName)) ||
-              matchesCurrentUser(t.responsiblePersonId, t.responsiblePersonName)) &&
-            isTaskUnseen(t)
-        )
+        .filter(t => isTaskAssignedToUser(t, currentUser, employees) && isTaskUnseen(t))
         .forEach(t => markTaskViewed?.(t.id));
     } else if (activeTab === 'assigned_tasks') {
       enhancedTasks
-        .filter(t => isTaskAssignedByCurrentUser(t) && isTaskUnseen(t))
+        .filter(t => isTaskAssignedByUserToOthers(t, currentUser, employees) && isTaskUnseen(t))
         .forEach(t => markTaskViewed?.(t.id));
     } else if (activeTab === 'team_tasks') {
       enhancedTasks

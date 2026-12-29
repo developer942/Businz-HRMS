@@ -1130,6 +1130,58 @@ class HrmsRepository {
     }).toList(growable: false);
   }
 
+  /// Fetches the PII-safe active colleague directory (`/employees/assignable-directory`)
+  /// so ALL roles (including Employees whose `/employees` route is scoped to self)
+  /// can pick colleagues when assigning tasks. Falls back to `employees(activeOnly: true)`.
+  Future<List<Map<String, dynamic>>> assignableEmployees() async {
+    try {
+      final rows = await _list('/employees/assignable-directory');
+      if (rows.isNotEmpty) {
+        final normalized = rows.map((row) {
+          String first(List<String> keys) {
+            for (final key in keys) {
+              final value = row[key];
+              if (value != null &&
+                  value is! Map &&
+                  value.toString().trim().isNotEmpty) {
+                return value.toString().trim();
+              }
+            }
+            return '';
+          }
+
+          final firstName = first(['firstName', 'first_name']);
+          final lastName = first(['lastName', 'last_name']);
+          final directName = first(['name', 'fullName', 'full_name']);
+          final fullName = directName.isNotEmpty
+              ? directName
+              : [firstName, lastName]
+                  .where((value) => value.isNotEmpty)
+                  .join(' ');
+          final empCode = first(['employeeId', 'employee_id', 'employeeCode']);
+          return <String, dynamic>{
+            ...row,
+            'id': first(['id']).isNotEmpty ? first(['id']) : empCode,
+            'employeeId': empCode,
+            'employee_id': empCode,
+            'name': fullName,
+            'firstName': firstName,
+            'lastName': lastName,
+            'department': first(['department', 'departmentName', 'department_name']),
+            'designation': first(['designation', 'jobTitle', 'job_title']),
+            'role': first(['role']),
+            'avatarUrl': first(['avatarUrl', 'avatar_url', 'avatar']),
+            'status': first(['status', 'accountStatus', 'account_status']),
+          };
+        }).toList(growable: false);
+        return _filterEmployees(normalized, activeOnly: true);
+      }
+    } catch (_) {
+      // Fall back to standard active employees endpoint below.
+    }
+    return employees(activeOnly: true);
+  }
+
   Future<Map<String, dynamic>> employee(String id) async {
     final response = await _api.get('/employees/$id');
     final data = response['data'];

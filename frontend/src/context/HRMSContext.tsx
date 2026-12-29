@@ -4727,8 +4727,7 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   });
   const [tasks, setTasks] = useState<TaskItem[]>([]);
 
-  // Ensure tasks are never self-assigned ("oru person own task assign pannakudathu")
-  // and always have normalized array fields (e.g. tasks created from mobile app or older rows).
+  // Ensure tasks always have normalized array fields (e.g. tasks created from mobile app or older rows).
   const sanitizeSelfAssignedTask = (task: TaskItemEnhanced): TaskItemEnhanced => {
     const safeAssignees = Array.isArray(task?.assignees) ? task.assignees : [];
     const safeUpdates = Array.isArray(task?.updates) ? task.updates : [];
@@ -4738,15 +4737,6 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const safeLinks = Array.isArray(task?.links) ? task.links : [];
     const safeTimeline = Array.isArray(task?.timeline) ? task.timeline : [];
     const safeAuditLogs = Array.isArray(task?.auditLogs) ? task.auditLogs : [];
-
-    const rawBy = (task?.assignedBy || task?.createdBy || '').toLowerCase();
-    const assignedByClean = rawBy.replace(/\s*\([^)]*\)/g, '').trim();
-
-    // Check if any assignee is the same person as assignedBy / createdBy
-    const hasSelfAssignee = safeAssignees.some(a => {
-      const aName = (a?.employeeName || '').toLowerCase().trim();
-      return aName && assignedByClean && (aName === assignedByClean || assignedByClean.startsWith(aName) || aName.startsWith(assignedByClean));
-    });
 
     const { overallStatus, overallProgress } = computeTaskOverallStatusAndProgress(
       safeAssignees,
@@ -4772,14 +4762,6 @@ export const HRMSProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       overallProgress
     };
 
-    if (hasSelfAssignee) {
-      return {
-        ...normalizedBase,
-        assignedBy: 'Velmurugan M (CEO)',
-        assignedByName: 'Velmurugan M',
-        createdBy: 'Velmurugan M (CEO)'
-      };
-    }
     const cleanName = (task?.assignedByName || task?.assignedBy || task?.createdBy || '').replace(/\s*\([^)]*\)/g, '').trim();
     return {
       ...normalizedBase,
